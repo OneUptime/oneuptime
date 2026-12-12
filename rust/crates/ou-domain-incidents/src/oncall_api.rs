@@ -40,7 +40,7 @@ use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_credential_can_write, authenticate_http, holds_any_permission, json_no_cache,
     parse_uuid, schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
-    PagingLadderStep, StoredScheduleLayer,
+    OnCallPolicyRecord, PagingLadderStep, StoredScheduleLayer,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -55,22 +55,88 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const ONCALL_READ_PERMS: &[&str] = &[
+/// Who may read the project's on-call time logs: the read permissions of
+/// `OnCallDutyPolicyTimeLog` (`Models/DatabaseModels/OnCallDutyPolicyTimeLog.ts`), which
+/// `OnCallDutyPolicyTimeLogAPI.ts` asks with `assertCanReadTable`.
+const TIME_LOG_READ_PERMS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "ProjectMember",
-    "ReadOnCallDutyPolicy",
-    "ReadProjectOnCallDutyPolicy",
+    "Viewer",
+    "OnCallAdmin",
+    "OnCallMember",
+    "OnCallViewer",
+    "ReadOnCallDutyPolicyTimeLog",
 ];
 
-const ONCALL_WRITE_PERMS: &[&str] = &[
+/// Who may change a schedule's layers: the edit permissions of `OnCallDutyPolicyScheduleLayer`
+/// (`Models/DatabaseModels/OnCallDutyPolicyScheduleLayer.ts`). Node asks each change of a save
+/// its own permission - a layer deleted its delete, a person added their create
+/// (`ScheduleLayersSave.checkPermissions`); a save here replaces the layers whole, so it asks
+/// the layers' edit permission of all of it.
+const SCHEDULE_LAYER_EDIT_PERMS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
-    "EditOnCallDutyPolicy",
-    "EditProjectOnCallDutyPolicy",
-    "EditOnCallDutyPolicySchedule",
+    "ProjectMember",
+    "OnCallAdmin",
+    "OnCallMember",
     "EditOnCallDutyPolicyScheduleLayer",
 ];
+
+/// Who may act on another member: send them a test page or a setup reminder
+/// (`OnCallTestPageService.ts`, `ON_CALL_TEST_PAGE_FOR_MEMBER_PERMISSIONS`, which is
+/// `OnCallReadinessAPI.ts`'s `SETUP_REMINDER_PERMISSIONS`).
+const ACT_ON_MEMBER_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "OnCallAdmin",
+    "EditProjectOnCallDutyPolicy",
+];
+
+/// Who may test an on-call policy: who may edit it, the update permissions of
+/// `OnCallDutyPolicy` (`TestSendAccess.assertMaySendTestOfSetting`).
+const POLICY_EDIT_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "OnCallAdmin",
+    "OnCallMember",
+    "EditProjectOnCallDutyPolicy",
+];
+
+/// Who may change another member's paging ladder (`PagingLadderDefault.ts`,
+/// `PAGING_LADDER_ADMIN_PERMISSIONS`).
+const PAGING_LADDER_ADMIN_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "EditProjectUserNotificationRule",
+];
+
+/// Who may update a holiday calendar, and so read it now: its update permissions
+/// (`Models/DatabaseModels/HolidayCalendar.ts`), which `findOneUpdatableById` asks.
+const HOLIDAY_CALENDAR_UPDATE_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "OnCallAdmin",
+    "OnCallMember",
+    "EditProjectOnCallDutyPolicySchedule",
+];
+
+/// `OnCallTestPageAPI.ts`, `ON_CALL_TEST_POLICY_NOT_ALLOWED_MESSAGE`.
+const TEST_POLICY_NOT_ALLOWED: &str =
+    "You can test an on-call policy you can edit. Ask a Project Admin, or an owner of the policy.";
+
+/// `OnCallFireDrill.ts`, `ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE`.
+const FIRE_DRILL_NOT_ALLOWED: &str = "A fire drill tests every on-call policy this failure pages, so it needs you to be able to test each of them: that is, to edit them. Ask a Project Admin, or the policies' owners.";
+
+/// `PagingLadderService.ts`, `PAGING_LADDER_NOT_ALLOWED_MESSAGE`.
+const PAGING_LADDER_NOT_ALLOWED: &str = "You can change your own ladder. To change a member's, ask a Project Admin, or someone who may edit members' notification rules.";
+
+/// `HolidayCalendarAPI.ts`, `HOLIDAY_CALENDAR_NOT_FOUND_MESSAGE`: a calendar the caller may
+/// not update is answered as missing.
+const HOLIDAY_CALENDAR_NOT_FOUND: &str =
+    "Holiday calendar not found, or you do not have access to it.";
 
 const OVERRIDE_WRITE_PERMS: &[&str] = &[
     "ProjectOwner",
@@ -347,7 +413,7 @@ async fn save_schedule_layers(
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
+    if !holds_any_permission(&props, &project_id, SCHEDULE_LAYER_EDIT_PERMS) {
         return Err(DomainError::NotAuthorized(
             "You do not have permission to edit schedule layers.".to_string(),
         ));
@@ -400,9 +466,9 @@ async fn time_log_minutes_by_user(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_authenticated_project_principal(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_READ_PERMS) {
+    if !holds_any_permission(&props, &project_id, TIME_LOG_READ_PERMS) {
         return Err(DomainError::NotAuthorized(
-            "You do not have permission to view on-call time logs.".to_string(),
+            "You do not have permission to read this project's on-call time logs.".to_string(),
         ));
     }
     if body.ends_at <= body.starts_at {
@@ -847,10 +913,8 @@ async fn readiness_send_setup_reminder(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to send on-call setup reminders.".to_string(),
-        ));
+    if !holds_any_permission(&props, &project_id, ACT_ON_MEMBER_PERMS) {
+        return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
     }
     let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
     let mut prof = state
@@ -982,6 +1046,36 @@ struct FireDrillRequest {
     on_call_duty_policy_ids: Vec<String>,
 }
 
+/// Whether the caller may act on a member other than themselves - send them a test page, or
+/// read what one would send them (`OnCallTestPageService.assertMaySendToMember`).
+fn assert_may_act_on_member(props: &InteractionProps, project_id: &str) -> Result<(), DomainError> {
+    if holds_any_permission(props, project_id, ACT_ON_MEMBER_PERMS) {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()))
+}
+
+/// The policy a test is of, for a caller who may test it: who may edit it, asked before the
+/// policy is read, and a policy of the caller's own project - one of another project and none
+/// at all are answered alike (`TestSendAccess.assertMaySendTestOfSetting`).
+async fn policy_to_test(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    policy_id: &str,
+    refusal: &str,
+) -> Result<OnCallPolicyRecord, DomainError> {
+    if !holds_any_permission(props, project_id, POLICY_EDIT_PERMS) {
+        return Err(DomainError::NotAuthorized(refusal.to_string()));
+    }
+    state
+        .oncall_store
+        .get_policy(policy_id)
+        .await?
+        .filter(|p| p.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()))
+}
+
 async fn test_page_preview(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -994,12 +1088,8 @@ async fn test_page_preview(
 
     if let Some(pid_raw) = body.on_call_duty_policy_id.as_deref() {
         let pid = parse_uuid(pid_raw, "Invalid policy ID.")?;
-        let pol = state
-            .oncall_store
-            .get_policy(&pid)
-            .await?
-            .filter(|p| p.project_id.eq_ignore_ascii_case(&project_id))
-            .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
+        let pol =
+            policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
         let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
         let overrides: Vec<UserOverrideRecord> = state
             .oncall_store
@@ -1031,8 +1121,11 @@ async fn test_page_preview(
 
     let uid = match body.user_id.as_deref() {
         Some(raw) => parse_uuid(raw, "Invalid user ID.")?,
-        None => caller_id,
+        None => caller_id.clone(),
     };
+    if uid != caller_id {
+        assert_may_act_on_member(&props, &project_id)?;
+    }
     let methods = state
         .oncall_store
         .get_user_readiness(&project_id, &uid)
@@ -1055,12 +1148,8 @@ async fn test_page_person(
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
     let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
-    if !target_uid.eq_ignore_ascii_case(&caller_id)
-        && !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS)
-    {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to send a test page to another user.".to_string(),
-        ));
+    if target_uid != caller_id {
+        assert_may_act_on_member(&props, &project_id)?;
     }
 
     let now = state.clock.now();
@@ -1167,17 +1256,13 @@ async fn test_page_policy(
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to test page an on-call policy.".to_string(),
-        ));
-    }
     let pid = parse_uuid(&body.on_call_duty_policy_id, "Invalid policy ID.")?;
+    let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
     let (log, outcome) = state
         .escalation_engine
         .start_execution(StartExecutionRequest {
             project_id,
-            on_call_duty_policy_id: pid,
+            on_call_duty_policy_id: pol.id,
             record_kind: TriggeredRecordKind::TestPage,
             record_id: Uuid::new_v4().to_string(),
             trigger_title: body
@@ -1255,21 +1340,23 @@ async fn fire_drill_start(
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to start a fire drill.".to_string(),
-        ));
-    }
     let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
     let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
-    let mut exec_ids = Vec::new();
+    // Every policy may be tested before any is: a drill never pages some of its policies and
+    // is refused the rest.
+    let mut policies = Vec::new();
     for raw_pid in &body.on_call_duty_policy_ids {
         let pid = parse_uuid(raw_pid, "Invalid policy ID.")?;
+        policies
+            .push(policy_to_test(&state, &props, &project_id, &pid, FIRE_DRILL_NOT_ALLOWED).await?);
+    }
+    let mut exec_ids = Vec::new();
+    for pol in policies {
         let (log, _) = state
             .escalation_engine
             .start_execution(StartExecutionRequest {
                 project_id: project_id.clone(),
-                on_call_duty_policy_id: pid,
+                on_call_duty_policy_id: pol.id,
                 record_kind: TriggeredRecordKind::TestPage,
                 record_id: mid.clone(),
                 trigger_title: format!("Fire Drill ({event_key})"),
@@ -1649,20 +1736,19 @@ async fn paging_ladder_apply(
         ));
     }
     let target_uid = match body.user_id.as_deref() {
-        Some(raw) => {
-            let parsed = parse_uuid(raw, "Invalid user ID.")?;
-            if !parsed.eq_ignore_ascii_case(&caller_id)
-                && !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS)
-            {
-                return Err(DomainError::NotAuthorized(
-                    "You do not have permission to change another user's paging ladder."
-                        .to_string(),
-                ));
-            }
-            parsed
-        }
-        None => caller_id,
+        Some(raw) => parse_uuid(
+            raw,
+            "The member to save a ladder for is not one OneUptime knows. Open their page under Users, then save again.",
+        )?,
+        None => caller_id.clone(),
     };
+    if target_uid != caller_id
+        && !holds_any_permission(&props, &project_id, PAGING_LADDER_ADMIN_PERMS)
+    {
+        return Err(DomainError::NotAuthorized(
+            PAGING_LADDER_NOT_ALLOWED.to_string(),
+        ));
+    }
 
     state
         .oncall_store
@@ -1687,18 +1773,16 @@ async fn holiday_calendar_read_now(
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to refresh holiday calendars.".to_string(),
-        ));
-    }
-    let cal_id = parse_uuid(&id, "Invalid holiday calendar ID.")?;
+    let cal_id = parse_uuid(&id, HOLIDAY_CALENDAR_NOT_FOUND)?;
     let mut cal = state
         .oncall_store
         .get_holiday_calendar(&cal_id)
         .await?
-        .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Holiday calendar not found.".to_string()))?;
+        .filter(|c| {
+            c.project_id.eq_ignore_ascii_case(&project_id)
+                && holds_any_permission(&props, &project_id, HOLIDAY_CALENDAR_UPDATE_PERMS)
+        })
+        .ok_or_else(|| DomainError::NotFound(HOLIDAY_CALENDAR_NOT_FOUND.to_string()))?;
 
     let now = state.clock.now();
     if let Some(last_attempt) = cal.last_read_attempt_at {

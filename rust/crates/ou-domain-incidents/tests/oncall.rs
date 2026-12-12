@@ -14,9 +14,14 @@ use ou_domain_incidents::escalation::{
     ExecutionLogRecord, OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
     UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
+use ou_domain_incidents::schedule_math::{
+    LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, ScheduleLayersSaveUtil,
+};
 use ou_domain_incidents::state::{
-    EscalationRuleRecord, InMemoryOnCallStore, IncidentsDomainState, ManualClock,
-    OnCallPolicyRecord, OnCallStore, RecordingNotificationDispatcher,
+    schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
+    IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
+    ReadinessMethodRecord, RecordingNotificationDispatcher, StoredScheduleLayer,
+    StoredScheduleLayerUser, UserReadinessProfile,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -43,6 +48,8 @@ const OUTSIDER: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const RESPONDER: &str = "f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1";
 /// A member who may edit on-call policies, and read nothing of on-call.
 const EDITOR: &str = "f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2";
+/// OnCallAdmin.
+const ONCALL_ADMIN: &str = "f3f3f3f3-f3f3-4f3f-8f3f-f3f3f3f3f3f3";
 const API_KEY: &str = "fefefefe-fefe-4fef-8fef-fefefefefe01";
 const READ_ONLY_API_KEY: &str = "fefefefe-fefe-4fef-8fef-fefefefefe02";
 const READ_ONLY_MCP: &str = "read-only-mcp-delegation";
@@ -52,6 +59,11 @@ const RULE_1: &str = "55555555-5555-4555-8555-555555555551";
 const RULE_2: &str = "55555555-5555-4555-8555-555555555552";
 const RULE_3: &str = "55555555-5555-4555-8555-555555555553";
 const INCIDENT: &str = "99999999-9999-4999-8999-999999999991";
+const SCHEDULE: &str = "33333333-3333-4333-8333-333333333333";
+const LAYER: &str = "44444444-4444-4444-8444-444444444441";
+const CALENDAR: &str = "77777777-7777-4777-8777-777777777771";
+const FOREIGN_POLICY: &str = "22222222-2222-4222-8222-222222222299";
+const MONITOR: &str = "88888888-8888-4888-8888-888888888881";
 
 const NOT_AUTHORIZED: &str = "You are not authorized to access this project's data.";
 const READ_ONLY: &str = "This credential is read-only and cannot make changes.";
@@ -68,6 +80,7 @@ enum Who {
     Outsider,
     Responder,
     Editor,
+    OnCallAdmin,
     Key,
     ReadOnlyKey,
     /// ADMIN, through an MCP delegation that may not write.
@@ -110,7 +123,7 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
             requires_sso: false,
         });
     }
-    let roles: [(Who, &str, &str, &[&str]); 7] = [
+    let roles: [(Who, &str, &str, &[&str]); 8] = [
         (Who::Admin, ADMIN, PROJ, &["ProjectOwner", "ProjectAdmin"]),
         (Who::Member, MEMBER, PROJ, &["ProjectMember"]),
         (Who::Third, THIRD, PROJ, &["ProjectMember"]),
@@ -118,6 +131,7 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
         (Who::Outsider, OUTSIDER, OTHER_PROJ, &["ProjectOwner"]),
         (Who::Responder, RESPONDER, PROJ, &["ReadProjectIncident"]),
         (Who::Editor, EDITOR, PROJ, &["EditProjectOnCallDutyPolicy"]),
+        (Who::OnCallAdmin, ONCALL_ADMIN, PROJ, &["OnCallAdmin"]),
     ];
     let mut sessions = HashMap::new();
     for (who, user, project, permissions) in roles {
@@ -240,6 +254,111 @@ impl World {
                 working_hours_timezone: None,
                 working_hours_holiday_calendar_id: None,
                 owner_team_ids: Vec::new(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// A policy of another project.
+    async fn foreign_policy(&self) -> TestResult {
+        self.store
+            .upsert_policy(OnCallPolicyRecord {
+                id: FOREIGN_POLICY.to_string(),
+                project_id: OTHER_PROJ.to_string(),
+                name: "Theirs".to_string(),
+                repeat_policy_if_no_one_acknowledges: false,
+                repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+                working_hours: None,
+                working_hours_timezone: None,
+                working_hours_holiday_calendar_id: None,
+                owner_team_ids: Vec::new(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// A schedule of one layer whose people take a day each, from 2026-06-01 00:00 UTC.
+    async fn schedule(
+        &self,
+        users: &[&str],
+    ) -> Result<OnCallScheduleRecord, Box<dyn std::error::Error>> {
+        let start = t0() - Duration::hours(10);
+        let schedule = OnCallScheduleRecord {
+            id: SCHEDULE.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Primary".to_string(),
+            timezone: Some("UTC".to_string()),
+            layers: vec![StoredScheduleLayer {
+                id: LAYER.to_string(),
+                name: "Layer".to_string(),
+                order: 1,
+                config: LayerConfig {
+                    start_date_time_of_layer: start,
+                    hand_off_time: start,
+                    rotation: RotationInterval::new(RotationUnit::Day, 1),
+                    restriction_times: RestrictionTimes::default(),
+                    timezone: Some("UTC".to_string()),
+                },
+                layer_users: users
+                    .iter()
+                    .enumerate()
+                    .map(|(i, user)| StoredScheduleLayerUser {
+                        id: format!("44444444-4444-4444-8444-4444444444{:02}", i + 10),
+                        user_id: user.to_string(),
+                        order: i32::try_from(i).unwrap_or_default() + 1,
+                    })
+                    .collect(),
+                holiday_calendar_id: None,
+            }],
+            owner_team_ids: Vec::new(),
+            covers_only_active_hours: false,
+            roster_off_hours_until: None,
+        };
+        self.store.upsert_schedule(schedule.clone()).await?;
+        Ok(schedule)
+    }
+
+    /// A person's readiness: one verified push device.
+    async fn readiness(&self, user_id: &str) -> TestResult {
+        self.store
+            .upsert_user_readiness(UserReadinessProfile {
+                user_id: user_id.to_string(),
+                project_id: PROJ.to_string(),
+                user_name: format!("Person {user_id}"),
+                user_email: format!("{user_id}@example.com"),
+                timezone: Some("UTC".to_string()),
+                methods: vec![ReadinessMethodRecord {
+                    method_id: format!("push-{user_id}"),
+                    method_type: "Push".to_string(),
+                    masked_identifier: "Phone ••••".to_string(),
+                    is_verified: true,
+                    is_added_by_admin: false,
+                    is_usable_unverified: false,
+                    is_undelivered: false,
+                }],
+                coverage: Vec::new(),
+                team_ids: Vec::new(),
+                last_setup_reminder_sent_at: None,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// A holiday calendar read from `url`, never read yet.
+    async fn calendar(&self, url: Option<&str>) -> TestResult {
+        self.store
+            .upsert_holiday_calendar(HolidayCalendarRecord {
+                id: CALENDAR.to_string(),
+                project_id: PROJ.to_string(),
+                name: "Holidays".to_string(),
+                calendar_url: url.map(str::to_string),
+                calendar_host: url.map(|_| "calendar.example.com".to_string()),
+                holidays: Vec::new(),
+                last_read_at: None,
+                last_read_attempt_at: None,
+                last_read_error: None,
+                last_read_http_status: None,
+                next_read_at: None,
             })
             .await?;
         Ok(())
@@ -530,5 +649,260 @@ async fn a_read_only_credential_sends_no_test_page_and_saves_no_ladder() -> Test
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(message_of(&answer), NOT_AUTHORIZED);
+    Ok(())
+}
+
+// ============================================================================
+// Permissions, as Node names them (Types/Permission.ts and each model's lists)
+// ============================================================================
+
+const TEST_POLICY_NOT_ALLOWED: &str =
+    "You can test an on-call policy you can edit. Ask a Project Admin, or an owner of the policy.";
+const FIRE_DRILL_NOT_ALLOWED: &str = "A fire drill tests every on-call policy this failure pages, so it needs you to be able to test each of them: that is, to edit them. Ask a Project Admin, or the policies' owners.";
+const HOLIDAY_CALENDAR_NOT_FOUND: &str =
+    "Holiday calendar not found, or you do not have access to it.";
+
+#[tokio::test]
+async fn time_logs_and_schedule_layers_ask_their_tables_permissions() -> TestResult {
+    let w = world().await?;
+    let range = json!({ "startsAt": t0() - Duration::days(1), "endsAt": t0() });
+    // A Viewer reads the project's time logs; a member who reads only incidents does not.
+    let (status, body) = w
+        .post(
+            "/on-call-duty-policy-time-log/minutes-by-user",
+            Who::Viewer,
+            range.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = w
+        .post(
+            "/on-call-duty-policy-time-log/minutes-by-user",
+            Who::Responder,
+            range,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        message_of(&body),
+        "You do not have permission to read this project's on-call time logs."
+    );
+
+    // A project member edits a schedule's layers; who may only edit policies does not.
+    let schedule = w.schedule(&[ADMIN, MEMBER]).await?;
+    let version = ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&schedule));
+    let save = json!({ "version": version, "layers": schedule.layers });
+    let uri = format!("/on-call-duty-policy-schedule/{SCHEDULE}/save-layers");
+    let (status, body) = w.post(&uri, Who::Editor, save.clone()).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        message_of(&body),
+        "You do not have permission to edit schedule layers."
+    );
+    let (status, body) = w.post(&uri, Who::Member, save).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn acting_on_another_member_asks_who_may_send_them_a_setup_reminder() -> TestResult {
+    let w = world().await?;
+    w.readiness(THIRD).await?;
+
+    // A setup reminder, a test page and its preview for somebody else: an on-call admin may,
+    // a project member may not - told in the router's one sentence.
+    let (status, body) = w
+        .post(
+            "/on-call-readiness/send-setup-reminder",
+            Who::Member,
+            json!({ "userId": THIRD }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/page-person",
+            Who::Member,
+            json!({ "userId": THIRD }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/preview",
+            Who::Member,
+            json!({ "userId": THIRD }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    assert!(w.dispatcher.sent().is_empty());
+
+    let (status, body) = w
+        .post(
+            "/on-call-readiness/send-setup-reminder",
+            Who::OnCallAdmin,
+            json!({ "userId": THIRD }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/page-person",
+            Who::OnCallAdmin,
+            json!({ "userId": THIRD }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/preview",
+            Who::OnCallAdmin,
+            json!({ "userId": THIRD }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["userId"], THIRD);
+
+    // Anyone tests themselves.
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/page-person",
+            Who::Responder,
+            json!({ "userId": RESPONDER }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[THIRD]).await?;
+    w.foreign_policy().await?;
+
+    // A Viewer may not edit the policy, so tests and previews none of it.
+    let test = json!({ "onCallDutyPolicyId": POLICY });
+    let (status, body) = w
+        .post("/on-call-test-page/page-policy", Who::Viewer, test.clone())
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), TEST_POLICY_NOT_ALLOWED);
+    let (status, body) = w
+        .post("/on-call-test-page/preview", Who::Viewer, test.clone())
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), TEST_POLICY_NOT_ALLOWED);
+    let drill = json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY] });
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/fire-drill/start",
+            Who::Viewer,
+            drill.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), FIRE_DRILL_NOT_ALLOWED);
+
+    // Another project's policy is answered as one the caller may not reach, and nothing pages.
+    let foreign = json!({ "onCallDutyPolicyId": FOREIGN_POLICY });
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/page-policy",
+            Who::Admin,
+            foreign.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    let (status, body) = w
+        .post("/on-call-test-page/preview", Who::Admin, foreign)
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    let (status, body) = w
+        .post(
+            "/on-call-test-page/fire-drill/start",
+            Who::Admin,
+            json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+    assert!(w.store.list_execution_logs(OTHER_PROJ).await?.is_empty());
+    assert!(w.dispatcher.sent().is_empty());
+
+    // A project member may edit policies, so tests one, and drills it.
+    let (status, body) = w
+        .post("/on-call-test-page/page-policy", Who::Member, test)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pagedUserIds"], json!([THIRD]));
+    let (status, body) = w
+        .post("/on-call-test-page/fire-drill/start", Who::Member, drill)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["startedByUserId"], MEMBER);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_ladder_and_a_holiday_calendar_ask_who_may_change_them() -> TestResult {
+    let w = world().await?;
+    let ladder = |user: &str| json!({ "userId": user, "steps": [{ "startAfterMinutes": 0, "methodType": "SMS", "methodId": null }] });
+    let (status, body) = w
+        .post("/paging-ladder/apply", Who::Member, ladder(THIRD))
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        message_of(&body),
+        "You can change your own ladder. To change a member's, ask a Project Admin, or someone who may edit members' notification rules."
+    );
+    let (status, body) = w
+        .post("/paging-ladder/apply", Who::Admin, ladder("somebody"))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "The member to save a ladder for is not one OneUptime knows. Open their page under Users, then save again."
+    );
+    assert!(w
+        .store
+        .get_user_paging_ladder(PROJ, THIRD)
+        .await?
+        .is_empty());
+    let (status, body) = w
+        .post("/paging-ladder/apply", Who::Admin, ladder(THIRD))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(w.store.get_user_paging_ladder(PROJ, THIRD).await?.len(), 1);
+    let (status, body) = w
+        .post("/paging-ladder/apply", Who::Member, ladder(MEMBER))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A calendar the caller may not update is answered as missing; a member updates it.
+    w.calendar(Some("https://calendar.example.com/holidays.ics"))
+        .await?;
+    let uri = format!("/holiday-calendar/{CALENDAR}/read-now");
+    let (status, body) = w.post(&uri, Who::Viewer, json!({})).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_of(&body), HOLIDAY_CALENDAR_NOT_FOUND);
+    let (status, body) = w
+        .post(
+            "/holiday-calendar/not-an-id/read-now",
+            Who::Member,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), HOLIDAY_CALENDAR_NOT_FOUND);
+    let (status, body) = w.post(&uri, Who::Member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
