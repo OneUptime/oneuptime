@@ -8,7 +8,7 @@
 use crate::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Canonical OTel-aligned entity type vocabulary matching `Common/Types/Telemetry/EntityType.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -124,11 +124,7 @@ pub fn extract_resource_entity_keys(
     let mut entity_keys = Vec::new();
     let mut scalar = ScalarEntityKeys::default();
 
-    let mut push_unique = |k: String| {
-        if !entity_keys.contains(&k) {
-            entity_keys.push(k);
-        }
-    };
+    let mut push_key = |k: String| entity_keys.push(k);
 
     if let Some(svc_name) = non_empty_attr(resource_attrs, "service.name") {
         let mut id = BTreeMap::new();
@@ -138,7 +134,7 @@ pub fn extract_resource_entity_keys(
         }
         let k = entity_key(project_id, EntityType::Service, &id);
         scalar.service_entity_key = k.clone();
-        push_unique(k);
+        push_key(k);
     }
 
     if let Some(host_name) = non_empty_attr(resource_attrs, "host.name") {
@@ -146,7 +142,7 @@ pub fn extract_resource_entity_keys(
         id.insert("host.name".to_string(), host_name.to_string());
         let k = entity_key(project_id, EntityType::Host, &id);
         scalar.host_entity_key = k.clone();
-        push_unique(k);
+        push_key(k);
     }
 
     let k8s_cluster = non_empty_attr(resource_attrs, "k8s.cluster.name");
@@ -157,7 +153,7 @@ pub fn extract_resource_entity_keys(
         id.insert("k8s.cluster.name".to_string(), cluster.to_string());
         let k = entity_key(project_id, EntityType::KubernetesCluster, &id);
         scalar.k8s_cluster_entity_key = k.clone();
-        push_unique(k);
+        push_key(k);
     }
 
     if let Some(node) = non_empty_attr(resource_attrs, "k8s.node.name") {
@@ -168,7 +164,7 @@ pub fn extract_resource_entity_keys(
         id.insert("k8s.node.name".to_string(), node.to_string());
         let k = entity_key(project_id, EntityType::KubernetesNode, &id);
         scalar.k8s_node_entity_key = k.clone();
-        push_unique(k);
+        push_key(k);
     }
 
     if let Some(pod) = non_empty_attr(resource_attrs, "k8s.pod.name") {
@@ -182,7 +178,7 @@ pub fn extract_resource_entity_keys(
         id.insert("k8s.pod.name".to_string(), pod.to_string());
         let k = entity_key(project_id, EntityType::KubernetesPod, &id);
         scalar.k8s_pod_entity_key = k.clone();
-        push_unique(k);
+        push_key(k);
     }
 
     if let Some(container_id) = non_empty_attr(resource_attrs, "container.id") {
@@ -190,15 +186,19 @@ pub fn extract_resource_entity_keys(
         id.insert("container.id".to_string(), container_id.to_string());
         let k = entity_key(project_id, EntityType::Container, &id);
         scalar.container_entity_key = k.clone();
-        push_unique(k);
+        push_key(k);
     }
 
     if let Some(cloud) = non_empty_attr(resource_attrs, "openstack.cloud.name") {
         let mut id = BTreeMap::new();
         id.insert("openstack.cloud.name".to_string(), cloud.to_string());
-        push_unique(entity_key(project_id, EntityType::OpenStackCloud, &id));
+        push_key(entity_key(project_id, EntityType::OpenStackCloud, &id));
     }
 
+    // Keys of different entity types differ unless their hashes collide; the
+    // first of any such pair is kept.
+    let mut seen = HashSet::new();
+    entity_keys.retain(|k| seen.insert(k.clone()));
     (entity_keys, scalar)
 }
 
