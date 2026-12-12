@@ -87,6 +87,11 @@ const ALLOWED_REFUSALS: Record<
     reason:
       "A visitor signs up through StatusPageAPI's subscribe route, which creates the subscriber as root (createFromStatusPageSignUp). Through the CRUD route a Public caller is refused before this column: the create must name the project, and projectId is not theirs to write.",
   },
+  "UserTotpAuthService.ts#update#twoFactorOtpUrl": {
+    permissions: [Permission.CurrentUser],
+    reason:
+      "The otpauth URI is cleared only by an update that sets isVerified, and onBeforeUpdate refuses a non-root update that names isVerified before it gets there (#13821). Only the verify route (UserTotpAuthAPI) sets it, as root, so a person updating their own authenticator app never makes this write.",
+  },
 };
 
 function loadModel(modelFile: string): DatabaseBaseModel | null {
