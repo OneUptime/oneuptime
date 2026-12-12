@@ -339,7 +339,9 @@ pub fn run_generate(args: &GenerateArgs) -> Result<String, GenerateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::MCP_TOOLS_FILE;
     use clap::Parser;
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -429,6 +431,30 @@ mod tests {
             assert_eq!(parsed.args.target, target);
         }
         assert!(!GenerateTarget::EACH.contains(&GenerateTarget::All));
+        Ok(())
+    }
+
+    /// `generate all --check` skips a target because the repository does not commit its output,
+    /// which the reason it gives puts down to `.gitignore`: the repository's lists each skipped
+    /// target's output, and not the SDK's, which it commits and so checks.
+    #[test]
+    fn all_check_skips_the_targets_whose_output_gitignore_lists() -> TestResult {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let gitignore = fs::read_to_string(root.join(".gitignore"))?;
+        let listed: BTreeSet<&str> = gitignore.lines().map(str::trim).collect();
+        for target in GenerateTarget::EACH {
+            let output = match target {
+                GenerateTarget::Openapi => OPENAPI_FILE.to_string(),
+                GenerateTarget::Mcp => MCP_TOOLS_FILE.to_string(),
+                _ => format!("{}/**", target.default_location()),
+            };
+            assert_eq!(
+                listed.contains(output.as_str()),
+                target.not_committed_because().is_some(),
+                "{}: {output}",
+                target.name()
+            );
+        }
         Ok(())
     }
 
