@@ -2167,7 +2167,10 @@ impl Evaluator {
             .and_then(|m| m.get("timeoutErrorMessage"))
             .and_then(Value::as_str)
             .filter(|message| !message.is_empty())
-            .map(str::to_string);
+            .map_or_else(
+                || format!("timeout of {}ms exceeded", sanitized.timeout_text),
+                str::to_string,
+            );
 
         let remaining_resp = self.host.http_budget.remaining_response_bytes();
         let req = HttpBridgeRequest {
@@ -2191,11 +2194,7 @@ impl Evaluator {
                 self.host.http_bridge.execute(req),
             )
             .await
-            .map_err(|_| {
-                SandboxError::HttpError(
-                    timeout_message.unwrap_or_else(|| format!("timeout of {ms}ms exceeded")),
-                )
-            })??,
+            .map_err(|_| SandboxError::HttpError(timeout_message))??,
             None => self.host.http_bridge.execute(req).await?,
         };
         self.host.http_budget.charge_response_bytes(body.len())?;
@@ -2922,7 +2921,7 @@ fn json_len(value: &Value) -> usize {
     counter.0
 }
 
-fn parse_int(text: &str, radix: Option<&JsValue>) -> f64 {
+pub(crate) fn parse_int(text: &str, radix: Option<&JsValue>) -> f64 {
     let text = text.trim_start();
     let (sign, text) = match text.strip_prefix('-') {
         Some(rest) => (-1.0, rest),

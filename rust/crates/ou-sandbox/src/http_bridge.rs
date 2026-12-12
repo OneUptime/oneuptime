@@ -2,6 +2,8 @@
 //! matching `VMHttpBridge.ts` and ADR-004 invariants.
 
 use crate::error::SandboxError;
+use crate::js::eval::parse_int;
+use crate::js::value::JsValue;
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -475,6 +477,7 @@ pub fn validate_and_strip_config(
         headers: BTreeMap::new(),
         query_params: Vec::new(),
         timeout_ms: None,
+        timeout_text: String::new(),
         reject_unauthorized: true,
         accepts_every_status: false,
         max_content_length: MAX_HTTP_RESPONSE_BYTES,
@@ -536,9 +539,26 @@ pub fn validate_and_strip_config(
         }
     }
 
-    if let Some(t) = map.get("timeout").and_then(Value::as_u64) {
-        if t > 0 {
-            sanitized.timeout_ms = Some(t);
+    // axios reads a truthy `timeout` as `parseInt` of its text: one that is
+    // no number fails there, a negative one fails Node's `setTimeout`, and 0
+    // sets none.
+    if let Some(given) = map.get("timeout").filter(|given| json_is_truthy(given)) {
+        let text = JsValue::from_json(given).to_js_string();
+        let ms = parse_int(&text, Some(&JsValue::Number(10.0)));
+        if ms.is_nan() {
+            return Err(SandboxError::HttpError(
+                "error trying to parse `config.timeout` to int".to_string(),
+            ));
+        }
+        if ms < 0.0 {
+            return Err(SandboxError::HttpError(format!(
+                "The value of \"msecs\" is out of range. It must be a non-negative finite number. Received {}",
+                node_received(ms)
+            )));
+        }
+        if ms > 0.0 {
+            sanitized.timeout_ms = Some(ms as u64);
+            sanitized.timeout_text = text;
         }
     }
 
@@ -562,6 +582,23 @@ fn value_to_header_string(val: &Value) -> Option<String> {
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }
+}
+
+/// A number as Node's range errors print it: an integer past 2^32 with its
+/// digits in threes (`addNumericSeparator`), any other as `String()` does.
+fn node_received(number: f64) -> String {
+    let text = JsValue::Number(number).to_js_string();
+    if number.fract() != 0.0 || number.abs() <= 4_294_967_296.0 {
+        return text;
+    }
+    let start = usize::from(text.starts_with('-'));
+    let mut end = text.len();
+    let mut groups = String::new();
+    while end >= start + 4 {
+        groups = format!("_{}{groups}", &text[end - 3..end]);
+        end -= 3;
+    }
+    format!("{}{groups}", &text[..end])
 }
 
 /// JavaScript's truthiness of a JSON value.
@@ -593,6 +630,8 @@ pub struct SanitizedAxiosConfig {
     pub query_params: Vec<(String, String)>,
     /// Optional request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// The timeout as the script gave it, as axios names it in its error.
+    pub timeout_text: String,
     /// Whether TLS certificate verification is enforced.
     pub reject_unauthorized: bool,
     /// Whether every status resolves: `validateStatus` given as a falsy value

@@ -239,6 +239,72 @@ async fn a_request_is_counted_as_vmrunner_counts_it() {
     }
 }
 
+/// A server that answers 300 ms late: slower than any timeout below.
+#[derive(Debug)]
+struct LateBridge;
+
+#[async_trait]
+impl HttpBridge for LateBridge {
+    async fn execute(&self, _: HttpBridgeRequest) -> Result<HttpBridgeResponse, SandboxError> {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Ok(HttpBridgeResponse {
+            status: 200,
+            status_text: "OK".to_string(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }
+}
+
+/// axios reads a truthy timeout as `parseInt` of its text, and names it as
+/// given when it passes; one that is no number, or a negative one, fails
+/// before anything is sent, and 0 sets none. Every answer is VMRunner's,
+/// against a server slower than any of these timeouts.
+#[tokio::test]
+async fn a_timeout_is_read_as_axios_reads_it() {
+    let not_an_int = "Error: error trying to parse `config.timeout` to int";
+    let out_of_range = |received: &str| {
+        format!("Error: The value of \"msecs\" is out of range. It must be a non-negative finite number. Received {received}")
+    };
+    let cases = [
+        ("1.5", "Error: timeout of 1.5ms exceeded".to_string()),
+        (
+            "'100abc'",
+            "Error: timeout of 100abcms exceeded".to_string(),
+        ),
+        ("'abc'", not_an_int.to_string()),
+        ("true", not_an_int.to_string()),
+        ("[100]", "Error: timeout of 100ms exceeded".to_string()),
+        ("0.5", "answered".to_string()),
+        ("-5", out_of_range("-5")),
+        ("{}", not_an_int.to_string()),
+        ("''", "answered".to_string()),
+        ("' 50'", "Error: timeout of  50ms exceeded".to_string()),
+        ("-5000000000", out_of_range("-5_000_000_000")),
+        ("'-0'", "answered".to_string()),
+        ("[]", not_an_int.to_string()),
+        ("[[30]]", "Error: timeout of 30ms exceeded".to_string()),
+        ("'0x20'", "answered".to_string()),
+        ("-0.5", "answered".to_string()),
+        ("0", "answered".to_string()),
+    ];
+    for (timeout, answer) in cases {
+        let result = SandboxRunner::new()
+            .run_code(
+                &format!(
+                    "try {{ await axios.get('http://example.com/slow', {{ timeout: {timeout} }}); return 'answered'; }}
+                     catch (e) {{ return e.name + ': ' + e.message; }}"
+                ),
+                SandboxOptions {
+                    http_bridge: Some(Arc::new(LateBridge)),
+                    ..SandboxOptions::default()
+                },
+            )
+            .await;
+        assert_eq!(result.return_value, json!(answer), "{timeout}: {result:?}");
+    }
+}
+
 /// A run of `code` with a 300 ms timeout and no step limit.
 async fn run_for_300ms(code: &str) -> SandboxResult {
     SandboxRunner::new()
