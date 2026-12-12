@@ -2698,6 +2698,39 @@ async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
     Ok(())
 }
 
+/// A cluster with no Kubernetes AI agent in the project has nothing to
+/// reset, as Node's (`KubernetesClusterAiAccessAPI.ts`): refused, and no
+/// agent is made up for it - another project's agent for the same id
+/// included.
+#[tokio::test]
+async fn a_cluster_without_an_agent_has_nothing_to_reset() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut elsewhere = agent("kubernetes-cluster", CLUSTER);
+    elsewhere.project_id = OTHER_PROJECT.to_string();
+    fx.store.insert_resource_ai_agent(elsewhere);
+    fx.post("/api/kubernetes-cluster/ai-access/reset-agent")
+        .as_owner()
+        .json(json!({ "clusterId": CLUSTER }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "This cluster has no Kubernetes AI agent to reset.",
+        );
+    assert!(fx
+        .store
+        .get_resource_ai_agent(PROJECT, "kubernetes-cluster", CLUSTER)
+        .await?
+        .is_none());
+    let other = fx
+        .store
+        .get_resource_ai_agent(OTHER_PROJECT, "kubernetes-cluster", CLUSTER)
+        .await?
+        .ok_or("the other agent is gone")?;
+    assert_eq!((other.connected, other.reset_count), (true, 2));
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // OpenStack
 // ---------------------------------------------------------------------------

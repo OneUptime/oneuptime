@@ -1741,15 +1741,9 @@ async fn k8s_ai_access_reset_agent(
         .store
         .get_resource_ai_agent(&project_id, "kubernetes-cluster", &cluster_id)
         .await?
-        .unwrap_or(ResourceAiAgentRecord {
-            project_id: project_id.clone(),
-            resource_type: "kubernetes-cluster".to_string(),
-            resource_id: cluster_id.clone(),
-            connected: false,
-            agent_key_hash: None,
-            agent_key_hint: None,
-            reset_count: 0,
-        });
+        .ok_or_else(|| {
+            DomainError::BadData("This cluster has no Kubernetes AI agent to reset.".to_string())
+        })?;
     agent.connected = false;
     agent.agent_key_hash = None;
     agent.agent_key_hint = None;
