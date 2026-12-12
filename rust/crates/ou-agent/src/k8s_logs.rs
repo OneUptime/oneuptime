@@ -11,6 +11,9 @@
 //! - RFC3339Nano timestamp splitting, 256 KiB line cap, multiline recombination (`^[^\s})\]]`),
 //!   all 19 ordered severity regex readers + OTel 1..24 + `MIN_SEVERITY` filter
 //! - OTLP-HTTP JSON payload builder under scope `"oneuptime.kubernetes-log-tailer"`
+//! - Talks to the Kubernetes API with the ServiceAccount token (`KUBERNETES_TOKEN_PATH`) and
+//!   checks its certificate against the cluster CA (`KUBERNETES_CA_PATH`), as the TypeScript
+//!   tailer's in-cluster `KubeConfig` does
 
 use crate::config::{parse_csv_list, parse_key_value_labels, resolve_ingestion_key, ConfigError};
 use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
@@ -83,6 +86,9 @@ pub struct K8sLogsConfig {
     pub kubernetes_api_url: Option<String>,
     /// Path to ServiceAccount bearer token.
     pub kubernetes_token_path: String,
+    /// Path to the cluster CA bundle the API server's certificate is checked against
+    /// (`KUBERNETES_CA_PATH`, default the ServiceAccount's `ca.crt`).
+    pub kubernetes_ca_path: String,
 }
 
 impl K8sLogsConfig {
@@ -144,6 +150,9 @@ impl K8sLogsConfig {
         let kubernetes_token_path = env
             .get_non_empty("KUBERNETES_TOKEN_PATH")
             .unwrap_or_else(|| "/var/run/secrets/kubernetes.io/serviceaccount/token".to_string());
+        let kubernetes_ca_path = env
+            .get_non_empty("KUBERNETES_CA_PATH")
+            .unwrap_or_else(|| "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt".to_string());
 
         Ok(Self {
             oneuptime_url,
@@ -164,6 +173,7 @@ impl K8sLogsConfig {
             since_seconds_on_start,
             kubernetes_api_url,
             kubernetes_token_path,
+            kubernetes_ca_path,
         })
     }
 
@@ -722,6 +732,29 @@ impl TailState {
 }
 
 /// Adds the ServiceAccount bearer token, when there is one.
+/// The Kubernetes API client: it trusts the PEM certificates in the file at `cluster_ca_path`
+/// (none when it is missing or holds none) on top of the bundled public roots, and checks the
+/// API server's certificate against them. A certificate block that is not a certificate is an
+/// error, not ignored.
+fn kubernetes_api_client(cluster_ca_path: &str) -> AgentResult<Client> {
+    let cluster_ca = fs::read(cluster_ca_path).unwrap_or_default();
+    let builder = reqwest::Certificate::from_pem_bundle(&cluster_ca)
+        .unwrap_or_default()
+        .into_iter()
+        .fold(
+            Client::builder().timeout(Duration::from_secs(15)),
+            reqwest::ClientBuilder::add_root_certificate,
+        );
+    builder.build().map_err(|e| {
+        let cause = std::error::Error::source(&e)
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        AgentError::Http(format!(
+            "cannot use the cluster CA {cluster_ca_path}: {e}: {cause}"
+        ))
+    })
+}
+
 fn authorized(req: RequestBuilder, bearer: Option<&str>) -> RequestBuilder {
     match bearer {
         Some(token) => req.bearer_auth(token),
@@ -957,12 +990,9 @@ impl Collector for K8sLogsCollector {
                 "KUBERNETES_API_URL or KUBERNETES_SERVICE_HOST/PORT".to_string(),
             )));
         };
-        let k8s_http = Client::builder()
-            .timeout(Duration::from_secs(15))
-            .danger_accept_invalid_certs(api_base.starts_with("https://"))
-            .build()
-            // rustls with bundled roots only fails here if the TLS backend itself is broken.
-            .map_err(std::io::Error::other)?;
+        // Every request carries the ServiceAccount token, so only an API server whose
+        // certificate chains to the cluster CA (or a public root) is ever sent one.
+        let k8s_http = kubernetes_api_client(&cfg.kubernetes_ca_path)?;
 
         let ns_filter = NamespaceFilter::new(&cfg.namespace_include, &cfg.namespace_exclude);
         let mut state = TailState::new(&cfg.node_os_include);
@@ -1461,6 +1491,258 @@ mod tests {
         handle.await??;
         assert_eq!(first.as_deref(), Some("Bearer tok-1"));
         assert_eq!(second.as_deref(), Some("Bearer tok-2"));
+        Ok(())
+    }
+
+    /// Runs `openssl` in `dir`, failing the test with its stderr if it fails.
+    fn openssl(dir: &std::path::Path, args: &[&str]) -> TestResult {
+        let out = std::process::Command::new("openssl")
+            .current_dir(dir)
+            .args(args)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "openssl {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    }
+
+    /// Writes a CA certificate and key (`<name>.crt`, `<name>.key`) into `dir`.
+    fn make_ca(dir: &std::path::Path, name: &str) -> TestResult {
+        let subject = format!("/CN={name}");
+        let (key, crt) = (format!("{name}.key"), format!("{name}.crt"));
+        openssl(
+            dir,
+            &[
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                &subject,
+                "-keyout",
+                &key,
+                "-out",
+                &crt,
+            ],
+        )
+    }
+
+    /// A Kubernetes API on 127.0.0.1 over TLS, whose certificate the CA `signer` (made by
+    /// `make_ca` in `dir`) issued. It takes one connection and answers its request with no
+    /// pods; the task returns that request's `Authorization` header, or `None` when the client
+    /// refused the handshake.
+    async fn tls_kubernetes_api(
+        dir: &std::path::Path,
+        signer: &str,
+    ) -> Result<
+        (
+            String,
+            tokio::task::JoinHandle<std::io::Result<Option<String>>>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        use rustls_pki_types::pem::PemObject;
+        use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        fs::write(
+            dir.join("api.ext"),
+            "subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n",
+        )?;
+        openssl(
+            dir,
+            &[
+                "req",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-subj",
+                "/CN=kubernetes",
+                "-keyout",
+                "api.key",
+                "-out",
+                "api.csr",
+            ],
+        )?;
+        let (ca_crt, ca_key) = (format!("{signer}.crt"), format!("{signer}.key"));
+        openssl(
+            dir,
+            &[
+                "x509",
+                "-req",
+                "-in",
+                "api.csr",
+                "-CA",
+                &ca_crt,
+                "-CAkey",
+                &ca_key,
+                "-CAcreateserial",
+                "-days",
+                "1",
+                "-extfile",
+                "api.ext",
+                "-out",
+                "api.crt",
+            ],
+        )?;
+        let certificate = CertificateDer::from_pem_file(dir.join("api.crt"))?;
+        let key = PrivateKeyDer::from_pem_file(dir.join("api.key"))?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)?;
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("https://{}", listener.local_addr()?);
+        let api = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await?;
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                return Ok(None);
+            };
+            let mut conn = tokio::io::BufReader::new(tls);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && conn.read_line(&mut head).await? > 0 {}
+            let no_pods = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                content-length: 12\r\nconnection: close\r\n\r\n{\"items\":[]}";
+            conn.get_mut().write_all(no_pods.as_bytes()).await?;
+            conn.get_mut().shutdown().await?;
+            Ok(head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("authorization")
+                    .then(|| value.trim().to_string())
+            }))
+        });
+        Ok((base, api))
+    }
+
+    /// Runs the collector against the Kubernetes API at `api_base` with the cluster CA at
+    /// `ca_path` until `api` has seen its one connection, then stops it. Returns what `api`
+    /// saw and the collector's last poll error.
+    async fn poll_kubernetes_api_once(
+        api_base: &str,
+        api: tokio::task::JoinHandle<std::io::Result<Option<String>>>,
+        ca_path: &std::path::Path,
+        token_path: &std::path::Path,
+    ) -> Result<(Option<String>, Option<String>), Box<dyn std::error::Error>> {
+        let (ca, token) = (ca_path.to_string_lossy(), token_path.to_string_lossy());
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+            ("KUBERNETES_API_URL", api_base),
+            ("KUBERNETES_CA_PATH", ca.as_ref()),
+            ("KUBERNETES_TOKEN_PATH", token.as_ref()),
+        ]);
+        let ctx = collector_ctx(env, OtlpExporterConfig::new("http://127.0.0.1:1", "k"))?;
+        let health = ctx.health.clone();
+        let (tx, rx) = watch::channel(false);
+        let collector = K8sLogsCollector::new().with_interval(Duration::from_secs(60));
+        let handle = tokio::spawn(async move { collector.run(ctx, rx).await });
+        let seen = tokio::time::timeout(Duration::from_secs(10), api).await???;
+        // The poll finishes before the collector looks at the shutdown signal again.
+        tx.send(true)?;
+        handle.await??;
+        Ok((seen, health.snapshot().last_export_error))
+    }
+
+    #[tokio::test]
+    async fn collector_trusts_an_api_server_the_cluster_ca_signed() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        make_ca(dir.path(), "cluster-ca")?;
+        let (base, api) = tls_kubernetes_api(dir.path(), "cluster-ca").await?;
+        let token = dir.path().join("token");
+        fs::write(&token, "sa-token\n")?;
+
+        let (authorization, error) =
+            poll_kubernetes_api_once(&base, api, &dir.path().join("cluster-ca.crt"), &token)
+                .await?;
+
+        assert_eq!(authorization.as_deref(), Some("Bearer sa-token"));
+        assert_eq!(error, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn collector_never_sends_its_token_to_an_api_server_the_cluster_ca_did_not_sign(
+    ) -> TestResult {
+        let dir = tempfile::tempdir()?;
+        make_ca(dir.path(), "cluster-ca")?;
+        make_ca(dir.path(), "impostor-ca")?;
+        let (base, api) = tls_kubernetes_api(dir.path(), "impostor-ca").await?;
+        let token = dir.path().join("token");
+        fs::write(&token, "sa-token\n")?;
+
+        let (authorization, error) =
+            poll_kubernetes_api_once(&base, api, &dir.path().join("cluster-ca.crt"), &token)
+                .await?;
+
+        assert_eq!(authorization, None, "the token went to the impostor");
+        let error = error.ok_or("the refused API server was not reported")?;
+        assert!(error.contains(&format!("{base}/api/v1/pods")), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cluster_ca_holding_a_broken_certificate_stops_the_collector() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let ca = dir.path().join("ca.crt");
+        fs::write(
+            &ca,
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        )?;
+        let ca_env = ca.to_string_lossy();
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+            ("KUBERNETES_API_URL", "https://127.0.0.1:1"),
+            ("KUBERNETES_CA_PATH", ca_env.as_ref()),
+        ]);
+        let ctx = collector_ctx(env, OtlpExporterConfig::new("http://127.0.0.1:1", "k"))?;
+        let (_tx, rx) = watch::channel(false);
+
+        let error = K8sLogsCollector::new()
+            .run(ctx, rx)
+            .await
+            .err()
+            .ok_or("the collector started with a broken cluster CA")?;
+
+        // Names the file and says what is wrong with it.
+        let error = error.to_string();
+        let prefix = format!("HTTP error: cannot use the cluster CA {}: ", ca.display());
+        assert!(error.starts_with(&prefix), "{error}");
+        assert!(error.contains("invalid peer certificate"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_cluster_ca_defaults_to_the_service_account_one() -> TestResult {
+        let required = [
+            ("ONEUPTIME_URL", "http://a"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+        ];
+        let default = K8sLogsConfig::from_env(&EnvSource::from_pairs(required))?;
+        assert_eq!(
+            default.kubernetes_ca_path,
+            "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        );
+        let custom = K8sLogsConfig::from_env(&EnvSource::from_pairs(
+            required
+                .into_iter()
+                .chain([("KUBERNETES_CA_PATH", "/etc/kubernetes/ca.pem")]),
+        ))?;
+        assert_eq!(custom.kubernetes_ca_path, "/etc/kubernetes/ca.pem");
         Ok(())
     }
 
