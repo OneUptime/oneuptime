@@ -7,6 +7,7 @@
 pub mod client;
 pub mod commands;
 pub mod config;
+pub mod dsym;
 pub mod error;
 pub mod output;
 pub mod resources;
