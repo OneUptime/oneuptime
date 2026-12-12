@@ -200,6 +200,23 @@ fn values_are_checked_as_validate_value_recursive_checks_them() -> TestResult {
         one("$", "expected type 5, got number")
     );
     assert!(errors(json!(2.0), json!({"type": "integer"})).is_empty());
+    assert!(errors(json!(true), json!({"type": "boolean"})).is_empty());
+    assert_eq!(
+        errors(json!(1), json!({"type": ["bogus"]})),
+        one("$", "expected type bogus, got number")
+    );
+    assert_eq!(
+        errors(json!(null), json!({"type": "string"})),
+        one("$", "expected type string, got null")
+    );
+    assert_eq!(
+        errors(json!([]), json!({"type": "string"})),
+        one("$", "expected type string, got array")
+    );
+    assert_eq!(
+        errors(json!({}), json!({"type": "string"})),
+        one("$", "expected type string, got object")
+    );
     assert_eq!(
         errors(json!(2.5), json!({"type": "integer"})),
         one("$", "expected type integer, got number")
@@ -454,6 +471,10 @@ fn json_is_found_in_an_answer_as_extract_json_from_text_finds_it() -> TestResult
 
     // Embedded spans close on their own bracket, past brackets in strings.
     assert_eq!(found("x {\"a\": [1} y [2]")?, (json!([2]), Embedded));
+    assert_eq!(
+        found("see {\"a\": {\"b\": [1]}} here")?,
+        (json!({"a": {"b": [1]}}), Embedded)
+    );
     assert_eq!(
         found("say {\"q\": \"a\\\"}b\"} end")?,
         (json!({"q": "a\"}b"}), Embedded)

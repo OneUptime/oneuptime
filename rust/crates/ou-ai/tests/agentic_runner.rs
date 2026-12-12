@@ -323,3 +323,89 @@ async fn structured_output_is_repaired_or_refused() -> TestResult {
     assert_eq!(script.asked.lock().len(), 1);
     Ok(())
 }
+
+/// An external read-only tool that answers.
+#[derive(Debug)]
+struct Cmdb;
+
+#[async_trait]
+impl ExternalMcpToolExecutor for Cmdb {
+    async fn execute_external_tool(
+        &self,
+        tool: &ExternalReadOnlyMcpTool,
+        _arguments: &Map<String, Value>,
+    ) -> ToolExecutionOutcome {
+        ToolExecutionOutcome {
+            success: true,
+            text: format!("{} owner: team-a", tool.definition.name),
+            row_count: Some(1),
+            error_message: None,
+        }
+    }
+}
+
+#[tokio::test]
+async fn long_tool_output_is_paged_and_read_back() -> TestResult {
+    let (run, script) = runner(vec![
+        calling("search_logs", json!({}), None),
+        calling(
+            READ_TOOL_OUTPUT_TOOL_NAME,
+            json!({"outputId": "out-1", "offset": 10}),
+            None,
+        ),
+        calling("ext_lookup", json!({}), None),
+        answer("Done."),
+    ]);
+    let run = run.with_external_mcp(Arc::new(Cmdb));
+    let mut request = step();
+    request.enable_observability_toolbox = true;
+    request.tool_output_page_chars = 10;
+    request.extra_tools = vec![ExternalReadOnlyMcpTool {
+        definition: LLMToolDefinition {
+            name: "ext_lookup".to_string(),
+            description: "Look up".to_string(),
+            input_schema: json!({"type": "object"}),
+        },
+        server_label: "cmdb".to_string(),
+        is_read_only: true,
+    }];
+    let result = run.run(&request).await;
+    assert!(result.success);
+    let sources: Vec<(AgenticToolSource, bool)> = result
+        .tool_executions
+        .iter()
+        .map(|e| (e.source, e.success))
+        .collect();
+    assert_eq!(
+        sources,
+        vec![
+            (AgenticToolSource::ObservabilityToolbox, true),
+            (AgenticToolSource::OutputPager, true),
+            (AgenticToolSource::ExtraTool, true),
+        ]
+    );
+    // The pager's tool is offered once an output was stored, not before.
+    let asked = script.asked.lock();
+    let offers = |i: usize| {
+        asked[i]
+            .tools
+            .iter()
+            .flatten()
+            .any(|t| t.name == READ_TOOL_OUTPUT_TOOL_NAME)
+    };
+    assert!(!offers(0) && offers(1) && offers(2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repair_without_usage_counts_no_tokens() -> TestResult {
+    let mut repaired = answer(r#"{"severity": "high"}"#)?;
+    repaired.usage = None;
+    let (run, _) = runner(vec![answer("no json"), Ok(repaired)]);
+    let mut request = step();
+    request.output_schema = Some(json!({"type": "object", "required": ["severity"]}));
+    let result = run.run(&request).await;
+    assert!(result.success);
+    assert_eq!((result.total_tokens, result.llm_call_count), (15, 2));
+    Ok(())
+}

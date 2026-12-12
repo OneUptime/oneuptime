@@ -241,6 +241,19 @@ fn daily_limits_hold_each_lane_as_node_holds_them() -> TestResult {
         .check_budget("free", &[AiDailyUsageLane::Alert], now)
         .is_ok());
 
+    // An alert lane with no limit of its own holds nothing either.
+    counter.set_limits(
+        "incident-only",
+        DailyUsageLimits {
+            incident_daily_token_limit: Some(5),
+            alert_daily_token_limit: None,
+            project_daily_token_limit: None,
+        },
+    );
+    assert!(counter
+        .check_budget("incident-only", &[AiDailyUsageLane::Alert], now)
+        .is_ok());
+
     counter.set_limits(
         "p",
         DailyUsageLimits {

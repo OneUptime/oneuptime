@@ -68,7 +68,7 @@ async fn answer(State(fake): State<Arc<FakeProvider>>, request: Request) -> Resp
 struct Fake {
     port: u16,
     provider: Arc<FakeProvider>,
-    client: LLMClient,
+    client: Arc<LLMClient>,
 }
 
 impl Fake {
@@ -84,9 +84,11 @@ impl Fake {
         });
         let dns = StaticDnsLookup::new();
         dns.insert(FAKE_HOST, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
-        let client = LLMClient::new()
-            .with_dns(Arc::new(dns))
-            .with_extra_allowlist(vec![AllowlistEntry::ExactHost(FAKE_HOST.to_string())]);
+        let client = Arc::new(
+            LLMClient::new()
+                .with_dns(Arc::new(dns))
+                .with_extra_allowlist(vec![AllowlistEntry::ExactHost(FAKE_HOST.to_string())]),
+        );
         Ok(Self {
             port,
             provider,
@@ -626,4 +628,41 @@ fn internal_addresses_are_scrubbed_from_provider_words() {
         scrub_internal_addresses("POST http://[fd00::1]:8443/v1 and [fd00::2]"),
         "POST [redacted-address] and [redacted-address]"
     );
+}
+
+#[tokio::test]
+async fn an_agentic_step_asks_its_provider_through_llm_client() -> TestResult {
+    let fake = Fake::start().await?;
+    fake.reply_json(
+        StatusCode::OK,
+        &json!({"choices": [{"message": {"content": "{\"ok\": true}"}}]}),
+    );
+    let mut provider = config(LlmType::OpenAI);
+    provider.base_url = Some(fake.base("/v1"));
+    provider.api_key = Some("sk".to_string());
+    let runner = AgenticStepRunner::new(
+        Arc::clone(&fake.client) as Arc<dyn LlmCompletionBackend>,
+        Arc::new(InMemoryObservabilityExecutor::with_defaults()),
+    );
+    let mut step = AgenticStepRunRequest::new(
+        "p",
+        "Workflow AI",
+        vec![LLMMessage::user("Check.")],
+        provider,
+    );
+    step.output_schema = Some(json!({"type": "object", "required": ["ok"]}));
+    let result = runner.run(&step).await;
+    assert!(result.success, "{:?}", result.error_message);
+    assert_eq!(result.structured_output, Some(json!({"ok": true})));
+    // The schema went to the provider as Node's system turn.
+    let sent = fake.sent();
+    let turns = sent[0].body["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(turns.iter().any(|t| t["role"] == "system"
+        && t["content"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("# Structured Output Requirement"))));
+    Ok(())
 }
