@@ -77,6 +77,11 @@ fn every_error_carries_its_oneuptime_exception_code_and_http_status() {
             ExceptionCode::ServiceUnavailableException,
             503,
         ),
+        (
+            DomainError::QueryTimeout(String::new()),
+            ExceptionCode::QueryTimeoutException,
+            504,
+        ),
     ];
     for (error, code, status) in cases {
         assert_eq!(error.exception_code(), code, "{error:?}");
@@ -115,6 +120,7 @@ fn database_and_auth_errors_keep_their_status_and_their_words() {
         DbError::TooManyRequests("Slow down.".to_string()),
         DbError::Database("Broken.".to_string()),
         DbError::ServiceUnavailable("Busy.".to_string()),
+        DbError::QueryTimeout("That read took too long.".to_string()),
     ];
     for db_error in cases {
         let status = db_error.http_status();

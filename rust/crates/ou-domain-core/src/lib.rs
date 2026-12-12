@@ -82,6 +82,10 @@ pub enum DomainError {
     /// HTTP 503 Service Unavailable.
     #[error("{0}")]
     ServiceUnavailable(String),
+    /// HTTP 504: the database stopped a read at its time limit
+    /// (`QueryTimeoutException`, never 503 or 408).
+    #[error("{0}")]
+    QueryTimeout(String),
 }
 
 impl DomainError {
@@ -100,6 +104,7 @@ impl DomainError {
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
             Self::Internal(_) => ExceptionCode::ServerException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
         }
     }
 
@@ -143,9 +148,8 @@ impl From<DbError> for DomainError {
             DbError::NotAuthorized(m) => Self::NotAuthorized(m),
             DbError::TooManyRequests(m) => Self::TooManyRequests(m),
             DbError::Database(m) => Self::Internal(m),
-            DbError::ServiceUnavailable(m) | DbError::QueryTimeout(m) => {
-                Self::ServiceUnavailable(m)
-            }
+            DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
+            DbError::QueryTimeout(m) => Self::QueryTimeout(m),
         }
     }
 }
