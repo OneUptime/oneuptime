@@ -1,3 +1,3015 @@
 //! Network devices, sites, discovery, naming, controllers, traffic and rules;
 //! the inventory overview; hosts, Kubernetes, OpenStack and the other
 //! inventory summaries; cloud resources and connections; and AI access.
+
+use crate::support::*;
+use axum::http::StatusCode;
+use ou_domain_core::network_inventory::{
+    OPENSTACK_CLOUD_ACTIONS, OPENSTACK_NOTICE_CLOUD_ACTIONS, OPENSTACK_RESOURCE_ACTIONS,
+};
+use ou_domain_core::{
+    CloudConnectionRecord, CoreStore, HostLogSessionRecord, HostRecord, MonitorRecord,
+    NetworkDeviceRecord, NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord,
+    NetworkSiteRecord, OpenStackNoticeRecord, ResourceAiAgentRecord,
+};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
+const NO_ACCESS: &str = "You do not have access to this project.";
+
+const DEVICE_CORE: &str = "0d000000-0000-4000-8000-000000000001";
+const DEVICE_EDGE: &str = "0d000000-0000-4000-8000-000000000002";
+const DEVICE_LOBBY: &str = "0d000000-0000-4000-8000-000000000003";
+const DEVICE_ELSEWHERE: &str = "0d000000-0000-4000-8000-000000000009";
+const SITE_HQ: &str = "0c000000-0000-4000-8000-000000000001";
+const SITE_BRANCH: &str = "0c000000-0000-4000-8000-000000000002";
+const SITE_CLOSET: &str = "0c000000-0000-4000-8000-000000000003";
+const SITE_ELSEWHERE: &str = "0c000000-0000-4000-8000-000000000009";
+const MONITOR_CORE: &str = "0f000000-0000-4000-8000-000000000001";
+const MONITOR_UNTIED: &str = "0f000000-0000-4000-8000-000000000002";
+const MONITOR_EDGE: &str = "0f000000-0000-4000-8000-000000000003";
+const MONITOR_ELSEWHERE: &str = "0f000000-0000-4000-8000-000000000009";
+const SPOTTED_PRINTER: &str = "5d000000-0000-4000-8000-000000000001";
+const SPOTTED_CAMERA: &str = "5d000000-0000-4000-8000-000000000002";
+const SPOTTED_ELSEWHERE: &str = "5d000000-0000-4000-8000-000000000009";
+const SCAN: &str = "5c000000-0000-4000-8000-000000000001";
+const IMPORT_DONE: &str = "5e000000-0000-4000-8000-000000000001";
+const IMPORT_RUNNING: &str = "5e000000-0000-4000-8000-000000000002";
+const IMPORT_ELSEWHERE: &str = "5e000000-0000-4000-8000-000000000009";
+const CONNECTION: &str = "47000000-0000-4000-8000-000000000001";
+const RULE: &str = "46000000-0000-4000-8000-000000000001";
+const HOST_WEB: &str = "40000000-0000-4000-8000-000000000001";
+const HOST_DB: &str = "40000000-0000-4000-8000-000000000002";
+const HOST_ELSEWHERE: &str = "40000000-0000-4000-8000-000000000009";
+const HOST_LOG: &str = "41000000-0000-4000-8000-000000000001";
+const HOST_LOG_ELSEWHERE: &str = "41000000-0000-4000-8000-000000000009";
+const VM: &str = "42000000-0000-4000-8000-000000000001";
+const VM_ELSEWHERE: &str = "42000000-0000-4000-8000-000000000009";
+const NOTICE: &str = "43000000-0000-4000-8000-000000000001";
+const NOTICE_ELSEWHERE: &str = "43000000-0000-4000-8000-000000000009";
+const CLOUD: &str = "44000000-0000-4000-8000-000000000001";
+const CLOUD_ELSEWHERE: &str = "44000000-0000-4000-8000-000000000009";
+const CLUSTER: &str = "45000000-0000-4000-8000-000000000001";
+const OPENSTACK: &str = "48000000-0000-4000-8000-000000000001";
+const PLACED: &str = "49000000-0000-4000-8000-000000000001";
+const SCOPE: &str = "4a000000-0000-4000-8000-000000000001";
+const AWS_ACCOUNT: &str = "4b000000-0000-4000-8000-000000000001";
+const AWS_ACCOUNT_WITH_AGENT: &str = "4b000000-0000-4000-8000-000000000002";
+
+fn device(id: &str, project: &str, name: &str, ip: &str) -> NetworkDeviceRecord {
+    NetworkDeviceRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: name.to_string(),
+        ip_address: ip.to_string(),
+        site_id: None,
+        status: "Up".to_string(),
+        latency_ms: 0.5,
+        neighbor_device_ids: Vec::new(),
+    }
+}
+
+fn site(id: &str, project: &str, name: &str) -> NetworkSiteRecord {
+    NetworkSiteRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: name.to_string(),
+        parent_site_id: None,
+        latitude: None,
+        longitude: None,
+        active_maintenance_windows: 0,
+    }
+}
+
+/// `PROJECT`'s network: a core switch at headquarters wired to an edge
+/// router at the branch office, an access point in no site, and a closet
+/// with nothing in it; and a switch at a site of `OTHER_PROJECT`.
+fn seed_network(fx: &Fixture) {
+    let mut core = device(DEVICE_CORE, PROJECT, "core-sw-1", "10.0.0.1");
+    core.site_id = Some(SITE_HQ.to_string());
+    core.latency_ms = 1.5;
+    core.neighbor_device_ids = vec![DEVICE_EDGE.to_string()];
+    let mut edge = device(DEVICE_EDGE, PROJECT, "edge-rtr-1", "10.0.1.1");
+    edge.site_id = Some(SITE_BRANCH.to_string());
+    edge.status = "Down".to_string();
+    edge.latency_ms = 12.25;
+    let mut lobby = device(DEVICE_LOBBY, PROJECT, "ap-lobby", "192.168.5.20");
+    lobby.status = "Degraded".to_string();
+    lobby.latency_ms = 3.75;
+    let mut other = device(DEVICE_ELSEWHERE, OTHER_PROJECT, "other-sw", "10.0.0.9");
+    other.site_id = Some(SITE_ELSEWHERE.to_string());
+    for record in [core, edge, lobby, other] {
+        fx.store.insert_network_device(record);
+    }
+
+    let mut hq = site(SITE_HQ, PROJECT, "Headquarters");
+    hq.latitude = Some(52.52);
+    hq.longitude = Some(13.405);
+    // Half a position is no pin on the map.
+    let mut branch = site(SITE_BRANCH, PROJECT, "Branch Office");
+    branch.parent_site_id = Some(SITE_HQ.to_string());
+    branch.latitude = Some(48.1374);
+    branch.active_maintenance_windows = 2;
+    let mut closet = site(SITE_CLOSET, PROJECT, "Empty Closet");
+    closet.parent_site_id = Some(SITE_HQ.to_string());
+    closet.longitude = Some(2.35);
+    let mut elsewhere = site(SITE_ELSEWHERE, OTHER_PROJECT, "Other HQ");
+    elsewhere.latitude = Some(1.5);
+    elsewhere.longitude = Some(2.5);
+    elsewhere.active_maintenance_windows = 1;
+    for record in [hq, branch, closet, elsewhere] {
+        fx.store.insert_network_site(record);
+    }
+}
+
+fn monitor(id: &str, project: &str, name: &str, device: Option<&str>) -> MonitorRecord {
+    MonitorRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: name.to_string(),
+        monitor_type: "Ping".to_string(),
+        current_monitor_status_id: "operational".to_string(),
+        is_active: true,
+        is_monitoring_off: false,
+        monitor_template_id: None,
+        network_device_id: device.map(ToString::to_string),
+        probe_ids: Vec::new(),
+        suggested_cloud_resources: Vec::new(),
+    }
+}
+
+/// A monitor watching the core switch (its id written in capitals), one
+/// watching the edge router, one tied to no device, and one of
+/// `OTHER_PROJECT` tied to none.
+fn seed_monitors(fx: &Fixture) {
+    let core = DEVICE_CORE.to_uppercase();
+    for record in [
+        monitor(MONITOR_CORE, PROJECT, "Core switch ping", Some(&core)),
+        monitor(MONITOR_EDGE, PROJECT, "Edge router ping", Some(DEVICE_EDGE)),
+        monitor(MONITOR_UNTIED, PROJECT, "Website", None),
+        monitor(MONITOR_ELSEWHERE, OTHER_PROJECT, "Other website", None),
+    ] {
+        fx.store.insert_monitor(record);
+    }
+}
+
+fn spotted(id: &str, project: &str, hostname: &str, ip: &str) -> NetworkDiscoveredDeviceRecord {
+    NetworkDiscoveredDeviceRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        scan_id: SCAN.to_string(),
+        hostname: hostname.to_string(),
+        ip_address: ip.to_string(),
+        hidden_from_map: false,
+    }
+}
+
+fn seed_discovered(fx: &Fixture) {
+    for record in [
+        spotted(SPOTTED_PRINTER, PROJECT, "printer-2f", "10.0.2.15"),
+        spotted(SPOTTED_CAMERA, PROJECT, "camera-gate", "10.0.2.16"),
+        spotted(
+            SPOTTED_ELSEWHERE,
+            OTHER_PROJECT,
+            "other-printer",
+            "10.9.2.15",
+        ),
+    ] {
+        fx.store.insert_discovered_device(record);
+    }
+}
+
+fn import(id: &str, project: &str, status: &str) -> NetworkDiscoveryImportRecord {
+    NetworkDiscoveryImportRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        scan_id: Some(SCAN.to_string()),
+        status: status.to_string(),
+        imported_count: 3,
+        retry_count: 0,
+    }
+}
+
+/// A finished and a running import of `SCAN`, and a running one of
+/// `OTHER_PROJECT`.
+async fn seed_imports(fx: &Fixture) -> TestResult {
+    for record in [
+        import(IMPORT_DONE, PROJECT, "Completed"),
+        import(IMPORT_RUNNING, PROJECT, "Running"),
+        import(IMPORT_ELSEWHERE, OTHER_PROJECT, "Running"),
+    ] {
+        fx.store.upsert_discovery_import(record).await?;
+    }
+    Ok(())
+}
+
+fn host(id: &str, project: &str, hostname: &str) -> HostRecord {
+    HostRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        hostname: hostname.to_string(),
+        cloud_resource_id: None,
+        needs_attention: false,
+        attention_reason: None,
+    }
+}
+
+/// A web host that is a cloud VM and needs attention, a database host that
+/// is fine, a host of `OTHER_PROJECT` that is a VM of its own, and a log
+/// session of each project.
+fn seed_hosts(fx: &Fixture) {
+    let mut web = host(HOST_WEB, PROJECT, "web-1");
+    web.cloud_resource_id = Some(VM.to_string());
+    web.needs_attention = true;
+    web.attention_reason = Some("Disk 95% full".to_string());
+    let mut other = host(HOST_ELSEWHERE, OTHER_PROJECT, "other-1");
+    other.cloud_resource_id = Some(VM_ELSEWHERE.to_string());
+    other.needs_attention = true;
+    for record in [web, host(HOST_DB, PROJECT, "db-1"), other] {
+        fx.store.insert_host(record);
+    }
+    for (id, project, host_id) in [
+        (HOST_LOG, PROJECT, HOST_WEB),
+        (HOST_LOG_ELSEWHERE, OTHER_PROJECT, HOST_ELSEWHERE),
+    ] {
+        fx.store.insert_host_log_session(HostLogSessionRecord {
+            id: id.to_string(),
+            project_id: project.to_string(),
+            host_id: host_id.to_string(),
+            lines: vec!["collector started".to_string(), "disk at 95%".to_string()],
+        });
+    }
+}
+
+fn seed_notices(fx: &Fixture) {
+    for (id, project) in [(NOTICE, PROJECT), (NOTICE_ELSEWHERE, OTHER_PROJECT)] {
+        fx.store.insert_openstack_notice(OpenStackNoticeRecord {
+            id: id.to_string(),
+            project_id: project.to_string(),
+            cloud_id: OPENSTACK.to_string(),
+            title: "Nova maintenance".to_string(),
+            enabled: false,
+        });
+    }
+}
+
+fn seed_clouds(fx: &Fixture) {
+    for (id, project) in [(CLOUD, PROJECT), (CLOUD_ELSEWHERE, OTHER_PROJECT)] {
+        fx.store.insert_cloud_connection(CloudConnectionRecord {
+            id: id.to_string(),
+            project_id: project.to_string(),
+            provider: "aws".to_string(),
+            is_streaming: false,
+            stream_key_hash: None,
+            stream_key_hint: None,
+        });
+    }
+}
+
+fn agent(resource_type: &str, resource_id: &str) -> ResourceAiAgentRecord {
+    ResourceAiAgentRecord {
+        project_id: PROJECT.to_string(),
+        resource_type: resource_type.to_string(),
+        resource_id: resource_id.to_string(),
+        connected: true,
+        agent_key_hash: Some("stored-hash".to_string()),
+        agent_key_hint: Some("9f3c".to_string()),
+        reset_count: 2,
+    }
+}
+
+async fn seed_everything(fx: &Fixture) -> TestResult {
+    seed_network(fx);
+    seed_monitors(fx);
+    seed_discovered(fx);
+    seed_imports(fx).await?;
+    seed_hosts(fx);
+    seed_notices(fx);
+    seed_clouds(fx);
+    Ok(())
+}
+
+/// `items` sorted by their `key` field: a list read out of a map comes in
+/// whatever order the map gives.
+fn by(key: &str, items: &Value) -> Vec<Value> {
+    let mut list = items.as_array().cloned().unwrap_or_default();
+    list.sort_by(|a, b| a[key].as_str().cmp(&b[key].as_str()));
+    list
+}
+
+/// The text of a JSON string field, or an error naming the field.
+fn text(value: &Value, field: &str) -> Res<String> {
+    Ok(value[field]
+        .as_str()
+        .ok_or(format!("no text in {field}: {value}"))?
+        .to_string())
+}
+
+#[track_caller]
+fn assert_refused(reply: &Reply, uri: &str, status: StatusCode, message: &str) {
+    assert_eq!(
+        (reply.status, reply.message()),
+        (status, message),
+        "{uri}: {}",
+        reply.json
+    );
+}
+
+/// One route of the module: how it is called, a body it takes, and whether
+/// it changes anything.
+struct Route {
+    get: bool,
+    uri: String,
+    body: Value,
+    writes: bool,
+}
+
+fn post_route(uri: impl Into<String>, body: Value, writes: bool) -> Route {
+    Route {
+        get: false,
+        uri: uri.into(),
+        body,
+        writes,
+    }
+}
+
+fn get_route(uri: impl Into<String>) -> Route {
+    Route {
+        get: true,
+        uri: uri.into(),
+        body: Value::Null,
+        writes: false,
+    }
+}
+
+impl Route {
+    fn call<'a>(&self, fx: &'a Fixture) -> Call<'a> {
+        if self.get {
+            fx.get(&self.uri)
+        } else {
+            fx.post(&self.uri).json(self.body.clone())
+        }
+    }
+}
+
+/// Every route of the module, each with a body that it answers for
+/// `seed_everything`'s records.
+fn every_route() -> Vec<Route> {
+    let cluster = json!({ "clusterId": CLUSTER });
+    let resource = json!({ "resourceType": "Host", "resourceId": HOST_WEB });
+    let mut routes = vec![
+        post_route(
+            format!("/api/network-device/{DEVICE_CORE}/refresh"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/network-device/{DEVICE_CORE}/untied-monitors"),
+            json!({}),
+            false,
+        ),
+        post_route(
+            format!("/api/network-device/{DEVICE_CORE}/watching-monitors"),
+            json!({}),
+            false,
+        ),
+        post_route("/api/network-device/topology", json!({}), false),
+        post_route("/api/network-device/latency-matrix", json!({}), false),
+        post_route("/api/network-device/summary", json!({}), false),
+        post_route("/api/network-device/overview", json!({}), false),
+        post_route(
+            "/api/network-site/children",
+            json!({ "parentSiteId": SITE_HQ }),
+            false,
+        ),
+        post_route("/api/network-site/map", json!({}), false),
+        post_route(
+            "/api/network-site/search",
+            json!({ "query": "office" }),
+            false,
+        ),
+        post_route("/api/network-site/maintenance-windows", json!({}), false),
+        post_route("/api/network-site/summary", json!({}), false),
+        post_route("/api/network-site/device-counts", json!({}), false),
+        post_route("/api/network-site/empty-sites", json!({}), false),
+        post_route(
+            "/api/network-site/delete-empty-sites",
+            json!({ "siteIds": [SITE_CLOSET] }),
+            true,
+        ),
+        post_route(
+            format!("/api/network-device-discovery-scan/{SCAN}/run"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            "/api/network-device-discovery-import/start",
+            json!({ "scanId": SCAN }),
+            true,
+        ),
+        post_route(
+            "/api/network-device-discovery-import/start-from-discovered-devices",
+            json!({}),
+            true,
+        ),
+        post_route(
+            "/api/network-device-discovery-import/start-from-devices",
+            json!({}),
+            true,
+        ),
+        get_route(format!(
+            "/api/network-device-discovery-import/import/{IMPORT_DONE}"
+        )),
+        get_route(format!(
+            "/api/network-device-discovery-import/scan/{SCAN}/latest"
+        )),
+        get_route("/api/network-device-discovery-import/active"),
+        post_route(
+            format!("/api/network-device-discovery-import/import/{IMPORT_DONE}/stop"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/network-device-discovery-import/import/{IMPORT_DONE}/retry"),
+            json!({}),
+            true,
+        ),
+        post_route("/api/network-device-naming/preview-scan", json!({}), false),
+        post_route(
+            "/api/network-device-naming/preview-discovered-devices",
+            json!({}),
+            false,
+        ),
+        post_route("/api/network-device-naming/plan", json!({}), false),
+        post_route("/api/network-device-naming/apply", json!({}), true),
+        post_route("/api/network-discovered-device/list", json!({}), false),
+        post_route("/api/network-discovered-device/ids", json!({}), false),
+        post_route(
+            "/api/network-discovered-device/hide-from-map",
+            json!({ "ids": [SPOTTED_PRINTER] }),
+            true,
+        ),
+        post_route(
+            "/api/network-discovered-device/show-on-map",
+            json!({ "ids": [SPOTTED_PRINTER] }),
+            true,
+        ),
+        post_route(
+            "/api/network-discovered-device/show-everything-on-map",
+            json!({}),
+            true,
+        ),
+        post_route("/api/network-controller-connection/test", json!({}), false),
+        post_route(
+            format!("/api/network-controller-connection/{CONNECTION}/read-now"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/network-controller-connection/{CONNECTION}/add-devices"),
+            json!({}),
+            true,
+        ),
+        post_route("/api/network-traffic/summary", json!({}), false),
+        post_route(
+            "/api/network-traffic/find-address",
+            json!({ "address": "10.0." }),
+            false,
+        ),
+        post_route("/api/network-traffic/usage-summary", json!({}), false),
+        post_route("/api/network-traffic/usage-list", json!({}), false),
+        post_route("/api/network-traffic/usage-appliances", json!({}), false),
+        post_route(
+            "/api/network-traffic/link-appliance",
+            json!({ "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE }),
+            true,
+        ),
+        post_route(
+            "/api/network-traffic/unlink-appliance",
+            json!({ "applianceId": "Q2XX-0001" }),
+            true,
+        ),
+        post_route(
+            format!("/api/network-site-assignment-rule/{RULE}/run"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/network-device-auto-import-rule/{RULE}/run"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/network-device-label-rule/{RULE}/run"),
+            json!({}),
+            true,
+        ),
+        post_route("/api/inventory-item/overview", json!({}), false),
+        post_route("/api/inventory-item/placement-options", json!({}), false),
+        post_route("/api/host/needs-attention", json!({}), false),
+        post_route(
+            format!("/api/host/{HOST_WEB}/cloud-machine"),
+            json!({}),
+            false,
+        ),
+        post_route(
+            format!("/api/host/{HOST_WEB}/try-collector-config-again"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/host/{HOST_WEB}/retry-probe-collection"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/host/of-cloud-resource/{VM}"),
+            json!({}),
+            false,
+        ),
+        get_route(format!("/api/host-log-session/{HOST_LOG}/lines")),
+        post_route(
+            format!("/api/kubernetes-resource/latest-pod-metrics-by-owner/{CLUSTER}/Deployment"),
+            json!({}),
+            false,
+        ),
+        post_route(
+            "/api/kubernetes-cluster/ai-access/status",
+            cluster.clone(),
+            false,
+        ),
+        post_route(
+            "/api/kubernetes-cluster/ai-access/test",
+            cluster.clone(),
+            true,
+        ),
+        post_route(
+            "/api/kubernetes-cluster/ai-access/reset-agent",
+            cluster.clone(),
+            true,
+        ),
+        post_route(
+            "/api/kubernetes-cluster/ai-access/logs",
+            cluster.clone(),
+            false,
+        ),
+        post_route("/api/kubernetes-cluster/ai-access/insights", cluster, false),
+        post_route(
+            format!("/api/openstack-project-notice/preview/{NOTICE}"),
+            json!({}),
+            false,
+        ),
+        post_route(
+            format!("/api/openstack-project-notice/turn-on/{NOTICE}"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/openstack-project-notice/turn-off/{NOTICE}"),
+            json!({}),
+            true,
+        ),
+        post_route(
+            format!("/api/proxmox-resource/remove-node/{SCOPE}"),
+            json!({ "nodeName": "pve-2" }),
+            true,
+        ),
+        post_route(
+            "/api/cloud-resource/app-platforms-summary",
+            json!({}),
+            false,
+        ),
+        post_route("/api/cloud-connection/test", json!({}), false),
+        get_route("/api/cloud-connection/aws-role-setup"),
+        get_route(format!(
+            "/api/cloud-connection/app-service-site/{VM}/activity"
+        )),
+        post_route("/api/resource-ai-access/status", resource.clone(), false),
+        post_route("/api/resource-ai-access/test", resource.clone(), true),
+        post_route(
+            "/api/resource-ai-access/reset-agent",
+            resource.clone(),
+            true,
+        ),
+        post_route("/api/resource-ai-access/agent-key", resource.clone(), true),
+        post_route(
+            "/api/resource-ai-access/organization",
+            resource.clone(),
+            false,
+        ),
+        post_route(
+            "/api/resource-ai-access/organization-agent-keys",
+            resource.clone(),
+            true,
+        ),
+        post_route(
+            "/api/resource-ai-access/organization-keys",
+            resource.clone(),
+            true,
+        ),
+        post_route("/api/resource-ai-access/logs", resource.clone(), false),
+        post_route("/api/resource-ai-access/insights", resource, false),
+    ];
+    for part in K8S_CLUSTER_PARTS {
+        routes.push(post_route(
+            format!("/api/kubernetes-resource/{part}/{CLUSTER}"),
+            json!({}),
+            false,
+        ));
+    }
+    for action in OPENSTACK_CLOUD_ACTIONS {
+        routes.push(post_route(
+            format!("/api/openstack-resource/{action}/{OPENSTACK}"),
+            json!({}),
+            *action == "storage-pool-ceph-confirm",
+        ));
+    }
+    for action in OPENSTACK_RESOURCE_ACTIONS {
+        routes.push(post_route(
+            format!("/api/openstack-resource/{action}/{PLACED}"),
+            json!({}),
+            false,
+        ));
+    }
+    for action in OPENSTACK_NOTICE_CLOUD_ACTIONS {
+        routes.push(post_route(
+            format!("/api/openstack-project-notice/{action}/{OPENSTACK}"),
+            json!({}),
+            action.starts_with("make-"),
+        ));
+    }
+    for (prefix, _) in INVENTORY_SUMMARIES {
+        routes.push(post_route(
+            format!("/api/{prefix}/inventory-summary/{SCOPE}"),
+            json!({}),
+            false,
+        ));
+    }
+    for (action, writes) in [("read-now", true), ("stream-key", true)]
+        .into_iter()
+        .chain(
+            ["start-streaming", "stop-streaming"]
+                .into_iter()
+                .map(|action| (action, true)),
+        )
+    {
+        routes.push(post_route(
+            format!("/api/cloud-connection/{CLOUD}/{action}"),
+            json!({}),
+            writes,
+        ));
+    }
+    for (action, writes) in [
+        ("published", false),
+        ("add", true),
+        ("remove", true),
+        ("keep-for", true),
+        ("readers", false),
+        ("unreported", false),
+        ("collection", false),
+    ] {
+        routes.push(post_route(
+            format!("/api/cloud-connection/resource-metrics/{VM}/{action}"),
+            json!({ "metricName": "CPUUtilization" }),
+            writes,
+        ));
+    }
+    routes
+}
+
+/// The parts of a Kubernetes cluster read by `/kubernetes-resource/<part>/{clusterId}`.
+const K8S_CLUSTER_PARTS: [&str; 5] = [
+    "inventory-summary",
+    "needs-attention",
+    "part",
+    "compliance",
+    "latest-pod-metrics-by-namespace",
+];
+
+/// The inventory summaries, by route prefix, with the kind each answers.
+const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
+    ("docker-swarm-resource", "docker-swarm"),
+    ("proxmox-resource", "proxmox"),
+    ("vmware-resource", "vmware"),
+    ("ceph-resource", "ceph"),
+    ("storage-array-resource", "storage-array"),
+    ("xcp-ng-resource", "xcp-ng"),
+    ("iot-device", "iot-device"),
+];
+
+// ---------------------------------------------------------------------------
+// Who may call
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn every_route_refuses_an_anonymous_caller() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for route in every_route() {
+        let reply = route.call(&fx).send().await?;
+        assert_refused(
+            &reply,
+            &route.uri,
+            StatusCode::UNAUTHORIZED,
+            "Authentication required.",
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_route_refuses_somebody_outside_the_project() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for route in every_route() {
+        let reply = route.call(&fx).as_outsider().send().await?;
+        assert_refused(
+            &reply,
+            &route.uri,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            NO_ACCESS,
+        );
+    }
+    Ok(())
+}
+
+/// Every route reads one project's records: the request has to say which,
+/// and auth has to know it.
+#[tokio::test]
+async fn every_route_needs_a_project_auth_knows() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for route in every_route() {
+        let reply = route.call(&fx).bearer(&fx.owner).send().await?;
+        assert_refused(
+            &reply,
+            &route.uri,
+            StatusCode::BAD_REQUEST,
+            "Project ID is required.",
+        );
+        let reply = route
+            .call(&fx)
+            .bearer(&fx.owner)
+            .project(UNKNOWN_PROJECT)
+            .send()
+            .await?;
+        assert_refused(
+            &reply,
+            &route.uri,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Tenant not found.",
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_route_that_changes_anything_refuses_a_read_only_credential() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for route in every_route().into_iter().filter(|route| route.writes) {
+        for call in [
+            route.call(&fx).as_read_only_api_key(),
+            route.call(&fx).as_read_only_mcp(),
+        ] {
+            let reply = call.send().await?;
+            assert_refused(
+                &reply,
+                &route.uri,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                READ_ONLY,
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A read is open to any principal of the project: a member with no
+/// particular permission, a read-only key or a read-only MCP client.
+#[tokio::test]
+async fn a_route_that_only_reads_answers_any_principal_of_the_project() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for route in every_route().into_iter().filter(|route| !route.writes) {
+        for call in [
+            route.call(&fx).as_member(),
+            route.call(&fx).as_read_only_api_key(),
+            route.call(&fx).as_read_only_mcp(),
+        ] {
+            let reply = call.send().await?;
+            assert_eq!(
+                reply.status,
+                StatusCode::OK,
+                "{}: {}",
+                route.uri,
+                reply.json
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The body is read before the caller is identified; a GET's body is
+/// never read.
+#[tokio::test]
+async fn a_body_that_is_not_a_json_object_is_refused_first() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.post("/api/network-device/summary")
+        .raw(b"{nope")
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
+    fx.post("/api/network-device/summary")
+        .as_owner()
+        .header("content-type", "application/json")
+        .raw(b"[1, 2]")
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        );
+    fx.get("/api/network-device-discovery-import/active")
+        .as_owner()
+        .raw(b"{nope")
+        .send()
+        .await?
+        .assert_ok();
+    Ok(())
+}
+
+/// An id in the path is checked before the caller is identified.
+#[tokio::test]
+async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut cases = vec![
+        ("/api/network-device/x/refresh", "Invalid networkDeviceId."),
+        (
+            "/api/network-device/x/untied-monitors",
+            "Invalid networkDeviceId.",
+        ),
+        (
+            "/api/network-device/x/watching-monitors",
+            "Invalid networkDeviceId.",
+        ),
+        (
+            "/api/network-device-discovery-scan/x/run",
+            "Invalid scanId.",
+        ),
+        (
+            "/api/network-device-discovery-import/import/x/stop",
+            "Invalid importId.",
+        ),
+        (
+            "/api/network-device-discovery-import/import/x/retry",
+            "Invalid importId.",
+        ),
+        (
+            "/api/network-controller-connection/x/read-now",
+            "Invalid connectionId.",
+        ),
+        (
+            "/api/network-controller-connection/x/add-devices",
+            "Invalid connectionId.",
+        ),
+        ("/api/network-site-assignment-rule/x/run", "Invalid ruleId."),
+        (
+            "/api/network-device-auto-import-rule/x/run",
+            "Invalid ruleId.",
+        ),
+        ("/api/network-device-label-rule/x/run", "Invalid ruleId."),
+        ("/api/host/x/cloud-machine", "Invalid host ID."),
+        ("/api/host/x/try-collector-config-again", "Invalid host ID."),
+        ("/api/host/x/retry-probe-collection", "Invalid host ID."),
+        ("/api/host/of-cloud-resource/x", "Invalid cloudResourceId."),
+        (
+            "/api/kubernetes-resource/latest-pod-metrics-by-owner/x/Deployment",
+            "Invalid clusterId.",
+        ),
+        (
+            "/api/openstack-project-notice/preview/x",
+            "Invalid noticeId.",
+        ),
+        (
+            "/api/openstack-project-notice/turn-on/x",
+            "Invalid noticeId.",
+        ),
+        (
+            "/api/openstack-project-notice/turn-off/x",
+            "Invalid noticeId.",
+        ),
+        ("/api/proxmox-resource/remove-node/x", "Invalid clusterId."),
+        ("/api/cloud-connection/x/read-now", "Invalid connectionId."),
+        (
+            "/api/cloud-connection/x/stream-key",
+            "Invalid connectionId.",
+        ),
+        (
+            "/api/cloud-connection/x/start-streaming",
+            "Invalid connectionId.",
+        ),
+        (
+            "/api/cloud-connection/x/stop-streaming",
+            "Invalid connectionId.",
+        ),
+    ]
+    .into_iter()
+    .map(|(uri, message)| (uri.to_string(), message))
+    .collect::<Vec<_>>();
+    for part in K8S_CLUSTER_PARTS {
+        cases.push((
+            format!("/api/kubernetes-resource/{part}/x"),
+            "Invalid clusterId.",
+        ));
+    }
+    for action in OPENSTACK_CLOUD_ACTIONS {
+        cases.push((
+            format!("/api/openstack-resource/{action}/x"),
+            "Invalid cloudId.",
+        ));
+    }
+    for action in OPENSTACK_RESOURCE_ACTIONS {
+        cases.push((
+            format!("/api/openstack-resource/{action}/x"),
+            "Invalid resourceId.",
+        ));
+    }
+    for action in OPENSTACK_NOTICE_CLOUD_ACTIONS {
+        cases.push((
+            format!("/api/openstack-project-notice/{action}/x"),
+            "Invalid cloudId.",
+        ));
+    }
+    for (prefix, _) in INVENTORY_SUMMARIES {
+        cases.push((
+            format!("/api/{prefix}/inventory-summary/x"),
+            "Invalid resource scope ID.",
+        ));
+    }
+    for action in [
+        "published",
+        "add",
+        "remove",
+        "keep-for",
+        "readers",
+        "unreported",
+        "collection",
+    ] {
+        cases.push((
+            format!("/api/cloud-connection/resource-metrics/x/{action}"),
+            "Invalid cloudResourceId.",
+        ));
+    }
+    for (uri, message) in cases {
+        let reply = fx.post(&uri).send().await?;
+        assert_refused(&reply, &uri, StatusCode::BAD_REQUEST, message);
+    }
+    for (uri, message) in [
+        (
+            "/api/network-device-discovery-import/import/x",
+            "Invalid importId.",
+        ),
+        (
+            "/api/network-device-discovery-import/scan/x/latest",
+            "Invalid scanId.",
+        ),
+        (
+            "/api/host-log-session/x/lines",
+            "Invalid host log session ID.",
+        ),
+        (
+            "/api/cloud-connection/app-service-site/x/activity",
+            "Invalid cloudResourceId.",
+        ),
+    ] {
+        let reply = fx.get(uri).send().await?;
+        assert_refused(&reply, uri, StatusCode::BAD_REQUEST, message);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Network devices
+// ---------------------------------------------------------------------------
+
+/// A refresh answers the device's status; an id in capitals is the same
+/// device, and another project's device is not found.
+#[tokio::test]
+async fn a_refresh_answers_the_devices_status() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let uri = format!("/api/network-device/{}/refresh", DEVICE_EDGE.to_uppercase());
+    let reply = fx.post(&uri).as_api_key().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "networkDeviceId": DEVICE_EDGE, "refreshed": true, "status": "Down" })
+    );
+    fx.post(&format!("/api/network-device/{DEVICE_ELSEWHERE}/refresh"))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Network device not found.");
+    Ok(())
+}
+
+/// The monitors watching a device are the ones naming it, in any case; the
+/// untied ones are every monitor of the project that names no device.
+#[tokio::test]
+async fn a_devices_monitors_are_those_watching_it_and_those_tied_to_none() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    seed_monitors(&fx);
+    let watching = fx
+        .post(&format!(
+            "/api/network-device/{DEVICE_CORE}/watching-monitors"
+        ))
+        .as_member()
+        .send()
+        .await?;
+    watching.assert_ok();
+    assert_eq!(
+        watching.json,
+        json!({ "monitors": [{ "id": MONITOR_CORE, "name": "Core switch ping" }] })
+    );
+    for target in [DEVICE_CORE, DEVICE_LOBBY] {
+        let untied = fx
+            .post(&format!("/api/network-device/{target}/untied-monitors"))
+            .as_member()
+            .send()
+            .await?;
+        assert_eq!(
+            untied.json,
+            json!({ "monitors": [{ "id": MONITOR_UNTIED, "name": "Website" }] })
+        );
+    }
+    for route in ["watching-monitors", "untied-monitors"] {
+        fx.post(&format!("/api/network-device/{DEVICE_ELSEWHERE}/{route}"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Network device not found.");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let topology = fx
+        .post("/api/network-device/topology")
+        .as_member()
+        .send()
+        .await?;
+    topology.assert_ok();
+    assert_eq!(
+        by("id", &topology.json["nodes"]),
+        [
+            json!({ "id": DEVICE_CORE, "name": "core-sw-1", "status": "Up", "siteId": SITE_HQ }),
+            json!({ "id": DEVICE_EDGE, "name": "edge-rtr-1", "status": "Down", "siteId": SITE_BRANCH }),
+            json!({ "id": DEVICE_LOBBY, "name": "ap-lobby", "status": "Degraded", "siteId": null }),
+        ]
+    );
+    assert_eq!(
+        topology.json["edges"],
+        json!([{ "source": DEVICE_CORE, "target": DEVICE_EDGE }])
+    );
+
+    let matrix = fx
+        .post("/api/network-device/latency-matrix")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(
+        by("deviceId", &matrix.json["matrix"]),
+        [
+            json!({ "deviceId": DEVICE_CORE, "name": "core-sw-1", "latencyMs": 1.5 }),
+            json!({ "deviceId": DEVICE_EDGE, "name": "edge-rtr-1", "latencyMs": 12.25 }),
+            json!({ "deviceId": DEVICE_LOBBY, "name": "ap-lobby", "latencyMs": 3.75 }),
+        ]
+    );
+
+    let summary = fx
+        .post("/api/network-device/summary")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(summary.json, json!({ "total": 3, "up": 1, "down": 1 }));
+    let overview = fx
+        .post("/api/network-device/overview")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(overview.json, json!({ "deviceCount": 3, "siteCount": 3 }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_with_no_network_counts_nothing() -> TestResult {
+    let fx = Fixture::new()?;
+    for (uri, expected) in [
+        (
+            "/api/network-device/topology",
+            json!({ "nodes": [], "edges": [] }),
+        ),
+        (
+            "/api/network-device/latency-matrix",
+            json!({ "matrix": [] }),
+        ),
+        (
+            "/api/network-device/summary",
+            json!({ "total": 0, "up": 0, "down": 0 }),
+        ),
+        (
+            "/api/network-device/overview",
+            json!({ "deviceCount": 0, "siteCount": 0 }),
+        ),
+        (
+            "/api/network-site/summary",
+            json!({ "siteCount": 0, "deviceCount": 0 }),
+        ),
+        ("/api/network-site/device-counts", json!({ "counts": {} })),
+        ("/api/network-site/empty-sites", json!({ "emptySites": [] })),
+        ("/api/network-site/map", json!({ "sites": [] })),
+    ] {
+        let reply = fx.post(uri).as_owner().send().await?;
+        assert_eq!(reply.json, expected, "{uri}");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Network sites
+// ---------------------------------------------------------------------------
+
+/// The children of a site are the sites naming it as their parent; with no
+/// parent named, the top-level sites.
+#[tokio::test]
+async fn a_sites_children_are_the_sites_under_it() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let children = fx
+        .post("/api/network-site/children")
+        .as_member()
+        .json(json!({ "parentSiteId": SITE_HQ }))
+        .send()
+        .await?;
+    children.assert_ok();
+    assert_eq!(
+        by("id", &children.json["children"]),
+        [
+            json!({ "id": SITE_BRANCH, "name": "Branch Office" }),
+            json!({ "id": SITE_CLOSET, "name": "Empty Closet" }),
+        ]
+    );
+    let top = fx
+        .post("/api/network-site/children")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(
+        top.json,
+        json!({ "children": [{ "id": SITE_HQ, "name": "Headquarters" }] })
+    );
+    Ok(())
+}
+
+/// Only a site with both a latitude and a longitude is pinned on the map.
+#[tokio::test]
+async fn the_map_pins_the_sites_with_a_position() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let reply = fx.post("/api/network-site/map").as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "sites": [{
+            "id": SITE_HQ,
+            "name": "Headquarters",
+            "latitude": 52.52,
+            "longitude": 13.405,
+        }] })
+    );
+    Ok(())
+}
+
+/// A search finds the sites whose name holds the words typed, in any case.
+#[tokio::test]
+async fn a_site_search_finds_the_names_holding_the_text() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    for (query, expected) in [
+        (
+            " OFFICE ",
+            json!([{ "id": SITE_BRANCH, "name": "Branch Office" }]),
+        ),
+        (
+            "quarters",
+            json!([{ "id": SITE_HQ, "name": "Headquarters" }]),
+        ),
+        ("other", json!([])),
+    ] {
+        let reply = fx
+            .post("/api/network-site/search")
+            .as_member()
+            .json(json!({ "query": query }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "sites": expected }), "{query}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_site_counts_cover_the_projects_sites_and_devices() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let windows = fx
+        .post("/api/network-site/maintenance-windows")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(
+        windows.json,
+        json!({ "maintenanceWindows": [{ "siteId": SITE_BRANCH, "activeWindows": 2 }] })
+    );
+    let summary = fx
+        .post("/api/network-site/summary")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(summary.json, json!({ "siteCount": 3, "deviceCount": 3 }));
+    let counts = fx
+        .post("/api/network-site/device-counts")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(
+        counts.json,
+        json!({ "counts": { SITE_HQ: 1, SITE_BRANCH: 1 } })
+    );
+    let placement = fx
+        .post("/api/inventory-item/placement-options")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(
+        by("id", &placement.json["sites"]),
+        [
+            json!({ "id": SITE_HQ, "name": "Headquarters" }),
+            json!({ "id": SITE_BRANCH, "name": "Branch Office" }),
+            json!({ "id": SITE_CLOSET, "name": "Empty Closet" }),
+        ]
+    );
+    Ok(())
+}
+
+/// A site is empty when no device of the project is in it, whatever the
+/// case of the id a device names it by.
+#[tokio::test]
+async fn the_empty_sites_are_the_ones_no_device_is_in() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let mut lobby = device(DEVICE_LOBBY, PROJECT, "ap-lobby", "192.168.5.20");
+    lobby.site_id = Some(SITE_HQ.to_uppercase());
+    fx.store.insert_network_device(lobby);
+    let reply = fx
+        .post("/api/network-site/empty-sites")
+        .as_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "emptySites": [{ "id": SITE_CLOSET, "name": "Empty Closet" }] })
+    );
+    Ok(())
+}
+
+/// Deleting empty sites deletes the ones named that no device is in, and
+/// counts them; a site a device is in is kept, and an entry that is no
+/// site's id is passed over.
+#[tokio::test]
+async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let reply = fx
+        .post("/api/network-site/delete-empty-sites")
+        .as_owner()
+        .json(
+            json!({ "siteIds": [format!(" {} ", SITE_CLOSET.to_uppercase()), SITE_HQ, 7, "nope"] }),
+        )
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "deletedCount": 1 }));
+    let mut left: Vec<String> = fx
+        .store
+        .list_network_sites(PROJECT)
+        .await?
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    left.sort();
+    assert_eq!(left, [SITE_HQ, SITE_BRANCH]);
+
+    for body in [json!({}), json!({ "siteIds": SITE_HQ })] {
+        fx.post("/api/network-site/delete-empty-sites")
+            .as_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "siteIds array is required.");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Discovery scans and imports
+// ---------------------------------------------------------------------------
+
+/// An import record as the routes answer it, with the scan `SCAN`.
+fn import_json(id: &str, status: &str, retry_count: u32) -> Value {
+    json!({
+        "id": id,
+        "projectId": PROJECT,
+        "scanId": SCAN,
+        "status": status,
+        "importedCount": 3,
+        "retryCount": retry_count,
+    })
+}
+
+async fn stored_import(fx: &Fixture, id: &str) -> Res<NetworkDiscoveryImportRecord> {
+    Ok(fx
+        .store
+        .get_discovery_import(id)
+        .await?
+        .ok_or("no such import")?)
+}
+
+#[tokio::test]
+async fn a_discovery_scan_run_is_queued() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = format!(
+        "/api/network-device-discovery-scan/{}/run",
+        SCAN.to_uppercase()
+    );
+    let reply = fx.post(&uri).as_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectId": PROJECT, "scanId": SCAN, "status": "Queued" })
+    );
+    Ok(())
+}
+
+/// Each way to start an import records a running import of the project,
+/// naming the scan when the body names one.
+#[tokio::test]
+async fn an_import_starts_running_from_each_source() -> TestResult {
+    let fx = Fixture::new()?;
+    for (route, source, body, scan) in [
+        ("start", "scan", json!({ "scanId": SCAN }), json!(SCAN)),
+        (
+            "start-from-discovered-devices",
+            "discovered-devices",
+            json!({ "endpointIds": [SPOTTED_PRINTER] }),
+            Value::Null,
+        ),
+        (
+            "start-from-devices",
+            "devices",
+            json!({ "scanId": 7 }),
+            Value::Null,
+        ),
+    ] {
+        let reply = fx
+            .post(&format!("/api/network-device-discovery-import/{route}"))
+            .as_api_key()
+            .json(body)
+            .send()
+            .await?;
+        reply.assert_ok();
+        let id = text(&reply.json["import"], "id")?;
+        assert!(Uuid::parse_str(&id).is_ok(), "{id}");
+        assert_eq!(
+            reply.json,
+            json!({ "source": source, "import": {
+                "id": id,
+                "projectId": PROJECT,
+                "scanId": scan,
+                "status": "Running",
+                "importedCount": 0,
+                "retryCount": 0,
+            } })
+        );
+        let stored = stored_import(&fx, &id).await?;
+        assert_eq!(serde_json::to_value(stored)?, reply.json["import"]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_import_is_read_in_its_own_project_only() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_imports(&fx).await?;
+    let uri = format!(
+        "/api/network-device-discovery-import/import/{}",
+        IMPORT_DONE.to_uppercase()
+    );
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "import": import_json(IMPORT_DONE, "Completed", 0) })
+    );
+    for id in [IMPORT_ELSEWHERE, "5e000000-0000-4000-8000-0000000000ff"] {
+        fx.get(&format!("/api/network-device-discovery-import/import/{id}"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Discovery import not found.");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_active_imports_are_the_projects_running_ones() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_imports(&fx).await?;
+    let reply = fx
+        .get("/api/network-device-discovery-import/active")
+        .as_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "active": [import_json(IMPORT_RUNNING, "Running", 0)] })
+    );
+    Ok(())
+}
+
+/// Stopping an import marks it stopped; another project's import is not
+/// found, and stays as it was.
+#[tokio::test]
+async fn stopping_an_import_marks_it_stopped() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_imports(&fx).await?;
+    let reply = fx
+        .post(&format!(
+            "/api/network-device-discovery-import/import/{IMPORT_RUNNING}/stop"
+        ))
+        .as_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "import": import_json(IMPORT_RUNNING, "Stopped", 0) })
+    );
+    assert_eq!(stored_import(&fx, IMPORT_RUNNING).await?.status, "Stopped");
+    fx.post(&format!(
+        "/api/network-device-discovery-import/import/{IMPORT_ELSEWHERE}/stop"
+    ))
+    .as_owner()
+    .send()
+    .await?
+    .assert_error(StatusCode::NOT_FOUND, "Discovery import not found.");
+    assert_eq!(
+        stored_import(&fx, IMPORT_ELSEWHERE).await?.status,
+        "Running"
+    );
+    Ok(())
+}
+
+/// Retrying a finished import runs it again and counts the retry.
+#[tokio::test]
+async fn retrying_a_finished_import_runs_it_again() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_imports(&fx).await?;
+    let reply = fx
+        .post(&format!(
+            "/api/network-device-discovery-import/import/{IMPORT_DONE}/retry"
+        ))
+        .as_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "import": import_json(IMPORT_DONE, "Running", 1) })
+    );
+    let stored = stored_import(&fx, IMPORT_DONE).await?;
+    assert_eq!((stored.status.as_str(), stored.retry_count), ("Running", 1));
+    fx.post(&format!(
+        "/api/network-device-discovery-import/import/{IMPORT_ELSEWHERE}/retry"
+    ))
+    .as_owner()
+    .send()
+    .await?
+    .assert_error(StatusCode::NOT_FOUND, "Discovery import not found.");
+    assert_eq!(stored_import(&fx, IMPORT_ELSEWHERE).await?.retry_count, 0);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Naming
+// ---------------------------------------------------------------------------
+
+/// The names the project's devices get from `template`, `{hostname}`
+/// standing for each one's name, sorted by device.
+fn renamed(template: &str) -> [Value; 3] {
+    [
+        (DEVICE_CORE, "core-sw-1"),
+        (DEVICE_EDGE, "edge-rtr-1"),
+        (DEVICE_LOBBY, "ap-lobby"),
+    ]
+    .map(|(id, name)| {
+        json!({ "deviceId": id, "before": name, "after": template.replace("{hostname}", name) })
+    })
+}
+
+async fn device_names(fx: &Fixture, project: &str) -> Res<Vec<String>> {
+    let mut names: Vec<String> = fx
+        .store
+        .list_network_devices(project)
+        .await?
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// A preview or a plan shows each device's name before and after the
+/// template - its own name when none is given - and renames nothing.
+#[tokio::test]
+async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    for route in ["preview-scan", "preview-discovered-devices", "plan"] {
+        let reply = fx
+            .post(&format!("/api/network-device-naming/{route}"))
+            .as_member()
+            .json(json!({ "template": "acme-{hostname}" }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(reply.json["action"], route);
+        assert_eq!(
+            by("deviceId", &reply.json["changes"]),
+            renamed("acme-{hostname}")
+        );
+        let plain = fx
+            .post(&format!("/api/network-device-naming/{route}"))
+            .as_member()
+            .send()
+            .await?;
+        assert_eq!(
+            by("deviceId", &plain.json["changes"]),
+            renamed("{hostname}")
+        );
+    }
+    assert_eq!(
+        device_names(&fx, PROJECT).await?,
+        ["ap-lobby", "core-sw-1", "edge-rtr-1"]
+    );
+    Ok(())
+}
+
+/// Applying a template renames every device of the project, and only of it.
+#[tokio::test]
+async fn applying_a_naming_template_renames_the_projects_devices() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let reply = fx
+        .post("/api/network-device-naming/apply")
+        .as_owner()
+        .json(json!({ "template": "{hostname}.acme.lan" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["action"], "apply");
+    assert_eq!(
+        by("deviceId", &reply.json["changes"]),
+        renamed("{hostname}.acme.lan")
+    );
+    assert_eq!(
+        device_names(&fx, PROJECT).await?,
+        [
+            "ap-lobby.acme.lan",
+            "core-sw-1.acme.lan",
+            "edge-rtr-1.acme.lan"
+        ]
+    );
+    assert_eq!(device_names(&fx, OTHER_PROJECT).await?, ["other-sw"]);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Discovered devices
+// ---------------------------------------------------------------------------
+
+fn spotted_json(id: &str, hostname: &str, ip: &str, hidden: bool) -> Value {
+    json!({
+        "id": id,
+        "projectId": PROJECT,
+        "scanId": SCAN,
+        "hostname": hostname,
+        "ipAddress": ip,
+        "hiddenFromMap": hidden,
+    })
+}
+
+/// Which of the project's discovered devices are hidden from the map.
+async fn hidden(fx: &Fixture) -> Res<Vec<(String, bool)>> {
+    let mut rows: Vec<(String, bool)> = fx
+        .store
+        .list_discovered_devices(PROJECT)
+        .await?
+        .into_iter()
+        .map(|d| (d.hostname, d.hidden_from_map))
+        .collect();
+    rows.sort();
+    Ok(rows)
+}
+
+#[tokio::test]
+async fn the_discovered_devices_are_the_projects_own() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_discovered(&fx);
+    let list = fx
+        .post("/api/network-discovered-device/list")
+        .as_member()
+        .send()
+        .await?;
+    list.assert_ok();
+    assert_eq!(
+        by("id", &list.json["devices"]),
+        [
+            spotted_json(SPOTTED_PRINTER, "printer-2f", "10.0.2.15", false),
+            spotted_json(SPOTTED_CAMERA, "camera-gate", "10.0.2.16", false),
+        ]
+    );
+    let ids = fx
+        .post("/api/network-discovered-device/ids")
+        .as_member()
+        .send()
+        .await?;
+    let mut listed: Vec<String> = serde_json::from_value(ids.json["ids"].clone())?;
+    listed.sort();
+    assert_eq!(listed, [SPOTTED_PRINTER, SPOTTED_CAMERA]);
+    Ok(())
+}
+
+/// Hiding and showing reach the project's devices named, in any case;
+/// showing everything reaches all of them.
+#[tokio::test]
+async fn discovered_devices_are_hidden_and_shown_on_the_map() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_discovered(&fx);
+    let hide = fx
+        .post("/api/network-discovered-device/hide-from-map")
+        .as_owner()
+        .json(json!({ "ids": [format!(" {} ", SPOTTED_PRINTER.to_uppercase()), SPOTTED_ELSEWHERE, 5] }))
+        .send()
+        .await?;
+    hide.assert_ok();
+    assert_eq!(
+        hide.json,
+        json!({ "updatedCount": 1, "hiddenFromMap": true })
+    );
+    assert_eq!(
+        hidden(&fx).await?,
+        [
+            ("camera-gate".to_string(), false),
+            ("printer-2f".to_string(), true)
+        ]
+    );
+    let other = fx
+        .store
+        .list_discovered_devices(OTHER_PROJECT)
+        .await?
+        .into_iter()
+        .map(|d| d.hidden_from_map)
+        .collect::<Vec<_>>();
+    assert_eq!(other, [false]);
+
+    fx.post("/api/network-discovered-device/hide-from-map")
+        .as_owner()
+        .json(json!({ "ids": [SPOTTED_CAMERA] }))
+        .send()
+        .await?
+        .assert_ok();
+    let show = fx
+        .post("/api/network-discovered-device/show-on-map")
+        .as_owner()
+        .json(json!({ "ids": [SPOTTED_PRINTER] }))
+        .send()
+        .await?;
+    assert_eq!(
+        show.json,
+        json!({ "updatedCount": 1, "hiddenFromMap": false })
+    );
+    assert_eq!(
+        hidden(&fx).await?,
+        [
+            ("camera-gate".to_string(), true),
+            ("printer-2f".to_string(), false)
+        ]
+    );
+
+    let none = fx
+        .post("/api/network-discovered-device/hide-from-map")
+        .as_owner()
+        .send()
+        .await?;
+    assert_eq!(
+        none.json,
+        json!({ "updatedCount": 0, "hiddenFromMap": true })
+    );
+    let all = fx
+        .post("/api/network-discovered-device/show-everything-on-map")
+        .as_owner()
+        .send()
+        .await?;
+    assert_eq!(
+        all.json,
+        json!({ "updatedCount": 2, "hiddenFromMap": false })
+    );
+    assert_eq!(
+        hidden(&fx).await?,
+        [
+            ("camera-gate".to_string(), false),
+            ("printer-2f".to_string(), false)
+        ]
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Controller connections
+// ---------------------------------------------------------------------------
+
+/// A test answers what the controller prober says of the settings given.
+#[tokio::test]
+async fn a_controller_test_answers_what_the_prober_reads() -> TestResult {
+    let fx = Fixture::new()?;
+    for (body, kind) in [
+        (json!({}), "meraki"),
+        (json!({ "controllerType": "unifi" }), "unifi"),
+    ] {
+        let reply = fx
+            .post("/api/network-controller-connection/test")
+            .as_member()
+            .json(body)
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "ok": true, "controllerType": kind, "reachable": true })
+        );
+    }
+    Ok(())
+}
+
+/// Reading a connection now answers what the prober read for the project.
+#[tokio::test]
+async fn reading_a_controller_connection_now_answers_the_probers_read() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = format!(
+        "/api/network-controller-connection/{}/read-now",
+        CONNECTION.to_uppercase()
+    );
+    let reply = fx.post(&uri).as_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "connectionId": CONNECTION,
+            "devicesDiscovered": 4,
+            "status": "ok",
+        })
+    );
+    Ok(())
+}
+
+/// Adding a connection's devices adds an "Up" device for each name given.
+#[tokio::test]
+async fn adding_a_connections_devices_adds_one_per_name() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = format!("/api/network-controller-connection/{CONNECTION}/add-devices");
+    let reply = fx
+        .post(&uri)
+        .as_owner()
+        .json(json!({ "deviceNames": ["mx-hq", "ms-floor-2", 9] }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "connectionId": CONNECTION, "addedCount": 2 })
+    );
+    let mut added = fx.store.list_network_devices(PROJECT).await?;
+    added.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(added.len(), 2);
+    for (record, name) in added.iter().zip(["ms-floor-2", "mx-hq"]) {
+        assert!(Uuid::parse_str(&record.id).is_ok());
+        let mut expected = serde_json::to_value(device(&record.id, PROJECT, name, "10.0.0.1"))?;
+        expected["latencyMs"] = json!(1.5);
+        assert_eq!(serde_json::to_value(record)?, expected);
+    }
+    let none = fx.post(&uri).as_owner().send().await?;
+    assert_eq!(
+        none.json,
+        json!({ "connectionId": CONNECTION, "addedCount": 0 })
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Traffic
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_traffic_summary_counts_the_projects_devices() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let reply = fx
+        .post("/api/network-traffic/summary")
+        .as_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectId": PROJECT, "deviceCount": 3, "totalBytesIn": 0, "totalBytesOut": 0 })
+    );
+    Ok(())
+}
+
+/// Finding an address lists the project's devices whose address holds the
+/// text typed.
+#[tokio::test]
+async fn finding_an_address_lists_the_devices_holding_it() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    for (address, expected) in [
+        (
+            " 10.0. ",
+            vec![
+                json!({ "deviceId": DEVICE_CORE, "ipAddress": "10.0.0.1" }),
+                json!({ "deviceId": DEVICE_EDGE, "ipAddress": "10.0.1.1" }),
+            ],
+        ),
+        (
+            "192.168",
+            vec![json!({ "deviceId": DEVICE_LOBBY, "ipAddress": "192.168.5.20" })],
+        ),
+        ("172.16", Vec::new()),
+    ] {
+        let reply = fx
+            .post("/api/network-traffic/find-address")
+            .as_member()
+            .json(json!({ "address": address }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            by("deviceId", &reply.json["matches"]),
+            expected,
+            "{address}"
+        );
+    }
+    Ok(())
+}
+
+/// The linked appliances are listed, counted and offered per project, by
+/// their ids in lower case.
+#[tokio::test]
+async fn the_linked_appliances_are_the_projects_own() -> TestResult {
+    let fx = Fixture::new()?;
+    for (project, appliance, linked) in [
+        (PROJECT, "Q2XX-0001", DEVICE_CORE),
+        (PROJECT, "Q2XX-0002", DEVICE_EDGE),
+        (OTHER_PROJECT, "Q2XX-0009", DEVICE_ELSEWHERE),
+    ] {
+        fx.store
+            .set_linked_appliance(project, appliance, Some(linked.to_string()))
+            .await?;
+    }
+    let summary = fx
+        .post("/api/network-traffic/usage-summary")
+        .as_member()
+        .send()
+        .await?;
+    summary.assert_ok();
+    assert_eq!(
+        summary.json,
+        json!({ "projectId": PROJECT, "linkedApplianceCount": 2 })
+    );
+    let expected = [
+        json!({ "applianceId": "q2xx-0001", "networkDeviceId": DEVICE_CORE }),
+        json!({ "applianceId": "q2xx-0002", "networkDeviceId": DEVICE_EDGE }),
+    ];
+    let list = fx
+        .post("/api/network-traffic/usage-list")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(by("applianceId", &list.json["items"]), expected);
+    let appliances = fx
+        .post("/api/network-traffic/usage-appliances")
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(by("applianceId", &appliances.json["appliances"]), expected);
+    Ok(())
+}
+
+/// Linking files an appliance under a device of the project; unlinking
+/// forgets it, whatever the case of its id.
+#[tokio::test]
+async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    let link = fx
+        .post("/api/network-traffic/link-appliance")
+        .as_owner()
+        .json(json!({ "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE.to_uppercase() }))
+        .send()
+        .await?;
+    link.assert_ok();
+    assert_eq!(
+        link.json,
+        json!({ "linked": true, "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE })
+    );
+    assert_eq!(
+        fx.store.list_linked_appliances(PROJECT).await?,
+        [json!({ "applianceId": "q2xx-0001", "networkDeviceId": DEVICE_CORE })]
+    );
+    let unlink = fx
+        .post("/api/network-traffic/unlink-appliance")
+        .as_owner()
+        .json(json!({ "applianceId": "q2xx-0001" }))
+        .send()
+        .await?;
+    unlink.assert_ok();
+    assert_eq!(
+        unlink.json,
+        json!({ "unlinked": true, "applianceId": "q2xx-0001" })
+    );
+    assert!(fx.store.list_linked_appliances(PROJECT).await?.is_empty());
+
+    for (route, body, message) in [
+        ("link-appliance", json!({}), "applianceId is required."),
+        (
+            "link-appliance",
+            json!({ "applianceId": "  " }),
+            "applianceId is required.",
+        ),
+        (
+            "link-appliance",
+            json!({ "applianceId": "Q2XX-0001" }),
+            "networkDeviceId is required.",
+        ),
+        (
+            "link-appliance",
+            json!({ "applianceId": "Q2XX-0001", "networkDeviceId": "x" }),
+            "Invalid networkDeviceId.",
+        ),
+        ("unlink-appliance", json!({}), "applianceId is required."),
+        (
+            "unlink-appliance",
+            json!({ "applianceId": "" }),
+            "applianceId is required.",
+        ),
+    ] {
+        fx.post(&format!("/api/network-traffic/{route}"))
+            .as_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Network rules
+// ---------------------------------------------------------------------------
+
+/// The rule kinds, by route prefix, with the kind each run answers.
+const RULE_KINDS: [(&str, &str); 3] = [
+    ("network-site-assignment-rule", "site-assignment"),
+    ("network-device-auto-import-rule", "auto-import"),
+    ("network-device-label-rule", "label"),
+];
+
+/// A run evaluates the project's devices, and says whether it was a dry
+/// run: not unless the body says so.
+#[tokio::test]
+async fn a_rule_run_evaluates_the_projects_devices() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    for (prefix, kind) in RULE_KINDS {
+        for (body, dry_run) in [
+            (json!({}), false),
+            (json!({ "dryRun": null }), false),
+            (json!({ "dryRun": true }), true),
+            (json!({ "dryRun": false }), false),
+        ] {
+            let reply = fx
+                .post(&format!("/api/{prefix}/{}/run", RULE.to_uppercase()))
+                .as_owner()
+                .json(body)
+                .send()
+                .await?;
+            reply.assert_ok();
+            assert_eq!(
+                reply.json,
+                json!({ "ruleKind": kind, "ruleId": RULE, "dryRun": dry_run, "evaluatedDevices": 3 })
+            );
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Inventory and hosts
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_inventory_overview_counts_hosts_devices_and_sites() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    seed_hosts(&fx);
+    let reply = fx
+        .post("/api/inventory-item/overview")
+        .as_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectId": PROJECT, "hosts": 2, "networkDevices": 3, "networkSites": 3 })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_hosts_needing_attention_say_why() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_hosts(&fx);
+    let reply = fx
+        .post("/api/host/needs-attention")
+        .as_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "hosts": [{ "id": HOST_WEB, "hostname": "web-1", "reason": "Disk 95% full" }],
+            "count": 1,
+        })
+    );
+    Ok(())
+}
+
+/// A host's cloud machine is the cloud resource it is, if any; a host of
+/// another project is not found.
+#[tokio::test]
+async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_hosts(&fx);
+    for (id, machine) in [(HOST_WEB, json!(VM)), (HOST_DB, Value::Null)] {
+        let reply = fx
+            .post(&format!("/api/host/{}/cloud-machine", id.to_uppercase()))
+            .as_member()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "hostId": id, "cloudResourceId": machine })
+        );
+    }
+    fx.post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Host not found.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hosts_collection_is_tried_again() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_hosts(&fx);
+    let config = fx
+        .post(&format!("/api/host/{HOST_DB}/try-collector-config-again"))
+        .as_owner()
+        .send()
+        .await?;
+    config.assert_ok();
+    assert_eq!(config.json, json!({ "hostId": HOST_DB, "retried": true }));
+    let probe = fx
+        .post(&format!("/api/host/{HOST_DB}/retry-probe-collection"))
+        .as_owner()
+        .send()
+        .await?;
+    probe.assert_ok();
+    assert_eq!(
+        probe.json,
+        json!({ "hostId": HOST_DB, "probeCollectionRetried": true })
+    );
+    for route in ["try-collector-config-again", "retry-probe-collection"] {
+        fx.post(&format!("/api/host/{HOST_ELSEWHERE}/{route}"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Host not found.");
+    }
+    Ok(())
+}
+
+/// The host a cloud resource is: the project's host naming it, or none.
+#[tokio::test]
+async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_hosts(&fx);
+    let reply = fx
+        .post(&format!(
+            "/api/host/of-cloud-resource/{}",
+            VM.to_uppercase()
+        ))
+        .as_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "cloudResourceId": VM, "host": {
+            "id": HOST_WEB,
+            "projectId": PROJECT,
+            "hostname": "web-1",
+            "cloudResourceId": VM,
+            "needsAttention": true,
+            "attentionReason": "Disk 95% full",
+        } })
+    );
+    let none = fx
+        .post(&format!("/api/host/of-cloud-resource/{VM_ELSEWHERE}"))
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(
+        none.json,
+        json!({ "cloudResourceId": VM_ELSEWHERE, "host": null })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_log_sessions_lines_are_read_in_its_own_project() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_hosts(&fx);
+    let reply = fx
+        .get(&format!("/api/host-log-session/{HOST_LOG}/lines"))
+        .as_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "sessionId": HOST_LOG, "hostId": HOST_WEB, "lines": ["collector started", "disk at 95%"] })
+    );
+    fx.get(&format!("/api/host-log-session/{HOST_LOG_ELSEWHERE}/lines"))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Host log session not found.");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Kubernetes
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_kubernetes_views_answer_with_nothing_in_them() -> TestResult {
+    let fx = Fixture::new()?;
+    for part in K8S_CLUSTER_PARTS {
+        let reply = fx
+            .post(&format!(
+                "/api/kubernetes-resource/{part}/{}",
+                CLUSTER.to_uppercase()
+            ))
+            .as_member()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "projectId": PROJECT, "clusterId": CLUSTER, "action": part, "items": [] })
+        );
+    }
+    let owner = fx
+        .post(&format!(
+            "/api/kubernetes-resource/latest-pod-metrics-by-owner/{CLUSTER}/StatefulSet"
+        ))
+        .as_member()
+        .send()
+        .await?;
+    owner.assert_ok();
+    assert_eq!(
+        owner.json,
+        json!({ "projectId": PROJECT, "clusterId": CLUSTER, "ownerKind": "StatefulSet", "metrics": [] })
+    );
+    Ok(())
+}
+
+/// A cluster's AI access status is its agent's in the project; a cluster
+/// with none is not connected and was never reset.
+#[tokio::test]
+async fn a_clusters_ai_access_status_is_its_agents() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_resource_ai_agent(agent("kubernetes-cluster", CLUSTER));
+    let mut elsewhere = agent("kubernetes-cluster", OPENSTACK);
+    elsewhere.project_id = OTHER_PROJECT.to_string();
+    fx.store.insert_resource_ai_agent(elsewhere);
+    for (cluster, connected, resets) in [
+        (CLUSTER.to_uppercase(), true, 2),
+        (OPENSTACK.to_string(), false, 0),
+    ] {
+        let reply = fx
+            .post("/api/kubernetes-cluster/ai-access/status")
+            .as_member()
+            .json(json!({ "clusterId": cluster }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "clusterId": cluster.to_lowercase(),
+                "connected": connected,
+                "resetCount": resets,
+            })
+        );
+    }
+    let logs = fx
+        .post("/api/kubernetes-cluster/ai-access/logs")
+        .as_member()
+        .json(json!({ "clusterId": CLUSTER }))
+        .send()
+        .await?;
+    assert_eq!(
+        logs.json,
+        json!({ "clusterId": CLUSTER, "investigations": [], "fixes": [] })
+    );
+    let insights = fx
+        .post("/api/kubernetes-cluster/ai-access/insights")
+        .as_member()
+        .json(json!({ "clusterId": CLUSTER }))
+        .send()
+        .await?;
+    assert_eq!(
+        insights.json,
+        json!({ "clusterId": CLUSTER, "insights": [] })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_cluster_ai_routes_need_the_clusters_id() -> TestResult {
+    let fx = Fixture::new()?;
+    for route in ["status", "test", "reset-agent", "logs", "insights"] {
+        for (body, message) in [
+            (json!({}), "clusterId is required."),
+            (json!({ "clusterId": 5 }), "clusterId is required."),
+            (json!({ "clusterId": "x" }), "Invalid clusterId."),
+        ] {
+            let uri = format!("/api/kubernetes-cluster/ai-access/{route}");
+            let reply = fx.post(&uri).as_owner().json(body).send().await?;
+            assert_refused(&reply, &uri, StatusCode::BAD_REQUEST, message);
+        }
+    }
+    Ok(())
+}
+
+/// Resetting a cluster's agent forgets its key and disconnects it, and
+/// counts the reset; it takes a project owner or admin.
+#[tokio::test]
+async fn resetting_a_clusters_agent_forgets_its_key() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_resource_ai_agent(agent("kubernetes-cluster", CLUSTER));
+    let reply = fx
+        .post("/api/kubernetes-cluster/ai-access/reset-agent")
+        .as_owner()
+        .json(json!({ "clusterId": CLUSTER }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "clusterId": CLUSTER, "reset": true, "resetCount": 3 })
+    );
+    let stored = fx
+        .store
+        .get_resource_ai_agent(PROJECT, "kubernetes-cluster", CLUSTER)
+        .await?
+        .ok_or("the agent is gone")?;
+    assert_eq!(
+        (
+            stored.connected,
+            stored.agent_key_hash,
+            stored.agent_key_hint,
+            stored.reset_count
+        ),
+        (false, None, None, 3)
+    );
+    fx.post("/api/kubernetes-cluster/ai-access/reset-agent")
+        .as_member()
+        .json(json!({ "clusterId": CLUSTER }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Only Project Owners or Admins can reset the Kubernetes AI agent.",
+        );
+    grant(&fx.resolver, MEMBER, PROJECT, &["ProjectAdmin"]);
+    let admin = fx
+        .post("/api/kubernetes-cluster/ai-access/reset-agent")
+        .as_member()
+        .json(json!({ "clusterId": CLUSTER }))
+        .send()
+        .await?;
+    assert_eq!(admin.json["resetCount"], 4);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// OpenStack
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn every_openstack_view_answers_with_no_data_yet() -> TestResult {
+    let fx = Fixture::new()?;
+    for action in OPENSTACK_CLOUD_ACTIONS {
+        let reply = fx
+            .post(&format!(
+                "/api/openstack-resource/{action}/{}",
+                OPENSTACK.to_uppercase()
+            ))
+            .as_owner()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "projectId": PROJECT, "cloudId": OPENSTACK, "action": action, "data": {} })
+        );
+    }
+    for action in OPENSTACK_RESOURCE_ACTIONS {
+        let reply = fx
+            .post(&format!("/api/openstack-resource/{action}/{PLACED}"))
+            .as_owner()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "projectId": PROJECT, "resourceId": PLACED, "action": action, "placement": null })
+        );
+    }
+    for action in OPENSTACK_NOTICE_CLOUD_ACTIONS {
+        let reply = fx
+            .post(&format!(
+                "/api/openstack-project-notice/{action}/{OPENSTACK}"
+            ))
+            .as_owner()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "projectId": PROJECT, "cloudId": OPENSTACK, "action": action, "ok": true })
+        );
+    }
+    Ok(())
+}
+
+/// A project notice is previewed and turned on and off in its own project
+/// only; another project's notice is not found and stays as it was.
+#[tokio::test]
+async fn an_openstack_notice_is_previewed_and_turned_on_and_off() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_notices(&fx);
+    let preview = |enabled: bool| {
+        json!({
+            "noticeId": NOTICE,
+            "title": "Nova maintenance",
+            "enabled": enabled,
+            "preview": "Preview for Nova maintenance",
+        })
+    };
+    let notice_uri =
+        |action: &str, id: &str| format!("/api/openstack-project-notice/{action}/{id}");
+    let reply = fx
+        .post(&notice_uri("preview", NOTICE))
+        .as_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, preview(false));
+    for (action, enabled) in [("turn-on", true), ("turn-off", false), ("turn-on", true)] {
+        let reply = fx
+            .post(&notice_uri(action, &NOTICE.to_uppercase()))
+            .as_owner()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "noticeId": NOTICE, "enabled": enabled })
+        );
+        let stored = fx
+            .store
+            .get_openstack_notice(PROJECT, NOTICE)
+            .await?
+            .ok_or("the notice is gone")?;
+        assert_eq!(stored.enabled, enabled);
+    }
+    let reply = fx
+        .post(&notice_uri("preview", NOTICE))
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(reply.json, preview(true));
+    for action in ["preview", "turn-on", "turn-off"] {
+        fx.post(&notice_uri(action, NOTICE_ELSEWHERE))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "OpenStack project notice not found.");
+    }
+    let elsewhere = fx
+        .store
+        .get_openstack_notice(OTHER_PROJECT, NOTICE_ELSEWHERE)
+        .await?
+        .ok_or("the other notice is gone")?;
+    assert!(!elsewhere.enabled);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Hypervisors, storage and IoT
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_inventory_summaries_count_nothing_yet() -> TestResult {
+    let fx = Fixture::new()?;
+    for (prefix, kind) in INVENTORY_SUMMARIES {
+        let reply = fx
+            .post(&format!(
+                "/api/{prefix}/inventory-summary/{}",
+                SCOPE.to_uppercase()
+            ))
+            .as_member()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "projectId": PROJECT, "kind": kind, "scopeId": SCOPE, "totalResources": 0 })
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_a_proxmox_node_needs_its_name() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = format!("/api/proxmox-resource/remove-node/{SCOPE}");
+    let reply = fx
+        .post(&uri)
+        .as_owner()
+        .json(json!({ "nodeName": "pve-2" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectId": PROJECT, "clusterId": SCOPE, "nodeName": "pve-2", "removed": true })
+    );
+    for body in [
+        json!({}),
+        json!({ "nodeName": "  " }),
+        json!({ "nodeName": 3 }),
+    ] {
+        fx.post(&uri)
+            .as_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "nodeName is required.");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Cloud resources and connections
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_cloud_views_answer_with_nothing_in_them_yet() -> TestResult {
+    let fx = Fixture::new()?;
+    let platforms = fx
+        .post("/api/cloud-resource/app-platforms-summary")
+        .as_member()
+        .send()
+        .await?;
+    platforms.assert_ok();
+    assert_eq!(
+        platforms.json,
+        json!({ "projectId": PROJECT, "platforms": [] })
+    );
+    let activity = fx
+        .get(&format!(
+            "/api/cloud-connection/app-service-site/{}/activity",
+            VM.to_uppercase()
+        ))
+        .as_member()
+        .send()
+        .await?;
+    activity.assert_ok();
+    assert_eq!(
+        activity.json,
+        json!({ "projectId": PROJECT, "cloudResourceId": VM, "instances": [], "deployments": [] })
+    );
+    let role = fx
+        .get("/api/cloud-connection/aws-role-setup")
+        .as_member()
+        .send()
+        .await?;
+    role.assert_ok();
+    assert_eq!(
+        role.json,
+        json!({
+            "projectId": PROJECT,
+            "externalId": format!("oneuptime-{PROJECT}"),
+            "trustPolicyPrincipal": "arn:aws:iam::123456789012:root",
+        })
+    );
+    Ok(())
+}
+
+/// A test answers what the cloud client says of the account given.
+#[tokio::test]
+async fn a_cloud_connection_test_answers_what_the_client_reads() -> TestResult {
+    let fx = Fixture::new()?;
+    for (body, provider) in [(json!({}), "aws"), (json!({ "provider": "gcp" }), "gcp")] {
+        let reply = fx
+            .post("/api/cloud-connection/test")
+            .as_member()
+            .json(body)
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "ok": true, "provider": provider, "accountVerified": true })
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reading_a_cloud_connection_now_syncs_the_projects_own() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_clouds(&fx);
+    let reply = fx
+        .post(&format!(
+            "/api/cloud-connection/{}/read-now",
+            CLOUD.to_uppercase()
+        ))
+        .as_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectId": PROJECT, "connectionId": CLOUD, "resourcesSynced": 12 })
+    );
+    fx.post(&format!("/api/cloud-connection/{CLOUD_ELSEWHERE}/read-now"))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
+    Ok(())
+}
+
+/// The last four characters of a secret, its hint.
+fn hint_of(secret: &str) -> String {
+    let chars: Vec<char> = secret.chars().collect();
+    chars[chars.len().saturating_sub(4)..].iter().collect()
+}
+
+/// The keyed hash a secret is stored as, for `purpose`.
+fn hash_of(fx: &Fixture, purpose: &str, secret: &str) -> String {
+    hex::encode(ou_crypto::derive_purpose_key(
+        &fx.state.config.encryption_secret,
+        &format!("{purpose}:{secret}"),
+    ))
+}
+
+/// A stream key is shown once, never cached, and kept only as a keyed hash
+/// with its last four characters as the hint.
+#[tokio::test]
+async fn a_stream_key_is_shown_once_and_stored_as_a_hash() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_clouds(&fx);
+    let reply = fx
+        .post(&format!("/api/cloud-connection/{CLOUD}/stream-key"))
+        .as_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    let key = text(&reply.json, "streamKey")?;
+    assert!(Uuid::parse_str(&key).is_ok());
+    assert_eq!(
+        reply.json,
+        json!({ "connectionId": CLOUD, "streamKey": key, "streamKeyHint": hint_of(&key) })
+    );
+    let stored = fx
+        .store
+        .get_cloud_connection(PROJECT, CLOUD)
+        .await?
+        .ok_or("the connection is gone")?;
+    assert_eq!(
+        stored.stream_key_hash,
+        Some(hash_of(&fx, "cloud-stream-key", &key))
+    );
+    assert_eq!(stored.stream_key_hint, Some(hint_of(&key)));
+    assert!(!stored.is_streaming);
+    fx.post(&format!(
+        "/api/cloud-connection/{CLOUD_ELSEWHERE}/stream-key"
+    ))
+    .as_owner()
+    .send()
+    .await?
+    .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
+    let elsewhere = fx
+        .store
+        .get_cloud_connection(OTHER_PROJECT, CLOUD_ELSEWHERE)
+        .await?
+        .ok_or("the other connection is gone")?;
+    assert_eq!(elsewhere.stream_key_hash, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn streaming_is_turned_on_and_off_on_the_projects_own_connection() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_clouds(&fx);
+    for (action, streaming) in [("start-streaming", true), ("stop-streaming", false)] {
+        let reply = fx
+            .post(&format!("/api/cloud-connection/{CLOUD}/{action}"))
+            .as_owner()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "connectionId": CLOUD, "isStreaming": streaming })
+        );
+        let stored = fx
+            .store
+            .get_cloud_connection(PROJECT, CLOUD)
+            .await?
+            .ok_or("the connection is gone")?;
+        assert_eq!(stored.is_streaming, streaming);
+        fx.post(&format!("/api/cloud-connection/{CLOUD_ELSEWHERE}/{action}"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
+    }
+    Ok(())
+}
+
+/// A resource's published metrics are added once each and removed, in the
+/// caller's project only.
+#[tokio::test]
+async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .set_cloud_resource_metrics(OTHER_PROJECT, VM, vec!["DiskReadOps".to_string()])
+        .await?;
+    let metrics_uri =
+        |action: &str| format!("/api/cloud-connection/resource-metrics/{VM}/{action}");
+    let published = fx
+        .post(&metrics_uri("published"))
+        .as_member()
+        .send()
+        .await?;
+    published.assert_ok();
+    assert_eq!(
+        published.json,
+        json!({ "cloudResourceId": VM, "metrics": [] })
+    );
+    for (action, metric, expected) in [
+        ("add", "CPUUtilization", json!(["CPUUtilization"])),
+        ("add", "CPUUtilization", json!(["CPUUtilization"])),
+        ("add", "NetworkIn", json!(["CPUUtilization", "NetworkIn"])),
+        ("remove", "CPUUtilization", json!(["NetworkIn"])),
+        ("remove", "Unknown", json!(["NetworkIn"])),
+    ] {
+        let reply = fx
+            .post(&metrics_uri(action))
+            .as_owner()
+            .json(json!({ "metricName": metric }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "cloudResourceId": VM, "metrics": expected })
+        );
+    }
+    for action in ["keep-for", "readers", "unreported", "collection"] {
+        let reply = fx.post(&metrics_uri(action)).as_owner().send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "cloudResourceId": VM, "action": action, "metrics": ["NetworkIn"] })
+        );
+    }
+    assert_eq!(
+        fx.store.get_cloud_resource_metrics(PROJECT, VM).await?,
+        ["NetworkIn"]
+    );
+    assert_eq!(
+        fx.store
+            .get_cloud_resource_metrics(OTHER_PROJECT, VM)
+            .await?,
+        ["DiskReadOps"]
+    );
+    for (action, body) in [
+        ("add", json!({})),
+        ("add", json!({ "metricName": " " })),
+        ("remove", json!({})),
+    ] {
+        fx.post(&metrics_uri(action))
+            .as_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "metricName is required.");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Resource AI access
+// ---------------------------------------------------------------------------
+
+/// A resource's AI access status is its agent's in the project; the type is
+/// read in any case.
+#[tokio::test]
+async fn a_resources_ai_access_status_is_its_agents() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_resource_ai_agent(agent("host", HOST_WEB));
+    for (body, id, connected, hint) in [
+        (
+            json!({ "resourceType": " Host ", "resourceId": HOST_WEB.to_uppercase() }),
+            HOST_WEB,
+            true,
+            json!("9f3c"),
+        ),
+        (
+            json!({ "resourceType": "Host", "resourceId": HOST_DB }),
+            HOST_DB,
+            false,
+            Value::Null,
+        ),
+    ] {
+        let reply = fx
+            .post("/api/resource-ai-access/status")
+            .as_member()
+            .json(body)
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "resourceType": "host", "resourceId": id, "connected": connected, "agentKeyHint": hint })
+        );
+    }
+    let body = json!({ "resourceType": "Host", "resourceId": HOST_WEB });
+    for (route, extra) in [
+        ("organization", json!({ "accounts": [] })),
+        ("logs", json!({ "investigations": [], "fixes": [] })),
+        ("insights", json!({ "insights": [] })),
+    ] {
+        let reply = fx
+            .post(&format!("/api/resource-ai-access/{route}"))
+            .as_member()
+            .json(body.clone())
+            .send()
+            .await?;
+        reply.assert_ok();
+        let mut expected = json!({ "resourceType": "host", "resourceId": HOST_WEB });
+        if let (Some(answer), Some(more)) = (expected.as_object_mut(), extra.as_object()) {
+            answer.extend(more.clone());
+        }
+        assert_eq!(reply.json, expected, "{route}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_resource_ai_routes_need_the_resources_type_and_id() -> TestResult {
+    let fx = Fixture::new()?;
+    for route in [
+        "status",
+        "test",
+        "reset-agent",
+        "agent-key",
+        "organization",
+        "organization-agent-keys",
+        "organization-keys",
+        "logs",
+        "insights",
+    ] {
+        for (body, message) in [
+            (json!({}), "resourceType is required."),
+            (json!({ "resourceType": " " }), "resourceType is required."),
+            (json!({ "resourceType": "Host" }), "resourceId is required."),
+            (
+                json!({ "resourceType": "Host", "resourceId": "x" }),
+                "Invalid resourceId.",
+            ),
+        ] {
+            let uri = format!("/api/resource-ai-access/{route}");
+            let reply = fx.post(&uri).as_owner().json(body).send().await?;
+            assert_refused(&reply, &uri, StatusCode::BAD_REQUEST, message);
+        }
+    }
+    Ok(())
+}
+
+/// Resetting a resource's agent forgets its key and disconnects it, and
+/// counts the reset; it takes a project owner or admin. A resource with no
+/// agent gets one, already reset (Node refuses: see the follow-ups).
+#[tokio::test]
+async fn resetting_a_resources_agent_forgets_its_key() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_resource_ai_agent(agent("host", HOST_WEB));
+    for (id, resets) in [(HOST_WEB, 3), (HOST_DB, 1)] {
+        let reply = fx
+            .post("/api/resource-ai-access/reset-agent")
+            .as_owner()
+            .json(json!({ "resourceType": "Host", "resourceId": id }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "resourceType": "host", "resourceId": id, "reset": true, "resetCount": resets })
+        );
+        let stored = fx
+            .store
+            .get_resource_ai_agent(PROJECT, "host", id)
+            .await?
+            .ok_or("no agent")?;
+        assert_eq!(
+            (
+                stored.connected,
+                stored.agent_key_hash,
+                stored.agent_key_hint,
+                stored.reset_count
+            ),
+            (false, None, None, resets)
+        );
+    }
+    fx.post("/api/resource-ai-access/reset-agent")
+        .as_member()
+        .json(json!({ "resourceType": "Host", "resourceId": HOST_WEB }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Only Project Owners or Admins can reset a Resource AI agent.",
+        );
+    Ok(())
+}
+
+/// An agent key is shown once, never cached, and kept as a keyed hash with
+/// its hint on the resource's agent, which keeps its other state.
+#[tokio::test]
+async fn an_agent_key_is_shown_once_and_stored_as_a_hash() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_resource_ai_agent(agent("awsaccount", AWS_ACCOUNT_WITH_AGENT));
+    for (id, connected, resets) in [(AWS_ACCOUNT, false, 0), (AWS_ACCOUNT_WITH_AGENT, true, 2)] {
+        let reply = fx
+            .post("/api/resource-ai-access/agent-key")
+            .as_owner()
+            .json(json!({ "resourceType": "AwsAccount", "resourceId": id }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(reply.header("cache-control"), Some("no-store"));
+        let key = text(&reply.json, "agentKey")?;
+        assert!(Uuid::parse_str(&key).is_ok());
+        assert_eq!(
+            reply.json,
+            json!({ "resourceType": "awsaccount", "resourceId": id, "agentKey": key, "agentKeyHint": hint_of(&key) })
+        );
+        let stored = fx
+            .store
+            .get_resource_ai_agent(PROJECT, "awsaccount", id)
+            .await?
+            .ok_or("no agent")?;
+        assert_eq!(
+            (
+                stored.agent_key_hash,
+                stored.agent_key_hint,
+                stored.connected,
+                stored.reset_count
+            ),
+            (
+                Some(hash_of(&fx, "resource-ai-agent-key", &key)),
+                Some(hint_of(&key)),
+                connected,
+                resets
+            )
+        );
+    }
+    fx.post("/api/resource-ai-access/agent-key")
+        .as_member()
+        .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Only Project Owners or Admins can issue a Cloud AI agent key.",
+        );
+    Ok(())
+}
+
+/// The organization's keys are made fresh on each ask, never cached and
+/// never stored.
+#[tokio::test]
+async fn organization_agent_keys_are_handed_out_fresh() -> TestResult {
+    let fx = Fixture::new()?;
+    for route in ["organization-agent-keys", "organization-keys"] {
+        let uri = format!("/api/resource-ai-access/{route}");
+        let reply = fx
+            .post(&uri)
+            .as_owner()
+            .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(reply.header("cache-control"), Some("no-store"));
+        let key = text(&reply.json["keys"][0], "agentKey")?;
+        assert!(Uuid::parse_str(&key).is_ok());
+        assert_eq!(
+            reply.json,
+            json!({ "resourceType": "awsaccount", "resourceId": AWS_ACCOUNT, "keys": [{
+                "accountId": AWS_ACCOUNT,
+                "agentKey": key,
+                "agentKeyHint": hint_of(&key),
+            }] })
+        );
+        fx.post(&uri)
+            .as_member()
+            .json(json!({ "resourceType": "AwsAccount", "resourceId": AWS_ACCOUNT }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Only Project Owners or Admins can generate organization AI agent keys.",
+            );
+    }
+    assert!(fx
+        .store
+        .get_resource_ai_agent(PROJECT, "awsaccount", AWS_ACCOUNT)
+        .await?
+        .is_none());
+    Ok(())
+}
