@@ -623,27 +623,29 @@ async fn resolve_request_credential(
     state: &McpState,
     headers: &HeaderMap,
 ) -> Result<McpCredential, BearerChallenge> {
-    // 1. x-api-key header (NEVER accepts issued oumcp_* OAuth secrets!)
+    let config = &state.oauth.config;
+    // With OAuth off, nothing this server issues exists, so an `oumcp_` value is just a key
+    // (RequestGate.isIssuedSecret).
+    let is_issued_secret =
+        |value: &str| !config.disabled && McpOAuthSecret::looks_like_issued_secret(value);
+
+    // 1. x-api-key header: a OneUptime API key, never one of this server's OAuth secrets
     if let Some(raw_key) = headers
         .get(HEADER_X_API_KEY)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if McpOAuthSecret::looks_like_issued_secret(raw_key) {
+        if is_issued_secret(raw_key) {
             return Err(BearerChallenge::unauthorized(
-                &state.oauth.config,
+                config,
                 "The x-api-key header is for a OneUptime API key. Send an OAuth access token in the Authorization header, as a Bearer token.",
             ));
         }
-        let identity = state.api_keys.verify_api_key(raw_key).await;
-        return Ok(McpCredential::ApiKey {
-            raw_key: raw_key.to_string(),
-            identity,
-        });
+        return Ok(api_key_credential(state, raw_key).await);
     }
 
-    // 2. Authorization header
+    // 2. Authorization header: a Bearer token in any letter case, or a bare legacy API key
     let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -652,26 +654,15 @@ async fn resolve_request_credential(
     else {
         return Ok(McpCredential::None);
     };
-
-    let bearer = auth
-        .strip_prefix("Bearer ")
-        .or_else(|| auth.strip_prefix("bearer "))
-        .map(str::trim)
-        .unwrap_or(auth);
-
-    // Non-oumcp_ Bearer is treated as a legacy API key
-    if !McpOAuthSecret::looks_like_issued_secret(bearer) {
-        let identity = state.api_keys.verify_api_key(bearer).await;
-        return Ok(McpCredential::ApiKey {
-            raw_key: bearer.to_string(),
-            identity,
-        });
+    let bearer = bearer_value(auth);
+    if !is_issued_secret(bearer) {
+        return Ok(api_key_credential(state, bearer).await);
     }
 
-    // Issued oumcp_* secret: ONLY oumcp_at_ access tokens are accepted at /mcp!
+    // One of this server's secrets: only an access token is a credential here
     if !McpOAuthSecret::looks_like_access_token(bearer) {
         return Err(BearerChallenge::unauthorized(
-            &state.oauth.config,
+            config,
             "Only an access token can be used here. Refresh tokens, authorization codes and client secrets are for the token endpoint.",
         ));
     }
@@ -683,11 +674,22 @@ async fn resolve_request_credential(
     Ok(McpCredential::OAuth(principal))
 }
 
+async fn api_key_credential(state: &McpState, raw_key: &str) -> McpCredential {
+    McpCredential::ApiKey {
+        raw_key: raw_key.to_string(),
+        identity: state.api_keys.verify_api_key(raw_key).await,
+    }
+}
+
 fn check_lazy_request_gate(
     state: &McpState,
     body: &Value,
     cred: &McpCredential,
 ) -> Result<(), BearerChallenge> {
+    // With OAuth off there is nowhere to send a client to sign in (RequestGate.getChallenge).
+    if state.oauth.config.disabled {
+        return Ok(());
+    }
     let msgs: Vec<&Value> = match body {
         Value::Array(arr) => arr.iter().collect(),
         single => vec![single],

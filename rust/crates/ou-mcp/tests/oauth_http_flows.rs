@@ -2476,3 +2476,74 @@ async fn nothing_the_authorization_server_says_is_stored() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_bearer_scheme_is_read_in_any_letter_case() -> TestResult {
+    let h = harness();
+    let client = register_public(&h.app).await?;
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    let (_, tokens) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("client_id", &client),
+        ],
+    )
+    .await?;
+    let access = tokens["access_token"].as_str().ok_or("access_token")?;
+    let refresh = tokens["refresh_token"].as_str().ok_or("refresh_token")?;
+    let call = |authorization: String| {
+        let app = h.app.clone();
+        async move {
+            send(
+                &app,
+                Method::POST,
+                "/mcp",
+                &mcp_headers(Some(("authorization", authorization))),
+                tools_call("list_incidents"),
+            )
+            .await
+        }
+    };
+
+    // /^Bearer\s+(.+)$/i: any letter case, any run of whitespace after the scheme.
+    let (status, _, body) = call(format!("bEaReR \t {refresh}")).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        body["error_description"],
+        "Only an access token can be used here. Refresh tokens, authorization codes and client secrets are for the token endpoint."
+    );
+    let (status, _, body) = call(format!("BEARER {access}")).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_oauth_off_an_oumcp_value_is_just_a_key_and_nobody_is_sent_to_sign_in() -> TestResult {
+    let mut cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
+    cfg.disabled = true;
+    let state = Arc::new(McpState::new(cfg, WritePolicy::default()));
+    let app = build_router(state);
+    for credential in [
+        None,
+        Some(("x-api-key", format!("oumcp_at_{}", "A".repeat(43)))),
+        Some((
+            "authorization",
+            format!("Bearer oumcp_rt_{}", "A".repeat(43)),
+        )),
+    ] {
+        let (status, headers, body) = send(
+            &app,
+            Method::POST,
+            "/mcp",
+            &mcp_headers(credential.clone()),
+            tools_call("list_incidents"),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{credential:?}: {body}");
+        assert!(headers.get(header::WWW_AUTHENTICATE).is_none());
+    }
+    Ok(())
+}
