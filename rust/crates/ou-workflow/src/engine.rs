@@ -40,6 +40,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt::Debug;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -74,6 +76,11 @@ pub fn running_workflow_stale_threshold_ms(workflow_timeout_ms: u64) -> u64 {
         .saturating_mul(2)
         .max(MIN_RUNNING_STALE_TIMEOUT_MS)
 }
+
+/// A future boxed where it is made: the code it runs is compiled once, in
+/// this crate, however many crates await it (an `async fn` is compiled again
+/// in every crate that awaits it).
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Job queued onto the `Workflow` durable queue (`ou-jobs` `"Workflow"` partition).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -540,7 +547,14 @@ impl WorkflowEngine {
 
     /// Executes (or resumes) a workflow run according to `req` and persists the resulting
     /// `WorkflowLogRecord`.
-    pub async fn execute(
+    pub fn execute(
+        &self,
+        req: ExecuteWorkflowRequest,
+    ) -> BoxFuture<'_, Result<WorkflowLogRecord, WorkflowError>> {
+        Box::pin(self.run_request(req))
+    }
+
+    async fn run_request(
         &self,
         req: ExecuteWorkflowRequest,
     ) -> Result<WorkflowLogRecord, WorkflowError> {
@@ -1341,7 +1355,15 @@ impl Default for TimeoutJobsSweeper {
 
 impl TimeoutJobsSweeper {
     /// Runs one full cursor-paginated sweep across `Scheduled`, `Waiting`, and `Running`.
-    pub async fn run_once(
+    pub fn run_once<'a>(
+        &'a self,
+        store: &'a dyn WorkflowStore,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, Result<TimeoutSweepReport, WorkflowError>> {
+        Box::pin(self.sweep(store, now))
+    }
+
+    async fn sweep(
         &self,
         store: &dyn WorkflowStore,
         now: DateTime<Utc>,

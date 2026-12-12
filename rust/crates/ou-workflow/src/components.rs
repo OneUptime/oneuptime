@@ -741,7 +741,16 @@ impl ComponentRegistry {
     }
 
     /// Executes component `component_id` with interpolated `args` under `ctx`.
-    pub async fn execute(
+    pub fn execute<'a>(
+        &'a self,
+        component_id: &'a str,
+        args: &'a Map<String, Value>,
+        ctx: &'a mut ComponentRunContext<'_>,
+    ) -> crate::engine::BoxFuture<'a, Result<ComponentRunOutcome, WorkflowError>> {
+        Box::pin(self.dispatch(component_id, args, ctx))
+    }
+
+    async fn dispatch(
         &self,
         component_id: &str,
         args: &Map<String, Value>,
