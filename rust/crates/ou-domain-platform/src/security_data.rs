@@ -515,16 +515,8 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(security_generic_authed_post),
         )
         // -- SecurityBlocklistFeedAPI (unauthenticated firewall routes + secret rotation) --
-        .route(
-            "/blocklist-feed/{feedId}/{file}",
-            any(blocklist_feed_header_fetch),
-        )
-        .route(
-            "/blocklist-feed/{feedId}/{secret}/{file}",
-            any(blocklist_feed_path_secret_fetch),
-        )
-        .route("/blocklist-feed/{*rest}", any(blocklist_feed_fallback))
         .route("/blocklist-feed", any(blocklist_feed_fallback))
+        .route("/blocklist-feed/{*rest}", any(blocklist_feed_dispatch))
         .route(
             "/security-blocklist-feed/{id}/rotate-secret",
             post(blocklist_feed_rotate_secret),
@@ -1506,33 +1498,36 @@ async fn blocklist_feed_fallback(method: Method) -> Response {
     PlatformError::NotFound(BLOCKLIST_FEED_NOT_FOUND_MESSAGE.to_string()).into_response()
 }
 
-async fn blocklist_feed_header_fetch(
+async fn blocklist_feed_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
     headers: HeaderMap,
-    Path((feed_id, file_name)): Path<(String, String)>,
+    Path(rest): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    handle_blocklist_feed_fetch(&state, method, &headers, &feed_id, None, &file_name, &query).await
-}
-
-async fn blocklist_feed_path_secret_fetch(
-    State(state): State<Arc<PlatformDomainState>>,
-    method: Method,
-    headers: HeaderMap,
-    Path((feed_id, secret, file_name)): Path<(String, String, String)>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    handle_blocklist_feed_fetch(
-        &state,
-        method,
-        &headers,
-        &feed_id,
-        Some(&secret),
-        &file_name,
-        &query,
-    )
-    .await
+    let trimmed = rest.trim_matches('/');
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    match parts.as_slice() {
+        [feed_id, file_name] if !feed_id.is_empty() && !file_name.is_empty() => {
+            handle_blocklist_feed_fetch(&state, method, &headers, feed_id, None, file_name, &query)
+                .await
+        }
+        [feed_id, secret, file_name]
+            if !feed_id.is_empty() && !secret.is_empty() && !file_name.is_empty() =>
+        {
+            handle_blocklist_feed_fetch(
+                &state,
+                method,
+                &headers,
+                feed_id,
+                Some(secret),
+                file_name,
+                &query,
+            )
+            .await
+        }
+        _ => blocklist_feed_fallback(method).await,
+    }
 }
 
 async fn handle_blocklist_feed_fetch(

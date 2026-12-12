@@ -1,0 +1,2038 @@
+//! Comprehensive HTTP & unit tests for Wave 6 Security Cases, Playbooks (two-person
+//! rule, target narrowing, atomic CAS, per-target undo), Blocklist Feeds (constant
+//! fallback, 24h rotation grace, MD5/ETag/304), Data Observability, Data Security,
+//! Data Sources (100k query cap & <=100 narrowing), Dashboards/PublicDashboard,
+//! Mattermost, VideoCall OAuth, and Topology.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use chrono::{Duration, Utc};
+use common::{api_key_headers, send, send_json, user_headers, TestResult};
+use ou_domain_platform::build_router;
+use ou_domain_platform::security_data::{
+    hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_NOT_FOUND_MESSAGE, DATA_SOURCE_MAX_QUERY_LENGTH,
+    SELF_APPROVAL_REFUSED_MESSAGE,
+};
+use ou_domain_platform::state::{
+    BlocklistFeedEntry, DashboardRecord, DataSourceRecord, PlatformDomainState, PlaybookRunStatus,
+    PlaybookStepResult, PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityCaseRecord,
+    SecurityPlaybookRunRecord,
+};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[tokio::test]
+async fn security_playbook_two_person_rule_target_narrowing_cas_and_undo() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let reject_run_id = Uuid::new_v4().to_string();
+
+    let make_run = |id: &str| SecurityPlaybookRunRecord {
+        id: id.to_string(),
+        project_id: project_id.clone(),
+        security_case_id: Some("case-1".to_string()),
+        playbook_name: "Contain Compromise".to_string(),
+        status: PlaybookRunStatus::WaitingForApproval,
+        triggered_by_user_id: "starter-alice".to_string(),
+        current_step_index: 0,
+        step_results: vec![PlaybookStepResult {
+            step_id: "step-contain".to_string(),
+            step_index: 0,
+            title: "Block attacker IPs".to_string(),
+            targets: vec![
+                PlaybookStepTarget {
+                    value: "203.0.113.1".to_string(),
+                    kind: "ip".to_string(),
+                    state: "Pending".to_string(),
+                },
+                PlaybookStepTarget {
+                    value: "203.0.113.2".to_string(),
+                    kind: "ip".to_string(),
+                    state: "Pending".to_string(),
+                },
+            ],
+            decision: None,
+            decided_by_user_id: None,
+            decision_comment: None,
+            kept_targets: vec![],
+        }],
+        version: 1,
+    };
+
+    state.store.upsert_playbook_run(make_run(&run_id)).await;
+    state
+        .store
+        .upsert_playbook_run(make_run(&reject_run_id))
+        .await;
+
+    let router = build_router(Arc::clone(&state));
+    let alice = user_headers("starter-alice", &project_id);
+    let bob = user_headers("approver-bob", &project_id);
+    let carol = user_headers("approver-carol", &project_id);
+
+    // 1. Approval readout
+    let readout = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approval"),
+        &bob,
+        None,
+    )
+    .await?;
+    assert_eq!(readout.status, StatusCode::OK);
+    assert_eq!(readout.json()?["standing"], "Waiting");
+
+    // 2. Two-person rule: starter Alice CANNOT self-approve!
+    let self_approve = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &alice,
+        &json!({ "comment": "approving myself" }),
+    )
+    .await?;
+    assert_eq!(self_approve.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        self_approve.json()?["message"],
+        SELF_APPROVAL_REFUSED_MESSAGE
+    );
+
+    // 3. Target narrowing: adding an unproposed target MUST be refused!
+    let add_target = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &bob,
+        &json!({ "targets": ["203.0.113.1", "198.51.100.99"] }),
+    )
+    .await?;
+    assert_eq!(add_target.status, StatusCode::BAD_REQUEST);
+
+    // Empty targets list refused
+    let empty_targets = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &bob,
+        &json!({ "targets": [] }),
+    )
+    .await?;
+    assert_eq!(empty_targets.status, StatusCode::BAD_REQUEST);
+
+    // 4. Atomic CAS: concurrent approval clicks by Bob (narrowing to .1) and Carol -> EXACTLY ONE wins!
+    let approve_uri = format!("/api/security-playbook-run/{run_id}/approve");
+    let bob_body = json!({ "comment": "narrowed", "targets": ["203.0.113.1"] });
+    let carol_body = json!({ "comment": "concurrent" });
+    let (r_bob, r_carol) = tokio::join!(
+        send_json(&router, Method::POST, &approve_uri, &bob, &bob_body),
+        send_json(&router, Method::POST, &approve_uri, &carol, &carol_body)
+    );
+    let r_bob = r_bob?;
+    let r_carol = r_carol?;
+    let ok_count = [r_bob.status, r_carol.status]
+        .into_iter()
+        .filter(|s| *s == StatusCode::OK)
+        .count();
+    assert_eq!(ok_count, 1, "CAS must allow exactly one approval");
+
+    // Verify narrowed/approved state and undo a contained target
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &run_id)
+        .await
+        .ok_or("run missing")?;
+    assert_eq!(stored.status, PlaybookRunStatus::Queued);
+
+    let undo_ok = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/undo"),
+        &bob,
+        &json!({ "stepId": "step-contain", "value": "203.0.113.1" }),
+    )
+    .await?;
+    assert_eq!(undo_ok.status, StatusCode::OK);
+    assert_eq!(undo_ok.json()?["state"], "Undone");
+
+    // Undoing an already-undone target fails with 400
+    let undo_again = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/undo"),
+        &bob,
+        &json!({ "stepId": "step-contain", "value": "203.0.113.1" }),
+    )
+    .await?;
+    assert_eq!(undo_again.status, StatusCode::BAD_REQUEST);
+
+    // 5. Reject run
+    let rej = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{reject_run_id}/reject"),
+        &alice,
+        &json!({ "comment": "false positive" }),
+    )
+    .await?;
+    assert_eq!(rej.status, StatusCode::OK);
+    assert_eq!(rej.json()?["decision"], "Rejected");
+
+    // 6. One-step block-address & block-campaign
+    let one_step = send_json(
+        &router,
+        Method::POST,
+        "/api/security-playbook-run/block-address",
+        &alice,
+        &json!({ "address": "203.0.113.55" }),
+    )
+    .await?;
+    assert_eq!(one_step.status, StatusCode::OK);
+    assert_eq!(one_step.json()?["needsApproval"], true);
+
+    let camp = send_json(
+        &router,
+        Method::POST,
+        "/api/security-playbook-run/block-campaign",
+        &alice,
+        &json!({ "addresses": ["203.0.113.55", "203.0.113.56"] }),
+    )
+    .await?;
+    assert_eq!(camp.status, StatusCode::OK);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_rotation_grace(
+) -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let now = Utc::now();
+    state.config.set_now(Some(now));
+
+    let project_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let initial_secret = "initial-firewall-feed-secret-token-value";
+
+    let mut protected = HashSet::new();
+    protected.insert("198.51.100.1".to_string());
+
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "Edge Firewalls".to_string(),
+            secret_hash: Some(hash_blocklist_secret(initial_secret)),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: vec!["192.0.2.10".to_string()],
+            entries: vec![
+                BlocklistFeedEntry {
+                    address: "203.0.113.7".to_string(),
+                    is_ipv6: false,
+                    comment: Some("Brute force".to_string()),
+                    active: true,
+                },
+                BlocklistFeedEntry {
+                    address: "2001:db8:bad::/48".to_string(),
+                    is_ipv6: true,
+                    comment: Some("Botnet".to_string()),
+                    active: true,
+                },
+                BlocklistFeedEntry {
+                    address: "198.51.100.1".to_string(),
+                    is_ipv6: false,
+                    comment: Some("Protected corporate gateway".to_string()),
+                    active: true,
+                },
+                BlocklistFeedEntry {
+                    address: "203.0.113.99".to_string(),
+                    is_ipv6: false,
+                    comment: None,
+                    active: false,
+                },
+            ],
+            protected_addresses: protected,
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await;
+
+    let router = build_router(Arc::clone(&state));
+    let auth = user_headers("sec-admin", &project_id);
+
+    // 1. Header route without Authorization -> 401 with WWW-Authenticate Basic
+    let no_auth = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/blocklist.txt"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(no_auth.status, StatusCode::UNAUTHORIZED);
+    assert!(no_auth
+        .header("www-authenticate")
+        .unwrap_or("")
+        .contains("Basic realm="));
+
+    // 2. Bearer auth + comments=1 -> excludes protected & inactive entries!
+    let bearer_hdr = format!("Bearer {initial_secret}");
+    let plain = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/blocklist.txt?comments=1"),
+        &[
+            ("authorization", &bearer_hdr),
+            ("x-forwarded-for", "192.0.2.10"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(plain.status, StatusCode::OK);
+    let plain_text = plain.text()?;
+    assert!(plain_text.contains("# Brute force\n203.0.113.7\n"));
+    assert!(plain_text.contains("2001:db8:bad::/48"));
+    assert!(
+        !plain_text.contains("198.51.100.1"),
+        "protected IP must be excluded"
+    );
+    assert!(
+        !plain_text.contains("203.0.113.99"),
+        "inactive IP must be excluded"
+    );
+    let etag = plain.header("etag").ok_or("etag missing")?.to_string();
+
+    // 3. If-None-Match -> 304 Not Modified
+    let not_mod = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/blocklist.txt?comments=1"),
+        &[
+            ("authorization", &bearer_hdr),
+            ("if-none-match", &etag),
+            ("x-forwarded-for", "192.0.2.10"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(not_mod.status, StatusCode::NOT_MODIFIED);
+
+    // 4. Basic auth + nftables.nft + nginx.conf + .md5
+    let basic_hdr = format!("Basic {}", STANDARD.encode(format!("fw:{initial_secret}")));
+    let nft = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/nftables.nft"),
+        &[
+            ("authorization", &basic_hdr),
+            ("x-forwarded-for", "192.0.2.10"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(nft.status, StatusCode::OK);
+    assert!(nft.text()?.contains("table inet oneuptime"));
+
+    let nginx = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{initial_secret}/nginx.conf"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(nginx.status, StatusCode::OK);
+    let nginx_body = nginx.text()?;
+    assert!(nginx_body.contains("deny 203.0.113.7;"));
+
+    let nginx_md5 = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{initial_secret}/nginx.conf.md5"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(nginx_md5.status, StatusCode::OK);
+    assert_eq!(nginx_md5.text()?.trim(), md5_hex(&nginx_body));
+
+    // 5. Source IP allowlist -> 403; HEAD does not increment fetch_count
+    let count_before_head = state
+        .store
+        .get_blocklist_feed(&feed_id)
+        .await
+        .ok_or("feed missing")?
+        .fetch_count;
+    let head_resp = send(
+        &router,
+        Method::HEAD,
+        &format!("/api/blocklist-feed/{feed_id}/{initial_secret}/blocklist.txt"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(head_resp.status, StatusCode::OK);
+    assert_eq!(
+        state
+            .store
+            .get_blocklist_feed(&feed_id)
+            .await
+            .ok_or("feed missing")?
+            .fetch_count,
+        count_before_head
+    );
+
+    let forbidden_ip = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{initial_secret}/blocklist.txt"),
+        &[("x-forwarded-for", "203.0.113.200")],
+        None,
+    )
+    .await?;
+    assert_eq!(forbidden_ip.status, StatusCode::FORBIDDEN);
+
+    // 6. Constant fallback: never echoes secret or URL; OPTIONS -> 200+Allow; POST -> 405+Allow
+    let near_miss = send(
+        &router,
+        Method::GET,
+        "/api/blocklist-feed/secret-leak-probe/extra/segments/bad",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(near_miss.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        near_miss.json()?["message"],
+        BLOCKLIST_FEED_NOT_FOUND_MESSAGE
+    );
+    assert!(!near_miss.text()?.contains("secret-leak-probe"));
+
+    let opt = send(
+        &router,
+        Method::OPTIONS,
+        "/api/blocklist-feed/anything",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(opt.status, StatusCode::OK);
+    assert_eq!(opt.header("allow"), Some("GET, HEAD, OPTIONS"));
+
+    let post_405 = send(
+        &router,
+        Method::POST,
+        "/api/blocklist-feed/anything",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(post_405.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(post_405.header("allow"), Some("GET, HEAD, OPTIONS"));
+
+    // 7. 24-hour rotation grace + immediate revoke
+    let rot = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+        &auth,
+        None,
+    )
+    .await?;
+    assert_eq!(rot.status, StatusCode::OK);
+    assert_eq!(rot.header("cache-control"), Some("no-store"));
+    let new_secret = rot.json()?["secret"]
+        .as_str()
+        .ok_or("missing rotated secret")?
+        .to_string();
+
+    // At +23h59m: old secret STILL works during 24h grace!
+    state
+        .config
+        .set_now(Some(now + Duration::hours(23) + Duration::minutes(59)));
+    let grace_ok = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{initial_secret}/blocklist.txt"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(grace_ok.status, StatusCode::OK);
+
+    // At +24h01m: old secret FAILS (404 on path secret), new secret WORKS!
+    state
+        .config
+        .set_now(Some(now + Duration::hours(24) + Duration::minutes(1)));
+    let grace_expired = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{initial_secret}/blocklist.txt"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(grace_expired.status, StatusCode::NOT_FOUND);
+
+    let new_ok = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{new_secret}/blocklist.txt"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(new_ok.status, StatusCode::OK);
+
+    // Protection check unavailable -> 503 + Retry-After: 60
+    let mut feed_unavail = state
+        .store
+        .get_blocklist_feed(&feed_id)
+        .await
+        .ok_or("feed missing")?;
+    feed_unavail.protection_check_unavailable = true;
+    state.store.upsert_blocklist_feed(feed_unavail).await;
+    let unavail_resp = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{new_secret}/blocklist.txt"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(unavail_resp.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(unavail_resp.header("retry-after"), Some("60"));
+
+    // Revoke secret ends ALL secrets immediately
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            &format!("/api/security-blocklist-feed/{feed_id}/revoke-secret"),
+            &auth,
+            None,
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    let after_revoke = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{new_secret}/blocklist.txt"),
+        &[("x-forwarded-for", "192.0.2.10")],
+        None,
+    )
+    .await?;
+    assert_eq!(after_revoke.status, StatusCode::NOT_FOUND);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn security_cases_data_obs_data_security_data_source_dashboards_integrations_and_topology(
+) -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let case_id = Uuid::new_v4().to_string();
+    let ds_id = Uuid::new_v4().to_string();
+    let pub_dash_id = Uuid::new_v4().to_string();
+    let priv_dash_id = Uuid::new_v4().to_string();
+
+    let mut ev_files = BTreeMap::new();
+    ev_files.insert(
+        "ev-1".to_string(),
+        ("pcap.bin".to_string(), b"EVIDENCE".to_vec()),
+    );
+    state
+        .store
+        .upsert_security_case(SecurityCaseRecord {
+            id: case_id.clone(),
+            project_id: project_id.clone(),
+            title: "Suspicious SSH".to_string(),
+            severity: "High".to_string(),
+            status: "Open".to_string(),
+            declared_incident_id: None,
+            ai_triage_status: "Idle".to_string(),
+            ai_response_status: "Idle".to_string(),
+            ai_response_actions: BTreeMap::new(),
+            evidence_files: ev_files,
+            attached_events: vec![],
+        })
+        .await;
+
+    state
+        .store
+        .upsert_data_source(DataSourceRecord {
+            id: ds_id.clone(),
+            project_id: project_id.clone(),
+            name: "Prom Main".to_string(),
+            data_source_type: "Prometheus".to_string(),
+            endpoint: "https://prom.internal".to_string(),
+        })
+        .await;
+
+    let mut dash_assets = BTreeMap::new();
+    dash_assets.insert("favicon".to_string(), b"ICO".to_vec());
+    dash_assets.insert("logo".to_string(), b"LOGO".to_vec());
+    dash_assets.insert("dark-theme-logo".to_string(), b"DARK".to_vec());
+    let mut stored_q = BTreeMap::new();
+    stored_q.insert("w-1".to_string(), "up{job=\"api\"}".to_string());
+
+    state
+        .store
+        .upsert_dashboard(DashboardRecord {
+            id: pub_dash_id.clone(),
+            project_id: project_id.clone(),
+            name: "Public SLO Board".to_string(),
+            description: "Shared reliability metrics".to_string(),
+            custom_domain: Some("dash.acme.test".to_string()),
+            is_public: true,
+            is_archived: false,
+            master_password: Some("dash-pass".to_string()),
+            stored_promql_queries: stored_q,
+            view_config: json!({ "widgets": ["w-1"] }),
+            assets: dash_assets,
+        })
+        .await;
+
+    state
+        .store
+        .upsert_dashboard(DashboardRecord {
+            id: priv_dash_id.clone(),
+            project_id: project_id.clone(),
+            name: "Private Board".to_string(),
+            description: "Internal".to_string(),
+            custom_domain: Some("priv-dash.acme.test".to_string()),
+            is_public: false,
+            is_archived: false,
+            master_password: None,
+            stored_promql_queries: BTreeMap::new(),
+            view_config: json!({}),
+            assets: BTreeMap::new(),
+        })
+        .await;
+
+    let router = build_router(Arc::clone(&state));
+    let auth = user_headers("user-1", &project_id);
+    let apikey = api_key_headers(&project_id);
+
+    // Detection rules, Security cases, AI triage/response, evidence, watchlists, campaigns, blocks
+    for uri in [
+        "/api/detection-rule/draft-with-ai",
+        "/api/detection-rule/retrohunt",
+        "/api/detection-rule/late-arrivals",
+        "/api/detection-rule/uncounted",
+        "/api/detection-rule/retention",
+        "/api/security-case/overview",
+        "/api/security-case/entity-activity",
+        "/api/security-case/connections",
+        "/api/security-case/connections/telemetry",
+        "/api/security-case/resource-security",
+        "/api/security-case/resource-security-scope",
+        "/api/security-case/incident-security",
+        "/api/security-case/setup/status",
+        "/api/security-case/setup/turn-on-recommended",
+        "/api/security-case/setup/test",
+        &format!("/api/security-case/{case_id}/declare-incident"),
+        &format!("/api/security-case/{case_id}/ai-triage"),
+        &format!("/api/security-case/{case_id}/ai-triage/start"),
+        &format!("/api/security-case/{case_id}/ai-triage/evidence"),
+        &format!("/api/security-case/{case_id}/ai-response"),
+        &format!("/api/security-case/{case_id}/ai-response/start"),
+        &format!("/api/security-case/{case_id}/ai-response/take-over"),
+        &format!("/api/security-case/{case_id}/ai-response/page-now"),
+        &format!("/api/security-case/{case_id}/ai-response/actions/act-1/approve"),
+        &format!("/api/security-case/{case_id}/ai-response/actions/act-2/decline"),
+        "/api/security-case-context/story",
+        "/api/security-case-context/impact",
+        "/api/security-case-context/matches",
+        "/api/security-watchlist/import",
+        "/api/security-watchlist/readers",
+        "/api/security-watchlist/read-now",
+        "/api/security-event/attack-campaigns",
+        "/api/security-event/attack-campaigns/block-check",
+        "/api/security-event/attack-campaigns/block",
+        "/api/security-event/attack-campaigns/network-check",
+        "/api/security-event/attack-campaigns/network-challenge",
+        "/api/security-event/attack-campaigns/of-case-address",
+        "/api/security-automatic-response-policy/overview",
+        "/api/security-block/check",
+        "/api/security-block/destinations",
+        "/api/security-block/for-values",
+        "/api/security-block/repeat-offenders",
+        "/api/security-block-cloud-waf/candidates",
+        "/api/security-block-cloud-waf/check-access",
+        "/api/security-block-cloud-waf/waf-1/remove",
+        "/api/security-event-connection/test",
+        "/api/security-event-connection/field-choices",
+        "/api/security-event-connection/conn-1/run",
+        "/api/security-event-connection/conn-1/crowdsec/lift-ban",
+        "/api/security-event-connection/conn-1/blocking/enable",
+        "/api/security-event-destination/test",
+        "/api/security-protected-entity/automatic",
+        "/api/security-trusted-proxies/automatic",
+        "/api/security-log-lines/check",
+        "/api/security-user-erasure-request/progress",
+    ] {
+        let r = send(&router, Method::POST, uri, &auth, None).await?;
+        assert_eq!(r.status, StatusCode::OK, "POST {uri} failed");
+    }
+
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/security-case-evidence/file/{project_id}/ev-1"),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/security-case-evidence/add-events",
+            &auth,
+            &json!({ "securityCaseId": case_id, "events": [{"id":"e1"}] })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+
+    // DataObservability badge + POST routes
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            "/api/data-observability/data-products/dp-1/badge?token=abc",
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            "/api/data-observability/data-products/dp-1/badge",
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    for uri in [
+        "/api/data-observability/overview",
+        "/api/data-observability/attention/count",
+        "/api/data-observability/stores/connect",
+        "/api/data-observability/stores/s1/collect-now",
+        "/api/data-observability/alerts/a1/explanation",
+        "/api/data-observability/checks/health",
+        "/api/data-observability/checks/c1/run-now",
+        "/api/data-observability/data-products/dp-1/sync",
+        "/api/data-observability/data-products/dp-1/badge/reset",
+        "/api/data-observability/reconciliations/r1/run-now",
+        "/api/data-observability/bi-connections",
+        "/api/data-observability/bi-connections/b1/sync",
+        "/api/data-observability/tables/freshness",
+        "/api/data-observability/tables/lineage/answer",
+        "/api/data-observability/pipelines/lineage",
+        "/api/data-observability/pipelines/p1/circuit-breaker",
+        "/api/data-observability/lineage/expand",
+        "/api/data-observability/storage-paths",
+        "/api/data-observability/storage-paths/sp-1",
+        "/api/data-observability/spend/summary",
+        // DataSecurity
+        "/api/data-security/overview",
+        "/api/data-security/audit-evidence/draft",
+        "/api/data-store/ds1/scan-now",
+        "/api/data-store/ds1/impact-assessment/draft",
+        "/api/data-store-finding/f1/scrub",
+        "/api/data-security-issue/i1/fix-plan",
+        "/api/data-security-issue-group/g1/fix",
+        "/api/data-security-ai-proposal/p1/approve",
+        &format!("/api/security-case/{case_id}/exposure-assessment"),
+        &format!("/api/security-case/{case_id}/exposure-assessment/assess"),
+        "/api/data-security-actions/run",
+        "/api/data-security-custom-data-type/draft-with-ai",
+    ] {
+        let r = send(&router, Method::POST, uri, &auth, None).await?;
+        assert_eq!(r.status, StatusCode::OK, "POST {uri} failed");
+    }
+
+    // DataSourceAPI: test, query, 100k char cap, <=100 serviceIds & <=100 seriesLabels, human-only
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/test",
+            &auth,
+            &json!({ "dataSourceId": ds_id })
+        )
+        .await?
+        .json()?["ok"],
+        true
+    );
+    let q_ok = send_json(
+        &router,
+        Method::POST,
+        "/api/data-source/query",
+        &auth,
+        &json!({
+            "dataSourceId": ds_id,
+            "query": "rate(http_requests_total[5m])",
+            "resultKind": "Table",
+            "startDate": "2026-03-01T00:00:00Z",
+            "endDate": "2026-03-01T01:00:00Z",
+            "stepInSeconds": 30,
+            "serviceIds": [Uuid::new_v4().to_string()],
+            "seriesLabels": { "env": "prod" }
+        }),
+    )
+    .await?;
+    assert_eq!(q_ok.status, StatusCode::OK);
+    assert_eq!(q_ok.json()?["resultKind"], "Table");
+
+    // API key rejected on /data-source/query (human member only)
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/query",
+            &apikey,
+            &json!({ "query": "up" })
+        )
+        .await?
+        .status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // > 100,000 char query rejected
+    let huge_q = "a".repeat(DATA_SOURCE_MAX_QUERY_LENGTH + 1);
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/query",
+            &auth,
+            &json!({
+                "query": huge_q,
+                "startDate": "2026-03-01T00:00:00Z",
+                "endDate": "2026-03-01T01:00:00Z"
+            }),
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // > 100 serviceIds rejected
+    let too_many_svcs: Vec<String> = (0..101).map(|_| Uuid::new_v4().to_string()).collect();
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/query",
+            &auth,
+            &json!({
+                "query": "up",
+                "startDate": "2026-03-01T00:00:00Z",
+                "endDate": "2026-03-01T01:00:00Z",
+                "serviceIds": too_many_svcs
+            }),
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // > 100 seriesLabels rejected
+    let mut too_many_labels = Map::new();
+    for i in 0..101 {
+        too_many_labels.insert(format!("k{i}"), Value::String("v".to_string()));
+    }
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/query",
+            &auth,
+            &json!({
+                "query": "up",
+                "startDate": "2026-03-01T00:00:00Z",
+                "endDate": "2026-03-01T01:00:00Z",
+                "seriesLabels": Value::Object(too_many_labels)
+            }),
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // DashboardAPI + PublicDashboard /llms.txt (200 public vs 404+noindex private/missing)
+    for uri in [
+        format!("/api/dashboard/seo/{pub_dash_id}"),
+        format!("/api/dashboard/favicon/{pub_dash_id}"),
+        format!("/api/dashboard/logo/{pub_dash_id}"),
+        format!("/api/dashboard/dark-theme-logo/{pub_dash_id}"),
+        "/api/dashboard/overview/dash.acme.test".to_string(),
+    ] {
+        assert_eq!(
+            send(&router, Method::GET, &uri, &[], None).await?.status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/dashboard/import/convert-query-with-ai",
+            &auth,
+            &json!({ "query": "up" })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/dashboard/domain",
+            &[],
+            &json!({ "domain": "dash.acme.test" })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    for uri in [
+        format!("/api/dashboard/metadata/{pub_dash_id}"),
+        format!("/api/dashboard/view-config/{pub_dash_id}"),
+        format!("/api/dashboard/attribute-values/{pub_dash_id}"),
+        format!("/api/dashboard/metric-types/{pub_dash_id}"),
+        format!("/api/dashboard/metrics-aggregate/{pub_dash_id}"),
+        format!("/api/dashboard/slo-history-aggregate/{pub_dash_id}"),
+        format!("/api/dashboard/resource-list/{pub_dash_id}/monitor"),
+    ] {
+        assert_eq!(
+            send(&router, Method::POST, &uri, &[], None).await?.status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/promql-query/{pub_dash_id}"),
+            &[],
+            &json!({ "widgetId": "w-1" })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/master-password/{pub_dash_id}"),
+            &[],
+            &json!({ "password": "dash-pass" })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/master-password/{pub_dash_id}"),
+            &[],
+            &json!({ "password": "nope" })
+        )
+        .await?
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/dashboard/header-counts",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/dashboard/home-overview",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+
+    // PublicDashboard /llms.txt
+    let pub_llms = send(
+        &router,
+        Method::GET,
+        &format!("/public-dashboard/{pub_dash_id}/llms.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(pub_llms.status, StatusCode::OK);
+    assert!(pub_llms.text()?.contains("# Public SLO Board"));
+
+    let host_dash_llms = send(
+        &router,
+        Method::GET,
+        "/llms.txt",
+        &[("host", "dash.acme.test")],
+        None,
+    )
+    .await?;
+    assert_eq!(host_dash_llms.status, StatusCode::OK);
+
+    let priv_llms = send(
+        &router,
+        Method::GET,
+        &format!("/public-dashboard/{priv_dash_id}/llms.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(priv_llms.status, StatusCode::NOT_FOUND);
+    assert_eq!(priv_llms.header("x-robots-tag"), Some("noindex"));
+
+    let priv_host_llms = send(
+        &router,
+        Method::GET,
+        "/llms.txt",
+        &[("host", "priv-dash.acme.test")],
+        None,
+    )
+    .await?;
+    assert_eq!(priv_host_llms.status, StatusCode::NOT_FOUND);
+    assert_eq!(priv_host_llms.header("x-robots-tag"), Some("noindex"));
+
+    // Mattermost routes
+    for uri in [
+        "/api/mattermost/teams",
+        "/api/mattermost/connect",
+        "/api/mattermost/channels/test",
+        "/api/mattermost/sign-in-link",
+        "/api/mattermost/interactive",
+        "/api/mattermost/dialog",
+    ] {
+        assert_eq!(
+            send(&router, Method::POST, uri, &auth, None).await?.status,
+            StatusCode::OK
+        );
+    }
+    for uri in [
+        "/api/mattermost/connected-teams",
+        "/api/mattermost/channels",
+        "/api/mattermost/account-suggestion",
+        "/api/mattermost/auth/user",
+    ] {
+        assert_eq!(
+            send(&router, Method::GET, uri, &auth, None).await?.status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        send(
+            &router,
+            Method::PUT,
+            "/api/mattermost/default-team",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+
+    // VideoCallConnection & VideoCallOAuth (Zoom, Google Meet, Microsoft Teams + Zoom webhook)
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/video-call-connection/test",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            "/api/video-call-connection/zoom-transcript-reconnect",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    for provider in ["zoom", "google-meet", "microsoft-teams"] {
+        let auth_url = send(
+            &router,
+            Method::GET,
+            &format!("/api/video-call-oauth/{provider}/authorize-url"),
+            &auth,
+            None,
+        )
+        .await?;
+        assert_eq!(auth_url.status, StatusCode::OK);
+        let cb = send(
+            &router,
+            Method::GET,
+            &format!("/api/video-call-oauth/{provider}/callback?code=abc123&state=s1"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(cb.status, StatusCode::OK);
+    }
+    let zoom_challenge = send_json(
+        &router,
+        Method::POST,
+        "/api/video-call-oauth/zoom/events",
+        &[],
+        &json!({ "event": "endpoint.url_validation", "payload": { "plainToken": "tok-123" } }),
+    )
+    .await?;
+    assert_eq!(zoom_challenge.status, StatusCode::OK);
+    assert_eq!(zoom_challenge.json()?["plainToken"], "tok-123");
+    assert!(zoom_challenge.json()?["encryptedToken"].as_str().is_some());
+
+    // Topology & Telemetry dependency/status/receiving-gaps/rule-run
+    for uri in [
+        "/api/telemetry/topology/service-map",
+        "/api/telemetry/topology/infrastructure",
+        "/api/telemetry/topology/infrastructure/collection",
+        "/api/telemetry/topology/infrastructure/collection-search",
+        "/api/telemetry/topology/entity",
+        "/api/telemetry/topology/entity/connections",
+        "/api/telemetry/topology/entity/all-time",
+        "/api/telemetry/topology/entity/all-time/connections",
+        "/api/telemetry/message-queues/topology",
+        "/api/telemetry/service-dependency-timeseries",
+        "/api/telemetry/service-operational-status",
+        "/api/receiving-gaps",
+        "/api/rule-run/owner/rule-1/run",
+    ] {
+        assert_eq!(
+            send(&router, Method::POST, uri, &auth, None).await?.status,
+            StatusCode::OK
+        );
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
+    let executor = Arc::new(ou_domain_platform::state::InMemoryDataSourceExecutor::default());
+    let state = Arc::new(PlatformDomainState::with_components(
+        ou_domain_platform::state::PlatformConfig::default(),
+        Arc::new(ou_domain_platform::state::InMemoryPlatformStore::new()),
+        Arc::clone(&executor) as Arc<dyn ou_domain_platform::state::DataSourceExecutor>,
+        Arc::new(ou_domain_platform::state::InMemoryOAuthProvider),
+        Arc::new(ou_domain_platform::state::InMemoryHealthProbe::default()),
+        Arc::new(ou_domain_platform::state::InMemoryImporterClient::default()),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    let other_project_id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let ds_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let dash_priv_id = Uuid::new_v4().to_string();
+    let dash_arch_id = Uuid::new_v4().to_string();
+
+    state
+        .store
+        .upsert_playbook_run(SecurityPlaybookRunRecord {
+            id: run_id.clone(),
+            project_id: project_id.clone(),
+            security_case_id: None,
+            playbook_name: "Running Playbook".to_string(),
+            status: PlaybookRunStatus::Running,
+            triggered_by_user_id: "u1".to_string(),
+            current_step_index: 0,
+            step_results: vec![],
+            version: 1,
+        })
+        .await;
+
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "No Secret Yet".to_string(),
+            secret_hash: None,
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: vec![],
+            entries: vec![],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await;
+
+    state
+        .store
+        .upsert_data_source(DataSourceRecord {
+            id: ds_id.clone(),
+            project_id: project_id.clone(),
+            name: "DS".to_string(),
+            data_source_type: "Prometheus".to_string(),
+            endpoint: "".to_string(),
+        })
+        .await;
+
+    state
+        .store
+        .upsert_dashboard(DashboardRecord {
+            id: dash_priv_id.clone(),
+            project_id: project_id.clone(),
+            name: "Private".to_string(),
+            description: "".to_string(),
+            custom_domain: None,
+            is_public: false,
+            is_archived: false,
+            master_password: None,
+            stored_promql_queries: BTreeMap::new(),
+            view_config: json!({}),
+            assets: BTreeMap::new(),
+        })
+        .await;
+
+    state
+        .store
+        .upsert_dashboard(DashboardRecord {
+            id: dash_arch_id.clone(),
+            project_id: project_id.clone(),
+            name: "Archived".to_string(),
+            description: "".to_string(),
+            custom_domain: None,
+            is_public: true,
+            is_archived: true,
+            master_password: None,
+            stored_promql_queries: BTreeMap::new(),
+            view_config: json!({}),
+            assets: BTreeMap::new(),
+        })
+        .await;
+
+    let router = build_router(Arc::clone(&state));
+    let auth = user_headers("u2", &project_id);
+    let other_auth = user_headers("u3", &other_project_id);
+
+    // Unknown action 404s across Security/DataSecurity
+    for uri in [
+        "/api/detection-rule/unknown",
+        "/api/security-case/setup/unknown",
+        "/api/security-case-context/unknown",
+        "/api/security-watchlist/unknown",
+        "/api/security-event/attack-campaigns/unknown",
+        "/api/security-block/unknown",
+        "/api/security-case/c1/exposure-assessment/unknown",
+    ] {
+        assert_eq!(
+            send(&router, Method::POST, uri, &auth, None).await?.status,
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+
+    // Missing SecurityCase & Evidence
+    for uri in [
+        "/api/security-case/missing/declare-incident",
+        "/api/security-case/missing/ai-triage",
+        "/api/security-case/missing/ai-triage/start",
+        "/api/security-case/missing/ai-triage/evidence",
+        "/api/security-case/missing/ai-response",
+        "/api/security-case/missing/ai-response/start",
+        "/api/security-case/missing/ai-response/actions/a/approve",
+    ] {
+        assert_eq!(
+            send(&router, Method::POST, uri, &auth, None).await?.status,
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/security-case-evidence/file/{other_project_id}/ev-1"),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/security-case-evidence/file/{project_id}/missing"),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/security-case-evidence/add-events",
+            &auth,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/security-case-evidence/add-events",
+            &auth,
+            &json!({ "securityCaseId": "missing" })
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Playbook run error branches: Running status, readout for Running/missing, undo while Running, missing fields, empty block addresses
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/approve"),
+            &auth,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/approval"),
+            &auth,
+            None
+        )
+        .await?
+        .json()?["standing"],
+        "No Longer Waiting"
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/security-playbook-run/missing/approval",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/undo"),
+            &auth,
+            &json!({ "stepId": "s", "value": "v" })
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/undo"),
+            &auth,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/security-playbook-run/block-address",
+            &auth,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Blocklist feed edge branches: bad file, bad feedId, missing feed, invalid Basic auth, rotate from None, empty nftables, If-None-Match: *
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/blocklist-feed/{feed_id}/unknown.xml"),
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            "/api/blocklist-feed/not-uuid/blocklist.txt",
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/blocklist-feed/{}/blocklist.txt", Uuid::new_v4()),
+            &[("authorization", "Bearer tok")],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/blocklist-feed/{feed_id}/blocklist.txt"),
+            &[("authorization", "Digest foo")],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/blocklist-feed/{feed_id}/blocklist.txt"),
+            &[("authorization", "Basic !!!notbase64")],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/blocklist-feed/{feed_id}/blocklist.txt"),
+            &[(
+                "authorization",
+                &format!("Basic {}", STANDARD.encode("nocolon"))
+            )],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/blocklist-feed/{feed_id}/blocklist.txt"),
+            &[("authorization", "Bearer wrong")],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::OPTIONS,
+            &format!("/api/blocklist-feed/{feed_id}/blocklist.txt"),
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            &format!("/api/blocklist-feed/{feed_id}/blocklist.txt"),
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    // Rotate when secret_hash was None -> mints first secret, then fetch empty nftables + If-None-Match: * -> 304
+    let first_rot = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+        &auth,
+        None,
+    )
+    .await?;
+    assert_eq!(first_rot.status, StatusCode::OK);
+    let sec = first_rot.json()?["secret"]
+        .as_str()
+        .ok_or("missing secret")?
+        .to_string();
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/blocklist-feed/{feed_id}/{sec}/nftables.nft"),
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/blocklist-feed/{feed_id}/{sec}/blocklist.txt"),
+            &[("if-none-match", "*")],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_MODIFIED
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/security-blocklist-feed/missing/rotate-secret",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            "/api/security-blocklist-feed/missing/revoke-secret",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // DataSource edge & error branches
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/test",
+            &auth,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/test",
+            &auth,
+            &json!({ "dataSourceId": "missing" })
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    // Empty endpoint causes test_connection error -> returns 200 { ok: false }
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/test",
+            &auth,
+            &json!({ "dataSourceId": ds_id })
+        )
+        .await?
+        .json()?["ok"],
+        false
+    );
+    *executor.fail_test_message.write() = Some("timeout".to_string());
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/test",
+            &auth,
+            &json!({ "dataSourceId": ds_id })
+        )
+        .await?
+        .json()?["ok"],
+        false
+    );
+    *executor.fail_test_message.write() = None;
+
+    // Built-in project-metrics TimeSeries query + all validation errors
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/query",
+            &auth,
+            &json!({
+                "dataSourceId": "project-metrics",
+                "query": "up",
+                "startDate": "2026-03-01T00:00:00Z",
+                "endDate": "2026-03-01T01:00:00Z"
+            })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    for bad_body in [
+        json!({ "query": "  " }),
+        json!({ "query": "up" }),
+        json!({ "query": "up", "startDate": "2026-03-01T00:00:00Z" }),
+        json!({ "query": "up", "startDate": "bad", "endDate": "2026-03-01T01:00:00Z" }),
+        json!({ "query": "up", "startDate": "2026-03-01T01:00:00Z", "endDate": "bad" }),
+        json!({ "query": "up", "startDate": "2026-03-01T02:00:00Z", "endDate": "2026-03-01T01:00:00Z" }),
+        json!({ "query": "up", "startDate": "2026-03-01T00:00:00Z", "endDate": "2026-03-01T01:00:00Z", "serviceIds": "not-array" }),
+        json!({ "query": "up", "startDate": "2026-03-01T00:00:00Z", "endDate": "2026-03-01T01:00:00Z", "serviceIds": [123] }),
+        json!({ "query": "up", "startDate": "2026-03-01T00:00:00Z", "endDate": "2026-03-01T01:00:00Z", "serviceIds": ["not-uuid"] }),
+        json!({ "query": "up", "startDate": "2026-03-01T00:00:00Z", "endDate": "2026-03-01T01:00:00Z", "seriesLabels": "not-obj" }),
+        json!({ "query": "up", "startDate": "2026-03-01T00:00:00Z", "endDate": "2026-03-01T01:00:00Z", "seriesLabels": { "k": 123 } }),
+        json!({ "query": "up", "startDate": "2026-03-01T00:00:00Z", "endDate": "2026-03-01T01:00:00Z", "seriesLabels": { "k": "x".repeat(4097) } }),
+    ] {
+        assert_eq!(
+            send_json(
+                &router,
+                Method::POST,
+                "/api/data-source/query",
+                &auth,
+                &bad_body
+            )
+            .await?
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/data-source/query",
+            &auth,
+            &json!({
+                "dataSourceId": "missing-ds",
+                "query": "up",
+                "startDate": "2026-03-01T00:00:00Z",
+                "endDate": "2026-03-01T01:00:00Z"
+            })
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Dashboard & VideoCall edge branches
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/dashboard/seo/{dash_arch_id}"),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/dashboard/seo/{dash_priv_id}"),
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/dashboard/seo/{dash_priv_id}"),
+            &other_auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/dashboard/seo/{dash_priv_id}"),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/dashboard/favicon/{dash_priv_id}"),
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/dashboard/import/convert-query-with-ai",
+            &auth,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/dashboard/domain",
+            &auth,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/promql-query/{dash_priv_id}"),
+            &auth,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/promql-query/{dash_priv_id}"),
+            &auth,
+            &json!({ "widgetId": "missing" })
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/master-password/{dash_priv_id}"),
+            &auth,
+            &json!({ "password": "x" })
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(&router, Method::GET, "/llms.txt", &[], None)
+            .await?
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            "/api/video-call-oauth/unknown/authorize-url",
+            &auth,
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            "/api/video-call-oauth/zoom/callback",
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            "/api/video-call-oauth/zoom/events",
+            &[],
+            &json!({ "event": "meeting.ended" })
+        )
+        .await?
+        .json()?["received"],
+        true
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let form_id = Uuid::new_v4().to_string();
+
+    state
+        .store
+        .upsert_form(ou_domain_platform::state::FormRecord {
+            id: form_id,
+            project_id: project_id.clone(),
+            share_key: Uuid::new_v4().to_string(),
+            custom_domain: Some("badjson.acme.test".to_string()),
+            cname_verification_token: None,
+            title: "T".to_string(),
+            description: "D".to_string(),
+            fields: vec![],
+            is_enabled: true,
+            require_sign_in: false,
+            ip_allowlist: vec![],
+        })
+        .await;
+
+    state
+        .store
+        .upsert_playbook_run(SecurityPlaybookRunRecord {
+            id: run_id.clone(),
+            project_id: project_id.clone(),
+            security_case_id: None,
+            playbook_name: "Check Targets".to_string(),
+            status: PlaybookRunStatus::WaitingForApproval,
+            triggered_by_user_id: "starter".to_string(),
+            current_step_index: 0,
+            step_results: vec![PlaybookStepResult {
+                step_id: "s1".to_string(),
+                step_index: 0,
+                title: "Step 1".to_string(),
+                targets: vec![PlaybookStepTarget {
+                    value: "1.2.3.4".to_string(),
+                    kind: "ip".to_string(),
+                    state: "Pending".to_string(),
+                }],
+                decision: None,
+                decided_by_user_id: None,
+                decision_comment: None,
+                kept_targets: vec![],
+            }],
+            version: 1,
+        })
+        .await;
+
+    let router = build_router(Arc::clone(&state));
+    let approver = user_headers("approver", &project_id);
+
+    // Playbook target type validation (non-array & empty string)
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/approve"),
+            &approver,
+            &json!({ "targets": "not-array" })
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/approve"),
+            &approver,
+            &json!({ "targets": [""] })
+        )
+        .await?
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    // Undo missing step & missing target -> 404
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/undo"),
+            &approver,
+            &json!({ "stepId": "no-step", "value": "1.2.3.4" })
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/undo"),
+            &approver,
+            &json!({ "stepId": "s1", "value": "9.9.9.9" })
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    // Reject then check approval readout -> "Rejected"
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/reject"),
+            &approver,
+            &json!({})
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{run_id}/approval"),
+            &approver,
+            None
+        )
+        .await?
+        .json()?["standing"],
+        "Rejected"
+    );
+
+    // Custom domain form invalid JSON body across all POST routes
+    let cd_hdrs = [
+        ("host", "badjson.acme.test"),
+        ("origin", "https://badjson.acme.test"),
+        ("content-type", "application/json"),
+    ];
+    for path in [
+        "/api/form/custom-domain/submit",
+        "/api/form/custom-domain/follow-up",
+        "/api/form/custom-domain/follow-up/reply",
+        "/api/form/custom-domain/follow-up/people",
+        "/api/form/custom-domain/follow-up/stop",
+    ] {
+        assert_eq!(
+            send(
+                &router,
+                Method::POST,
+                path,
+                &cd_hdrs,
+                Some(b"{broken".to_vec())
+            )
+            .await?
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    Ok(())
+}

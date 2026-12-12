@@ -428,45 +428,30 @@ pub fn generate_short_id() -> String {
 pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         // -- Public .ics Capability Feeds (NO auth middleware, NO scheme redirect) --
-        .route(
-            "/on-call-calendar/user/{token}/shifts.ics",
-            any(public_on_call_user_ics),
-        )
-        .route(
-            "/on-call-calendar/schedule/{token}/schedule.ics",
-            any(public_on_call_schedule_ics),
-        )
-        .route(
-            "/on-call-calendar/project/{token}/project.ics",
-            any(public_on_call_project_ics),
-        )
-        .route(
-            "/scheduled-maintenance-calendar/project/{token}/maintenance.ics",
-            any(public_maintenance_project_ics),
-        )
-        // -- Constant Fallback Routes (never log URL/token!) --
-        .route(
-            "/on-call-calendar/user/{*rest}",
-            any(calendar_feed_fallback),
-        )
+        // Catch-all dispatch per prefix ensures typos/truncated URLs always hit the
+        // constant fallback without ever logging URLs or tokens.
         .route("/on-call-calendar/user", any(calendar_feed_fallback))
         .route(
-            "/on-call-calendar/schedule/{*rest}",
-            any(calendar_feed_fallback),
+            "/on-call-calendar/user/{*rest}",
+            any(public_on_call_user_dispatch),
         )
         .route("/on-call-calendar/schedule", any(calendar_feed_fallback))
         .route(
-            "/on-call-calendar/project/{*rest}",
-            any(calendar_feed_fallback),
+            "/on-call-calendar/schedule/{*rest}",
+            any(public_on_call_schedule_dispatch),
         )
         .route("/on-call-calendar/project", any(calendar_feed_fallback))
         .route(
-            "/scheduled-maintenance-calendar/project/{*rest}",
-            any(calendar_feed_fallback),
+            "/on-call-calendar/project/{*rest}",
+            any(public_on_call_project_dispatch),
         )
         .route(
             "/scheduled-maintenance-calendar/project",
             any(calendar_feed_fallback),
+        )
+        .route(
+            "/scheduled-maintenance-calendar/project/{*rest}",
+            any(public_maintenance_project_dispatch),
         )
         // -- Session Calendar Management Routes --
         .route(
@@ -575,74 +560,90 @@ async fn calendar_feed_fallback(method: Method) -> Response {
     PlatformError::NotFound("Not found.".to_string()).into_response()
 }
 
-async fn public_on_call_user_ics(
+async fn public_on_call_user_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
     headers: HeaderMap,
-    Path(token): Path<String>,
+    Path(rest): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let schedule_filter = query.get("schedule").map(String::as_str);
-    serve_public_ics_feed(
-        &state,
-        CalendarFeedKind::OnCallUser,
-        method,
-        &headers,
-        &token,
-        schedule_filter,
-    )
-    .await
+    let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+    if let [token, "shifts.ics"] = parts.as_slice() {
+        let schedule_filter = query.get("schedule").map(String::as_str);
+        return serve_public_ics_feed(
+            &state,
+            CalendarFeedKind::OnCallUser,
+            method,
+            &headers,
+            token,
+            schedule_filter,
+        )
+        .await;
+    }
+    calendar_feed_fallback(method).await
 }
 
-async fn public_on_call_schedule_ics(
+async fn public_on_call_schedule_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
     headers: HeaderMap,
-    Path(token): Path<String>,
+    Path(rest): Path<String>,
 ) -> Response {
-    serve_public_ics_feed(
-        &state,
-        CalendarFeedKind::OnCallSchedule,
-        method,
-        &headers,
-        &token,
-        None,
-    )
-    .await
+    let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+    if let [token, "schedule.ics"] = parts.as_slice() {
+        return serve_public_ics_feed(
+            &state,
+            CalendarFeedKind::OnCallSchedule,
+            method,
+            &headers,
+            token,
+            None,
+        )
+        .await;
+    }
+    calendar_feed_fallback(method).await
 }
 
-async fn public_on_call_project_ics(
+async fn public_on_call_project_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
     headers: HeaderMap,
-    Path(token): Path<String>,
+    Path(rest): Path<String>,
 ) -> Response {
-    serve_public_ics_feed(
-        &state,
-        CalendarFeedKind::OnCallProject,
-        method,
-        &headers,
-        &token,
-        None,
-    )
-    .await
+    let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+    if let [token, "project.ics"] = parts.as_slice() {
+        return serve_public_ics_feed(
+            &state,
+            CalendarFeedKind::OnCallProject,
+            method,
+            &headers,
+            token,
+            None,
+        )
+        .await;
+    }
+    calendar_feed_fallback(method).await
 }
 
-async fn public_maintenance_project_ics(
+async fn public_maintenance_project_dispatch(
     State(state): State<Arc<PlatformDomainState>>,
     method: Method,
     headers: HeaderMap,
-    Path(token): Path<String>,
+    Path(rest): Path<String>,
 ) -> Response {
-    serve_public_ics_feed(
-        &state,
-        CalendarFeedKind::ScheduledMaintenanceProject,
-        method,
-        &headers,
-        &token,
-        None,
-    )
-    .await
+    let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+    if let [token, "maintenance.ics"] = parts.as_slice() {
+        return serve_public_ics_feed(
+            &state,
+            CalendarFeedKind::ScheduledMaintenanceProject,
+            method,
+            &headers,
+            token,
+            None,
+        )
+        .await;
+    }
+    calendar_feed_fallback(method).await
 }
 
 async fn serve_public_ics_feed(
