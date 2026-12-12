@@ -160,7 +160,7 @@ fn an_ollama_answer_is_read_as_node_reads_it() -> TestResult {
         ),
         (0, 3, 3)
     );
-    assert_eq!(answer.model_name.as_deref(), Some("qwen3:8b"));
+    assert_eq!(answer.model_name.as_deref(), Some("requested-model"));
     Ok(())
 }
 
@@ -231,5 +231,30 @@ fn an_anthropic_answer_is_read_as_node_reads_it() -> TestResult {
         Some(vec![call("", "query_logs", json!({}), None)])
     );
     assert_eq!(answer.stop_reason, Some(StopReason::ToolUse));
+    Ok(())
+}
+
+#[test]
+fn an_answer_names_the_model_that_was_asked_for() -> TestResult {
+    let answers = [
+        (
+            LlmType::OpenAI,
+            json!({"model": "gpt-4o-2024-08-06", "choices": [{"message": {"content": "ok"}}]}),
+        ),
+        (
+            LlmType::Anthropic,
+            json!({"model": "claude-x-20260101", "content": [{"type": "text", "text": "ok"}]}),
+        ),
+        (
+            LlmType::Ollama,
+            json!({"model": "llama3.1:latest", "message": {"content": "ok"}}),
+        ),
+    ];
+    for (llm_type, body) in answers {
+        assert_eq!(
+            read(llm_type, &body)?.model_name.as_deref(),
+            Some("requested-model")
+        );
+    }
     Ok(())
 }

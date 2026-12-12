@@ -2125,12 +2125,9 @@ fn parse_openai_response(
         }
     };
 
-    let model_name = root
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(requested_model)
-        .to_string();
+    // Node's answer names the model it asked for, not the one the
+    // provider says answered.
+    let model_name = requested_model.to_string();
 
     let choice = root
         .get("choices")
@@ -2334,12 +2331,9 @@ fn parse_anthropic_response(
         return Err(LlmError::Unanswered(describe_anthropic_refusal(&root)));
     }
 
-    let model_name = root
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(requested_model)
-        .to_string();
+    // Node's answer names the model it asked for, not the one the
+    // provider says answered.
+    let model_name = requested_model.to_string();
 
     // Node's getAnthropicContentBlocks: the blocks that are objects (an array
     // is one to JavaScript, with no type).
@@ -2464,12 +2458,9 @@ fn parse_ollama_response(
         .and_then(|v| v.as_object().cloned())
         .ok_or_else(|| LlmError::InvalidResponse("invalid Ollama JSON body".to_string()))?;
 
-    let model_name = root
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(requested_model)
-        .to_string();
+    // Node's answer names the model it asked for, not the one the
+    // provider says answered.
+    let model_name = requested_model.to_string();
 
     let message = root
         .get("message")
