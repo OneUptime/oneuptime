@@ -319,6 +319,7 @@ fn waiting_request(
         status: PublicNoteApprovalStatus::PendingApproval,
         current_step_order,
         step_records: Vec::new(),
+        submitted_by_user_id: None,
     }
 }
 
@@ -2105,8 +2106,10 @@ async fn approval_actions_answer_where_the_note_stands() -> TestResult {
         .await?,
         stands(NOTE_1, "Rejected", false)
     );
+    // Sent again by an editor who approves no step of it.
+    let editor = w.sign_in(LIMITED, &["ProjectMember"])?;
     assert_eq!(
-        w.post(&draft_uri("resubmit"), &owner, json!({})).await?,
+        w.post(&draft_uri("resubmit"), &editor, json!({})).await?,
         stands(NOTE_1, "WaitingForApproval", false)
     );
     assert_eq!(
@@ -2229,6 +2232,83 @@ async fn deciding_reads_the_note_with_the_callers_permissions() -> TestResult {
             json!({}),
         )
         .await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("Published"))
+    );
+    Ok(())
+}
+
+const SENT_BY_YOU: &str =
+    "You sent this public note for approval, so someone else has to approve or reject it.";
+
+/// `PublicNoteApproval.getDecisionRefusal` (`sentByYou`): whoever sent a note for approval -
+/// its author, or who sent it again after a rejection - may not approve or reject it, even
+/// when they are an approver, so no note reaches status pages on its sender's word alone.
+#[tokio::test]
+async fn nobody_decides_a_public_note_they_sent_for_approval() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_approval_policy(kind, approval_steps(&[(1, "Comms", &[OWNER, MEMBER], &[])]))
+        .await?;
+    let owner = w.owner()?;
+    let member = w.sign_in(MEMBER, &["ProjectMember"])?;
+    // The owner wrote the note; it waits, never asked about yet.
+    let mut draft = note(NOTE_1, kind, INC_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    let uri = |action: &str| format!("/incident-public-note/{NOTE_1}/{action}");
+
+    for (action, body) in [
+        ("approve", json!({})),
+        ("reject", json!({ "reason": "No." })),
+    ] {
+        assert_refused(
+            &w.post(&uri(action), &owner, body).await?,
+            StatusCode::BAD_REQUEST,
+            SENT_BY_YOU,
+        );
+    }
+    assert!(w.store.get_approval_request(kind, NOTE_1).await?.is_none());
+    let summary = |caller| {
+        let w = &w;
+        async move {
+            let (_, body) = w
+                .post(
+                    "/incident-public-note/approval/notes",
+                    caller,
+                    json!({ "noteIds": [NOTE_1] }),
+                )
+                .await?;
+            Ok::<_, Box<dyn Error>>(body["notes"][0]["canCallerDecide"].clone())
+        }
+    };
+    assert_eq!(summary(&owner).await?, json!(false));
+    assert_eq!(summary(&member).await?, json!(true));
+
+    // Another approver rejects it; the request keeps who sent it.
+    let (status, body) = w
+        .post(&uri("reject"), &member, json!({ "reason": "Say when." }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let request = w
+        .store
+        .get_approval_request(kind, NOTE_1)
+        .await?
+        .ok_or("request")?;
+    assert_eq!(request.submitted_by_user_id.as_deref(), Some(OWNER));
+
+    // Sent again by the member, it is the member's to wait on: the owner decides it now.
+    let (status, body) = w.post(&uri("resubmit"), &member, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_refused(
+        &w.post(&uri("approve"), &member, json!({})).await?,
+        StatusCode::BAD_REQUEST,
+        SENT_BY_YOU,
+    );
+    let (status, body) = w.post(&uri("approve"), &owner, json!({})).await?;
     assert_eq!(
         (status, body["state"].clone()),
         (StatusCode::OK, json!("Published"))
@@ -2368,9 +2448,10 @@ async fn deciding_takes_an_approver_of_the_step_the_note_waits_for() -> TestResu
         NOT_WAITING,
     );
 
-    // Sent again, it is a new round: the owner approves step 1 again.
+    // Sent again - by the member, who decides none of it - it is a new round: the owner
+    // approves step 1 again.
     assert_eq!(
-        w.post(&uri("resubmit"), &owner, json!({})).await?.0,
+        w.post(&uri("resubmit"), &member, json!({})).await?.0,
         StatusCode::OK
     );
     assert_eq!(
@@ -2442,8 +2523,10 @@ async fn deciding_names_the_step_as_node_does() -> TestResult {
         NoteKind::IncidentEpisodePublicNote,
         NoteKind::ScheduledMaintenancePublicNote,
     ] {
+        // The member wrote it: the owner, who did not, decides it.
         let mut draft = note(NOTE_1, kind, EP_1);
         draft.is_published = false;
+        draft.created_by_user_id = Some(MEMBER.to_string());
         w.store.upsert_note(draft).await?;
     }
     let episode_note = format!("/incident-episode-public-note/{NOTE_1}/approve");

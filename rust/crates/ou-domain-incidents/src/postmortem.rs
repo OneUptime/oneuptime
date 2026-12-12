@@ -684,6 +684,7 @@ impl PublicNoteApprovalEngine {
         let state = PublicNoteApprovalState::of(&note, request.as_ref());
         let position = decision_position(
             state,
+            &note,
             request.as_ref(),
             &steps,
             &user_id,
@@ -706,6 +707,7 @@ impl PublicNoteApprovalEngine {
             status: PublicNoteApprovalStatus::PendingApproval,
             current_step_order: position.step.order,
             step_records: Vec::new(),
+            submitted_by_user_id: note.created_by_user_id.clone(),
         });
         request.step_records.push(PublicNoteApprovalStepRecord {
             order: position.step.order,
@@ -825,6 +827,8 @@ impl PublicNoteApprovalEngine {
 
         request.status = PublicNoteApprovalStatus::PendingApproval;
         request.current_step_order = policy.steps.iter().map(|s| s.order).min().unwrap_or(0);
+        // Whoever sends it again sent this round (`startRound`): someone else decides it.
+        request.submitted_by_user_id = props.user_id.clone();
         self.store.upsert_approval_request(request.clone()).await?;
 
         Ok(PublicNoteApprovalOutcome::of(&note, &request))
@@ -914,8 +918,16 @@ impl PublicNoteApprovalEngine {
             let req = self.store.get_approval_request(note_kind, &note.id).await?;
             let state = PublicNoteApprovalState::of(&note, req.as_ref());
             let can_decide = decider.as_deref().is_some_and(|user_id| {
-                decision_position(state, req.as_ref(), &steps, user_id, caller_team_ids, true)
-                    .is_ok()
+                decision_position(
+                    state,
+                    &note,
+                    req.as_ref(),
+                    &steps,
+                    user_id,
+                    caller_team_ids,
+                    true,
+                )
+                .is_ok()
             });
 
             out.push(PublicNoteApprovalNoteSummary {
@@ -963,6 +975,8 @@ impl PublicNoteApprovalEngine {
 /// `PublicNoteApprovalMessages`: why a decision is refused.
 const NOT_WAITING: &str = "This public note is not waiting for approval.";
 const NO_STEPS: &str = "Nobody can approve this public note: no approvers are set up. A Project Admin can add them in Settings > Public Note Approval.";
+const SENT_BY_YOU: &str =
+    "You sent this public note for approval, so someone else has to approve or reject it.";
 const APPROVED_EARLIER_STEP: &str =
     "You approved an earlier step of this public note, so someone else has to approve this one.";
 const REASON_REQUIRED: &str = "Say why the public note is rejected: its author sees the reason.";
@@ -1098,10 +1112,12 @@ fn approved_in_round(request: &PublicNoteApprovalRequestRecord, user_id: &str) -
 
 /// `PublicNoteApproval.getDecisionRefusal` for a person: the step the note waits for, or why
 /// they may not make this decision on it now. Either decision takes someone named on that
-/// step; approving also takes someone who did not approve an earlier step in this round.
-/// (Node also refuses the person who sent the note for approval: the request keeps no sender.)
+/// step who did not send the note for approval - its author, or who sent it again - so no
+/// note reaches status pages on its sender's word alone; approving also takes someone who
+/// did not approve an earlier step in this round.
 fn decision_position<'a>(
     state: PublicNoteApprovalState,
+    note: &NoteRecord,
     request: Option<&PublicNoteApprovalRequestRecord>,
     steps: &'a [PublicNoteApprovalPolicyStep],
     user_id: &str,
@@ -1122,6 +1138,14 @@ fn decision_position<'a>(
             "You are not an approver of {}, which this public note is waiting for.",
             position.label()
         ));
+    }
+    // A note that waits without a request was sent by its author when it was written.
+    let sender = match request {
+        Some(request) => request.submitted_by_user_id.as_deref(),
+        None => note.created_by_user_id.as_deref(),
+    };
+    if sender.is_some_and(|sender| sender.eq_ignore_ascii_case(user_id)) {
+        return Err(SENT_BY_YOU.to_string());
     }
     if approve && request.is_some_and(|request| approved_in_round(request, user_id)) {
         return Err(APPROVED_EARLIER_STEP.to_string());

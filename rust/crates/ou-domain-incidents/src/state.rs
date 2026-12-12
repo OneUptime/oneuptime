@@ -944,6 +944,11 @@ pub struct PublicNoteApprovalRequestRecord {
     pub current_step_order: u32,
     /// Per-step decision log.
     pub step_records: Vec<PublicNoteApprovalStepRecord>,
+    /// Who sent the note for approval in this round (`round.submittedByUserId`): its author,
+    /// or the person who sent it again. They may not decide it themselves. `None` when no
+    /// person sent it (an API key).
+    #[serde(default)]
+    pub submitted_by_user_id: Option<String>,
 }
 
 /// Write source tag (mirrors `WriteSource.ts`).
