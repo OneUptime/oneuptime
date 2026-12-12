@@ -93,9 +93,6 @@ impl AggregationType {
 
     /// Compiles scalar aggregation SQL over `column`.
     pub fn to_sql_expression(self, column: &str) -> String {
-        if let Some(level) = self.percentile_level() {
-            return format!("quantile({level})({column})");
-        }
         let func = match self {
             Self::Max => "max",
             Self::Min => "min",
@@ -104,7 +101,10 @@ impl AggregationType {
             Self::Count => "count",
             Self::P50 | Self::P75 | Self::P90 | Self::P95 | Self::P99 => "quantile",
         };
-        format!("{func}({column})")
+        match self.percentile_level() {
+            Some(level) => format!("{func}({level})({column})"),
+            None => format!("{func}({column})"),
+        }
     }
 }
 
@@ -2114,10 +2114,11 @@ impl<'a> StatementGenerator<'a> {
         value: &Value,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
-        let Some(entity_keys_col) = self.table.find_column("entityKeys") else {
-            return Ok(());
-        };
-        if !is_array_text_column(entity_keys_col) {
+        if !self
+            .table
+            .find_column("entityKeys")
+            .is_some_and(is_array_text_column)
+        {
             return Ok(());
         }
         let Some(obj) = value.as_object() else {
@@ -2368,11 +2369,11 @@ impl<'a> StatementGenerator<'a> {
         value: &Value,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
-        let Some(obs_col) = self.table.find_column("observables") else {
-            stmt.push_sql(" AND 0");
-            return Ok(());
-        };
-        if !is_array_text_column(obs_col) {
+        if !self
+            .table
+            .find_column("observables")
+            .is_some_and(is_array_text_column)
+        {
             stmt.push_sql(" AND 0");
             return Ok(());
         }
@@ -2424,14 +2425,18 @@ impl<'a> StatementGenerator<'a> {
                 .find_column("attributes")
                 .is_some_and(is_map_column)
         {
+            // Only SecurityEventItemV1 holds observables, and it keeps its
+            // attribute keys too: the key is looked for there first.
+            let key_present = self.table.find_column("attributeKeys").map(|_| {
+                let mut p = Statement::from_sql("has(");
+                p.push_column_ref("attributeKeys", table_alias);
+                p.push_sql(", ");
+                p.push_text_param(attr_key, ParamOptions::plain());
+                p.push_sql(") AND ");
+                p
+            });
             let mut b = Statement::from_sql("(");
-            if self.table.find_column("attributeKeys").is_some() {
-                b.push_sql("has(");
-                b.push_column_ref("attributeKeys", table_alias);
-                b.push_sql(", ");
-                b.push_text_param(attr_key, ParamOptions::plain());
-                b.push_sql(") AND ");
-            }
+            b.append(&key_present.unwrap_or_default());
             b.push_column_ref("attributes", table_alias);
             b.push_sql("[");
             b.push_text_param(attr_key, ParamOptions::plain());
@@ -2775,18 +2780,14 @@ impl<'a> StatementGenerator<'a> {
         if self.table.find_column("_id").is_none() {
             return Ok(None);
         }
-        let Some((leading_key, leading_dir)) = base_sort.first() else {
+        // The base sort always has a leading key: the request's, or the
+        // table's default sort column.
+        let Some((leading_key, leading_dir)) = base_sort.first().filter(|(key, _)| {
+            self.table.sort_keys().contains(&key.as_str())
+                && self.table.find_column(key).is_some_and(|c| c.required)
+        }) else {
             return Ok(None);
         };
-        if !self.table.sort_keys().contains(&leading_key.as_str()) {
-            return Ok(None);
-        }
-        let Some(col) = self.table.find_column(leading_key) else {
-            return Ok(None);
-        };
-        if !col.required {
-            return Ok(None);
-        }
 
         let is_desc = *leading_dir != SortOrder::Asc;
         let narrow_where = self.to_where_statement(&req.query, None)?;

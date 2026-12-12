@@ -14,7 +14,7 @@ use crate::statement::{
     format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, Statement,
 };
 use chrono::{DateTime, TimeZone, Utc};
-use ou_schema_ir::find_ch_table;
+use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -437,6 +437,38 @@ const ENTITY_MV_SPECS: &[EntityMvSpec] = &[
     },
 ];
 
+/// The Schema-IR table a router reads, by name.
+fn schema_table(name: &str) -> Result<&'static ChTableDescriptor, ClickHouseError> {
+    find_ch_table(name)
+        .ok_or_else(|| ClickHouseError::Protocol(format!("{name} missing from Schema-IR")))
+}
+
+/// A window a 1-minute rollup serves: any `RollupWindowPlan` but `RawOnly`,
+/// whose rows are read raw instead.
+#[derive(Debug, Clone, Copy)]
+enum MvWindow<'p> {
+    /// The rollup serves the whole window (`<=` or `<` its end).
+    Direct { end_op: &'p str },
+    /// Whole minutes from the rollup, the edges from raw rows.
+    SplitUnion {
+        split: &'p MinuteRollupSplit,
+        edges: &'p [MinuteRollupEdge],
+    },
+}
+
+impl<'p> MvWindow<'p> {
+    /// The window `plan` lets a rollup serve, if any.
+    fn of(plan: &'p RollupWindowPlan) -> Option<Self> {
+        match plan {
+            RollupWindowPlan::Direct { end_op } => Some(Self::Direct { end_op }),
+            RollupWindowPlan::SplitUnion { split, edges } => {
+                Some(Self::SplitUnion { split, edges })
+            }
+            RollupWindowPlan::RawOnly => None,
+        }
+    }
+}
+
 /// Routes `MetricItemV3` aggregate queries across `MutableMetricItem`, the 4
 /// entity 1m MVs, `MetricItemAggMV1m`, and lossless-pruned / distribution-aware raw SQL.
 #[derive(Debug, Clone)]
@@ -487,10 +519,9 @@ impl MetricRollupRouter {
             else {
                 continue;
             };
-            // Include empty string so legacy rows predating the key column are never lost!
-            if !keys.iter().any(String::is_empty) {
-                keys.push(String::new());
-            }
+            // Include empty string so legacy rows predating the key column are
+            // never lost. A derived key is a digest, never empty, so '' is new.
+            keys.push(String::new());
             next.insert(
                 spec.key_column.to_string(),
                 serde_json::json!({ "_type": "Includes", "value": keys }),
@@ -507,9 +538,7 @@ impl MetricRollupRouter {
         req: &AggregateRequest,
         hints: &MetricRoutingHints,
     ) -> Result<MetricAggregatePlan, ClickHouseError> {
-        let metric_table = find_ch_table("MetricItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("MetricItemV3 missing from Schema-IR".to_string())
-        })?;
+        let metric_table = schema_table("MetricItemV3")?;
         let gen = StatementGenerator::new(metric_table, &self.database);
 
         // 1. MutableMetricItem path (`argMax(value, time)` dedup subquery)
@@ -538,13 +567,13 @@ impl MetricRollupRouter {
         if mv_basic_eligible {
             if let Some((range_start, range_end, includes_end)) = time_range {
                 let window_plan = MinuteRollupRange::plan(range_start, range_end, includes_end);
-                if !matches!(window_plan, RollupWindowPlan::RawOnly) {
+                if let Some(window) = MvWindow::of(&window_plan) {
                     // 2a. Try one of the 4 per-entity 1m MVs
                     if let Some(plan) = self.try_route_entity_mv(
                         req,
                         hints,
                         interval,
-                        &window_plan,
+                        window,
                         range_start,
                         range_end,
                     )? {
@@ -552,13 +581,9 @@ impl MetricRollupRouter {
                     }
 
                     // 2b. Try global MetricItemAggMV1m
-                    if let Some(plan) = self.try_route_global_mv(
-                        req,
-                        interval,
-                        &window_plan,
-                        range_start,
-                        range_end,
-                    )? {
+                    if let Some(plan) =
+                        self.try_route_global_mv(req, interval, window, range_start, range_end)?
+                    {
                         return Ok(plan);
                     }
                 }
@@ -685,7 +710,7 @@ impl MetricRollupRouter {
         req: &AggregateRequest,
         hints: &MetricRoutingHints,
         interval: AggregationInterval,
-        window_plan: &RollupWindowPlan,
+        window: MvWindow<'_>,
         range_start: DateTime<Utc>,
         range_end: DateTime<Utc>,
     ) -> Result<Option<MetricAggregatePlan>, ClickHouseError> {
@@ -745,13 +770,13 @@ impl MetricRollupRouter {
             }
         }
 
-        let split_union = matches!(window_plan, RollupWindowPlan::SplitUnion { .. });
+        let split_union = matches!(window, MvWindow::SplitUnion { .. });
         let compiled = self.build_mv_aggregate_query(
             req,
             spec.table_name,
             &entity_filter,
             interval,
-            window_plan,
+            window,
             range_start,
             range_end,
         )?;
@@ -770,7 +795,7 @@ impl MetricRollupRouter {
         &self,
         req: &AggregateRequest,
         interval: AggregationInterval,
-        window_plan: &RollupWindowPlan,
+        window: MvWindow<'_>,
         range_start: DateTime<Utc>,
         range_end: DateTime<Utc>,
     ) -> Result<Option<MetricAggregatePlan>, ClickHouseError> {
@@ -811,13 +836,13 @@ impl MetricRollupRouter {
             append_id_filter(&mut filter, "primaryEntityId", peid_val)?;
         }
 
-        let split_union = matches!(window_plan, RollupWindowPlan::SplitUnion { .. });
+        let split_union = matches!(window, MvWindow::SplitUnion { .. });
         let compiled = self.build_mv_aggregate_query(
             req,
             "MetricItemAggMV1m",
             &filter,
             interval,
-            window_plan,
+            window,
             range_start,
             range_end,
         )?;
@@ -835,7 +860,7 @@ impl MetricRollupRouter {
         mv_table: &str,
         non_time_filter: &Statement,
         interval: AggregationInterval,
-        window_plan: &RollupWindowPlan,
+        window: MvWindow<'_>,
         range_start: DateTime<Utc>,
         range_end: DateTime<Utc>,
     ) -> Result<CompiledQuery, ClickHouseError> {
@@ -857,8 +882,8 @@ impl MetricRollupRouter {
             stmt.push_identifier(g);
         }
 
-        match window_plan {
-            RollupWindowPlan::Direct { end_op } => {
+        match window {
+            MvWindow::Direct { end_op } => {
                 stmt.push_sql(" FROM ");
                 stmt.push_identifier(&self.database);
                 stmt.push_sql(".");
@@ -876,7 +901,7 @@ impl MetricRollupRouter {
                 stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(range_end));
                 stmt.push_sql(")) AND retentionDate >= now()");
             }
-            RollupWindowPlan::SplitUnion { split, edges } => {
+            MvWindow::SplitUnion { split, edges } => {
                 let extra_cols = if req.group_by.is_empty() {
                     String::new()
                 } else {
@@ -927,11 +952,6 @@ impl MetricRollupRouter {
                     ));
                 }
                 stmt.push_sql(")");
-            }
-            RollupWindowPlan::RawOnly => {
-                return Err(ClickHouseError::Protocol(
-                    "RawOnly plan passed to build_mv_aggregate_query".to_string(),
-                ));
             }
         }
 
@@ -1198,9 +1218,7 @@ impl SpanProjectionRouter {
     /// Routes a `SpanItemV3` count query onto `proj_hist_by_minute_v2` when non-exact
     /// and eligible, falling back to raw `SpanItemV3` otherwise.
     pub fn route_count(&self, req: &CountRequest) -> Result<SpanQueryPlan, ClickHouseError> {
-        let span_table = find_ch_table("SpanItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("SpanItemV3 missing from Schema-IR".to_string())
-        })?;
+        let span_table = schema_table("SpanItemV3")?;
         let gen = StatementGenerator::new(span_table, &self.database);
 
         if req.exact || !req.group_by.is_empty() {
@@ -1320,9 +1338,7 @@ impl SpanProjectionRouter {
         &self,
         req: &AggregateRequest,
     ) -> Result<SpanQueryPlan, ClickHouseError> {
-        let span_table = find_ch_table("SpanItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("SpanItemV3 missing from Schema-IR".to_string())
-        })?;
+        let span_table = schema_table("SpanItemV3")?;
         let gen = StatementGenerator::new(span_table, &self.database);
 
         let agg_expr = match req.aggregation_type {
@@ -1487,9 +1503,7 @@ impl LogProjectionRouter {
 
     /// Routes eligible non-exact `LogItemV3` counts onto `proj_severity_histogram_v2`.
     pub fn route_count(&self, req: &CountRequest) -> Result<LogQueryPlan, ClickHouseError> {
-        let log_table = find_ch_table("LogItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("LogItemV3 missing from Schema-IR".to_string())
-        })?;
+        let log_table = schema_table("LogItemV3")?;
         let gen = StatementGenerator::new(log_table, &self.database);
 
         if req.exact || !req.group_by.is_empty() {
@@ -1598,9 +1612,7 @@ impl LogProjectionRouter {
 
     /// Routes eligible `LogItemV3` count aggregations through `proj_severity_histogram_v2`.
     pub fn route_aggregate(&self, req: &AggregateRequest) -> Result<LogQueryPlan, ClickHouseError> {
-        let log_table = find_ch_table("LogItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("LogItemV3 missing from Schema-IR".to_string())
-        })?;
+        let log_table = schema_table("LogItemV3")?;
         let gen = StatementGenerator::new(log_table, &self.database);
 
         const ELIGIBLE: &[&str] = &["projectId", "time", "primaryEntityId", "severityText"];
@@ -1932,4 +1944,19 @@ fn append_id_filter(
     stmt.push_sql(&format!(" AND {column} = "));
     stmt.push_param(ChParamType::String, s);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_missing_from_the_schema_is_named() -> Result<(), ClickHouseError> {
+        assert!(matches!(
+            schema_table("NoSuchTable"),
+            Err(ClickHouseError::Protocol(message)) if message == "NoSuchTable missing from Schema-IR"
+        ));
+        assert_eq!(schema_table("LogItemV3")?.table_name, "LogItemV3");
+        Ok(())
+    }
 }
