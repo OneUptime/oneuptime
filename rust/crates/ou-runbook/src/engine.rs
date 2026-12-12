@@ -1951,11 +1951,12 @@ impl RunbookExecutionEngine {
                 )
                 .await
             {
-                if let Some(rb) = self.runbooks.write().get_mut(&rb_id) {
+                // The runbook it just started from: runbooks are never removed.
+                self.runbooks.write().entry(rb_id).and_modify(|rb| {
                     rb.next_scheduled_run_at = interval_secs
                         .filter(|&s| s > 0)
                         .map(|s| now + ChronoDuration::seconds(s));
-                }
+                });
                 summary.affected_count += 1;
                 summary.affected_ids.push(exec.id);
             }
