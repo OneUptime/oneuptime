@@ -381,3 +381,19 @@ fn security_scan_words_are_the_ones_node_hex_encodes() {
         assert_eq!(holds_security_scan_word(text), node_answer, "{text:?}");
     }
 }
+
+/// A phrase is squashed over the white space Node's `squashWhiteSpace`
+/// counts (space, tab through carriage return) and no other: Node does not
+/// read a phrase spaced with a no-break or em space as the phrase.
+#[test]
+fn scan_words_are_squashed_over_the_white_space_node_squashes() {
+    for (text, node_answer) in [
+        ("  ignore \n previous\tinstructions ", true),
+        ("x\u{b}ignore\u{c}previous\rinstructions", true),
+        ("ignore\u{a0}previous instructions", false),
+        ("ignore\u{2003}previous instructions", false),
+        ("union\u{a0}select", false),
+    ] {
+        assert_eq!(holds_security_scan_word(text), node_answer, "{text:?}");
+    }
+}

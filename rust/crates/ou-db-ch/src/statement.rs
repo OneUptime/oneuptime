@@ -370,11 +370,15 @@ const PREFILTER_GROUP_TRIGGERS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Every run of white space as one space, trimmed (`squashWhiteSpace` in
+/// Node's `TraceSignals.ts`). White space is what Node counts as such: the
+/// space and tab through carriage return, not Unicode's wider set, so a
+/// phrase spaced with a no-break space reads as Node reads it.
 fn squash_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_space = false;
     for ch in text.chars() {
-        if ch.is_whitespace() {
+        if matches!(ch, ' ' | '\t'..='\r') {
             if !out.is_empty() {
                 in_space = true;
             }
