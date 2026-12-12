@@ -192,6 +192,63 @@ pub fn string_to_number(text: &str) -> f64 {
     text.parse::<f64>().unwrap_or(f64::NAN)
 }
 
+/// The global functions scripts have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    /// `setTimeout(fn, ms, ...args)`
+    SetTimeout,
+    /// `clearTimeout(handle)`
+    ClearTimeout,
+    /// `sleep(ms)`
+    Sleep,
+    /// `Number(value)`
+    Number,
+    /// `String(value)`
+    String,
+    /// `Boolean(value)`
+    Boolean,
+    /// An error constructor (`Error`, `TypeError`, ...), by the name its
+    /// errors carry.
+    Error(&'static str),
+    /// `parseInt(text, radix)`
+    ParseInt,
+    /// `parseFloat(text)`
+    ParseFloat,
+    /// `isNaN(value)`
+    IsNaN,
+    /// `isFinite(value)`
+    IsFinite,
+    /// `encodeURIComponent(text)`
+    EncodeUriComponent,
+    /// `decodeURIComponent(text)`
+    DecodeUriComponent,
+}
+
+impl Builtin {
+    /// Each global function by the name scripts call it by.
+    pub const GLOBALS: [(&'static str, Self); 19] = [
+        ("setTimeout", Self::SetTimeout),
+        ("clearTimeout", Self::ClearTimeout),
+        ("sleep", Self::Sleep),
+        ("Number", Self::Number),
+        ("String", Self::String),
+        ("Boolean", Self::Boolean),
+        ("Error", Self::Error("Error")),
+        ("TypeError", Self::Error("TypeError")),
+        ("RangeError", Self::Error("RangeError")),
+        ("ReferenceError", Self::Error("ReferenceError")),
+        ("SyntaxError", Self::Error("SyntaxError")),
+        ("URIError", Self::Error("URIError")),
+        ("EvalError", Self::Error("EvalError")),
+        ("parseInt", Self::ParseInt),
+        ("parseFloat", Self::ParseFloat),
+        ("isNaN", Self::IsNaN),
+        ("isFinite", Self::IsFinite),
+        ("encodeURIComponent", Self::EncodeUriComponent),
+        ("decodeURIComponent", Self::DecodeUriComponent),
+    ];
+}
+
 /// User-defined JavaScript function or closure.
 #[derive(Debug, Clone)]
 pub struct JsFunction {
@@ -250,7 +307,7 @@ pub enum NativeHandle {
     /// `Buffer` global namespace.
     BufferNs,
     /// Built-in global function (e.g., `setTimeout`, `clearTimeout`, `sleep`, `parseInt`, etc.).
-    BuiltinFn(&'static str),
+    BuiltinFn(Builtin),
     /// Bound method on a native namespace (e.g., `axios.get`, `console.log`, `crypto.createHash`).
     NativeMethod {
         /// Receiver object.

@@ -14,7 +14,7 @@ use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
 };
 use crate::js::heap::Tracked;
-use crate::js::value::{check_nesting_at, EnvFrame, JsFunction, JsValue, NativeHandle};
+use crate::js::value::{check_nesting_at, Builtin, EnvFrame, JsFunction, JsValue, NativeHandle};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
@@ -225,31 +225,11 @@ impl Evaluator {
             "Buffer".to_string(),
             JsValue::Native(NativeHandle::BufferNs),
         )?;
-        for name in [
-            "setTimeout",
-            "clearTimeout",
-            "sleep",
-            "Number",
-            "String",
-            "Boolean",
-            "Error",
-            "TypeError",
-            "RangeError",
-            "ReferenceError",
-            "SyntaxError",
-            "URIError",
-            "EvalError",
-            "parseInt",
-            "parseFloat",
-            "isNaN",
-            "isFinite",
-            "encodeURIComponent",
-            "decodeURIComponent",
-        ] {
+        for (name, builtin) in Builtin::GLOBALS {
             EnvFrame::define(
                 &env,
                 name.to_string(),
-                JsValue::Native(NativeHandle::BuiltinFn(name)),
+                JsValue::Native(NativeHandle::BuiltinFn(builtin)),
             )?;
         }
         EnvFrame::define(&env, "NaN".to_string(), JsValue::Number(f64::NAN))?;
@@ -1354,7 +1334,7 @@ impl Evaluator {
                 }
                 Some(JsValue::object(obj))
             }
-            JsValue::Native(NativeHandle::BuiltinFn(name)) if ERROR_NAMES.contains(&name) => {
+            JsValue::Native(NativeHandle::BuiltinFn(Builtin::Error(name))) => {
                 Some(new_error(name, args.first()))
             }
             JsValue::Native(NativeHandle::DateNs) => {
@@ -1408,14 +1388,14 @@ impl Evaluator {
 
     async fn call_builtin_fn(
         &self,
-        name: &str,
+        builtin: Builtin,
         args: Vec<JsValue>,
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
-        match name {
+        match builtin {
             // VMRunner's shim, except that the handle is a number where
             // VMRunner's is an empty object: either serves clearTimeout.
-            "setTimeout" => {
+            Builtin::SetTimeout => {
                 let mut args = args.into_iter();
                 let Some(JsValue::Function(cb)) = args.next() else {
                     return Err(SandboxError::RuntimeError(
@@ -1440,7 +1420,7 @@ impl Evaluator {
                 });
                 Ok(JsValue::Number(id as f64))
             }
-            "clearTimeout" => {
+            Builtin::ClearTimeout => {
                 if let Some(id_val) = args.first() {
                     let id = id_val.to_number();
                     if id.is_finite() && id >= 0.0 {
@@ -1451,7 +1431,7 @@ impl Evaluator {
                 }
                 Ok(JsValue::Undefined)
             }
-            "sleep" => {
+            Builtin::Sleep => {
                 let delay_ms = args
                     .first()
                     .map(JsValue::to_number)
@@ -1475,15 +1455,15 @@ impl Evaluator {
                 self.fire_due_timers(depth + 1).await?;
                 Ok(JsValue::Undefined)
             }
-            "Number" => Ok(JsValue::Number(
+            Builtin::Number => Ok(JsValue::Number(
                 args.first().map(JsValue::to_number).unwrap_or(0.0),
             )),
-            "String" => Ok(JsValue::string(
+            Builtin::String => Ok(JsValue::string(
                 args.first().map(JsValue::to_js_string).unwrap_or_default(),
             )),
-            "Boolean" => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
-            name if ERROR_NAMES.contains(&name) => Ok(new_error(name, args.first())),
-            "parseInt" => {
+            Builtin::Boolean => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
+            Builtin::Error(name) => Ok(new_error(name, args.first())),
+            Builtin::ParseInt => {
                 let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
                 let radix = args
                     .get(1)
@@ -1506,36 +1486,33 @@ impl Evaluator {
                     .unwrap_or(f64::NAN);
                 Ok(JsValue::Number(parsed))
             }
-            "parseFloat" => {
+            Builtin::ParseFloat => {
                 let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
                 Ok(JsValue::Number(
                     raw.trim().parse::<f64>().unwrap_or(f64::NAN),
                 ))
             }
-            "isNaN" => Ok(JsValue::Bool(
+            Builtin::IsNaN => Ok(JsValue::Bool(
                 args.first().map(JsValue::to_number).is_none_or(f64::is_nan),
             )),
-            "isFinite" => Ok(JsValue::Bool(
+            Builtin::IsFinite => Ok(JsValue::Bool(
                 args.first()
                     .map(JsValue::to_number)
                     .is_some_and(f64::is_finite),
             )),
-            "encodeURIComponent" => {
+            Builtin::EncodeUriComponent => {
                 let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
                 Ok(JsValue::string(
                     utf8_percent_encode(&s, URI_COMPONENT_SET).to_string(),
                 ))
             }
-            "decodeURIComponent" => {
+            Builtin::DecodeUriComponent => {
                 let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
                 let decoded = percent_decode_str(&s).decode_utf8().map_err(|_| {
                     SandboxError::RuntimeError("URIError: URI malformed".to_string())
                 })?;
                 Ok(JsValue::string(decoded.into_owned()))
             }
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Unknown builtin function: {name}"
-            ))),
         }
     }
 
