@@ -535,7 +535,17 @@ async fn authenticate_session(
             .get_project(tid)
             .await?
             .ok_or_else(tenant_not_found)?;
-        if project.is_blocked && !session.is_master_admin {
+        let tenant_perms = if session.is_master_admin {
+            None
+        } else {
+            resolver
+                .get_user_tenant_permissions(&session.user_id, tid)
+                .await?
+        };
+        // A blocked project refuses its members, before its sign-in rules are asked. Someone
+        // who is not a member is answered as they always are, and is not told the project
+        // exists, let alone that it is blocked (`UserMiddleware`).
+        if project.is_blocked && tenant_perms.is_some() {
             return Err(project_blocked());
         }
         if project.requires_sso && !session.is_master_admin {
@@ -552,9 +562,6 @@ async fn authenticate_session(
         if !session.is_master_admin {
             let global = resolver
                 .get_user_global_permissions(&session.user_id)
-                .await?;
-            let tenant_perms = resolver
-                .get_user_tenant_permissions(&session.user_id, tid)
                 .await?;
             let team_ids = resolver.get_user_team_ids(&session.user_id, tid).await?;
             props.user_global_access_permission = Some(global);
@@ -1747,6 +1754,43 @@ mod tests {
         ] {
             assert_eq!(refusal(&resolver, &input).await?, project_blocked);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_blocked_project_refuses_only_its_members() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let resolver = setup_resolver()?;
+        resolver.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: true,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        let p1 = HeaderValue::from_static(P1);
+
+        // A member is told the project is blocked.
+        let member = request(&[
+            ("authorization", bearer(&resolver, U1, false)?),
+            (HEADER_TENANT_ID, p1.clone()),
+        ]);
+        assert_eq!(refusal(&resolver, &member).await?.0, 403);
+
+        // Someone who is not a member is answered as they always are: signed in, holding
+        // nothing in the project, and not told it is blocked.
+        let stranger = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let props = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, stranger, false)?),
+                (HEADER_TENANT_ID, p1),
+            ]),
+        )
+        .await?;
+        assert_eq!(props.user_type, UserType::User);
+        assert_eq!(props.tenant_id.as_deref(), Some(P1));
+        assert!(props.user_tenant_access_permission.is_empty());
         Ok(())
     }
 }
