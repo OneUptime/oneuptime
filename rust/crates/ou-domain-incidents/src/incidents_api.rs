@@ -2761,7 +2761,7 @@ async fn review_root_cause_suggestion(
             .incidents_store
             .get_incident(&call.incident_id)
             .await?
-            .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+            .ok_or_else(|| DomainError::NotFound("Incident not found.".to_string()))?;
         inc.root_cause = Some(root_cause.to_string());
         state.incidents_store.upsert_incident(inc).await?;
     }

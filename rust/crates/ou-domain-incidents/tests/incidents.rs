@@ -3953,3 +3953,30 @@ async fn parts_of_a_record_that_is_gone_are_not_found() -> TestResult {
     );
     Ok(())
 }
+
+/// Accepting the root cause of a call whose incident is gone: `IncidentService.updateOneById`
+/// writes nothing, and `getUnwrittenByIdError` finds no incident to name ("Incident not found.").
+#[tokio::test]
+async fn accepting_a_root_cause_for_an_incident_that_is_gone_finds_no_incident() -> TestResult {
+    let w = World::new().await?;
+    w.store
+        .upsert_video_call(suggesting_call(
+            CALL_1,
+            "d9999999-9999-4999-8999-999999999999",
+        ))
+        .await?;
+    let answer = w
+        .post(
+            &format!("/incident-video-call/{CALL_1}/root-cause-suggestion"),
+            &w.owner()?,
+            json!({ "decision": "Accepted", "rootCause": "Pool" }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Incident not found.");
+    let call = w.store.get_video_call(CALL_1).await?.ok_or("call")?;
+    assert_eq!(
+        call.root_cause_suggestion_status,
+        Some(RootCauseSuggestionStatus::Suggested)
+    );
+    Ok(())
+}
