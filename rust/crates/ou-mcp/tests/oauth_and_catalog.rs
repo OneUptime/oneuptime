@@ -367,7 +367,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     let principal = oauth
         .authenticate_access_token(&tok1.access_token, t0)
         .await
-        .map_err(|e| e.error_description)?;
+        .map_err(|e| format!("{e:?}"))?;
     assert_ne!(principal.delegation_token, tok1.access_token);
     assert!(principal.can_write);
     let del_payload = oauth.verify_delegation_token(&principal.delegation_token, t0)?;

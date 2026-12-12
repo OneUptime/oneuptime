@@ -297,7 +297,7 @@ async fn consent_is_given_only_by_the_signed_in_member_never_by_the_request_body
         .oauth
         .authenticate_access_token(&tokens.access_token, Utc::now())
         .await
-        .map_err(|c| c.error_description)?;
+        .map_err(|c| format!("{c:?}"))?;
     assert_eq!(principal.user_id, "user-1");
 
     // The Bearer form of the session (UserMiddleware's fallback) is a session as well.
@@ -2598,12 +2598,10 @@ async fn a_refused_access_token_is_told_only_that_it_is_refused() -> TestResult 
     Ok(())
 }
 
-#[tokio::test]
-async fn a_member_gone_from_the_project_or_unconfirmed_is_refused_like_any_bad_token() -> TestResult
-{
-    let (h, scripted) = scripted_harness();
+/// An access token, as `Bearer <token>`, issued through the scripted harness.
+async fn scripted_bearer(h: &Harness) -> Result<String, Box<dyn std::error::Error>> {
     let client = register_public(&h.app).await?;
-    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    let (code, verifier) = issue_code(h, &client, "mcp:read").await?;
     let (_, tokens) = token(
         &h.app,
         &[
@@ -2614,27 +2612,121 @@ async fn a_member_gone_from_the_project_or_unconfirmed_is_refused_like_any_bad_t
         ],
     )
     .await?;
-    let bearer = format!(
+    Ok(format!(
         "Bearer {}",
         tokens["access_token"].as_str().ok_or("access_token")?
+    ))
+}
+
+#[tokio::test]
+async fn a_member_gone_from_the_project_is_refused_like_any_bad_token() -> TestResult {
+    let (h, scripted) = scripted_harness();
+    let bearer = scripted_bearer(&h).await?;
+    scripted
+        .gone
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, _, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp",
+        &mcp_headers(Some(("authorization", bearer))),
+        tools_call("list_incidents"),
+    )
+    .await?;
+    assert_eq!(
+        (status, body["error_description"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some(INVALID_TOKEN))
     );
-    // Gone from the project; then, standing that cannot be confirmed at all (fails closed).
-    for flag in [&scripted.gone, &scripted.fail] {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        let (status, _, body) = send(
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_standing_that_cannot_be_looked_up_fails_the_request_as_node_fails_it() -> TestResult {
+    let (h, scripted) = scripted_harness();
+    let bearer = scripted_bearer(&h).await?;
+    scripted
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let unexplained = |reference: &str| {
+        json!({
+            "error": format!("The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: {reference}."),
+            "reference": reference,
+        })
+    };
+
+    // The App's answer to an exception it cannot explain (expressErrorHandler), not a challenge:
+    // the client keeps its token. Its reference is the request id's (RequestId).
+    let mut headers = mcp_headers(Some(("authorization", bearer.clone())));
+    headers.push(("x-request-id", "0123ABCD-replica.7".to_string()));
+    let (status, answered, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp",
+        &headers,
+        tools_call("list_incidents"),
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::INTERNAL_SERVER_ERROR, unexplained("0123abcd"))
+    );
+    assert_eq!(
+        answered
+            .get(header::CONTENT_TYPE)
+            .map(axum::http::HeaderValue::to_str)
+            .transpose()?,
+        Some("application/json; charset=utf-8")
+    );
+    assert_eq!(
+        answered
+            .get("x-request-id")
+            .map(axum::http::HeaderValue::to_str)
+            .transpose()?,
+        Some("0123ABCD-replica.7")
+    );
+    assert!(answered.get(header::WWW_AUTHENTICATE).is_none());
+
+    // With no id, one that is not well-formed, or two (which Node reads as one, joined with
+    // ", "), the request is given a fresh id, named in the answer and its reference.
+    for sent in [vec![], vec!["not-an-id"], vec!["0123abcd", "4567cdef"]] {
+        let mut headers = mcp_headers(Some(("authorization", bearer.clone())));
+        headers.extend(sent.iter().map(|id| ("x-request-id", id.to_string())));
+        let (status, answered, body) = send(
             &h.app,
             Method::POST,
             "/mcp",
-            &mcp_headers(Some(("authorization", bearer.clone()))),
+            &headers,
             tools_call("list_incidents"),
         )
         .await?;
+        let id = answered
+            .get("x-request-id")
+            .ok_or("x-request-id")?
+            .to_str()?;
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{sent:?}: {id}");
         assert_eq!(
-            (status, body["error_description"].as_str()),
-            (StatusCode::UNAUTHORIZED, Some(INVALID_TOKEN))
+            (status, body),
+            (StatusCode::INTERNAL_SERVER_ERROR, unexplained(&id[..8])),
+            "{sent:?}"
         );
-        flag.store(false, std::sync::atomic::Ordering::SeqCst);
     }
+
+    // The event stream resolves its credential the same way (RequestGate.resolveCredential).
+    let (status, _, body) = send(
+        &h.app,
+        Method::GET,
+        "/mcp/events",
+        &[
+            ("authorization", bearer),
+            ("x-request-id", "89abcdef".to_string()),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::INTERNAL_SERVER_ERROR, unexplained("89abcdef"))
+    );
     Ok(())
 }
 
@@ -3121,14 +3213,17 @@ async fn the_system_resolver_reads_addresses_and_asks_dns_for_names() -> TestRes
 async fn an_access_token_and_a_delegation_token_are_checked_before_they_are_trusted() -> TestResult
 {
     let h = harness();
-    let challenge = h
+    let refusal = h
         .state
         .oauth
         .authenticate_access_token("oumcp_at_short", Utc::now())
         .await
         .err()
         .ok_or("refused")?;
-    assert_eq!(challenge.error_description, INVALID_TOKEN);
+    assert!(matches!(
+        refusal,
+        AccessTokenRefusal::Challenged(challenge) if challenge.error_description == INVALID_TOKEN
+    ));
     let refusal = h
         .state
         .oauth

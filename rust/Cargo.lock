@@ -2518,6 +2518,7 @@ dependencies = [
  "ou-http-kit",
  "ou-schema-ir",
  "ou-security",
+ "ou-wire",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",

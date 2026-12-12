@@ -7,10 +7,10 @@ use crate::catalog::{
     McpToolDescriptor, ToolExecutionContext, WritePolicy,
 };
 use crate::oauth::{
-    strip_auth_scheme, AuthenticatedOAuthPrincipal, AuthorizeParams, BearerChallenge, CimdResolver,
-    ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpOAuthScope,
-    McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError,
-    RateLimitRefusal, RevocationParams, TokenEndpointParams,
+    strip_auth_scheme, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
+    BearerChallenge, CimdResolver, ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker,
+    McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket,
+    McpRateLimiter, OAuthError, RateLimitRefusal, RevocationParams, TokenEndpointParams,
     AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
 };
@@ -29,6 +29,9 @@ use futures::stream;
 use ou_base_api::{extract_user_access_token, AuthResolver};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy};
+use ou_wire::{
+    build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -801,10 +804,26 @@ async fn mcp_preflight() -> StatusCode {
 // 4. RequestGate & Credential Extraction
 // ============================================================================
 
+/// Why a request's credential was not taken (`RequestGate.resolveCredential`).
+enum CredentialRefusal {
+    /// The client is challenged to authenticate (`RequestGate.getChallenge`).
+    Challenged(BearerChallenge),
+    /// Its access could not be looked up. Node lets the lookup's exception reach the App's
+    /// error handler (`createMCPHandler` hands it to `next`), which answers it as a failure it
+    /// cannot explain, naming the request's reference.
+    LookupFailed { request_id: String },
+}
+
+impl From<BearerChallenge> for CredentialRefusal {
+    fn from(challenge: BearerChallenge) -> Self {
+        Self::Challenged(challenge)
+    }
+}
+
 async fn resolve_request_credential(
     state: &McpState,
     headers: &HeaderMap,
-) -> Result<McpCredential, BearerChallenge> {
+) -> Result<McpCredential, CredentialRefusal> {
     let config = &state.oauth.config;
     // With OAuth off, nothing this server issues exists, so an `oumcp_` value is just a key
     // (RequestGate.isIssuedSecret).
@@ -822,7 +841,8 @@ async fn resolve_request_credential(
             return Err(BearerChallenge::unauthorized(
                 config,
                 "The x-api-key header is for a OneUptime API key. Send an OAuth access token in the Authorization header, as a Bearer token.",
-            ));
+            )
+            .into());
         }
         return Ok(api_key_credential(state, raw_key).await);
     }
@@ -846,14 +866,32 @@ async fn resolve_request_credential(
         return Err(BearerChallenge::unauthorized(
             config,
             "Only an access token can be used here. Refresh tokens, authorization codes and client secrets are for the token endpoint.",
-        ));
+        )
+        .into());
     }
 
-    let principal = state
+    match state
         .oauth
         .authenticate_access_token(bearer, Utc::now())
-        .await?;
-    Ok(McpCredential::OAuth(principal))
+        .await
+    {
+        Ok(principal) => Ok(McpCredential::OAuth(principal)),
+        Err(AccessTokenRefusal::Challenged(challenge)) => Err(challenge.into()),
+        Err(AccessTokenRefusal::LookupFailed(_)) => Err(CredentialRefusal::LookupFailed {
+            request_id: request_id_of(headers),
+        }),
+    }
+}
+
+/// The request's id as Node's `RequestId` middleware resolves it: the `X-Request-Id` it came
+/// with when that is one well-formed id (Node reads a repeated header as one value, joined
+/// with `, `, which is never well-formed), or a fresh one.
+fn request_id_of(headers: &HeaderMap) -> String {
+    let mut sent = headers.get_all(HEADER_REQUEST_ID).iter();
+    match (sent.next().map(HeaderValue::to_str), sent.next()) {
+        (Some(Ok(id)), None) if is_valid_request_id(id) => id.to_string(),
+        _ => Uuid::new_v4().to_string(),
+    }
 }
 
 async fn api_key_credential(state: &McpState, raw_key: &str) -> McpCredential {
@@ -921,7 +959,16 @@ fn check_lazy_request_gate(
     Ok(())
 }
 
-fn challenge_to_response(ch: BearerChallenge) -> Response {
+/// The answer to a refused credential: a challenge, or - when its access could not be looked
+/// up - the App's answer to a failure it cannot explain (`expressErrorHandler`, which sends
+/// `sendUnexplainedError`'s `500`, and `RequestId`'s header).
+fn challenge_to_response(refusal: impl Into<CredentialRefusal>) -> Response {
+    let ch = match refusal.into() {
+        CredentialRefusal::Challenged(challenge) => challenge,
+        CredentialRefusal::LookupFailed { request_id } => {
+            return unexplained_failure(&request_id);
+        }
+    };
     let mut resp = (
         ch.status,
         Json(json!({
@@ -937,6 +984,35 @@ fn challenge_to_response(ch: BearerChallenge) -> Response {
     // RouteHandler's sendChallenge: a refusal names a credential, so it is never stored.
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// `500 {"error": <the unexplained-failure sentence>, "reference": <the request's>}`, sent as
+/// Express sends an object, with the request's id beside it.
+fn unexplained_failure(request_id: &str) -> Response {
+    let answer = build_error_response(
+        ExceptionCode::ServerException,
+        "",
+        ErrorField::Error,
+        None,
+        Some(request_id),
+        None,
+    );
+    let mut resp = (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(Value::Object(answer.body)),
+    )
+        .into_response();
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    headers.extend(
+        HeaderValue::from_str(request_id)
+            .ok()
+            .map(|id| (HeaderName::from_static("x-request-id"), id)),
+    );
     resp
 }
 

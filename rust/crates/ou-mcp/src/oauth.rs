@@ -507,6 +507,24 @@ pub struct BearerChallenge {
     pub error_description: String,
 }
 
+/// Why a presented access token did not authenticate (`AccessTokenAuthenticator.authenticate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessTokenRefusal {
+    /// The token is no good, or whoever it was issued to may no longer use MCP: the client is
+    /// challenged to authorize again.
+    Challenged(BearerChallenge),
+    /// Whether its holder may still use MCP could not be looked up (`LiveAccessChecker` failed,
+    /// with this reason). Node does not catch the lookup's exception: the request fails, and
+    /// the App answers it as a failure it cannot explain.
+    LookupFailed(String),
+}
+
+impl From<BearerChallenge> for AccessTokenRefusal {
+    fn from(challenge: BearerChallenge) -> Self {
+        Self::Challenged(challenge)
+    }
+}
+
 impl BearerChallenge {
     /// Builds a `401 invalid_token` challenge pointing to protected resource metadata.
     pub fn unauthorized(cfg: &McpOAuthConfig, description: impl Into<String>) -> Self {
@@ -2465,14 +2483,14 @@ impl McpOAuthServer {
         &self,
         raw_token: &str,
         now: DateTime<Utc>,
-    ) -> Result<AuthenticatedOAuthPrincipal, BearerChallenge> {
+    ) -> Result<AuthenticatedOAuthPrincipal, AccessTokenRefusal> {
         // Every refusal says the same thing: why a token is refused is for the logs, not for
         // whoever holds it (AccessTokenAuthenticator).
         let refused = || BearerChallenge::unauthorized(&self.config, INVALID_TOKEN_DESCRIPTION);
         if self.config.disabled
             || !McpOAuthSecret::is_valid_shape(raw_token, McpOAuthTokenType::AccessToken)
         {
-            return Err(refused());
+            return Err(refused().into());
         }
 
         let token_hash = McpOAuthSecret::hash(raw_token);
@@ -2495,15 +2513,14 @@ impl McpOAuthServer {
                 .ok_or_else(refused)?
         };
 
-        // Uncached live access check on EVERY tool invocation. A failed lookup is a refusal:
-        // Node lets the exception become a 500, which would keep a client whose access cannot
-        // be confirmed connected; failing closed only costs it a fresh authorization.
+        // Uncached live access check on EVERY tool invocation. A lookup that fails is not a
+        // refusal: as in Node, where the exception reaches the App's error handler, the request
+        // fails with a 500 and the client keeps its token to try again.
         let live = self
             .live_access
             .check_live_access(&grant.user_id, &grant.project_id)
             .await
-            .ok()
-            .flatten()
+            .map_err(AccessTokenRefusal::LookupFailed)?
             .filter(LiveUserAccess::allows_mcp)
             .ok_or_else(refused)?;
 

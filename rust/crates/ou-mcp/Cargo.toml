@@ -24,6 +24,7 @@ ou-crypto.workspace = true
 ou-http-kit.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
+ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
