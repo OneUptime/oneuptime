@@ -909,35 +909,6 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
         .is_ok());
     assert_eq!(counter.snapshot("p-1", day2).incident_tokens, 0);
 
-    // 3. AIAgentRunLimits
-    let def_lim = AIAgentRunLimits::default();
-    assert_eq!(def_lim.max_wall_clock_ms, DEFAULT_RUN_WALL_CLOCK_MS);
-    let ws_lim = AIAgentRunLimits::for_workspace_chat();
-    assert_eq!(ws_lim.max_wall_clock_ms, WORKSPACE_CHAT_RUN_WALL_CLOCK_MS);
-    let merged = ws_lim.merge_min(&AIAgentRunLimits {
-        max_wall_clock_ms: 60_000,
-        max_model_calls: Some(5),
-        max_tool_calls: Some(10),
-        max_total_tokens: Some(1000),
-    });
-    assert_eq!(
-        merged.check(60_000, 0, 0, 0),
-        Some(AIRunStopReason::WallClockLimit)
-    );
-    assert_eq!(
-        merged.check(10, 5, 0, 0),
-        Some(AIRunStopReason::ModelCallLimit)
-    );
-    assert_eq!(
-        merged.check(10, 1, 10, 0),
-        Some(AIRunStopReason::ToolCallLimit)
-    );
-    assert_eq!(
-        merged.check(10, 1, 1, 1000),
-        Some(AIRunStopReason::TokenLimit)
-    );
-    assert_eq!(merged.check(10, 1, 1, 100), None);
-
     // 4. ToolOutputPager (40,000 default + negative offsets + LRU eviction + truncation marker)
     assert!(has_agent_truncation_marker(
         "logs... [output truncated: stdout cut at 50KB]"

@@ -1837,7 +1837,7 @@ async fn code_fix_run_telemetry_tool(
             state.default_provider.clone(),
         )
     };
-    let (defs, _, _) = AgenticStepRunner::resolve_tools(&req);
+    let defs = AgenticStepRunner::resolve_tools(&req).definitions();
     if defs.is_empty() {
         return Err(AiError::Forbidden(format!(
             "Tool '{tool_name}' is not in the read-only observability toolbox."

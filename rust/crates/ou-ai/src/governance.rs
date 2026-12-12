@@ -700,105 +700,357 @@ impl AiDailyUsageCounter {
 }
 
 // ============================================================================
-// 4. AIAgentRunLimits
+// 4. AIAgentRunLimits (Common/Types/AI/AIAgentRunLimits.ts)
 // ============================================================================
 
-/// Default autonomous run wall-clock cap (`120 minutes`).
-pub const DEFAULT_RUN_WALL_CLOCK_MS: u64 = 120 * 60 * 1_000;
-/// Slack / Microsoft Teams workspace run wall-clock cap (`25 minutes`).
-pub const WORKSPACE_CHAT_RUN_WALL_CLOCK_MS: u64 = 25 * 60 * 1_000;
+/// Node's `DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES`: a run's time limit when nothing sets one.
+pub const DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES: u64 = 120;
+/// Node's `CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES`: the longest a Slack or Microsoft Teams answer
+/// may take.
+pub const CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES: u64 = 25;
+const MILLISECONDS_IN_A_MINUTE: u64 = 60_000;
+/// Where a project's limits per run are set.
+pub const PROJECT_AI_RUN_LIMITS_LOCATION: &str =
+    "Project Settings → AI → AI Features → More settings → Limits per run";
+/// Where an incident investigation's limits are set.
+pub const INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION: &str =
+    "Incidents → AI → Settings → More settings → Investigation limits";
+/// Where an alert investigation's limits are set.
+pub const ALERT_AI_INVESTIGATION_LIMITS_LOCATION: &str =
+    "Alerts → AI → Settings → More settings → Investigation limits";
 
-/// Why an agentic run stopped before producing a natural final answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AIRunStopReason {
-    /// Exceeded configured wall-clock duration.
-    WallClockLimit,
-    /// Exceeded maximum number of LLM calls.
-    ModelCallLimit,
-    /// Exceeded maximum number of tool calls.
-    ToolCallLimit,
-    /// Exceeded maximum cumulative tokens.
-    TokenLimit,
-    /// `AgentLoopDetector` halted a stuck loop.
-    Loop,
-    /// Caller cancelled the run.
-    Cancelled,
+const ANSWER_NOW: &str = "Answer now with the findings so far, clearly stating what you could and could not verify and what you would check next. Do not request more tools.";
+
+/// What set a run's time limit, so the sentence that it stopped names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AIRunTimeLimitSource {
+    /// `DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES`: nothing else set one.
+    #[default]
+    Default,
+    /// The project's Time Limit per Run.
+    Project,
+    /// An incident investigation, held to the incident lane's time limit.
+    IncidentInvestigation,
+    /// An alert investigation, held to the alert lane's time limit.
+    AlertInvestigation,
+    /// A Slack or Microsoft Teams answer: `CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES`.
+    ChatApp,
 }
 
-/// Execution budget caps for a single AI run.
+/// Why a run was asked to answer now - or, for tokens, stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AIRunStopReason {
+    /// The run reached its time limit.
+    TimeLimit,
+    /// The run reached its cap of model calls.
+    ModelCalls,
+    /// The run reached its cap of tool calls.
+    ToolCalls,
+    /// The run reached its cap of tokens.
+    Tokens,
+    /// `AgentLoopDetector`: the run kept repeating itself.
+    Loop,
+}
+
+/// A run's caps, and its time limit (Node's `AIAgentRunLimits`); a cap left out is no cap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AIAgentRunLimits {
-    /// Maximum wall-clock duration in milliseconds (default 120m; 25m for Slack/Teams).
+    /// The most model (LLM) calls the run may make.
+    pub max_llm_calls: Option<u64>,
+    /// The most tool calls the run may make.
+    pub max_tool_calls: Option<u64>,
+    /// The most tokens the run may count.
+    pub max_tokens: Option<u64>,
+    /// Every run has a time limit.
     pub max_wall_clock_ms: u64,
-    /// Optional cap on LLM completion calls.
-    pub max_model_calls: Option<u32>,
-    /// Optional cap on tool calls.
-    pub max_tool_calls: Option<u32>,
-    /// Optional cap on total tokens.
-    pub max_total_tokens: Option<u64>,
+    /// What set the time limit.
+    pub time_limit_source: AIRunTimeLimitSource,
+}
+
+/// What a run has done so far, as its loop counts it (Node's `AIAgentRunUsage`, its clock
+/// aside: each question that reads the clock is handed it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AIAgentRunUsage {
+    /// Model calls made.
+    pub llm_call_count: u64,
+    /// Tool calls made.
+    pub tool_call_count: u64,
+    /// Tokens counted (`AiTokenCount.count`).
+    pub token_count: u64,
+    /// Tokens counted for the last model call.
+    pub last_call_token_count: u64,
+}
+
+/// Why a run must stop asking for tools, and whether it may still answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AIRunStopDecision {
+    /// The limit reached.
+    pub reason: AIRunStopReason,
+    /// Whether one more model call may give the answer.
+    pub may_answer: bool,
 }
 
 impl Default for AIAgentRunLimits {
+    /// Node's `getDefault`: no caps, and the default time limit.
     fn default() -> Self {
         Self {
-            max_wall_clock_ms: DEFAULT_RUN_WALL_CLOCK_MS,
-            max_model_calls: None,
+            max_llm_calls: None,
             max_tool_calls: None,
-            max_total_tokens: None,
+            max_tokens: None,
+            max_wall_clock_ms: DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES * MILLISECONDS_IN_A_MINUTE,
+            time_limit_source: AIRunTimeLimitSource::Default,
         }
     }
 }
 
+/// A count and its noun, as Node's `plural` writes them: "1 minute", "1,000 tokens".
+fn plural(count: u64, one: &str, other: &str) -> String {
+    let noun = if count == 1 { one } else { other };
+    format!(
+        "{} {noun}",
+        en_us_count(usize::try_from(count).unwrap_or(usize::MAX))
+    )
+}
+
+/// Milliseconds as epoch arithmetic reads them.
+fn signed_ms(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
+}
+
 impl AIAgentRunLimits {
-    /// Limits tailored for Slack / Microsoft Teams interactive runs (`25 minutes`).
+    /// The limits of a Slack or Microsoft Teams answer: no caps, and the chat app's time limit.
     pub fn for_workspace_chat() -> Self {
         Self {
-            max_wall_clock_ms: WORKSPACE_CHAT_RUN_WALL_CLOCK_MS,
+            max_wall_clock_ms: CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES * MILLISECONDS_IN_A_MINUTE,
+            time_limit_source: AIRunTimeLimitSource::ChatApp,
             ..Self::default()
         }
     }
 
-    /// Merges two limit sets conservatively using `min` on every configured cap.
-    pub fn merge_min(&self, other: &Self) -> Self {
-        Self {
-            max_wall_clock_ms: self.max_wall_clock_ms.min(other.max_wall_clock_ms),
-            max_model_calls: min_opt(self.max_model_calls, other.max_model_calls),
-            max_tool_calls: min_opt(self.max_tool_calls, other.max_tool_calls),
-            max_total_tokens: min_opt(self.max_total_tokens, other.max_total_tokens),
-        }
+    /// The time limit in whole minutes, at least one (`getTimeLimitInMinutes`).
+    pub fn time_limit_in_minutes(&self) -> u64 {
+        // Math.round of a non-negative number: half a minute rounds up.
+        (self
+            .max_wall_clock_ms
+            .saturating_add(MILLISECONDS_IN_A_MINUTE / 2)
+            / MILLISECONDS_IN_A_MINUTE)
+            .max(1)
     }
 
-    /// Evaluates current run counters and returns `Some(AIRunStopReason)` if any cap is reached.
-    pub fn check(
+    /// When the run's time is up, in epoch milliseconds (`getDeadlineAtMs`).
+    pub fn deadline_at_ms(&self, started_at_ms: i64) -> i64 {
+        started_at_ms.saturating_add(signed_ms(self.max_wall_clock_ms))
+    }
+
+    /// Whether the run's time is up (`isTimeUp`).
+    pub fn is_time_up(&self, started_at_ms: i64, now_ms: i64) -> bool {
+        now_ms.saturating_sub(started_at_ms) >= signed_ms(self.max_wall_clock_ms)
+    }
+
+    /// Whether the run must stop asking for tools, and why (`getStopDecision`): its time
+    /// first, then its caps.
+    pub fn stop_decision(
         &self,
-        elapsed_ms: u64,
-        model_calls: u32,
-        tool_calls: u32,
-        total_tokens: u64,
-    ) -> Option<AIRunStopReason> {
-        if elapsed_ms >= self.max_wall_clock_ms {
-            return Some(AIRunStopReason::WallClockLimit);
+        usage: &AIAgentRunUsage,
+        started_at_ms: i64,
+        now_ms: i64,
+    ) -> Option<AIRunStopDecision> {
+        if self.is_time_up(started_at_ms, now_ms) {
+            return Some(AIRunStopDecision {
+                reason: AIRunStopReason::TimeLimit,
+                may_answer: true,
+            });
         }
-        if self.max_model_calls.is_some_and(|cap| model_calls >= cap) {
-            return Some(AIRunStopReason::ModelCallLimit);
+        self.cap_stop_decision(usage)
+    }
+
+    /// The caps' part of `stop_decision` (`getCapStopDecision`): a cap of model calls or
+    /// tokens one call away lets that call answer; a cap reached does not.
+    pub fn cap_stop_decision(&self, usage: &AIAgentRunUsage) -> Option<AIRunStopDecision> {
+        let decision = |reason, may_answer| Some(AIRunStopDecision { reason, may_answer });
+        if let Some(max) = self.max_llm_calls {
+            if usage.llm_call_count >= max {
+                return decision(AIRunStopReason::ModelCalls, false);
+            }
+            if usage.llm_call_count.saturating_add(1) >= max {
+                return decision(AIRunStopReason::ModelCalls, true);
+            }
         }
-        if self.max_tool_calls.is_some_and(|cap| tool_calls >= cap) {
-            return Some(AIRunStopReason::ToolCallLimit);
+        if let Some(max) = self.max_tokens {
+            if usage.token_count >= max {
+                return decision(AIRunStopReason::Tokens, false);
+            }
+            if usage
+                .token_count
+                .saturating_add(usage.last_call_token_count)
+                >= max
+            {
+                return decision(AIRunStopReason::Tokens, true);
+            }
         }
-        if self.max_total_tokens.is_some_and(|cap| total_tokens >= cap) {
-            return Some(AIRunStopReason::TokenLimit);
+        if self
+            .max_tool_calls
+            .is_some_and(|max| usage.tool_call_count >= max)
+        {
+            return decision(AIRunStopReason::ToolCalls, true);
         }
         None
     }
-}
 
-fn min_opt<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.min(y)),
-        (Some(x), None) => Some(x),
-        (None, Some(y)) => Some(y),
-        (None, None) => None,
+    /// The cap an answer's continuation may not pass (`getContinuationStopReason`): only one
+    /// that lets no model call answer.
+    pub fn continuation_stop_reason(&self, usage: &AIAgentRunUsage) -> Option<AIRunStopReason> {
+        self.cap_stop_decision(usage)
+            .filter(|decision| !decision.may_answer)
+            .map(|decision| decision.reason)
+    }
+
+    /// Why a tool call may no longer run (`getToolCallRefusal`).
+    pub fn tool_call_refusal(
+        &self,
+        tool_call_count: u64,
+        started_at_ms: i64,
+        now_ms: i64,
+    ) -> Option<AIRunStopReason> {
+        if self.is_time_up(started_at_ms, now_ms) {
+            return Some(AIRunStopReason::TimeLimit);
+        }
+        self.max_tool_calls
+            .is_some_and(|max| tool_call_count >= max)
+            .then_some(AIRunStopReason::ToolCalls)
+    }
+
+    /// What the run is told when it must answer now (`getWrapUpInstruction`).
+    pub fn wrap_up_instruction(&self, reason: AIRunStopReason) -> String {
+        format!("{} {ANSWER_NOW}", self.limit_reached_sentence(reason))
+    }
+
+    /// The limit reached, as the run is told it (`getLimitReachedSentence`).
+    pub fn limit_reached_sentence(&self, reason: AIRunStopReason) -> String {
+        match reason {
+            AIRunStopReason::TimeLimit => format!(
+                "This run has reached its time limit of {}.",
+                plural(self.time_limit_in_minutes(), "minute", "minutes")
+            ),
+            AIRunStopReason::ModelCalls => format!(
+                "This is the last model call this run may make: the project allows {} per run.",
+                plural(self.max_llm_calls.unwrap_or(0), "model call", "model calls")
+            ),
+            AIRunStopReason::ToolCalls => format!(
+                "This run has made {}, the most the project allows per run.",
+                plural(self.max_tool_calls.unwrap_or(0), "tool call", "tool calls")
+            ),
+            AIRunStopReason::Tokens => format!(
+                "This run is about to reach the project's limit of {} per run.",
+                plural(self.max_tokens.unwrap_or(0), "token", "tokens")
+            ),
+            AIRunStopReason::Loop => "Your recent tool calls keep returning what you have already seen, so this run is going in circles.".to_string(),
+        }
+    }
+
+    /// What a tool call the run may no longer make returns to the model
+    /// (`getSkippedToolCallText`).
+    pub fn skipped_tool_call_text(&self, reason: AIRunStopReason) -> String {
+        match reason {
+            AIRunStopReason::TimeLimit => format!(
+                "Skipped: this run has reached its time limit of {}. Answer with the data you already have.",
+                plural(self.time_limit_in_minutes(), "minute", "minutes")
+            ),
+            AIRunStopReason::ToolCalls => format!(
+                "Skipped: this run has made {}, the most the project allows per run. Answer with the data you already have.",
+                plural(self.max_tool_calls.unwrap_or(0), "tool call", "tool calls")
+            ),
+            AIRunStopReason::ModelCalls => format!(
+                "Skipped: this run has reached the project's limit of {} per run. Answer with the data you already have.",
+                plural(self.max_llm_calls.unwrap_or(0), "model call", "model calls")
+            ),
+            AIRunStopReason::Tokens => format!(
+                "Skipped: this run has reached the project's limit of {} per run. Answer with the data you already have.",
+                plural(self.max_tokens.unwrap_or(0), "token", "tokens")
+            ),
+            AIRunStopReason::Loop => {
+                "Skipped: this run is going in circles. Answer with the data you already have."
+                    .to_string()
+            }
+        }
+    }
+
+    /// Where the limit that stopped a run is set, if anywhere (`getSettingLocation`).
+    pub fn setting_location(&self, reason: AIRunStopReason) -> Option<&'static str> {
+        match (reason, self.time_limit_source) {
+            (AIRunStopReason::Loop, _)
+            | (AIRunStopReason::TimeLimit, AIRunTimeLimitSource::ChatApp) => None,
+            (AIRunStopReason::TimeLimit, AIRunTimeLimitSource::IncidentInvestigation) => {
+                Some(INCIDENT_AI_INVESTIGATION_LIMITS_LOCATION)
+            }
+            (AIRunStopReason::TimeLimit, AIRunTimeLimitSource::AlertInvestigation) => {
+                Some(ALERT_AI_INVESTIGATION_LIMITS_LOCATION)
+            }
+            _ => Some(PROJECT_AI_RUN_LIMITS_LOCATION),
+        }
+    }
+
+    /// The note a stopped run's answer ends with, in Markdown (`getStopNote`); the setting is a
+    /// link when its Dashboard page is given.
+    pub fn stop_note(&self, reason: AIRunStopReason, settings_url: Option<&str>) -> String {
+        let sentence = self.stop_sentence(reason);
+        match (self.setting_location(reason), settings_url) {
+            (None, _) => format!("_{sentence}_"),
+            (Some(location), Some(url)) if !url.is_empty() => {
+                format!("_{sentence} Change it in [{location}]({url})._")
+            }
+            (Some(location), _) => format!("_{sentence} Change it in {location}._"),
+        }
+    }
+
+    /// The stop note as plain text (`getStopNoteText`).
+    pub fn stop_note_text(&self, reason: AIRunStopReason) -> String {
+        let sentence = self.stop_sentence(reason);
+        match self.setting_location(reason) {
+            Some(location) => format!("{sentence} Change it in {location}."),
+            None => sentence,
+        }
+    }
+
+    /// The sentence that says why a run stopped (`getStopSentence`).
+    pub fn stop_sentence(&self, reason: AIRunStopReason) -> String {
+        let minutes = plural(self.time_limit_in_minutes(), "minute", "minutes");
+        match reason {
+            AIRunStopReason::ModelCalls => format!(
+                "This run stopped at this project's limit of {} per run.",
+                plural(self.max_llm_calls.unwrap_or(0), "model call", "model calls")
+            ),
+            AIRunStopReason::ToolCalls => format!(
+                "This run stopped at this project's limit of {} per run.",
+                plural(self.max_tool_calls.unwrap_or(0), "tool call", "tool calls")
+            ),
+            AIRunStopReason::Tokens => format!(
+                "This run stopped at this project's limit of {} per run.",
+                plural(self.max_tokens.unwrap_or(0), "token", "tokens")
+            ),
+            AIRunStopReason::Loop => {
+                "This run stopped early: it kept repeating calls that showed it nothing new."
+                    .to_string()
+            }
+            AIRunStopReason::TimeLimit => match self.time_limit_source {
+                AIRunTimeLimitSource::Default => {
+                    format!("This run stopped at the default time limit of {minutes} per run.")
+                }
+                AIRunTimeLimitSource::Project => {
+                    format!("This run stopped at this project's time limit of {minutes} per run.")
+                }
+                AIRunTimeLimitSource::IncidentInvestigation => format!(
+                    "This investigation stopped at the incident investigation time limit of {minutes}."
+                ),
+                AIRunTimeLimitSource::AlertInvestigation => format!(
+                    "This investigation stopped at the alert investigation time limit of {minutes}."
+                ),
+                AIRunTimeLimitSource::ChatApp => format!(
+                    "This answer stopped after {minutes}, the longest a chat answer may take. Ask AI in the Dashboard can take longer."
+                ),
+            },
+        }
     }
 }
 

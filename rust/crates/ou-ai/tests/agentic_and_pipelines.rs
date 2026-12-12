@@ -56,13 +56,14 @@ impl ExternalMcpToolExecutor for MockExternalMcp {
         &self,
         tool: &ExternalReadOnlyMcpTool,
         _arguments: &Map<String, Value>,
-    ) -> ToolExecutionOutcome {
-        ToolExecutionOutcome {
+        _run_deadline_at_ms: i64,
+    ) -> Result<ToolExecutionOutcome, ToolCallInterruption> {
+        Ok(ToolExecutionOutcome {
             success: true,
             text: format!("ext:{}:password=topsecret", tool.definition.name),
             row_count: Some(1),
             error_message: None,
-        }
+        })
     }
 }
 
@@ -142,14 +143,17 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
             server_label: "status-mcp".to_string(),
         },
     ];
-    let (resolved_defs, _, extra_map) = AgenticStepRunner::resolve_tools(&req);
-    assert_eq!(resolved_defs.len(), 22); // 22 - 1 excluded + 1 valid read-only external
-    assert!(extra_map.contains_key("ext_status"));
-    assert!(!extra_map.contains_key("ext_mutate"));
-    assert!(!extra_map.contains_key("search_logs"));
+    let resolved = AgenticStepRunner::resolve_tools(&req);
+    assert_eq!(resolved.definitions().len(), 22); // 22 - 1 excluded + 1 valid read-only external
+    let extra_names: Vec<&str> = resolved
+        .extras
+        .iter()
+        .map(|tool| tool.definition.name.as_str())
+        .collect();
+    assert_eq!(extra_names, ["ext_status"]);
 
-    // 2. Full multi-turn run: oversized toolbox output -> pager -> read_tool_output -> external MCP ->
-    // malformed tool args -> invalid JSON -> 1 repair pass -> valid structured JSON!
+    // 2. Full multi-turn run: toolbox output -> external MCP -> malformed tool args -> a tool
+    // not offered -> invalid JSON -> 1 repair pass -> valid structured JSON!
     let mut obs = InMemoryObservabilityExecutor::with_defaults();
     obs.set_response(
         "search_logs",
@@ -201,23 +205,6 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
             model_name: Some("m".to_string()),
             reasoning: None,
         }),
-        // Turn 2: call read_tool_output for out-1
-        Ok(LLMCompletionResponse {
-            content: String::new(),
-            tool_calls: Some(vec![LLMToolCall {
-                id: "c5".to_string(),
-                name: READ_TOOL_OUTPUT_TOOL_NAME.to_string(),
-                arguments: Map::from_iter([
-                    ("outputId".to_string(), json!("out-1")),
-                    ("offset".to_string(), json!(20)),
-                ]),
-                arguments_parse_error: None,
-            }]),
-            stop_reason: Some(StopReason::ToolUse),
-            usage: None,
-            model_name: Some("m".to_string()),
-            reasoning: None,
-        }),
         // Turn 3: answer with schema mismatch (missing required 'severity')
         Ok(LLMCompletionResponse {
             content: "```json\n{\"summary\": \"db overload\",}\n```".to_string(),
@@ -241,7 +228,6 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
 
     let runner =
         AgenticStepRunner::new(llm, Arc::new(obs)).with_external_mcp(Arc::new(MockExternalMcp));
-    req.tool_output_page_chars = 20;
     req.max_schema_repair_attempts = Some(2);
     req.output_schema = Some(json!({
         "type": "object",
@@ -255,14 +241,14 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
         }
     }));
 
-    let result = runner.run(&req).await;
+    let result = runner.run(&req).await?;
     assert!(
         result.success,
         "expected success, got: {:?}",
         result.error_message
     );
-    assert_eq!(result.schema_repair_attempts, 1);
-    assert_eq!(result.tool_call_count, 5);
+    assert_eq!(result.llm_call_count, 3);
+    assert_eq!(result.tool_call_count, 4);
     assert!(result.redaction_count >= 2);
     assert_eq!(
         result
@@ -271,10 +257,6 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
             .and_then(|v| v.get("severity")),
         Some(&json!("high"))
     );
-    assert!(result
-        .tool_executions
-        .iter()
-        .any(|t| t.source == AgenticToolSource::OutputPager && t.success));
     assert!(result
         .tool_executions
         .iter()
