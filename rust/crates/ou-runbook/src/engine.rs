@@ -884,6 +884,9 @@ pub struct RunbookExecutionEngine {
     audit_logs: RwLock<Vec<RunbookAuditEntry>>,
     /// Runner liveness tracking for `Runner:UpdateLiveStatus`.
     runner_heartbeats: RwLock<HashMap<Uuid, (DateTime<Utc>, RunnerConnectionStatus)>>,
+    /// The agent that claimed each job (Node's `RunnerJob.assignedAgentId`):
+    /// the only one whose heartbeats and result the job takes.
+    job_claimers: RwLock<HashMap<Uuid, Uuid>>,
     /// AI command kill switch.
     pub kill_switch: Arc<AiCommandKillSwitch>,
     /// Per-project hourly AI command ceilings.
@@ -908,6 +911,7 @@ impl RunbookExecutionEngine {
             project_secrets: RwLock::new(HashMap::new()),
             audit_logs: RwLock::new(Vec::new()),
             runner_heartbeats: RwLock::new(HashMap::new()),
+            job_claimers: RwLock::new(HashMap::new()),
             kill_switch: Arc::new(AiCommandKillSwitch::new()),
             ai_quotas: Arc::new(HourlyAiQuotaTracker::new()),
             queue,
@@ -1689,6 +1693,7 @@ impl RunbookExecutionEngine {
             job.status = RunnerJobStatus::Claimed;
             job.claimed_at = Some(now);
             job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
+            self.job_claimers.write().insert(job.job_id, runner_id);
 
             let resolved = self.resolve_secrets_for_claim(job, is_kubernetes_agent);
             job.resolved_secret_values = resolved.secret_values.clone();
@@ -1734,11 +1739,28 @@ impl RunbookExecutionEngine {
             job.status = RunnerJobStatus::Claimed;
             job.claimed_at = Some(now);
             job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
+            self.job_claimers.write().insert(job.job_id, agent_id);
             // AI agents NEVER receive project secrets.
             job.resolved_secret_values.clear();
             return Some(job.clone());
         }
         None
+    }
+
+    /// Whether `agent_id` holds the job: the agent that claimed it, as
+    /// Node's `assignedAgentId`. A job no agent has claimed yet is held to
+    /// the agent it was meant for - which, for one with no Runner of a
+    /// project's own, is any.
+    fn holds_job(&self, job: &RunnerJob, agent_id: Uuid) -> bool {
+        match self.job_claimers.read().get(&job.job_id) {
+            Some(claimer) => *claimer == agent_id,
+            None => {
+                job.runner_id == Some(agent_id)
+                    || job.kubernetes_ai_agent_id == Some(agent_id)
+                    || job.resource_ai_agent_id == Some(agent_id)
+                    || job.runner_id.is_none()
+            }
+        }
     }
 
     /// The AI command kill switch, read as a job leaves OneUptime (Node's
@@ -1824,11 +1846,10 @@ impl RunbookExecutionEngine {
             .get_mut(&job_id)
             .ok_or(EngineError::ExecutionNotFound)?;
 
-        let owns = job.runner_id == Some(owner_id)
-            || job.kubernetes_ai_agent_id == Some(owner_id)
-            || job.resource_ai_agent_id == Some(owner_id)
-            || job.runner_id.is_none();
-        if !owns || job.status.is_terminal() || job.status == RunnerJobStatus::Pending {
+        if !self.holds_job(job, owner_id)
+            || job.status.is_terminal()
+            || job.status == RunnerJobStatus::Pending
+        {
             return Err(EngineError::ExecutionNotFound);
         }
         if job
@@ -1869,11 +1890,7 @@ impl RunbookExecutionEngine {
             let job = guard
                 .get_mut(&job_id)
                 .ok_or(EngineError::ExecutionNotFound)?;
-            let owns = job.runner_id == Some(owner_id)
-                || job.kubernetes_ai_agent_id == Some(owner_id)
-                || job.resource_ai_agent_id == Some(owner_id)
-                || job.runner_id.is_none();
-            if !owns {
+            if !self.holds_job(job, owner_id) {
                 return Err(EngineError::ExecutionNotFound);
             }
             if job.status.is_terminal() || job.status == RunnerJobStatus::Pending {

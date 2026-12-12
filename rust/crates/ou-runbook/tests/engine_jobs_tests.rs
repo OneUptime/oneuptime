@@ -444,3 +444,81 @@ async fn an_agent_holding_an_ai_command_when_ai_is_turned_off_is_told_to_stop() 
     );
     Ok(())
 }
+
+fn report(success: bool, output: &str) -> RunnerJobResult {
+    RunnerJobResult {
+        success,
+        output: output.to_string(),
+        exit_code: Some(if success { 0 } else { 1 }),
+        error_message: None,
+    }
+}
+
+#[tokio::test]
+async fn only_the_agent_that_claimed_a_job_may_report_on_it() -> TestResult {
+    // Node holds a heartbeat and a result to the job's assignedAgentId
+    // (RunnerJobService.heartbeatJob, submitResult): the agent that
+    // claimed it, not any agent a job without a Runner of its own might
+    // have gone to.
+    let j = jobs();
+    let claimer = Uuid::new_v4();
+    let other_global_runner = Uuid::new_v4();
+    let step_job = j
+        .park(step(RunbookStepType::JavaScript, None), j.now)
+        .await?;
+    // A report on a job nobody holds yet is not taken.
+    assert!(
+        !j.engine
+            .submit_job_result(step_job, claimer, None, report(true, "early"), j.now)
+            .await?
+    );
+    assert_eq!(
+        j.claim(
+            claimer,
+            true,
+            RUNBOOK_ONLY,
+            &[RunbookStepType::JavaScript],
+            None
+        ),
+        Some(step_job)
+    );
+
+    let agent = Uuid::new_v4();
+    let other_agent = Uuid::new_v4();
+    let command = j.ai_command(RunbookStepType::Kubectl, None, Some(agent), j.now)?;
+    assert_eq!(
+        j.engine
+            .claim_next_dedicated_ai_agent_job(agent, true, "prod", j.now)
+            .map(|job| job.job_id),
+        Some(command)
+    );
+
+    for (job, holder, stranger) in [
+        (step_job, claimer, other_global_runner),
+        (command, agent, other_agent),
+    ] {
+        assert!(matches!(
+            j.engine.heartbeat_job(job, stranger, j.now),
+            Err(EngineError::ExecutionNotFound)
+        ));
+        assert!(matches!(
+            j.engine
+                .submit_job_result(job, stranger, None, report(false, "forged"), j.now)
+                .await,
+            Err(EngineError::ExecutionNotFound)
+        ));
+        assert_eq!(j.engine.heartbeat_job(job, holder, j.now)?, None);
+        assert!(
+            j.engine
+                .submit_job_result(job, holder, None, report(true, "done"), j.now)
+                .await?
+        );
+        let finished = j.engine.get_job(job).ok_or("job gone")?;
+        assert_eq!(finished.status, RunnerJobStatus::Completed);
+        assert_eq!(
+            finished.result.map(|result| result.output).as_deref(),
+            Some("done")
+        );
+    }
+    Ok(())
+}
