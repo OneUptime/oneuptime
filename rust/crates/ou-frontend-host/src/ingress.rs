@@ -1441,16 +1441,26 @@ pub fn accepted_encodings(accept_encoding: Option<&str>) -> Vec<PrecompressedEnc
         }
         let mut weight = 1.0_f64;
         for param in pieces {
-            if let Some((k, v)) = param.split_once('=') {
-                if k.trim().eq_ignore_ascii_case("q") {
-                    let parsed = v.trim().parse::<f64>().unwrap_or(0.0);
-                    weight = if parsed.is_finite() {
-                        parsed.clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                }
+            // `parameter.split("=")`: its first part the key, its second the value, none
+            // read as "" - a bare `q` weighs 0, and `q=0.5=1` weighs 0.5.
+            let mut key_value = param.split('=');
+            if !key_value
+                .next()
+                .is_some_and(|key| key.trim().eq_ignore_ascii_case("q"))
+            {
+                continue;
             }
+            let parsed = key_value
+                .next()
+                .unwrap_or("")
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(0.0);
+            weight = if parsed.is_finite() {
+                parsed.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
         }
         let canonical = if name == "x-gzip" {
             "gzip".to_string()

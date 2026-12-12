@@ -298,3 +298,16 @@ fn a_custom_domains_bare_assets_are_kept_like_its_bare_dist() {
         );
     }
 }
+
+/// PrecompressedFiles.acceptedEncodings splits a parameter at every `=`: a bare `q` weighs
+/// `Number("")`, 0, and `q=0.5=1` weighs 0.5.
+#[test]
+fn accept_encoding_parameters_are_read_as_node_reads_them() {
+    use ou_frontend_host::ingress::{accepted_encodings, PrecompressedEncoding};
+
+    assert!(accepted_encodings(Some("gzip;q")).is_empty());
+    assert_eq!(
+        accepted_encodings(Some("br;q=0.5=1, gzip;q=0.4")),
+        vec![PrecompressedEncoding::Brotli, PrecompressedEncoding::Gzip]
+    );
+}
