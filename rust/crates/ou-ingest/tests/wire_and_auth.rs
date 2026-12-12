@@ -4,6 +4,7 @@ use base64::Engine as _;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
+use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::auth::{
     authenticate_http, authenticate_telemetry_token, check_signal_shed_429, CloudStreamConnection,
     DeduplicationLedger, GcpOidcVerifier, IngestSignal, IoTDeviceCredential, JobEnqueuer, KeyType,
@@ -14,9 +15,9 @@ use ou_ingest::wire::{
     ct_eq_bytes, decode_body_http, decode_http_body, extract_basic_credentials,
     extract_bearer_token, extract_multipart_boundary, extract_splunk_token, gunzip_bounded,
     hmac_sha1_hex, hmac_sha256_hex, inflate_bounded, is_gzip_magic, is_valid_uuid,
-    map_wire_codec_error, parse_multipart_form, sha256_hex, snappy_compress_block,
-    snappy_decompress, verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows,
-    write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
+    json_error_with_retry_after, map_wire_codec_error, parse_multipart_form, sha256_hex,
+    snappy_compress_block, snappy_decompress, verify_hmac_sha1_hex, verify_hmac_sha256_hex,
+    write_ch_rows, write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::json;
@@ -685,9 +686,180 @@ fn a_boundary_inside_a_line_is_part_of_the_content() -> TestResult {
     let parsed = parse_multipart_form(ct, lf.as_bytes(), 1)?;
     assert_eq!(parsed.field("a"), Some("x--b"));
     // With no boundary after a line break, the body has no closing boundary.
-    match parse_multipart_form(ct, b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx--b--", 1) {
+    match parse_multipart_form(
+        ct,
+        b"--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx--b--",
+        1,
+    ) {
         Err(WireCodecError::InvalidMultipart(msg)) => assert_eq!(msg, "closing boundary not found"),
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
+    Ok(())
+}
+
+#[test]
+fn multipart_headers_are_read_leniently_and_a_body_that_stops_is_refused() -> TestResult {
+    let ct = "multipart/form-data; boundary=b";
+    // A header line without a colon and a disposition parameter without "="
+    // are passed over; the part's name is still read.
+    let body = concat!(
+        "--b\r\n",
+        "X-Junk\r\n",
+        "Content-Disposition: form-data; flag; name=\"a\"\r\n\r\n",
+        "v\r\n",
+        "--b--\r\n"
+    );
+    let parsed = parse_multipart_form(ct, body.as_bytes(), 1)?;
+    assert_eq!(parsed.fields, vec![("a".to_string(), "v".to_string())]);
+
+    // The body ends straight after a boundary line: no closing boundary.
+    for body in [&b"--b\r\n"[..], b"--b\n"] {
+        match parse_multipart_form(ct, body, 1) {
+            Err(WireCodecError::InvalidMultipart(msg)) => {
+                assert_eq!(msg, "closing boundary not found");
+            }
+            other => return Err(format!("expected a refusal, got {other:?}").into()),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn signatures_tokens_and_retry_after_read_as_their_senders_write_them() -> TestResult {
+    // HMAC-SHA1 and HMAC-SHA256 of RFC 2202 / RFC 4231 test case 2.
+    let sha1 = hmac_sha1_hex(b"Jefe", b"what do ya want for nothing?");
+    assert_eq!(sha1, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
+    let sha256 = hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?");
+    assert_eq!(
+        sha256,
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+    // Any key length, the empty key included.
+    assert_eq!(hmac_sha1_hex(b"", b"").len(), 40);
+    assert_eq!(hmac_sha256_hex(&[7u8; 200], b"x").len(), 64);
+
+    let msg = b"what do ya want for nothing?";
+    assert!(verify_hmac_sha1_hex(
+        b"Jefe",
+        msg,
+        &format!(" {} ", sha1.to_uppercase())
+    ));
+    assert!(!verify_hmac_sha1_hex(b"Jefe", msg, &sha1[..20]));
+    assert!(!verify_hmac_sha1_hex(b"Jefe", msg, ""));
+    assert!(verify_hmac_sha256_hex(
+        b"Jefe",
+        msg,
+        &format!("SHA256={sha256}")
+    ));
+    assert!(!verify_hmac_sha256_hex(
+        b"Jefe",
+        msg,
+        &format!("sha256={}", &sha256[..62])
+    ));
+    assert!(!verify_hmac_sha256_hex(
+        b"Jefe",
+        b"what do ya want for something?",
+        &sha256
+    ));
+
+    // Authorization schemes are matched without regard to case; the token
+    // is what follows the scheme, trimmed.
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        HeaderValue::from_static("bEaReR    tok-1  "),
+    );
+    assert_eq!(extract_bearer_token(&headers).as_deref(), Some("tok-1"));
+    assert_eq!(extract_splunk_token(&headers), None);
+    headers.insert("authorization", HeaderValue::from_static("SPLUNK tok-2"));
+    assert_eq!(extract_splunk_token(&headers).as_deref(), Some("tok-2"));
+    assert_eq!(extract_bearer_token(&headers), None);
+    for bare in ["Bearer", "Bearer   ", "Splunk", "Bear"] {
+        headers.insert("authorization", HeaderValue::from_str(bare)?);
+        assert_eq!(extract_bearer_token(&headers), None, "{bare:?}");
+        assert_eq!(extract_splunk_token(&headers), None, "{bare:?}");
+    }
+    assert_eq!(extract_bearer_token(&HeaderMap::new()), None);
+
+    // Retry-After is whole seconds, never 0.
+    for (seconds, header) in [(0u64, "1"), (1, "1"), (30, "30")] {
+        let resp = json_error_with_retry_after(StatusCode::TOO_MANY_REQUESTS, "busy", seconds);
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok()),
+            Some(header)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rows_are_written_one_compact_json_object_a_line() -> TestResult {
+    let buffer = MemoryIngestBuffer::new();
+    let rows = [
+        json!({"projectId": "p", "body": "line \"quoted\"\nnext", "n": 1.5}),
+        json!({"projectId": "p", "attributes": {"k": ["a", null]}}),
+    ];
+    write_ch_rows(&buffer, "LogItemV3", &rows).await?;
+    let pending = buffer.read_pending().await?;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].table, "LogItemV3");
+    let expected = format!(
+        "{}\n{}\n",
+        serde_json::to_string(&rows[0])?,
+        serde_json::to_string(&rows[1])?
+    );
+    assert_eq!(String::from_utf8(pending[0].payload.clone())?, expected);
+    assert_eq!(buffer.rows_for_table("LogItemV3"), rows.to_vec());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_dedup_ledger_evicts_expired_claims_before_live_ones() -> TestResult {
+    // The in-process stand-in for Node's Valkey claims (SET NX with a TTL)
+    // holds at most 16 here.
+    let ledger = DeduplicationLedger::new(Duration::from_millis(300), 16);
+    for i in 0..8 {
+        assert!(ledger.claim(&format!("old-{i}")));
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    for i in 0..8 {
+        assert!(ledger.claim(&format!("fresh-{i}")));
+    }
+    // Full: the expired claims make room, and the live ones stay claimed.
+    assert!(ledger.claim("new"));
+    assert!(!ledger.claim("fresh-0"));
+    assert!(!ledger.claim("new"));
+    // Full of live claims only: the ledger starts again rather than grow.
+    for i in 0..7 {
+        assert!(ledger.claim(&format!("more-{i}")));
+    }
+    assert!(ledger.claim("overflow"));
+    assert!(!ledger.claim("overflow"));
+    assert!(ledger.claim("fresh-0"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_memory_buffer_reads_back_only_the_json_rows_of_a_table() -> TestResult {
+    let buffer = MemoryIngestBuffer::new();
+    for payload in [
+        vec![0xff, 0xfe, b'\n'],
+        b"{\"a\":1}\n\n  \n{\"a\":2}".to_vec(),
+    ] {
+        buffer
+            .append(&WalRecord {
+                table: "LogItemV3".to_string(),
+                payload,
+            })
+            .await?;
+    }
+    assert_eq!(
+        buffer.rows_for_table("LogItemV3"),
+        vec![json!({"a": 1}), json!({"a": 2})]
+    );
+    assert!(buffer.rows_for_table("SpanItemV3").is_empty());
     Ok(())
 }
