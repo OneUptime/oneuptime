@@ -785,6 +785,9 @@ pub enum MarketplaceTokenRefusal {
 /// Google's signed sign-up token (`AwsMarketplaceInbound.registerBuyer`,
 /// `AzureMarketplaceInbound.resolveLandingToken`,
 /// `GoogleCloudMarketplaceInbound.verifySignupToken`).
+///
+/// A resolver holds the credentials it asks the marketplace with: its `Debug`
+/// must not print them, as [`CloudMarketplaceState`]'s prints none of its secrets.
 #[async_trait]
 pub trait MarketplacePurchaseResolver: Send + Sync + fmt::Debug {
     /// The purchase `token` is for, as `marketplace` says.
@@ -1165,7 +1168,8 @@ async fn aws_events_handler(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
+/// No `Debug`: the token is the buyer's purchase, and nothing should print it.
+#[derive(Deserialize)]
 struct AzureLandingQuery {
     token: Option<String>,
 }
@@ -1803,7 +1807,9 @@ pub fn is_two_factor_required_for_sign_in(
         || (user_is_master_admin && global_require_two_factor_for_master_admins)
 }
 
-#[derive(Debug, Deserialize)]
+/// No `Debug`: `code` is an OAuth authorization code and `state` its CSRF guard,
+/// and nothing should print them.
+#[derive(Deserialize)]
 struct VercelSsoQuery {
     mode: Option<String>,
     code: Option<String>,
