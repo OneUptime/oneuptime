@@ -2168,3 +2168,112 @@ async fn the_mattermost_and_topology_stubs_echo_their_request() -> TestResult {
     );
     Ok(())
 }
+
+fn contained_target(value: &str, state: &str) -> PlaybookStepTarget {
+    PlaybookStepTarget {
+        value: value.to_string(),
+        kind: "ip".to_string(),
+        state: state.to_string(),
+    }
+}
+
+/// A run of one step, started by "starter-alice", with two proposed targets.
+fn run_waiting(project_id: &str) -> SecurityPlaybookRunRecord {
+    SecurityPlaybookRunRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        security_case_id: None,
+        playbook_name: "Contain".to_string(),
+        status: PlaybookRunStatus::WaitingForApproval,
+        triggered_by_user_id: "starter-alice".to_string(),
+        current_step_index: 0,
+        step_results: vec![PlaybookStepResult {
+            step_id: "step-block".to_string(),
+            step_index: 0,
+            title: "Block".to_string(),
+            targets: vec![
+                contained_target("203.0.113.1", "Pending"),
+                contained_target("203.0.113.2", "Pending"),
+            ],
+            decision: None,
+            decided_by_user_id: None,
+            decision_comment: None,
+            kept_targets: vec![],
+        }],
+        version: 1,
+    }
+}
+
+/// An approval that names no targets - here with no body at all - keeps
+/// every target, as readTargetsBody's undefined does; a rejection needs no
+/// body either; an unknown run is RUN_NOT_FOUND_MESSAGE; and once approved
+/// the step's approval reads as Approved.
+#[tokio::test]
+async fn a_decision_without_a_body_and_on_a_run_that_is_not_there() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let approved = run_waiting(&project_id);
+    let approved_id = approved.id.clone();
+    let rejected = run_waiting(&project_id);
+    let rejected_id = rejected.id.clone();
+    state.store.upsert_playbook_run(approved).await;
+    state.store.upsert_playbook_run(rejected).await;
+    let router = build_router(Arc::clone(&state));
+    let bob = user_headers("approver-bob", &project_id);
+
+    let approve = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{approved_id}/approve"),
+        &bob,
+        None,
+    )
+    .await?;
+    assert_eq!(approve.status, StatusCode::OK);
+    assert_eq!(approve.json()?["decision"], "Approved");
+    let stored = state
+        .store
+        .get_playbook_run(&project_id, &approved_id)
+        .await
+        .ok_or("run missing")?;
+    assert_eq!(stored.status, PlaybookRunStatus::Queued);
+    let step = stored.step_results.first().ok_or("step missing")?;
+    assert_eq!(step.kept_targets, vec!["203.0.113.1", "203.0.113.2"]);
+    assert_eq!(step.decision_comment, None);
+
+    let readout = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{approved_id}/approval"),
+        &bob,
+        None,
+    )
+    .await?;
+    assert_eq!(readout.json()?["standing"], "Approved");
+
+    let reject = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{rejected_id}/reject"),
+        &bob,
+        None,
+    )
+    .await?;
+    assert_eq!(reject.status, StatusCode::OK);
+    assert_eq!(reject.json()?["decision"], "Rejected");
+
+    let nobody = Uuid::new_v4().to_string();
+    for decision in ["approve", "reject"] {
+        let missing = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{nobody}/{decision}"),
+            &bob,
+            &json!({}),
+        )
+        .await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{decision}");
+        assert_eq!(missing.json()?["message"], "Playbook run not found.");
+    }
+    Ok(())
+}
