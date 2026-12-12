@@ -194,6 +194,12 @@ impl WeeklyRestriction {
 
 /// Restriction configuration supporting both `restrictionType` and legacy misspelled
 /// `restictionType` on deserialize, and emitting **both** in JSON until June 2027 deprecation.
+///
+/// Its JSON is this crate's own, not the column Node stores: Node wraps it as
+/// `{"_type":"RestrictionTimes","value":{...}}` and holds each time of day as a
+/// `{"_type":"DateTime"}` whose time is read on the layer's clock, which needs the layer's
+/// timezone to read - one this type cannot know when it is read. Reading Node's column is
+/// left to the store that holds the layer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RestrictionTimes {
     /// Restriction type (`None`, `Daily`, `Weekly`).
@@ -289,6 +295,10 @@ pub struct LayerInput {
     /// Layer UUID.
     pub layer_id: String,
     /// Priority (ascending: lower number wins, e.g. `1` beats `2`).
+    ///
+    /// Given by the caller, where Node numbers a schedule's layers by their place in its
+    /// list (1, 2, ...): a caller that passes the layers in their order with their order
+    /// as priority gets Node's answer.
     pub priority: i32,
     /// Ordered user IDs participating in this layer's rotation.
     pub users: Vec<String>,
@@ -347,6 +357,11 @@ impl UserOverrideRecord {
     /// Checks whether this override applies for `policy_id`:
     /// - Policy-blind callers (`policy_id == None`) apply ONLY global overrides.
     /// - Policy-scoped callers apply matching policy overrides AND global overrides.
+    ///
+    /// Ids - of policies here, of people wherever overrides are matched to turns - are
+    /// compared ignoring ASCII case, where Node compares them as they are: they are UUIDs,
+    /// which Postgres always hands Node in lower case, so this gives Node's answer for every
+    /// id Node sees, and the same answer for one a caller holds in upper case.
     pub fn applies_to_policy(&self, policy_id: Option<&str>) -> bool {
         match (self.on_call_duty_policy_id.as_deref(), policy_id) {
             (None | Some(""), _) => true,
@@ -567,6 +582,9 @@ fn to_base36(mut value: u64) -> String {
 }
 
 /// Parses an optional IANA timezone name, defaulting to `Tz::UTC`.
+///
+/// Node reads a layer with no timezone on the server's own clock; OneUptime's servers
+/// run on UTC, so reading it as UTC gives the same times without depending on the host.
 pub fn parse_timezone(tz: Option<&str>) -> Tz {
     tz.and_then(|name| name.trim().parse::<Tz>().ok())
         .unwrap_or(Tz::UTC)
@@ -1047,6 +1065,15 @@ impl LayerUtil {
     ///   with checkpoints every `CHECKPOINT_EVERY_TURNS` turns. Fully-restricted periods
     ///   do NOT advance `current_user_index`, whereas holidays cut afterwards DO advance it.
     /// - On pre-window cap exhaustion, returns `([], truncated: true)` (never emits wrong user).
+    ///
+    /// Turns meet at the hand-off: one ends at it, the next starts at it. Node's listing
+    /// starts every turn after the first a second after the hand-off (Layer.ts) and stamps
+    /// it with that second, but its own lookups of who is on call never see that second as
+    /// a gap - a lookup's window starts at the moment asked about, where the turn in force
+    /// starts at once - so here the turns meet, and a timeline agrees with the lookups.
+    /// `rotation_period_starts_at_ms` is the turn's own start (the layer's start for its
+    /// first turn), where Node stamps a turn a second after its hand-off and the first turn
+    /// of a layer with no restriction with the start of the listing.
     pub fn get_layer_events_with_meta(
         layer: &LayerInput,
         window_start: DateTime<Utc>,
