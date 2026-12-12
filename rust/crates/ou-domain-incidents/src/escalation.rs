@@ -1745,30 +1745,25 @@ fn unclaimed(log: ExecutionLogRecord) -> AdvanceOutcome {
     }
 }
 
-/// Resolves escalation rules strictly after the run's current place `(last_order, last_id)`,
-/// handling mid-run edits/deletes cleanly.
+/// The levels after a run's place, first to last (`getOnCallRunLaterLevels`): the ones that
+/// come after its level in the policy's order now - wherever that level was moved to - or,
+/// its level deleted, the ones at its recorded place and later; all of them before it
+/// started any. `sorted_rules` are in order, by place then id.
 fn next_rules_after(
     sorted_rules: &[EscalationRuleRecord],
     last_order: i32,
     last_rule_id: Option<&str>,
 ) -> Vec<EscalationRuleRecord> {
-    if last_rule_id.is_none() && last_order <= 0 {
-        return sorted_rules.to_vec();
+    match last_rule_id.and_then(|id| {
+        sorted_rules
+            .iter()
+            .position(|r| r.id.eq_ignore_ascii_case(id))
+    }) {
+        Some(pos) => sorted_rules[pos + 1..].to_vec(),
+        None => sorted_rules
+            .iter()
+            .filter(|r| r.order >= last_order)
+            .cloned()
+            .collect(),
     }
-    sorted_rules
-        .iter()
-        .filter(|r| {
-            if r.order > last_order {
-                true
-            } else if r.order == last_order {
-                match last_rule_id {
-                    Some(last_id) => r.id.as_str() > last_id.to_lowercase().as_str(),
-                    None => true,
-                }
-            } else {
-                false
-            }
-        })
-        .cloned()
-        .collect()
 }

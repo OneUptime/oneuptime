@@ -2107,3 +2107,45 @@ async fn a_level_waits_as_long_as_it_did_when_it_started() -> TestResult {
     assert!(!early.claimed);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_next_level_is_read_from_where_the_run_s_level_is_now() -> TestResult {
+    // The level the run is on was moved to the end: no level comes after it.
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.rule(RULE_1, 5, 10, &[MEMBER]).await?;
+    w.clock.advance(Duration::minutes(11));
+    let moved = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(moved.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert!(moved.paged_user_ids.is_empty());
+
+    // The level the run is on was deleted: a level at its place comes next.
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_3, 2, 10, &[THIRD]).await?;
+    let run = w.start(INCIDENT).await?;
+    w.clock.advance(Duration::minutes(11));
+    w.state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    w.rule(RULE_2, 2, 10, &[ADMIN]).await?;
+    w.store.delete_escalation_rule(POLICY, RULE_3).await?;
+    w.clock.advance(Duration::minutes(11));
+    let moved = w
+        .state
+        .escalation_engine
+        .advance_execution(&run.id, None, false)
+        .await?;
+    assert_eq!(moved.executed_rule_id.as_deref(), Some(RULE_2));
+    assert_eq!(moved.paged_user_ids, [ADMIN]);
+    Ok(())
+}
