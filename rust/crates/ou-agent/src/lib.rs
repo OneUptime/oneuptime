@@ -63,13 +63,22 @@ pub fn build_default_registry() -> CollectorRegistry {
 /// Helpers shared by the collector test suites.
 #[cfg(test)]
 pub(crate) mod test_support {
+    use axum::body::Bytes;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use flate2::read::GzDecoder;
     use parking_lot::Mutex;
+    use serde_json::Value;
+    use std::collections::VecDeque;
     use std::fs::{self, File};
-    use std::io;
+    use std::future::IntoFuture;
+    use std::io::{self, Read};
     use std::path::Path;
-    use std::sync::Once;
+    use std::sync::{Arc, Once};
     use std::thread::{self, ThreadId};
     use tempfile::NamedTempFile;
+    use tokio::net::TcpListener;
     use tracing_subscriber::fmt::writer::OptionalWriter;
 
     /// The file each capturing test thread's events go to.
@@ -132,6 +141,36 @@ pub(crate) mod test_support {
             .find(|(id, _)| *id == me)
             .and_then(|(_, file)| file.try_clone().ok())
             .map_or_else(OptionalWriter::none, OptionalWriter::some)
+    }
+
+    /// A fake OTLP logs endpoint answering each request with the next status of `answers`
+    /// (200 once they run out), and keeping the JSON body of every request it accepted.
+    pub(crate) async fn scripted_otlp(
+        answers: &[u16],
+    ) -> io::Result<(String, Arc<Mutex<Vec<Value>>>)> {
+        let answers = Arc::new(Mutex::new(answers.iter().copied().collect::<VecDeque<_>>()));
+        let accepted = Arc::new(Mutex::new(Vec::new()));
+        let sink = accepted.clone();
+        let app = Router::new().route(
+            "/otlp/v1/logs",
+            post(move |body: Bytes| {
+                let (answers, sink) = (answers.clone(), sink.clone());
+                async move {
+                    let status = answers.lock().pop_front().unwrap_or(200);
+                    if status == 200 {
+                        let mut text = String::new();
+                        let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
+                        sink.lock()
+                            .push(serde_json::from_str(&text).unwrap_or_default());
+                    }
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::OK)
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+        Ok((format!("http://{addr}"), accepted))
     }
 
     /// Writes an executable `/bin/sh` script at `path`.

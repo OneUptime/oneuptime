@@ -6,9 +6,11 @@
 //!   `BATCH_MAX_MS`, `LOG_RECOMBINE_*`, `MIN_SEVERITY`, `SINCE_SECONDS_ON_START`)
 //! - Namespace glob filter (`*` -> `.*`), self-exclusion, `oneuptime.com/pod-logs: "false"`,
 //!   node OS filter, and `service.name` derivation stripping ReplicaSet `-[a-f0-9]{6,10}$`
-//! - Polls each container's log and resumes after the newest line already read (`sinceTime`),
-//!   so every line ships once; a failed log read is retried next poll, a failed node lookup
-//!   once 30 s have passed
+//! - Polls each container's log and resumes (`sinceTime`) after the newest line handed off:
+//!   exported, dropped on purpose, or kept in the retry WAL, so every line ships once. Lines
+//!   that could not be handed off are read again next poll, but never from more than 5
+//!   minutes back; a failed log read is retried next poll, a failed node lookup once 30 s
+//!   have passed
 //! - RFC3339Nano timestamp splitting, 256 KiB line cap, multiline recombination (`^[^\s})\]]`),
 //!   all 19 ordered severity regex readers + OTel 1..24 + `MIN_SEVERITY` filter
 //! - OTLP-HTTP JSON payload builder under scope `"oneuptime.kubernetes-log-tailer"`
@@ -18,6 +20,7 @@
 
 use crate::config::{parse_csv_list, parse_key_value_labels, resolve_ingestion_key, ConfigError};
 use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
+use crate::otlp::ExportFailure;
 use crate::severity::{
     derive_severity, parse_min_severity, should_drop_by_min_severity, DerivedSeverity,
     LogStreamKind, MultilineRecombiner, DEFAULT_RECOMBINE_MAX_BYTES,
@@ -44,6 +47,10 @@ pub const POD_LOGS_OPT_OUT_ANNOTATION: &str = "oneuptime.com/pod-logs";
 const NODE_OS_RETRY: Duration = Duration::from_secs(30);
 
 const NODE_OS_READ_FAILED: &str = "failed to read node OS; will retry";
+
+/// How far back (seconds) a container's next read may start: lines that could be neither
+/// exported nor kept in the retry WAL for longer than this are given up.
+const MAX_REREAD_AGE_SECS: i64 = 300;
 
 /// Minimum hard cap on a single unterminated log line (256 KiB).
 pub const MIN_MAX_LINE_BYTES: usize = 256 * 1024;
@@ -729,7 +736,7 @@ struct TailState {
     node_os_failed_at: HashMap<String, Instant>,
     /// How long such a node waits before it is asked again.
     node_os_retry: Duration,
-    /// Timestamp (Unix nanos) of the newest line read, per `pod_uid/container`.
+    /// Timestamp (Unix nanos) of the newest line handed off, per `pod_uid/container`.
     cursors: HashMap<String, i64>,
 }
 
@@ -867,16 +874,11 @@ impl K8sLogsCollector {
             .map_err(|e| AgentError::Http(format!("k8s pods json failed: {e}")))?;
 
         let pods = parse_k8s_pod_list(&pods_val);
-        let mut entries = Vec::new();
-        let mut streams = 0usize;
-        let mut cursors = HashMap::new();
-        let now_nanos =
-            u128::try_from(Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
-
-        for pod in pods {
+        let mut streams = Vec::new();
+        for pod in &pods {
             if !ns_filter.is_allowed(&pod.namespace)
-                || matches_agent_selector(&pod, &cfg.agent_namespace, &cfg.agent_label_selector)
-                || is_pod_logs_opted_out(&pod)
+                || matches_agent_selector(pod, &cfg.agent_namespace, &cfg.agent_label_selector)
+                || is_pod_logs_opted_out(pod)
             {
                 continue;
             }
@@ -906,94 +908,164 @@ impl K8sLogsCollector {
                     continue;
                 }
             }
-
-            let service_name = derive_service_name(&pod);
-            for container in &pod.active_containers {
-                streams += 1;
-                let key = format!("{}/{}", pod.pod_uid, container);
-                let since = state.cursors.get(&key).copied();
-                // Resume after the newest line already read: re-reading a fixed trailing
-                // window every poll shipped each line once per overlapping window.
-                let window = since.map_or_else(
-                    || format!("sinceSeconds={}", cfg.since_seconds_on_start),
-                    |nanos| {
-                        let at = DateTime::from_timestamp_nanos(nanos);
-                        format!(
-                            "sinceTime={}",
-                            at.to_rfc3339_opts(SecondsFormat::Secs, true)
-                        )
-                    },
-                );
-                let log_url = format!(
-                    "{api_base}/api/v1/namespaces/{}/pods/{}/log?container={container}&timestamps=true&{window}",
-                    pod.namespace, pod.pod_name
-                );
-                // A failed read ships nothing and keeps the cursor, so it is read next poll.
-                let text = fetch_log_text(authorized(k8s_http.get(&log_url), bearer))
-                    .await
-                    .unwrap_or_default();
-                let mut splitter = BoundedLineSplitter::new(cfg.max_line_bytes());
-                let mut lines = splitter.push_chunk(&text);
-                lines.extend(splitter.finish());
-                let mut rec =
-                    MultilineRecombiner::new(cfg.recombine_enabled, cfg.recombine_max_bytes);
-                let mut records = Vec::new();
-                let mut newest = since;
-                for raw_line in &lines {
-                    let (ts, body) = match parse_timestamped_line(raw_line) {
-                        // sinceTime is whole seconds, so lines up to the cursor come back.
-                        Some((nanos, _)) if since.is_some_and(|last| nanos <= last) => continue,
-                        Some((nanos, body)) => {
-                            newest = newest.max(Some(nanos));
-                            (nanos.to_string(), body)
-                        }
-                        None => (now_nanos.to_string(), raw_line.as_str()),
-                    };
-                    records.extend(rec.push(body.to_string(), ts));
-                }
-                records.extend(rec.flush());
-                if let Some(nanos) = newest {
-                    cursors.insert(key, nanos);
-                }
-                entries.extend(
-                    records
-                        .into_iter()
-                        .map(|(body, timestamp_nanos)| K8sLogEntry {
-                            timestamp_nanos,
-                            body,
-                            stream: LogStreamKind::Stdout,
-                            namespace: pod.namespace.clone(),
-                            pod_name: pod.pod_name.clone(),
-                            pod_uid: pod.pod_uid.clone(),
-                            container_name: container.clone(),
-                            node_name: pod.node_name.clone(),
-                            service_name: service_name.clone(),
-                            labels: pod.labels.clone(),
-                            severity: None,
-                        }),
-                );
-            }
+            streams.extend(pod.active_containers.iter().map(|c| (pod, c.as_str())));
         }
+        ctx.health.set_active_streams(streams.len());
+        // Streams that are gone drop out.
+        let live: HashSet<String> = streams
+            .iter()
+            .map(|(pod, container)| stream_key(pod, container))
+            .collect();
+        state.cursors.retain(|key, _| live.contains(key));
 
-        ctx.health.set_active_streams(streams);
-        let mut total_shipped = 0usize;
-        for chunk in entries.chunks(cfg.batch_max_records.max(1)) {
-            let (payload, kept) = build_k8s_otlp_logs_payload(
-                &cfg.cluster_name,
-                &cfg.oneuptime_labels,
-                cfg.min_severity,
-                chunk.to_vec(),
+        let now_nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0);
+        let mut batch = Vec::new();
+        let mut shipped = 0usize;
+        for (pod, container) in streams {
+            let since = state.cursors.get(&stream_key(pod, container)).copied();
+            let window = read_window(since, cfg.since_seconds_on_start, now_nanos);
+            let log_url = format!(
+                "{api_base}/api/v1/namespaces/{}/pods/{}/log?container={container}&timestamps=true&{window}",
+                pod.namespace, pod.pod_name
             );
-            if kept > 0 {
-                ctx.otlp.export_logs(&payload, kept as u64).await?;
-                total_shipped += kept;
+            // A failed read ships nothing and keeps the position, so it is read next poll.
+            let text = fetch_log_text(authorized(k8s_http.get(&log_url), bearer))
+                .await
+                .unwrap_or_default();
+            for record in read_records(&text, pod, container, since, cfg, now_nanos) {
+                batch.push(record);
+                // Shipped as they fill, so a poll holds one container's read and one batch.
+                if batch.len() >= cfg.batch_max_records.max(1) {
+                    shipped += hand_off(std::mem::take(&mut batch), cfg, state, ctx).await?;
+                }
             }
         }
-        // Advance only once everything shipped, so a failed export is read again next
-        // poll; streams that are gone drop out here.
-        state.cursors = cursors;
-        Ok(total_shipped)
+        shipped += hand_off(batch, cfg, state, ctx).await?;
+        Ok(shipped)
     }
+}
+
+/// `pod_uid/container`, the key of a container's read position.
+fn stream_key(pod: &K8sPodSummary, container: &str) -> String {
+    format!("{}/{}", pod.pod_uid, container)
+}
+
+/// The `sinceSeconds`/`sinceTime` window of a container's next read: after the newest line
+/// already read, but never more than [`MAX_REREAD_AGE_SECS`] back, so lines that could not
+/// be delivered for longer than that are given up rather than read again on every poll.
+fn read_window(since: Option<i64>, since_seconds_on_start: u64, now_nanos: i64) -> String {
+    let Some(since) = since else {
+        return format!("sinceSeconds={since_seconds_on_start}");
+    };
+    let oldest = now_nanos.saturating_sub(MAX_REREAD_AGE_SECS * 1_000_000_000);
+    let at = DateTime::from_timestamp_nanos(since.max(oldest));
+    format!(
+        "sinceTime={}",
+        at.to_rfc3339_opts(SecondsFormat::Secs, true)
+    )
+}
+
+/// A record read from a container's log, with the read position (`stream_key`, Unix nanos)
+/// the container reaches once the record is handed off.
+#[derive(Debug)]
+struct ReadRecord {
+    entry: K8sLogEntry,
+    position: Option<(String, i64)>,
+}
+
+/// Splits a container's log, read from `since`, into records. Lines up to `since` were read
+/// before (`sinceTime` is whole seconds) and are skipped. Each record carries the position
+/// after it: the newest timestamp of its lines and those before it.
+fn read_records(
+    text: &str,
+    pod: &K8sPodSummary,
+    container: &str,
+    since: Option<i64>,
+    cfg: &K8sLogsConfig,
+    now_nanos: i64,
+) -> Vec<ReadRecord> {
+    let mut splitter = BoundedLineSplitter::new(cfg.max_line_bytes());
+    let mut lines = splitter.push_chunk(text);
+    lines.extend(splitter.finish());
+    let mut rec = MultilineRecombiner::new(cfg.recombine_enabled, cfg.recombine_max_bytes);
+    let mut done = Vec::new();
+    let mut newest = since;
+    for raw_line in &lines {
+        let (nanos, ts, body) = match parse_timestamped_line(raw_line) {
+            Some((nanos, _)) if since.is_some_and(|last| nanos <= last) => continue,
+            Some((nanos, body)) => (Some(nanos), nanos, body),
+            // A line without a timestamp ships but cannot move the position.
+            None => (None, now_nanos, raw_line.as_str()),
+        };
+        let before = newest;
+        newest = newest.max(nanos);
+        if let Some(record) = rec.push(body.to_string(), ts.to_string()) {
+            // A record this line completes ends before it, unless it is this very line
+            // (recombination off).
+            done.push((record, if rec.has_pending() { before } else { newest }));
+        }
+    }
+    done.extend(rec.flush().map(|record| (record, newest)));
+    let key = stream_key(pod, container);
+    let service_name = derive_service_name(pod);
+    done.into_iter()
+        .map(|((body, timestamp_nanos), position)| ReadRecord {
+            entry: K8sLogEntry {
+                timestamp_nanos,
+                body,
+                stream: LogStreamKind::Stdout,
+                namespace: pod.namespace.clone(),
+                pod_name: pod.pod_name.clone(),
+                pod_uid: pod.pod_uid.clone(),
+                container_name: container.to_string(),
+                node_name: pod.node_name.clone(),
+                service_name: service_name.clone(),
+                labels: pod.labels.clone(),
+                severity: None,
+            },
+            position: position.map(|nanos| (key.clone(), nanos)),
+        })
+        .collect()
+}
+
+/// Ships `batch`, then moves each container's read position past its records in it, once
+/// they are exported, dropped on purpose (below `MIN_SEVERITY`, or refused for good), or
+/// kept in the retry WAL: nothing handed off is read or shipped again. A batch that is none
+/// of these leaves the positions alone, so its lines are read again next poll.
+async fn hand_off(
+    batch: Vec<ReadRecord>,
+    cfg: &K8sLogsConfig,
+    state: &mut TailState,
+    ctx: &CollectorContext,
+) -> AgentResult<usize> {
+    let mut positions = Vec::with_capacity(batch.len());
+    let entries = batch
+        .into_iter()
+        .map(|record| {
+            positions.extend(record.position);
+            record.entry
+        })
+        .collect();
+    let (payload, kept) = build_k8s_otlp_logs_payload(
+        &cfg.cluster_name,
+        &cfg.oneuptime_labels,
+        cfg.min_severity,
+        entries,
+    );
+    let outcome = match kept {
+        0 => Ok(()),
+        _ => ctx.otlp.export_logs_or_spill(&payload, kept as u64).await,
+    };
+    let spilled = match outcome {
+        Ok(()) => None,
+        Err(ExportFailure {
+            error,
+            spilled: true,
+        }) => Some(error),
+        Err(ExportFailure { error, .. }) => return Err(error),
+    };
+    state.cursors.extend(positions);
+    spilled.map_or(Ok(kept), Err)
 }
 
 #[async_trait]
@@ -1067,7 +1139,7 @@ mod tests {
     use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::otlp::{OtlpExporter, OtlpExporterConfig};
-    use crate::test_support::LogCapture;
+    use crate::test_support::{scripted_otlp, LogCapture};
     use axum::routing::{get, post};
     use axum::Router;
     use flate2::read::GzDecoder;
@@ -1151,6 +1223,39 @@ mod tests {
             labels: BTreeMap::new(),
             severity: None,
         }
+    }
+
+    /// `secs` (Unix) as the kubelet's whole-second RFC 3339 form.
+    fn rfc3339(secs: i64) -> String {
+        DateTime::from_timestamp_nanos(secs * 1_000_000_000)
+            .to_rfc3339_opts(SecondsFormat::Secs, true)
+    }
+
+    /// A log line as the kubelet prints it with `timestamps=true`, at `secs` + `nanos`.
+    fn at(secs: i64, nanos: i64, body: &str) -> String {
+        let ts = DateTime::from_timestamp_nanos(secs * 1_000_000_000 + nanos);
+        format!("{} {body}", ts.to_rfc3339_opts(SecondsFormat::Nanos, true))
+    }
+
+    /// The log record bodies of every OTLP logs payload in `payloads`, in order.
+    fn bodies_of(payloads: &[Value]) -> Vec<String> {
+        payloads
+            .iter()
+            .flat_map(|payload| {
+                payload["resourceLogs"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .flat_map(|resource| {
+                resource["scopeLogs"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .flat_map(|scope| scope["logRecords"].as_array().cloned().unwrap_or_default())
+            .filter_map(|record| record["body"]["stringValue"].as_str().map(str::to_string))
+            .collect()
     }
 
     /// Decodes a gzipped OTLP logs body into its log record bodies.
@@ -1409,6 +1514,18 @@ mod tests {
 
     #[tokio::test]
     async fn log_polls_resume_after_the_newest_line_instead_of_reshipping_a_window() -> TestResult {
+        // A minute ago, so that resuming is never held to the newest five minutes.
+        let t0 = Utc::now().timestamp() - 60;
+        let first = format!(
+            "{}\n{}\n",
+            at(t0 + 1, 1, "INFO one"),
+            at(t0 + 2, 2, "INFO two")
+        );
+        let second = format!(
+            "{}\n{}\nno timestamp\n",
+            at(t0 + 2, 2, "INFO two"),
+            at(t0 + 3, 3, "INFO three")
+        );
         let queries = Arc::new(Mutex::new(Vec::<String>::new()));
         let shipped = Arc::new(Mutex::new(Vec::<String>::new()));
         let listings = Arc::new(Mutex::new(0u32));
@@ -1423,8 +1540,10 @@ mod tests {
                         let mut n = listing_counter.lock();
                         *n += 1;
                         // The pod is gone from the fifth listing on.
-                        let items: Vec<Value> =
-                            (*n < 5).then(|| pod_json("web-1", "n1")).into_iter().collect();
+                        let items: Vec<Value> = (*n < 5)
+                            .then(|| pod_json("web-1", "n1"))
+                            .into_iter()
+                            .collect();
                         axum::Json(json!({"items": items}))
                     }
                 }),
@@ -1433,13 +1552,14 @@ mod tests {
                 "/api/v1/namespaces/app/pods/web-1/log",
                 get(move |uri: axum::http::Uri| {
                     let query_sink = query_sink.clone();
+                    let (first, second) = (first.clone(), second.clone());
                     async move {
                         let mut seen = query_sink.lock();
                         seen.push(uri.query().unwrap_or_default().to_string());
                         match seen.len() {
-                            1 | 2 => "2026-01-01T00:00:01.000000001Z INFO one\n2026-01-01T00:00:02.000000002Z INFO two\n",
-                            3 => "2026-01-01T00:00:02.000000002Z INFO two\n2026-01-01T00:00:03.000000003Z INFO three\nno timestamp\n",
-                            _ => "",
+                            1 | 2 => first,
+                            3 => second,
+                            _ => String::new(),
                         }
                     }
                 }),
@@ -1473,7 +1593,7 @@ mod tests {
         assert_eq!(poll(&base, otlp(), &mut state, &[]).await??, 0);
         assert_eq!(
             state.cursors.get("uid-web-1/c"),
-            Some(&1_767_225_603_000_000_003)
+            Some(&((t0 + 3) * 1_000_000_000 + 3))
         );
         // Once the pod is gone, so is its cursor.
         assert_eq!(poll(&base, otlp(), &mut state, &[]).await??, 0);
@@ -1491,11 +1611,174 @@ mod tests {
         assert_eq!(
             windows,
             [
-                "sinceSeconds=10",
-                "sinceSeconds=10",
-                "sinceTime=2026-01-01T00:00:02Z",
-                "sinceTime=2026-01-01T00:00:03Z"
+                "sinceSeconds=10".to_string(),
+                "sinceSeconds=10".to_string(),
+                format!("sinceTime={}", rfc3339(t0 + 2)),
+                format!("sinceTime={}", rfc3339(t0 + 3))
             ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_batch_reships_nothing_handed_off_before_it_and_stops_reading() -> TestResult {
+        for recombine in ["true", "false"] {
+            let t0 = Utc::now().timestamp() - 60;
+            let web1 = format!(
+                "{}\n{}\n",
+                at(t0 + 1, 0, "INFO a1"),
+                at(t0 + 2, 0, "INFO a2")
+            );
+            let web2 = format!("{}\n", at(t0 + 3, 0, "INFO b1"));
+            let reads = Arc::new(Mutex::new(Vec::<&str>::new()));
+            let (reads1, reads2) = (reads.clone(), reads.clone());
+            let pods = json!({"items": [pod_json("web-1", "n1"), pod_json("web-2", "n1")]});
+            let app = Router::new()
+                .route("/api/v1/pods", get(move || async move { axum::Json(pods) }))
+                .route(
+                    "/api/v1/namespaces/app/pods/web-1/log",
+                    get(move || {
+                        reads1.lock().push("web-1");
+                        let text = web1.clone();
+                        async move { text }
+                    }),
+                )
+                .route(
+                    "/api/v1/namespaces/app/pods/web-2/log",
+                    get(move || {
+                        reads2.lock().push("web-2");
+                        let text = web2.clone();
+                        async move { text }
+                    }),
+                );
+            let base = format!("http://{}", serve(app).await?);
+            // Ingest refuses the second batch once, and there is no WAL to keep it.
+            let (otlp_base, accepted) = scripted_otlp(&[200, 503]).await?;
+            let otlp = || OtlpExporterConfig {
+                max_retries: 0,
+                ..OtlpExporterConfig::new(&otlp_base, "k")
+            };
+            let env = [
+                ("BATCH_MAX_RECORDS", "1"),
+                ("LOG_RECOMBINE_ENABLED", recombine),
+            ];
+            let mut state = TailState::new(&[]);
+
+            assert!(poll(&base, otlp(), &mut state, &env).await?.is_err());
+            // a1 went out, so web-1 resumes after it; web-2 waits for the next poll.
+            assert_eq!(
+                state.cursors.get("uid-web-1/c"),
+                Some(&((t0 + 1) * 1_000_000_000)),
+                "recombine={recombine}"
+            );
+            assert_eq!(*reads.lock(), ["web-1"], "recombine={recombine}");
+
+            assert_eq!(poll(&base, otlp(), &mut state, &env).await??, 2);
+            assert_eq!(
+                bodies_of(&accepted.lock()),
+                ["INFO a1", "INFO a2", "INFO b1"],
+                "recombine={recombine}"
+            );
+            assert_eq!(*reads.lock(), ["web-1", "web-1", "web-2"]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_batch_kept_in_the_retry_wal_is_neither_read_nor_kept_again() -> TestResult {
+        let t0 = Utc::now().timestamp() - 60;
+        let lines = [
+            at(t0 + 1, 0, "INFO r1"),
+            at(t0 + 2, 0, "INFO r2"),
+            at(t0 + 3, 0, "INFO r3"),
+        ];
+        let reads = Arc::new(Mutex::new(0usize));
+        let counter = reads.clone();
+        let app = Router::new()
+            .route(
+                "/api/v1/pods",
+                get(|| async { axum::Json(json!({"items": [pod_json("web-1", "n1")]})) }),
+            )
+            .route(
+                "/api/v1/namespaces/app/pods/web-1/log",
+                get(move || {
+                    // Each read holds one line more than the one before.
+                    let mut n = counter.lock();
+                    *n += 1;
+                    let text: String = lines[..(*n).min(3)]
+                        .iter()
+                        .map(|line| format!("{line}\n"))
+                        .collect();
+                    async move { text }
+                }),
+            );
+        let base = format!("http://{}", serve(app).await?);
+        // Ingest refuses the first two batches; the WAL keeps them.
+        let (otlp_base, accepted) = scripted_otlp(&[503, 503]).await?;
+        let wal_dir = tempfile::tempdir()?;
+        let otlp = || OtlpExporterConfig {
+            max_retries: 0,
+            wal_dir: Some(wal_dir.path().to_path_buf()),
+            ..OtlpExporterConfig::new(&otlp_base, "k")
+        };
+        let mut state = TailState::new(&[]);
+
+        // r1 is kept in the WAL, so the next read starts after it.
+        assert!(poll(&base, otlp(), &mut state, &[]).await?.is_err());
+        assert_eq!(
+            state.cursors.get("uid-web-1/c"),
+            Some(&((t0 + 1) * 1_000_000_000))
+        );
+        assert!(poll(&base, otlp(), &mut state, &[]).await?.is_err());
+        // r3 gets through, and the kept batches follow it, each sent once.
+        assert_eq!(poll(&base, otlp(), &mut state, &[]).await??, 1);
+        assert_eq!(
+            bodies_of(&accepted.lock()),
+            ["INFO r3", "INFO r1", "INFO r2"]
+        );
+        let wal = ou_db_ch::LocalDiskWal::open(ou_db_ch::WalConfig::new(wal_dir.path()))?;
+        assert_eq!(wal.total_bytes(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reread_never_starts_more_than_5_minutes_back() -> TestResult {
+        let queries = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = queries.clone();
+        let app = Router::new()
+            .route(
+                "/api/v1/pods",
+                get(|| async { axum::Json(json!({"items": [pod_json("web-1", "n1")]})) }),
+            )
+            .route(
+                "/api/v1/namespaces/app/pods/web-1/log",
+                get(move |uri: axum::http::Uri| {
+                    sink.lock()
+                        .push(uri.query().unwrap_or_default().to_string());
+                    async { "" }
+                }),
+            );
+        let base = format!("http://{}", serve(app).await?);
+        let mut state = TailState::new(&[]);
+        // The lines read last are an hour old: nothing since could be delivered.
+        let before = Utc::now().timestamp();
+        state
+            .cursors
+            .insert("uid-web-1/c".to_string(), (before - 3600) * 1_000_000_000);
+        let otlp = OtlpExporterConfig::new("http://127.0.0.1:1", "k");
+        assert_eq!(poll(&base, otlp, &mut state, &[]).await??, 0);
+        let after = Utc::now().timestamp();
+
+        let query = queries
+            .lock()
+            .first()
+            .cloned()
+            .ok_or("the log was not read")?;
+        let (_, since) = query.rsplit_once("sinceTime=").ok_or("no sinceTime")?;
+        let since = DateTime::parse_from_rfc3339(since)?.timestamp();
+        assert!(
+            (before - 301..=after - 299).contains(&since),
+            "{query} is not five minutes back"
         );
         Ok(())
     }

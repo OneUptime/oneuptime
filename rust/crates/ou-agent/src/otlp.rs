@@ -115,6 +115,21 @@ impl OtlpExporterConfig {
     }
 }
 
+/// A batch the exporter could not deliver.
+#[derive(Debug)]
+pub struct ExportFailure {
+    /// Why the last attempt failed.
+    pub error: AgentError,
+    /// Whether the batch was kept in the disk WAL, to be sent once a batch gets through.
+    pub spilled: bool,
+}
+
+impl From<ExportFailure> for AgentError {
+    fn from(failure: ExportFailure) -> Self {
+        failure.error
+    }
+}
+
 /// Counts of batches/records dropped due to bounded queue saturation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DroppedCounts {
@@ -278,8 +293,18 @@ impl OtlpExporter {
     /// spilling to the optional disk WAL if retries are exhausted. A batch that gets
     /// through replays whatever was spilled before it.
     pub async fn export_logs(&self, payload: &Value, record_count: u64) -> AgentResult<()> {
-        let raw_json = serde_json::to_vec(payload)?;
-        self.send_raw(OtlpSignal::Logs, &raw_json, record_count)
+        Ok(self.export_logs_or_spill(payload, record_count).await?)
+    }
+
+    /// Like [`Self::export_logs`], but a batch that does not get through says whether it
+    /// was kept in the disk WAL or dropped.
+    pub async fn export_logs_or_spill(
+        &self,
+        payload: &Value,
+        record_count: u64,
+    ) -> Result<(), ExportFailure> {
+        let raw_json = payload.to_string();
+        self.send_raw(OtlpSignal::Logs, raw_json.as_bytes(), record_count)
             .await
     }
 
@@ -287,9 +312,10 @@ impl OtlpExporter {
     /// spilling to the optional disk WAL if retries are exhausted. A batch that gets
     /// through replays whatever was spilled before it.
     pub async fn export_metrics(&self, payload: &Value, record_count: u64) -> AgentResult<()> {
-        let raw_json = serde_json::to_vec(payload)?;
-        self.send_raw(OtlpSignal::Metrics, &raw_json, record_count)
-            .await
+        let raw_json = payload.to_string();
+        Ok(self
+            .send_raw(OtlpSignal::Metrics, raw_json.as_bytes(), record_count)
+            .await?)
     }
 
     /// Drains all batches queued in memory (and any pending disk WAL records first).
@@ -412,26 +438,34 @@ impl OtlpExporter {
         signal: OtlpSignal,
         raw_json: &[u8],
         record_count: u64,
-    ) -> AgentResult<()> {
+    ) -> Result<(), ExportFailure> {
         match self.send_raw_no_wal(signal, raw_json, record_count).await {
             Ok(()) => {
                 self.replay_spilled().await;
                 Ok(())
             }
-            Err(err) => {
-                if let Some(wal) = &self.wal {
-                    let record = WalRecord {
-                        table: signal.wal_key().to_string(),
-                        payload: raw_json.to_vec(),
-                    };
-                    let _spilling = self.wal_lock.lock().await;
-                    if let Err(wal_err) = wal.append(&record).await {
-                        warn!(error = %wal_err, "OTLP retry WAL full or unwritable; dropping batch");
-                    }
-                }
-                Err(err)
+            Err(error) => {
+                let spilled = match &self.wal {
+                    Some(wal) => self.spill(wal, signal, raw_json).await,
+                    None => false,
+                };
+                Err(ExportFailure { error, spilled })
             }
         }
+    }
+
+    /// Keeps a batch that did not get through in the WAL; `false` when it does not fit.
+    async fn spill(&self, wal: &LocalDiskWal, signal: OtlpSignal, raw_json: &[u8]) -> bool {
+        let record = WalRecord {
+            table: signal.wal_key().to_string(),
+            payload: raw_json.to_vec(),
+        };
+        let _spilling = self.wal_lock.lock().await;
+        let appended = wal.append(&record).await;
+        if let Err(wal_err) = &appended {
+            warn!(error = %wal_err, "OTLP retry WAL full or unwritable; dropping batch");
+        }
+        appended.is_ok()
     }
 
     /// Records a successful export and logs its batch statistics.
@@ -550,7 +584,7 @@ impl OtlpExporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::LogCapture;
+    use crate::test_support::{scripted_otlp, LogCapture};
     use axum::body::Bytes;
     use axum::http::HeaderMap;
     use axum::routing::post;
@@ -859,36 +893,6 @@ mod tests {
     }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    /// A fake OTLP logs endpoint answering each request with the next status of `answers`
-    /// (200 once they run out), and keeping the JSON body of every request it accepted.
-    async fn scripted_otlp(
-        answers: &[u16],
-    ) -> Result<(String, Arc<Mutex<Vec<Value>>>), Box<dyn std::error::Error>> {
-        let answers = Arc::new(Mutex::new(answers.iter().copied().collect::<VecDeque<_>>()));
-        let accepted = Arc::new(Mutex::new(Vec::new()));
-        let sink = accepted.clone();
-        let app = Router::new().route(
-            "/otlp/v1/logs",
-            post(move |body: Bytes| {
-                let (answers, sink) = (answers.clone(), sink.clone());
-                async move {
-                    let status = answers.lock().pop_front().unwrap_or(200);
-                    if status == 200 {
-                        let mut text = String::new();
-                        let _ = GzDecoder::new(&body[..]).read_to_string(&mut text);
-                        sink.lock()
-                            .push(serde_json::from_str(&text).unwrap_or_default());
-                    }
-                    StatusCode::from_u16(status).unwrap_or(StatusCode::OK)
-                }
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        tokio::spawn(axum::serve(listener, app).into_future());
-        Ok((format!("http://{addr}"), accepted))
-    }
 
     /// An exporter with a WAL in `dir` that gives a batch up after one attempt.
     fn wal_exporter(base_url: &str, dir: &std::path::Path) -> AgentResult<OtlpExporter> {
