@@ -137,7 +137,13 @@ impl Default for NotificationRouterState {
             twilio_webhook_auth_token: None,
             twilio_callback_token: None,
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
-            keypad_signing_secret: "test-keypad-secret".to_owned(),
+            // A secret nobody holds: keypad tokens are accepted only once the server is
+            // given its own, never with one anyone can read here.
+            keypad_signing_secret: format!(
+                "{}{}",
+                Uuid::new_v4().simple(),
+                Uuid::new_v4().simple()
+            ),
             gateway_client: None,
             gateway_callback_token: None,
             telegram_client: None,

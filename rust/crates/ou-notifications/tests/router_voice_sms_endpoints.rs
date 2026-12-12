@@ -226,8 +226,14 @@ async fn twiml_endpoint_renders_the_steps_as_xml() -> TestResult {
 // Keypad input
 // ----------------------------------------------------------------------------
 
+/// The secret the tests' states sign keypad tokens with.
+const KEYPAD_SECRET: &str = "test-keypad-secret";
+
 async fn gather(digits: Option<&str>, token: &str) -> Result<Reply, Box<dyn std::error::Error>> {
-    let app = router(NotificationRouterState::default());
+    let app = router(NotificationRouterState {
+        keypad_signing_secret: KEYPAD_SECRET.to_owned(),
+        ..NotificationRouterState::default()
+    });
     post_json(
         &app,
         "/call/gather-input",
@@ -237,8 +243,7 @@ async fn gather(digits: Option<&str>, token: &str) -> Result<Reply, Box<dyn std:
 }
 
 fn keypad_token(timeline_id: &str, expires_at: i64) -> String {
-    // The secret `NotificationRouterState::default()` signs keypad tokens with.
-    sign_keypad_token("test-keypad-secret", timeline_id, "ack", expires_at)
+    sign_keypad_token(KEYPAD_SECRET, timeline_id, "ack", expires_at)
 }
 
 #[tokio::test]
@@ -285,6 +290,7 @@ fn callback_state() -> NotificationRouterState {
         twilio_webhook_auth_token: Some(AUTH_TOKEN.to_owned()),
         twilio_callback_token: Some("cb-token".to_owned()),
         twilio_public_base_url: PUBLIC_BASE.to_owned(),
+        keypad_signing_secret: KEYPAD_SECRET.to_owned(),
         ..NotificationRouterState::default()
     }
 }
@@ -505,7 +511,7 @@ async fn incoming_call_signed_by_twilio_is_answered_with_a_keypad_prompt() -> Te
         .and_then(|rest| rest.split('"').next())
         .ok_or("the prompt carries no keypad token")?;
     assert!(verify_keypad_token(
-        "test-keypad-secret",
+        KEYPAD_SECRET,
         "incoming-call",
         "ack",
         token,

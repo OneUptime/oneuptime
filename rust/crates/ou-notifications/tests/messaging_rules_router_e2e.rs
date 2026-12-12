@@ -1303,6 +1303,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         ))),
         twilio_webhook_auth_token: Some("twilio-auth".to_owned()),
         twilio_callback_token: Some("cb-tok".to_owned()),
+        keypad_signing_secret: "test-keypad-secret".to_owned(),
         gateway_client: Some(Arc::new(gw)),
         gateway_callback_token: Some("gw-cb-tok".to_owned()),
         telegram_client: Some(Arc::new(TelegramClient::new(&base))),
