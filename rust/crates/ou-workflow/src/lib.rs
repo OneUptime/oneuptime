@@ -6,6 +6,7 @@ pub mod api;
 pub mod components;
 mod condition;
 pub mod engine;
+mod for_each;
 mod js;
 pub mod redaction;
 pub mod template;

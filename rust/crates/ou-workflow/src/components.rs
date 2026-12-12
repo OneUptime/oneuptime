@@ -766,7 +766,7 @@ impl ComponentRegistry {
             // --- 8 Control Flow & Orchestration ---
             "if-else" => crate::condition::run_if_else(args, ctx.logs),
             "switch" => crate::condition::run_switch(args, ctx.logs),
-            "for-each" => execute_for_each(args, ctx),
+            "for-each" => Ok(crate::for_each::run_for_each(args, ctx.logs)),
             "sleep" => execute_sleep(args, ctx),
             "request-approval" => execute_request_approval(args, ctx).await,
             "workflow-run" => execute_workflow_run(args, ctx).await,
@@ -1513,225 +1513,6 @@ fn is_empty_condition_value(val: Option<&Value>) -> bool {
 }
 
 // ============================================================================
-// ForEach (`map-template`, `pluck`, `filter`, default 100 / hard cap 1000)
-// ============================================================================
-
-fn execute_for_each(
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    let parsed_items: Option<Vec<Value>> = match args.get("items") {
-        None | Some(Value::Null) => Some(Vec::new()),
-        Some(Value::Array(arr)) => Some(arr.clone()),
-        Some(Value::String(s)) => {
-            let t = s.trim();
-            if t.is_empty() {
-                Some(Vec::new())
-            } else if t.starts_with('[') {
-                serde_json::from_str::<Vec<Value>>(t).ok()
-            } else if t.contains('\n') {
-                Some(
-                    t.lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(|l| Value::String(l.to_string()))
-                        .collect(),
-                )
-            } else if t.contains(',') {
-                Some(
-                    t.split(',')
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(|l| Value::String(l.to_string()))
-                        .collect(),
-                )
-            } else {
-                Some(vec![Value::String(t.to_string())])
-            }
-        }
-        _ => None,
-    };
-
-    let Some(all_items) = parsed_items else {
-        return Ok(ComponentRunOutcome::ok(
-            "error",
-            json!({
-                "results": [],
-                "joined": "",
-                "count": 0,
-                "first": null,
-                "error": "Items List must be an array, JSON array, or delimited list."
-            }),
-        ));
-    };
-
-    let max_items = args
-        .get("max-items")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_u64().map(|x| x as usize),
-            Value::String(s) => s.trim().parse::<usize>().ok(),
-            _ => None,
-        })
-        .unwrap_or(FOREACH_DEFAULT_MAX_ITEMS)
-        .clamp(1, FOREACH_HARD_MAX_ITEMS);
-
-    if all_items.len() > max_items {
-        ctx.logs.push(format!(
-            "For Each truncated input list from {} to {max_items} items.",
-            all_items.len()
-        ));
-    }
-    let items = &all_items[..all_items.len().min(max_items)];
-
-    let operation = args
-        .get("operation")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "map-template".to_string());
-
-    let results: Vec<Value> = match operation.as_str() {
-        "map-template" => {
-            let tpl = args
-                .get("template")
-                .and_then(Value::as_str)
-                .unwrap_or("{{this}}");
-            items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| Value::String(render_foreach_item_template(tpl, item, i)))
-                .collect()
-        }
-        "pluck" => {
-            let field = args
-                .get("field-path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if field.is_empty() {
-                return Ok(ComponentRunOutcome::ok(
-                    "error",
-                    json!({
-                        "results": [],
-                        "joined": "",
-                        "count": 0,
-                        "first": null,
-                        "error": "Field Path is required for Extract Field."
-                    }),
-                ));
-            }
-            items
-                .iter()
-                .filter_map(|item| read_item_path(item, field).cloned())
-                .collect()
-        }
-        "filter" => {
-            let filter_field = args
-                .get("filter-field")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let expected = args
-                .get("filter-value")
-                .map(value_to_plain_text)
-                .unwrap_or_default();
-            items
-                .iter()
-                .filter(|item| {
-                    let candidate = if filter_field.is_empty() {
-                        Some(*item)
-                    } else {
-                        read_item_path(item, filter_field)
-                    };
-                    candidate.map(value_to_plain_text).unwrap_or_default() == expected
-                })
-                .cloned()
-                .collect()
-        }
-        other => {
-            return Ok(ComponentRunOutcome::ok(
-                "error",
-                json!({
-                    "results": [],
-                    "joined": "",
-                    "count": 0,
-                    "first": null,
-                    "error": format!("Unsupported For Each operation: {other}")
-                }),
-            ));
-        }
-    };
-
-    let delimiter = args
-        .get("delimiter")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(unescape_delimiter)
-        .unwrap_or_else(|| "\n".to_string());
-    let joined = results
-        .iter()
-        .map(value_to_plain_text)
-        .collect::<Vec<_>>()
-        .join(&delimiter);
-    let count = results.len();
-    let first = results.first().cloned().unwrap_or(Value::Null);
-    let port = if count > 0 { "success" } else { "empty" };
-
-    Ok(ComponentRunOutcome::ok(
-        port,
-        json!({
-            "results": results,
-            "joined": joined,
-            "count": count,
-            "first": first
-        }),
-    ))
-}
-
-fn read_item_path<'a>(item: &'a Value, path: &str) -> Option<&'a Value> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() || trimmed == "this" {
-        return Some(item);
-    }
-    let mut cur = item;
-    for seg in trimmed.split('.') {
-        if matches!(seg, "__proto__" | "prototype" | "constructor") {
-            return None;
-        }
-        cur = cur.as_object()?.get(seg)?;
-    }
-    Some(cur)
-}
-
-fn render_foreach_item_template(template: &str, item: &Value, index: usize) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut pos = 0usize;
-    while let Some(rel_open) = template[pos..].find("{{") {
-        let open = pos + rel_open;
-        out.push_str(&template[pos..open]);
-        let after = open + 2;
-        let Some(rel_close) = template[after..].find("}}") else {
-            out.push_str(&template[open..]);
-            return out;
-        };
-        let key = template[after..after + rel_close].trim();
-        let val = if key == "@index" {
-            index.to_string()
-        } else if key == "this" {
-            value_to_plain_text(item)
-        } else {
-            read_item_path(item, key)
-                .map(value_to_plain_text)
-                .unwrap_or_default()
-        };
-        out.push_str(&val);
-        pos = after + rel_close + 2;
-    }
-    out.push_str(&template[pos..]);
-    out
-}
-
-// ============================================================================
 // Sleep (<= 30 days) & RequestApproval (SoD, fingerprint, re-enter on resume)
 // ============================================================================
 
@@ -2396,7 +2177,7 @@ fn execute_transform_data(args: &Map<String, Value>) -> Result<ComponentRunOutco
                 .get("delimiter")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .map(unescape_delimiter)
+                .map(crate::for_each::unescape_delimiter)
                 .unwrap_or_else(|| ",".to_string());
             let parts: Vec<String> = if text.is_empty() {
                 Vec::new()
@@ -2414,7 +2195,7 @@ fn execute_transform_data(args: &Map<String, Value>) -> Result<ComponentRunOutco
                 .get("join-delimiter")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .map(unescape_delimiter)
+                .map(crate::for_each::unescape_delimiter)
                 .unwrap_or_else(|| ", ".to_string());
             let items: Vec<String> = match input {
                 Some(Value::Array(arr)) => arr.iter().map(value_to_plain_text).collect(),
@@ -2682,12 +2463,6 @@ fn value_to_log_string(v: &Value) -> String {
         Value::String(s) => s.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
     }
-}
-
-fn unescape_delimiter(raw: &str) -> String {
-    raw.replace("\\n", "\n")
-        .replace("\\r", "\r")
-        .replace("\\t", "\t")
 }
 
 /// Default DNS lookup factory for `ComponentRunContext`.

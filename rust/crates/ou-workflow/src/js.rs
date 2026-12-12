@@ -173,6 +173,16 @@ pub(crate) fn value_to_string(value: &Value) -> String {
     }
 }
 
+/// `Number(value)` for a JSON value.
+pub(crate) fn value_to_number(value: &Value) -> f64 {
+    match value {
+        Value::Null => 0.0,
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        Value::Number(n) => json_number(n),
+        other => string_to_number(&value_to_string(other)),
+    }
+}
+
 /// Whether a JSON value is truthy in JavaScript.
 pub(crate) fn is_truthy(value: &Value) -> bool {
     match value {
@@ -316,6 +326,15 @@ mod tests {
         assert_eq!(value_to_string(&json!("x")), "x");
         assert_eq!(value_to_string(&json!([1, null, "a", [2, 3]])), "1,,a,2,3");
         assert_eq!(value_to_string(&json!({ "a": 1 })), "[object Object]");
+
+        assert_eq!(value_to_number(&json!(null)), 0.0);
+        assert_eq!(value_to_number(&json!(true)), 1.0);
+        assert_eq!(value_to_number(&json!(false)), 0.0);
+        assert_eq!(value_to_number(&json!(2.5)), 2.5);
+        assert_eq!(value_to_number(&json!(" 7 ")), 7.0);
+        assert_eq!(value_to_number(&json!([])), 0.0);
+        assert_eq!(value_to_number(&json!([9])), 9.0);
+        assert!(value_to_number(&json!({})).is_nan());
 
         for falsy in [json!(null), json!(false), json!(0), json!(-0.0), json!("")] {
             assert!(!is_truthy(&falsy), "{falsy}");
