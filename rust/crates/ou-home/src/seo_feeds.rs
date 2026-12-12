@@ -152,15 +152,30 @@ struct CachedXml {
 }
 
 /// Thread-safe cached generator for XML sitemaps and RSS 2.0 feeds.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FeedCache {
     entries: Mutex<HashMap<String, CachedXml>>,
+    ttl: Duration,
+}
+
+impl Default for FeedCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl FeedCache {
-    /// Creates an empty `FeedCache`.
+    /// Creates an empty `FeedCache` keeping each document for `FEED_CACHE_TTL`.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_ttl(FEED_CACHE_TTL)
+    }
+
+    /// Creates an empty `FeedCache` that rebuilds a document once it is `ttl` old.
+    pub fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            ttl,
+        }
     }
 
     /// Invalidates all cached XML sitemaps and RSS feeds (e.g. after `UpdateBlog` pulls new commits).
@@ -175,7 +190,7 @@ impl FeedCache {
         {
             let guard = self.entries.lock();
             if let Some(entry) = guard.get(key) {
-                if entry.generated_at.elapsed() < FEED_CACHE_TTL {
+                if entry.generated_at.elapsed() < self.ttl {
                     return entry.body.clone();
                 }
             }
@@ -547,45 +562,11 @@ mod tests {
         assert!(index.contains("https://oneuptime.com/sitemap-blog-1.xml"));
         assert!(index.contains("https://oneuptime.com/sitemap-docs.xml"));
         assert!(index.contains("https://oneuptime.com/sitemap-reference.xml"));
-        // Cache hit returns identical XML, and expired entry regenerates cleanly
+        // Cache hit returns identical XML
         assert_eq!(
             cache.sitemap_index_xml("https://oneuptime.com", &blog),
             index
         );
-        {
-            let mut guard = cache.entries.lock();
-            for entry in guard.values_mut() {
-                if let Some(past) = entry
-                    .generated_at
-                    .checked_sub(FEED_CACHE_TTL + Duration::from_secs(1))
-                {
-                    entry.generated_at = past;
-                }
-            }
-        }
-        assert_eq!(
-            cache.sitemap_index_xml("https://oneuptime.com", &blog),
-            index
-        );
-
-        // Sitemap index & RSS with a fresh cache and undated-only blog store (exercises newest=None & date fallback)
-        let undated_dir = tempdir()?;
-        std::fs::write(
-            undated_dir.path().join("Blogs.json"),
-            r#"[{"post":"no-date","title":"T","description":"D","tags":[]}]"#,
-        )?;
-        let undated_blog = BlogStore::new(
-            undated_dir.path().to_path_buf(),
-            None,
-            "https://oneuptime.com".into(),
-        );
-        let fresh_cache = FeedCache::new();
-        assert!(fresh_cache
-            .sitemap_index_xml("https://oneuptime.com", &undated_blog)
-            .contains("sitemap-blog-1.xml"));
-        assert!(fresh_cache
-            .main_rss_xml("https://oneuptime.com", &undated_blog)
-            .contains("<pubDate>"));
 
         // full_post_url branches: absolute URL, leading-slash, relative path
         assert_eq!(
@@ -637,6 +618,74 @@ mod tests {
         );
         assert!(tag_rss.contains("OneUptime Blog - CI/CD"));
         assert!(tag_rss.contains("https://oneuptime.com/blog/tag/ci-cd/rss.xml"));
+        Ok(())
+    }
+
+    fn blog_with_posts(
+        dir: &std::path::Path,
+        posts: &[&str],
+    ) -> Result<BlogStore, Box<dyn std::error::Error>> {
+        let meta: Vec<serde_json::Value> = posts
+            .iter()
+            .map(|post| serde_json::json!({ "post": post, "title": post, "tags": [] }))
+            .collect();
+        std::fs::write(dir.join("Blogs.json"), serde_json::to_string(&meta)?)?;
+        Ok(BlogStore::new(
+            dir.to_path_buf(),
+            None,
+            "https://oneuptime.com".into(),
+        ))
+    }
+
+    /// The text between the first `open` and the `close` after it.
+    fn between<'a>(text: &'a str, open: &str, close: &str) -> Result<&'a str, String> {
+        let start = text.find(open).ok_or(format!("no {open}"))? + open.len();
+        let len = text[start..].find(close).ok_or(format!("no {close}"))?;
+        Ok(&text[start..start + len])
+    }
+
+    #[test]
+    fn posts_dated_on_impossible_days_get_no_lastmod_and_the_build_date_in_rss(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let blog = blog_with_posts(dir.path(), &["2026-13-45-odd"])?;
+        let cache = FeedCache::new();
+
+        let index = cache.sitemap_index_xml("https://oneuptime.com", &blog);
+        let blog_entry = between(
+            &index,
+            "<sitemap>\n    <loc>https://oneuptime.com/sitemap-blog-1.xml",
+            "</sitemap>",
+        )?;
+        assert_eq!(blog_entry, "</loc>\n  ");
+
+        let rss = cache.main_rss_xml("https://oneuptime.com", &blog);
+        let built = between(&rss, "<lastBuildDate>", "</lastBuildDate>")?;
+        assert_eq!(between(&rss, "<pubDate>", "</pubDate>")?, built);
+        Ok(())
+    }
+
+    #[test]
+    fn feeds_are_rebuilt_once_older_than_the_cache_ttl() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let blog = blog_with_posts(dir.path(), &["2026-10-01-first"])?;
+        let kept = FeedCache::default();
+        let expiring = FeedCache::with_ttl(Duration::ZERO);
+        assert!(kept
+            .main_rss_xml("https://oneuptime.com", &blog)
+            .contains("2026-10-01-first"));
+        assert!(expiring
+            .main_rss_xml("https://oneuptime.com", &blog)
+            .contains("2026-10-01-first"));
+
+        let blog = blog_with_posts(dir.path(), &["2026-10-01-first", "2026-10-02-second"])?;
+
+        assert!(!kept
+            .main_rss_xml("https://oneuptime.com", &blog)
+            .contains("2026-10-02-second"));
+        assert!(expiring
+            .main_rss_xml("https://oneuptime.com", &blog)
+            .contains("2026-10-02-second"));
         Ok(())
     }
 }
