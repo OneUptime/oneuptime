@@ -259,7 +259,7 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
         "IncidentSla:CheckSlaBreaches"
     );
     assert_eq!(metric_job_name(QueueName::Worker, None), "unknown");
-    assert_eq!(metric_job_name(QueueName::Worker, Some("   ")), "unknown");
+    assert_eq!(metric_job_name(QueueName::Worker, Some("")), "unknown");
 
     // WorkerConfig parsing from EnvSource
     let env = EnvSource::from_pairs([
@@ -301,4 +301,36 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
     // Auto edition respects IS_ENTERPRISE_EDITION
     let auto_ee = EnvSource::from_pairs([("IS_ENTERPRISE_EDITION", "true")]);
     assert!(WorkerConfig::from_env(&auto_ee).ee_enabled);
+}
+
+/// `QueueWorker.getMetricJobName`: `rawJobName || "unknown"`, then the two
+/// anchored, hyphenated UUID patterns. Nothing is trimmed, and a UUID written
+/// any other way is a name like any other.
+#[test]
+fn metric_job_name_is_nodes() {
+    // A name is kept as it is, spaces and all: only an empty one is unknown.
+    assert_eq!(metric_job_name(QueueName::Worker, Some("   ")), "   ");
+    assert_eq!(
+        metric_job_name(QueueName::Worker, Some(" Job:Spaced ")),
+        " Job:Spaced "
+    );
+    // Upper case is still a UUID (Node's patterns are case-insensitive).
+    assert_eq!(
+        metric_job_name(
+            QueueName::Workflow,
+            Some("550E8400-E29B-41D4-A716-446655440000-resume")
+        ),
+        "ResumeWorkflow"
+    );
+    for kept in [
+        // No hyphens, braces, a URN: uuid parses them, Node's patterns do not.
+        "550e8400e29b41d4a716446655440000",
+        "{550e8400-e29b-41d4-a716-446655440000}",
+        "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+        "550e8400e29b41d4a716446655440000-resume",
+        // A resume of something that is not a UUID.
+        "Job:Alpha-resume",
+    ] {
+        assert_eq!(metric_job_name(QueueName::Workflow, Some(kept)), kept);
+    }
 }
