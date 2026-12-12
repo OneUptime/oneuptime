@@ -388,7 +388,8 @@ async fn handle_channel_verify(
     let Some(expires_at) = channel.verification_code_expires_at_ms else {
         return Err(DomainError::BadData(CHANNEL_EXPIRED_MESSAGE.to_string()));
     };
-    if now_ms > expires_at {
+    // The expiry instant itself is past it (`isCodeExpired`: expiresAt <= now).
+    if now_ms >= expires_at {
         return Err(DomainError::BadData(CHANNEL_EXPIRED_MESSAGE.to_string()));
     }
 
@@ -504,7 +505,7 @@ async fn handle_channel_status(
         "NotSent"
     } else if channel
         .verification_code_expires_at_ms
-        .is_none_or(|exp| now_ms > exp)
+        .is_none_or(|exp| now_ms >= exp)
     {
         "Expired"
     } else {

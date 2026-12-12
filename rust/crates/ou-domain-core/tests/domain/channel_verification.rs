@@ -464,3 +464,25 @@ async fn a_row_with_no_code_on_it_answers_every_guess_as_wrong() -> TestResult {
     assert_eq!(row(&fx, kind, ROW).await?.verification_failed_attempts, 1);
     Ok(())
 }
+
+/// Node treats the exact expiry instant as expired ("treats the exact
+/// expiry instant as expired"); a millisecond before it the code still works.
+#[tokio::test]
+async fn a_code_stops_working_at_its_expiry_instant() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, ROW, OWNER, CODE));
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, OTHER_ROW, OWNER, CODE));
+
+    fx.advance_ms(15 * 60_000 - 1);
+    verify(&fx, kind, OTHER_ROW, CODE).await?.assert_ok();
+
+    fx.advance_ms(1);
+    verify(&fx, kind, ROW, CODE)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_EXPIRED_MESSAGE);
+    assert_eq!(row(&fx, kind, ROW).await?.verification_failed_attempts, 0);
+    Ok(())
+}
