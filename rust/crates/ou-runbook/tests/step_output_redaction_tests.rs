@@ -128,3 +128,15 @@ async fn the_server_stores_a_steps_output_with_its_secrets_hidden() -> TestResul
     );
     Ok(())
 }
+
+#[test]
+fn a_value_given_twice_is_hidden_once_and_wholly() -> TestResult {
+    use ou_runbook::redact_secret_values;
+    let secrets = ["hunter2".to_string(), " hunter2\n".to_string()];
+    assert_eq!(
+        redact_secret_values("a hunter2 b hunter2", &secrets),
+        "a [REDACTED] b [REDACTED]"
+    );
+    assert_eq!(redact_secret_values("", &secrets), "");
+    Ok(())
+}
