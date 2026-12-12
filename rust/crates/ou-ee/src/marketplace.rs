@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use aws_lc_rs::{digest, hmac};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -927,11 +927,21 @@ fn extract_claim_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-fn claim_cookie_header(token: &str) -> Option<HeaderValue> {
-    HeaderValue::from_str(&format!(
-        "{MARKETPLACE_CLAIM_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Secure"
-    ))
-    .ok()
+/// Sends the buyer's browser on to `location`, holding the claim's cookie.
+fn redirect_with_claim_cookie(claim_id: &str, location: &str) -> Response {
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (
+                header::SET_COOKIE,
+                format!(
+                    "{MARKETPLACE_CLAIM_COOKIE}={claim_id}; Path=/; HttpOnly; SameSite=Lax; Secure"
+                ),
+            ),
+            (header::LOCATION, location.to_string()),
+        ],
+    )
+        .into_response()
 }
 
 async fn aws_register_get_instructions(
@@ -973,15 +983,7 @@ async fn aws_register_post(
             completed: false,
         },
     );
-    let mut headers = HeaderMap::new();
-    if let Some(cookie) = claim_cookie_header(&claim_id) {
-        headers.insert(header::SET_COOKIE, cookie);
-    }
-    headers.insert(
-        header::LOCATION,
-        HeaderValue::from_static("/accounts/marketplace"),
-    );
-    (StatusCode::SEE_OTHER, headers).into_response()
+    redirect_with_claim_cookie(&claim_id, "/accounts/marketplace")
 }
 
 async fn aws_events_handler(
@@ -1036,12 +1038,7 @@ async fn azure_landing_handler(
     } else {
         "/accounts/marketplace"
     };
-    let mut resp_headers = HeaderMap::new();
-    if let Some(cookie) = claim_cookie_header(&claim_id) {
-        resp_headers.insert(header::SET_COOKIE, cookie);
-    }
-    resp_headers.insert(header::LOCATION, HeaderValue::from_static(target));
-    (StatusCode::SEE_OTHER, resp_headers).into_response()
+    redirect_with_claim_cookie(&claim_id, target)
 }
 
 async fn azure_webhook_handler(
@@ -1111,15 +1108,7 @@ async fn gcp_signup_post(
             completed: false,
         },
     );
-    let mut headers = HeaderMap::new();
-    if let Some(cookie) = claim_cookie_header(&claim_id) {
-        headers.insert(header::SET_COOKIE, cookie);
-    }
-    headers.insert(
-        header::LOCATION,
-        HeaderValue::from_static("/accounts/marketplace"),
-    );
-    (StatusCode::SEE_OTHER, headers).into_response()
+    redirect_with_claim_cookie(&claim_id, "/accounts/marketplace")
 }
 
 async fn gcp_events_handler(

@@ -882,3 +882,94 @@ async fn a_vercel_retry_answers_for_its_own_installations_resource() -> TestResu
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Marketplace landing routes
+// ---------------------------------------------------------------------------
+
+/// The claim id the response's cookie carries, after checking the redirect.
+fn claim_redirect(
+    resp: &axum::response::Response,
+    location: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some(location)
+    );
+    let cookie = resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("set-cookie")?;
+    let (pair, attributes) = cookie.split_once("; ").ok_or("cookie attributes")?;
+    assert_eq!(attributes, "Path=/; HttpOnly; SameSite=Lax; Secure");
+    let claim_id = pair
+        .strip_prefix(&format!("{MARKETPLACE_CLAIM_COOKIE}="))
+        .ok_or("claim cookie")?;
+    Ok(claim_id.to_string())
+}
+
+#[tokio::test]
+async fn a_buyer_arrives_holding_a_claim_cookie_for_the_purchase() -> TestResult {
+    let state = marketplace_state(true, false);
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let arrivals = [
+        (
+            request(
+                Method::POST,
+                "/marketplace/aws/register",
+                &[],
+                r#"{"x-amzn-marketplace-token":"aws-registration"}"#,
+            )?,
+            "/accounts/marketplace",
+            CloudMarketplaceKind::Aws,
+            "aws-registration",
+        ),
+        (
+            request(
+                Method::GET,
+                "/marketplace/azure/landing?token=azure-purchase",
+                &[],
+                "",
+            )?,
+            "/identity/microsoft/sign-in",
+            CloudMarketplaceKind::Azure,
+            "azure-purchase",
+        ),
+        (
+            request(
+                Method::GET,
+                "/marketplace/azure/landing?token=azure-signed-in",
+                &[("x-user-id", "u1")],
+                "",
+            )?,
+            "/accounts/marketplace",
+            CloudMarketplaceKind::Azure,
+            "azure-signed-in",
+        ),
+        (
+            request(
+                Method::POST,
+                "/marketplace/google-cloud/signup",
+                &[],
+                r#"{"x-gcp-marketplace-token":"gcp-jwt"}"#,
+            )?,
+            "/accounts/marketplace",
+            CloudMarketplaceKind::GoogleCloud,
+            "gcp-jwt",
+        ),
+    ];
+    for (arrival, location, marketplace, external_id) in arrivals {
+        let resp = app.clone().oneshot(arrival).await?;
+        let claim_id = claim_redirect(&resp, location)?;
+        let claims = state.claims.read();
+        let claim = claims.get(&claim_id).ok_or("claim recorded")?;
+        assert_eq!(claim.marketplace, marketplace);
+        assert_eq!(claim.external_id, external_id);
+        assert!(!claim.completed);
+    }
+    Ok(())
+}
