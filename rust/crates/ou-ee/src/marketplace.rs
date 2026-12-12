@@ -256,7 +256,7 @@ pub enum SelfHostedMarketplaceConfig {
     },
     /// Azure AKS configuration.
     Azure {
-        /// Managed application/cluster resource ID starting with `/subscriptions/`.
+        /// ARM resource ID of the Kubernetes application (`/subscriptions/...`, any case).
         resource_id: String,
         /// Azure Marketplace plan ID.
         plan_id: String,
@@ -365,10 +365,13 @@ impl SelfHostedMarketplaceConfig {
             "azure" | "microsoft" => {
                 let resource_id =
                     require_non_placeholder(env, "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID")?;
-                if !resource_id.starts_with("/subscriptions/") {
+                // ARM resource IDs are case-insensitive.
+                if !resource_id
+                    .to_ascii_lowercase()
+                    .starts_with("/subscriptions/")
+                {
                     return Err(MarketplaceError::Configuration(
-                        "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID must start with /subscriptions/"
-                            .to_string(),
+                        "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID must be the ARM resource ID of the OneUptime Kubernetes application.".to_string(),
                     ));
                 }
                 let plan_id = require_non_placeholder(env, "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID")?;

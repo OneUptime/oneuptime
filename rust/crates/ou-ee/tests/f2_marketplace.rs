@@ -549,3 +549,42 @@ fn aws_usage_goes_to_the_region_the_pod_runs_in() -> TestResult {
     }
     Ok(())
 }
+
+fn azure_env(overrides: &[(&str, &str)]) -> EnvSource {
+    env_with(
+        &[
+            ("ENTERPRISE_MARKETPLACE", "microsoft"),
+            (
+                "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID",
+                "/subscriptions/0000/resourceGroups/rg/providers/Microsoft.KubernetesConfiguration/extensions/oneuptime",
+            ),
+            ("ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID", "enterprise"),
+            ("ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID", "00000000-0000-0000-0000-000000000001"),
+        ],
+        overrides,
+    )
+}
+
+#[test]
+fn an_azure_resource_id_is_an_arm_id_in_any_case() -> TestResult {
+    // ARM resource IDs are case-insensitive; Node lower-cases before it
+    // looks for "/subscriptions/".
+    let upper = "/SUBSCRIPTIONS/0000/resourceGroups/rg/providers/x/extensions/oneuptime";
+    assert_eq!(
+        SelfHostedMarketplaceConfig::from_env(&azure_env(&[(
+            "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID",
+            upper
+        )]))?,
+        Some(SelfHostedMarketplaceConfig::Azure {
+            resource_id: upper.to_string(),
+            plan_id: "enterprise".to_string(),
+            client_id: "00000000-0000-0000-0000-000000000001".to_string(),
+        })
+    );
+    let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&azure_env(&[(
+        "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID",
+        "/resourceGroups/rg",
+    )])))?;
+    assert!(message.contains("ARM resource ID"), "{message}");
+    Ok(())
+}
