@@ -178,6 +178,16 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
         act("second", None).await,
         Err(EngineError::Conflict(_))
     ));
+    // The step it waits on, at a version the run has moved past.
+    let stale = act("first", Some(paused.version + 1)).await;
+    assert!(
+        matches!(&stale, Err(EngineError::Conflict(reason)) if reason == &format!(
+            "optimistic CAS version mismatch: expected {}, actual {}",
+            paused.version + 1,
+            paused.version
+        )),
+        "{stale:?}"
+    );
     // The step it waits on, at the version the operator saw.
     let resumed = act("first", Some(paused.version)).await?;
     assert_eq!(
