@@ -697,10 +697,10 @@ async fn serve_public_ics_feed(
     };
 
     let now = state.config.now();
-    let filename = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
-        "oneuptime-maintenance.ics"
+    let disposition = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
+        "inline; filename=\"oneuptime-maintenance.ics\""
     } else {
-        "oneuptime-on-call.ics"
+        "inline; filename=\"oneuptime-on-call.ics\""
     };
     let prod_id = if kind == CalendarFeedKind::ScheduledMaintenanceProject {
         "-//OneUptime//Scheduled Maintenance Calendar Feed//EN"
@@ -717,7 +717,7 @@ async fn serve_public_ics_feed(
         return send_empty_calendar(
             &feed,
             prod_id,
-            filename,
+            disposition,
             "This calendar link was rotated. Subscribe to the new link from OneUptime to resume updates.",
             headers,
             method == Method::HEAD,
@@ -729,7 +729,7 @@ async fn serve_public_ics_feed(
         return send_empty_calendar(
             &feed,
             prod_id,
-            filename,
+            disposition,
             "This calendar feed is currently disabled in OneUptime.",
             headers,
             method == Method::HEAD,
@@ -739,7 +739,7 @@ async fn serve_public_ics_feed(
         return send_empty_calendar(
             &feed,
             prod_id,
-            filename,
+            disposition,
             "Calendar feeds are not included in this project's current plan.",
             headers,
             method == Method::HEAD,
@@ -749,7 +749,7 @@ async fn serve_public_ics_feed(
         return send_empty_calendar(
             &feed,
             prod_id,
-            filename,
+            disposition,
             "This personal calendar feed owner is no longer a member of this project.",
             headers,
             method == Method::HEAD,
@@ -758,7 +758,13 @@ async fn serve_public_ics_feed(
 
     // 7. Render concurrency cap (`RENDER_CONCURRENCY = 4`) + stale-while-error fallback
     let Ok(_permit) = state.calendar_render_semaphore.try_acquire() else {
-        return stale_or_503(state, &feed.id, filename, method == Method::HEAD, headers);
+        return stale_or_503(
+            state,
+            &feed.id,
+            disposition,
+            method == Method::HEAD,
+            headers,
+        );
     };
 
     if feed.simulate_render_delay_ms > 0 {
@@ -769,7 +775,13 @@ async fn serve_public_ics_feed(
     }
 
     if feed.simulate_render_error {
-        return stale_or_503(state, &feed.id, filename, method == Method::HEAD, headers);
+        return stale_or_503(
+            state,
+            &feed.id,
+            disposition,
+            method == Method::HEAD,
+            headers,
+        );
     }
 
     // 8. Build events inside UTC-midnight window with MAX_EVENTS = 5000 auto-shrinking
@@ -789,7 +801,13 @@ async fn serve_public_ics_feed(
     };
 
     let Ok(body) = serialize_icalendar(&meta, &events) else {
-        return stale_or_503(state, &feed.id, filename, method == Method::HEAD, headers);
+        return stale_or_503(
+            state,
+            &feed.id,
+            disposition,
+            method == Method::HEAD,
+            headers,
+        );
     };
 
     let etag = compute_strong_etag(&body);
@@ -816,7 +834,7 @@ async fn serve_public_ics_feed(
         &body,
         &etag,
         feed.last_modified,
-        filename,
+        disposition,
         None,
         headers,
         method == Method::HEAD,
@@ -948,7 +966,7 @@ fn shrink_window_to_fit(
 fn send_empty_calendar(
     feed: &CalendarFeedRecord,
     prod_id: &str,
-    filename: &str,
+    disposition: &'static str,
     reason: &str,
     req_headers: &HeaderMap,
     is_head: bool,
@@ -970,7 +988,7 @@ fn send_empty_calendar(
         &body,
         &etag,
         feed.last_modified,
-        filename,
+        disposition,
         None,
         req_headers,
         is_head,
@@ -980,7 +998,7 @@ fn send_empty_calendar(
 fn stale_or_503(
     state: &PlatformDomainState,
     feed_id: &str,
-    filename: &str,
+    disposition: &'static str,
     is_head: bool,
     req_headers: &HeaderMap,
 ) -> Response {
@@ -989,7 +1007,7 @@ fn stale_or_503(
             &cached.body,
             &cached.etag,
             cached.last_modified,
-            filename,
+            disposition,
             Some(STALE_WARNING_HEADER),
             req_headers,
             is_head,
@@ -1008,49 +1026,50 @@ fn compute_strong_etag(body: &str) -> String {
     format!("\"{}\"", &digest[..32])
 }
 
+/// `Response.sendCalendarResponse`'s headers, with a 304 for a matching `If-None-Match`.
 fn build_ics_http_response(
     body: &str,
     etag: &str,
     last_modified: DateTime<Utc>,
-    filename: &str,
-    warning_header: Option<&str>,
+    disposition: &'static str,
+    warning: Option<&'static str>,
     req_headers: &HeaderMap,
     is_head: bool,
 ) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/calendar; charset=utf-8"),
+    let headers = (
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/calendar; charset=utf-8"),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static(disposition),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=300"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex"),
+            ),
+        ],
+        [
+            (header::ETAG, etag.to_string()),
+            (
+                header::LAST_MODIFIED,
+                last_modified
+                    .format("%a, %d %b %Y %H:%M:%S GMT")
+                    .to_string(),
+            ),
+        ],
+        warning.map(|w| [(header::WARNING, HeaderValue::from_static(w))]),
     );
-    if let Ok(disp) = HeaderValue::from_str(&format!("inline; filename=\"{filename}\"")) {
-        headers.insert(header::CONTENT_DISPOSITION, disp);
-    }
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=300"),
-    );
-    if let Ok(et) = HeaderValue::from_str(etag) {
-        headers.insert(header::ETAG, et);
-    }
-    let http_date = last_modified
-        .format("%a, %d %b %Y %H:%M:%S GMT")
-        .to_string();
-    if let Ok(lm) = HeaderValue::from_str(&http_date) {
-        headers.insert(header::LAST_MODIFIED, lm);
-    }
-    headers.insert(
-        header::HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::HeaderName::from_static("x-robots-tag"),
-        HeaderValue::from_static("noindex"),
-    );
-    if let Some(warn) = warning_header {
-        if let Ok(w) = HeaderValue::from_str(warn) {
-            headers.insert(header::WARNING, w);
-        }
-    }
 
     let inm_match = req_headers
         .get(header::IF_NONE_MATCH)
@@ -1062,10 +1081,10 @@ fn build_ics_http_response(
                     .any(|tag| tag.trim().trim_start_matches("W/") == etag)
         });
     if inm_match {
-        return (StatusCode::NOT_MODIFIED, headers).into_response();
+        return (StatusCode::NOT_MODIFIED, headers, ()).into_response();
     }
     if is_head {
-        return (StatusCode::OK, headers).into_response();
+        return (StatusCode::OK, headers, ()).into_response();
     }
     (StatusCode::OK, headers, body.to_string()).into_response()
 }

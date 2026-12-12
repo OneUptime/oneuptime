@@ -2517,3 +2517,190 @@ async fn an_on_call_feed_past_max_events_ends_before_the_day_that_overflows() ->
     assert_eq!(body.matches("BEGIN:VEVENT").count(), 0);
     Ok(())
 }
+
+fn maintenance(
+    project_id: &str,
+    title: &str,
+    starts_at: DateTime<Utc>,
+) -> ScheduledMaintenanceRecord {
+    ScheduledMaintenanceRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.to_string(),
+        title: title.to_string(),
+        description: String::new(),
+        starts_at,
+        ends_at: starts_at + Duration::hours(1),
+        current_stage: MaintenanceStage::Scheduled,
+        current_state_name: "Scheduled".to_string(),
+        monitor_ids: vec![],
+        status_page_ids: vec![],
+        timeline: vec![],
+        attachments: BTreeMap::new(),
+        public_note_approvals: BTreeMap::new(),
+        updated_at: starts_at,
+    }
+}
+
+/// A feed answers with Response.sendCalendarResponse's headers; a render
+/// that fails serves the last good body with Warning 110, or 503 when there
+/// is none (OnCallCalendarFeedRenderer.fallBackToLastGood).
+#[tokio::test]
+async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_body() -> TestResult {
+    use sha2::Digest as _;
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    state.config.set_now(Some(now));
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let feed = feed_with_window(&state, &router, &project_id, 7).await?;
+    state
+        .store
+        .set_calendar_shifts(
+            &project_id,
+            vec![shift_at("good@x".into(), now + Duration::hours(1), 60)],
+        )
+        .await;
+
+    let good = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(good.status, StatusCode::OK);
+    let body = good.text()?;
+    let digest = hex::encode(sha2::Sha256::digest(body.as_bytes()));
+    let etag = format!("\"{}\"", &digest[..32]);
+    assert_eq!(good.header("etag"), Some(etag.as_str()));
+    assert_eq!(
+        good.header("content-disposition"),
+        Some("inline; filename=\"oneuptime-on-call.ics\"")
+    );
+    let (minted, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(
+            CalendarFeedKind::OnCallUser,
+            &hash_calendar_feed_token(
+                feed.split("/user/")
+                    .nth(1)
+                    .and_then(|t| t.strip_suffix("/shifts.ics"))
+                    .ok_or("token")?,
+            ),
+        )
+        .await
+        .ok_or("feed")?;
+    assert_eq!(
+        good.header("last-modified").map(ToString::to_string),
+        Some(
+            minted
+                .last_modified
+                .format("%a, %d %b %Y %H:%M:%S GMT")
+                .to_string()
+        )
+    );
+    assert!(good.header("warning").is_none());
+
+    let not_modified = send(
+        &router,
+        Method::GET,
+        &feed,
+        &[("if-none-match", &etag)],
+        None,
+    )
+    .await?;
+    assert_eq!(not_modified.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(not_modified.header("etag"), Some(etag.as_str()));
+    assert!(not_modified.body.is_empty());
+
+    // A shift with no UID cannot be serialized: the last good body, stale.
+    state
+        .store
+        .set_calendar_shifts(
+            &project_id,
+            vec![shift_at(String::new(), now + Duration::hours(1), 60)],
+        )
+        .await;
+    let stale = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(stale.status, StatusCode::OK);
+    assert_eq!(stale.header("warning"), Some(STALE_WARNING_HEADER));
+    assert_eq!(stale.text()?, body);
+    let stale_head = send(&router, Method::HEAD, &feed, &[], None).await?;
+    assert_eq!(stale_head.header("warning"), Some(STALE_WARNING_HEADER));
+    assert!(stale_head.body.is_empty());
+
+    state.calendar_body_cache.write().clear();
+    let unavailable = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // The maintenance feed: its own file name, its events in start order.
+    let auth = user_headers("user-feeds", &project_id);
+    for (title, days) in [("Later", 3), ("Sooner", 1)] {
+        state
+            .store
+            .upsert_scheduled_maintenance(maintenance(
+                &project_id,
+                title,
+                now + Duration::days(days),
+            ))
+            .await;
+    }
+    let published = send(
+        &router,
+        Method::POST,
+        "/api/scheduled-maintenance-calendar/project-feed/publish",
+        &auth,
+        None,
+    )
+    .await?
+    .json()?;
+    let maintenance_feed = published["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/api").nth(1))
+        .ok_or("maintenance feed url")?
+        .to_string();
+    let maintenances = send(
+        &router,
+        Method::GET,
+        &format!("/api{maintenance_feed}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(
+        maintenances.header("content-disposition"),
+        Some("inline; filename=\"oneuptime-maintenance.ics\"")
+    );
+    let text = maintenances.text()?;
+    let sooner = text.find("SUMMARY:Sooner").ok_or("sooner")?;
+    let later = text.find("SUMMARY:Later").ok_or("later")?;
+    assert!(sooner < later);
+    Ok(())
+}
+
+/// A stored feed whose refresh interval is not a duration cannot be
+/// serialized: a disabled one still answers an empty calendar, an enabled
+/// one is unavailable.
+#[tokio::test]
+async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let token = minted_feed_token(&router, &project_id).await?;
+    let hash = hash_calendar_feed_token(&token);
+    let (mut feed, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(CalendarFeedKind::OnCallUser, &hash)
+        .await
+        .ok_or("feed")?;
+    feed.refresh_interval = "hourly".to_string();
+    state.store.upsert_calendar_feed(feed.clone()).await;
+    let url = format!("/api/on-call-calendar/user/{token}/shifts.ics");
+
+    let enabled = send(&router, Method::GET, &url, &[], None).await?;
+    assert_eq!(enabled.status, StatusCode::SERVICE_UNAVAILABLE);
+
+    feed.is_enabled = false;
+    state.store.upsert_calendar_feed(feed).await;
+    let disabled = send(&router, Method::GET, &url, &[], None).await?;
+    assert_eq!(disabled.status, StatusCode::OK);
+    assert_eq!(
+        disabled.text()?,
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n"
+    );
+    Ok(())
+}
