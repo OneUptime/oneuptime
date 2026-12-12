@@ -205,3 +205,491 @@ async fn get_and_delete_answer_as_nodes_stateless_handler_does() -> TestResult {
     assert!(!state.is_session_active(&session));
     Ok(())
 }
+
+const JSON: &[(&str, &str)] = &[
+    ("content-type", "application/json"),
+    ("accept", "application/json"),
+];
+
+async fn post_rpc(
+    app: &Router,
+    body: impl Into<Body>,
+) -> Result<Reply, Box<dyn std::error::Error>> {
+    call(app, Method::POST, "/mcp", JSON, body).await
+}
+
+async fn post_rpc_as(
+    app: &Router,
+    credential: (&str, &str),
+    body: impl Into<Body>,
+) -> Result<Reply, Box<dyn std::error::Error>> {
+    let mut headers = JSON.to_vec();
+    headers.push(credential);
+    call(app, Method::POST, "/mcp", &headers, body).await
+}
+
+fn gzip(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes)?;
+    Ok(encoder.finish()?)
+}
+
+#[tokio::test]
+async fn a_request_body_is_bounded_and_may_be_gzipped() -> TestResult {
+    let (_, app) = app();
+    // Gzipped JSON-RPC is read as the same body sent as it is (RequestBodyParser).
+    let mut headers = JSON.to_vec();
+    headers.push(("content-encoding", "gzip"));
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &headers,
+        gzip(rpc("ping", json!({})).as_bytes())?,
+    )
+    .await?;
+    assert_eq!(
+        (reply.status, reply.json()["result"].clone()),
+        (StatusCode::OK, json!({}))
+    );
+    // Not gzip after all; too large sent as it is; too large once inflated (a zip bomb).
+    let big = vec![b' '; MAX_MCP_BODY_BYTES + 1];
+    for (body, status) in [
+        (b"not gzip".to_vec(), StatusCode::BAD_REQUEST),
+        (gzip(&big)?, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let reply = call(&app, Method::POST, "/mcp", &headers, body).await?;
+        assert_eq!(reply.status, status);
+    }
+    let reply = post_rpc(&app, big).await?;
+    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_protocol_version_header_is_negotiated_and_initialize_ignores_a_bad_one() -> TestResult
+{
+    let (_, app) = app();
+    let with_version = |version: &'static str| {
+        let mut headers = JSON.to_vec();
+        headers.push(("mcp-protocol-version", version));
+        headers
+    };
+    // A version that is no date, or older than every one spoken, is refused outside initialize.
+    for bad in ["latest", "2020-01-01"] {
+        let reply = call(
+            &app,
+            Method::POST,
+            "/mcp",
+            &with_version(bad),
+            rpc("ping", json!({})),
+        )
+        .await?;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // A newer dated version is answered with the newest spoken.
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &with_version("2099-01-01"),
+        rpc("ping", json!({})),
+    )
+    .await?;
+    assert_eq!(
+        reply.header("mcp-protocol-version"),
+        Some(LATEST_PROTOCOL_VERSION)
+    );
+    // initialize, alone or in a batch, is how a client learns the version: a bad header is no
+    // reason to refuse it, and it agrees on the version the client asks for when spoken.
+    let batch = json!([
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}},
+        {"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}}
+    ]);
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &with_version("latest"),
+        batch.to_string(),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let agreed: Vec<Value> = reply
+        .json()
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|r| r["result"]["protocolVersion"].clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        agreed,
+        [
+            json!("2025-03-26"),
+            json!(LATEST_PROTOCOL_VERSION),
+            json!(LATEST_PROTOCOL_VERSION)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn json_rpc_messages_are_dispatched_or_refused_one_by_one() -> TestResult {
+    let (_, app) = app();
+    let error_code = |v: &Value| v["error"]["code"].as_i64();
+
+    // An empty batch, and messages that are not requests.
+    let reply = post_rpc(&app, "[]").await?;
+    assert_eq!(error_code(&reply.json()), Some(JSONRPC_INVALID_REQUEST));
+    let reply = post_rpc(
+        &app,
+        json!([1, {"jsonrpc": "1.0", "id": 5, "method": "ping"}, {"jsonrpc": "2.0", "id": 6}])
+            .to_string(),
+    )
+    .await?;
+    let replies = reply.json();
+    assert_eq!(
+        (0..3)
+            .map(|i| (replies[i]["id"].clone(), error_code(&replies[i])))
+            .collect::<Vec<_>>(),
+        [
+            (Value::Null, Some(JSONRPC_INVALID_REQUEST)),
+            (json!(5), Some(JSONRPC_INVALID_REQUEST)),
+            (json!(6), Some(JSONRPC_INVALID_REQUEST)),
+        ]
+    );
+
+    // A batch of notifications has nothing to answer: 202.
+    let reply = post_rpc(
+        &app,
+        json!([{"jsonrpc": "2.0", "method": "notifications/initialized"}]).to_string(),
+    )
+    .await?;
+    assert_eq!(
+        (reply.status, reply.text.as_str()),
+        (StatusCode::ACCEPTED, "")
+    );
+
+    // Methods that need a parameter, and ones that do not exist.
+    for (method, params, code) in [
+        ("tools/call", json!({}), JSONRPC_INVALID_PARAMS),
+        ("resources/read", json!({}), JSONRPC_INVALID_PARAMS),
+        (
+            "resources/read",
+            json!({"uri": "oneuptime://nope"}),
+            JSONRPC_INVALID_PARAMS,
+        ),
+        ("prompts/get", json!({}), JSONRPC_INVALID_PARAMS),
+        (
+            "prompts/get",
+            json!({"name": "no-such-prompt"}),
+            JSONRPC_INVALID_PARAMS,
+        ),
+        ("no/such/method", json!({}), JSONRPC_METHOD_NOT_FOUND),
+    ] {
+        let reply = post_rpc(&app, rpc(method, params.clone())).await?;
+        assert_eq!(error_code(&reply.json()), Some(code), "{method} {params}");
+    }
+
+    // The ones that exist.
+    let reply = post_rpc(&app, rpc("resources/list", json!({}))).await?;
+    let uri = reply.json()["result"]["resources"][0]["uri"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let reply = post_rpc(&app, rpc("resources/read", json!({"uri": uri}))).await?;
+    assert_eq!(reply.json()["result"]["contents"][0]["uri"], json!(uri));
+    let reply = post_rpc(&app, rpc("prompts/list", json!({}))).await?;
+    let prompts = reply.json()["result"]["prompts"].clone();
+    let prompt = prompts.as_array().and_then(|p| {
+        p.iter().find(|p| {
+            p["arguments"].as_array().is_none_or(Vec::is_empty)
+                || p["arguments"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|a| a["required"] != json!(true)))
+        })
+    });
+    let name = prompt
+        .and_then(|p| p["name"].as_str())
+        .ok_or("a prompt without required arguments")?;
+    let reply = post_rpc(&app, rpc("prompts/get", json!({"name": name}))).await?;
+    assert!(reply.json()["result"].is_object(), "{}", reply.text);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_sse_client_gets_its_answer_as_one_event() -> TestResult {
+    let (_, app) = app();
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &[
+            ("content-type", "application/json"),
+            ("accept", "application/json, text/event-stream"),
+        ],
+        rpc("ping", json!({})),
+    )
+    .await?;
+    assert_eq!(reply.header("content-type"), Some("text/event-stream"));
+    assert_eq!(
+        reply.text,
+        "event: message\ndata: {\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}\n\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tools_are_gated_listed_and_called_with_the_credential_given() -> TestResult {
+    let (state, app) = app();
+    // Write tools need an identity like read tools do; an unknown tool needs none (and is
+    // refused by name when called).
+    let reply = post_rpc(
+        &app,
+        rpc(
+            "tools/call",
+            json!({"name": "create_incident", "arguments": {}}),
+        ),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.json()["error_description"],
+        "Authentication is required for this tool. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header."
+    );
+    let reply = post_rpc(
+        &app,
+        rpc(
+            "tools/call",
+            json!({"name": "no_such_tool", "arguments": {}}),
+        ),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()["result"]["isError"], json!(true));
+
+    // A read-only key lists no write tools; a read-write key lists them.
+    let names = |reply: &Reply| -> BTreeSet<String> {
+        reply.json()["result"]["tools"]
+            .as_array()
+            .map(|t| {
+                t.iter()
+                    .filter_map(|t| t["name"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let ro =
+        names(&post_rpc_as(&app, ("x-api-key", "ro-key"), rpc("tools/list", json!({}))).await?);
+    let rw =
+        names(&post_rpc_as(&app, ("x-api-key", "rw-key"), rpc("tools/list", json!({}))).await?);
+    assert!(rw.contains("create_incident") && !ro.contains("create_incident"));
+    assert!(ro.contains("list_incidents"));
+
+    // A verified key calls a tool in its project, and the call is audited under the key's name.
+    let reply = post_rpc_as(
+        &app,
+        ("x-api-key", "rw-key"),
+        rpc(
+            "tools/call",
+            json!({"name": "list_incidents", "arguments": {}}),
+        ),
+    )
+    .await?;
+    assert_eq!(
+        reply.json()["result"]["isError"],
+        json!(false),
+        "{}",
+        reply.text
+    );
+    let audit = state.audit_entries();
+    let entry = audit.last().ok_or("audited")?;
+    assert_eq!(
+        (
+            entry.tool_name.as_str(),
+            entry.project_id.as_deref(),
+            entry.mcp_client_name.as_deref()
+        ),
+        ("list_incidents", Some("proj-1"), Some("RW Key"))
+    );
+    assert!(!McpCredential::None.can_write());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_toolset_is_refused_naming_it() -> TestResult {
+    let (_, app) = app();
+    // Node answers a JSON-RPC -32602 naming every unknown toolset; the wording here is the
+    // catalog's (follow-up, with the catalog rewrite), so only the status and names are pinned.
+    for (method, uri, body) in [
+        (Method::POST, "/mcp?toolsets=nope", rpc("ping", json!({}))),
+        (Method::GET, "/mcp/tools?toolsets=nope", String::new()),
+    ] {
+        let reply = call(&app, method, uri, JSON, body).await?;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert!(reply.text.contains("nope"), "{}", reply.text);
+    }
+    let reply = call(
+        &app,
+        Method::GET,
+        "/mcp/tools?toolsets=core",
+        &[],
+        Body::empty(),
+    )
+    .await?;
+    assert!(reply.json()["count"].as_u64().is_some_and(|n| n > 0));
+    let reply = call(&app, Method::GET, "/mcp/health", &[], Body::empty()).await?;
+    assert_eq!(reply.json()["status"], "ok");
+    Ok(())
+}
+
+const UNKNOWN_TOKEN: &str = "Bearer oumcp_at_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+// The events and webhook routes below are this port's in-memory stand-in for Node's
+// McpEventsRouteHandler (database-backed subscriptions, event filters, input validation); what
+// they share with Node - who may call them, and with what - is pinned, the rest is their own.
+
+#[tokio::test]
+async fn the_event_stream_replays_a_projects_own_events_to_its_own_credential() -> TestResult {
+    let (state, app) = app();
+    let events = |headers: Vec<(&'static str, &'static str)>| {
+        let app = app.clone();
+        async move { call(&app, Method::GET, "/mcp/events", &headers, Body::empty()).await }
+    };
+    // No identity, or one that does not check out.
+    let reply = events(vec![]).await?;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.json()["error_description"],
+        "Authentication is required to stream MCP events."
+    );
+    let reply = events(vec![("authorization", UNKNOWN_TOKEN)]).await?;
+    assert_eq!(
+        reply.json()["error_description"],
+        "The access token is invalid, expired or has been revoked."
+    );
+
+    // The buffer keeps the newest 500 events, of every project.
+    for n in 0..500 {
+        state.publish_event("proj-1", "incident.created", json!({"n": n}));
+    }
+    state.publish_event("proj-2", "incident.created", json!({"n": "elsewhere"}));
+    let reply = events(vec![("x-api-key", "rw-key")]).await?;
+    assert_eq!(reply.header("content-type"), Some("text/event-stream"));
+    assert!(reply.text.starts_with(": connected\n"));
+    assert_eq!(reply.text.matches("event: incident.created").count(), 499);
+    assert!(reply.text.contains("id: 2\n") && !reply.text.contains("id: 1\n"));
+    assert!(!reply.text.contains("elsewhere"));
+    // Resumed after the last one it saw.
+    let reply = events(vec![("x-api-key", "rw-key"), ("last-event-id", "499")]).await?;
+    assert_eq!(reply.text.matches("event: incident.created").count(), 1);
+    assert!(reply.text.contains("data: {\"n\":499}"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_webhook_is_managed_only_by_a_writing_credential_of_its_project() -> TestResult {
+    let (_, app) = app();
+    let hook = |method: Method,
+                uri: &'static str,
+                credential: Option<(&'static str, &'static str)>,
+                body: Value| {
+        let app = app.clone();
+        async move {
+            let mut headers = vec![("content-type", "application/json")];
+            headers.extend(credential);
+            call(&app, method, uri, &headers, body.to_string()).await
+        }
+    };
+    let target = json!({"url": "https://hooks.example.com/oneuptime"});
+
+    // Who may not.
+    for (credential, status) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (
+            Some(("authorization", UNKNOWN_TOKEN)),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (Some(("x-api-key", "ro-key")), StatusCode::FORBIDDEN),
+    ] {
+        let reply = hook(Method::POST, "/mcp/webhooks", credential, target.clone()).await?;
+        assert_eq!(reply.status, status, "{credential:?}");
+        let reply = hook(Method::DELETE, "/mcp/webhooks/w-1", credential, Value::Null).await?;
+        assert_eq!(reply.status, status, "{credential:?}");
+    }
+    for credential in [None, Some(("authorization", UNKNOWN_TOKEN))] {
+        let reply = hook(Method::GET, "/mcp/webhooks", credential, Value::Null).await?;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+
+    // Where it may not send: not https, or not public.
+    let rw = Some(("x-api-key", "rw-key"));
+    for url in ["http://hooks.example.com/x", "https://127.0.0.1/x"] {
+        let reply = hook(Method::POST, "/mcp/webhooks", rw, json!({"url": url})).await?;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{url}");
+    }
+
+    // Created for every event unless told which, listed without its secret, and deleted.
+    let reply = hook(Method::POST, "/mcp/webhooks", rw, target.clone()).await?;
+    assert_eq!(reply.status, StatusCode::CREATED);
+    let created = reply.json()["webhook"].clone();
+    assert_eq!(created["events"], json!(["*"]));
+    assert!(created["secret"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("whsec_")));
+    let reply = hook(Method::GET, "/mcp/webhooks", rw, Value::Null).await?;
+    assert_eq!(reply.json()["webhooks"][0]["id"], created["id"]);
+    assert!(reply.json()["webhooks"][0]
+        .get("secret")
+        .is_none_or(Value::is_null));
+    let id = created["id"].as_str().ok_or("id")?.to_string();
+    let uri: &'static str = Box::leak(format!("/mcp/webhooks/{id}").into_boxed_str());
+    let reply = hook(Method::DELETE, uri, rw, Value::Null).await?;
+    assert_eq!(
+        (reply.status, reply.json()["deleted"].clone()),
+        (StatusCode::OK, json!(true))
+    );
+    let reply = hook(Method::DELETE, uri, rw, Value::Null).await?;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+
+    // A read-only server manages none at all.
+    let (_, read_only) = app_with(
+        false,
+        WritePolicy {
+            read_only: true,
+            allow_destructive: false,
+        },
+    );
+    for method in [Method::POST, Method::DELETE] {
+        let uri = if method == Method::POST {
+            "/mcp/webhooks"
+        } else {
+            "/mcp/webhooks/w-1"
+        };
+        let mut headers = vec![
+            ("content-type", "application/json"),
+            ("x-api-key", "rw-key"),
+        ];
+        headers.truncate(2);
+        let reply = call(&read_only, method, uri, &headers, target.to_string()).await?;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    }
+    Ok(())
+}
+
+#[test]
+fn state_and_servers_describe_themselves_without_secrets() {
+    let (state, _) = app();
+    let described = format!("{state:?} {:?} {:?}", state.oauth, state.oauth.rate_limiter);
+    assert!(described.contains("McpState") && described.contains("total_tools"));
+    assert!(
+        described.contains("https://mcp.oneuptime.test/mcp") && !described.contains("signing-key")
+    );
+    assert!(described.contains("window_secs: 900"));
+    assert!(format!("{:?}", CimdResolver::default()).contains("entry_count: 0"));
+}

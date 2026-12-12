@@ -2983,3 +2983,280 @@ async fn a_consent_that_fails_inside_the_server_says_only_that_it_failed() -> Te
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_metadata_document_is_fetched_again_once_its_lifetime_has_passed() -> TestResult {
+    let (base, hits) = fake_cimd_server().await?;
+    let cimd = test_cimd();
+    let client_id = format!("{base}/nameless.json"); // max-age = 600
+    let count = || hits.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(cimd.resolve(&client_id).await?.client_name, "MCP Client");
+    assert!(cimd.resolve(&client_id).await.is_ok());
+    assert_eq!(count(), 1, "served from the cache while fresh");
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(601)).await;
+    tokio::time::resume();
+    assert!(cimd.resolve(&client_id).await.is_ok());
+    assert_eq!(count(), 2, "fetched again once stale");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_metadata_document_url_is_checked_before_anything_is_fetched() -> TestResult {
+    // Unparseable, though it looks the part.
+    assert!(!CimdResolver::is_metadata_document_url(
+        "https://[::1/client.json"
+    ));
+    let refusal = test_cimd()
+        .resolve("ftp://cimd.test/client.json")
+        .await
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refusal.code, "invalid_client_metadata");
+    // A production resolver fetches over https only, and only from public addresses: a host
+    // resolving to this machine is never asked (ClientIdMetadataDocument's SSRF rules).
+    let production = CimdResolver::new().with_test_transport(Arc::new(FakeDns), Vec::new(), false);
+    let refusal = production
+        .resolve("https://cimd.test/client.json")
+        .await
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        (refusal.code, refusal.description.as_str()),
+        (
+            "temporarily_unavailable",
+            "The client metadata document could not be retrieved."
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_system_resolver_reads_addresses_and_asks_dns_for_names() -> TestResult {
+    let dns = SystemCimdDnsLookup;
+    let literal: std::net::IpAddr = "203.0.113.9".parse()?;
+    assert_eq!(dns.resolve("203.0.113.9", 443).await?, vec![literal]);
+    let local = dns.resolve("localhost", 443).await?;
+    assert!(!local.is_empty() && local.iter().all(std::net::IpAddr::is_loopback));
+    assert!(dns.resolve("no-such-host.invalid", 443).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_access_token_and_a_delegation_token_are_checked_before_they_are_trusted() -> TestResult
+{
+    let h = harness();
+    let challenge = h
+        .state
+        .oauth
+        .authenticate_access_token("oumcp_at_short", Utc::now())
+        .await
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(challenge.error_description, INVALID_TOKEN);
+    let refusal = h
+        .state
+        .oauth
+        .verify_delegation_token("not.a.jwt", Utc::now())
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refusal.code, "invalid_token");
+    assert_eq!(
+        RateLimitRefusal::Unavailable.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_oauth_off_the_authorization_server_is_not_there() -> TestResult {
+    let mut cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "k");
+    cfg.disabled = true;
+    let state = Arc::new(McpState::new(cfg, WritePolicy::default()));
+    let app = build_router(Arc::clone(&state));
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+    ] {
+        let (status, _, _) = send(&app, Method::GET, path, &[], None).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let metadata = ClientMetadata::parse_registration_request(&json!({
+        "redirect_uris": [REDIRECT_URI],
+        "token_endpoint_auth_method": "none"
+    }))?;
+    let refusal = state
+        .oauth
+        .register_client(metadata, Utc::now())
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refusal.status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestResult {
+    let h = harness();
+    let big = "x".repeat(OAUTH_MAX_BODY_BYTES + 1);
+    for path in [
+        "/mcp/oauth/register",
+        "/mcp/oauth/authorize",
+        "/mcp/oauth/token",
+        "/mcp/oauth/revoke",
+    ] {
+        let (status, _, _) = send(
+            &h.app,
+            Method::POST,
+            path,
+            &json_headers(),
+            Some(big.clone()),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+    }
+    for path in [
+        "/mcp/oauth/authorize",
+        "/mcp/oauth/token",
+        "/mcp/oauth/revoke",
+    ] {
+        let (status, _, body) = send(
+            &h.app,
+            Method::POST,
+            path,
+            &json_headers(),
+            Some("{not json".to_string()),
+        )
+        .await?;
+        assert_eq!(
+            (status, body["error"].clone()),
+            (StatusCode::BAD_REQUEST, json!("invalid_request")),
+            "{path}"
+        );
+    }
+    // An authorization request may be POSTed as a form (RFC 6749 section 3.1), and is counted.
+    let client = register_public(&h.app).await?;
+    let challenge = Pkce::compute_challenge(&"v".repeat(50));
+    let body = form(&[
+        ("response_type", "code"),
+        ("client_id", &client),
+        ("redirect_uri", REDIRECT_URI),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+    ]);
+    let (status, _, reply) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/authorize",
+        &form_headers(&[]),
+        body.clone(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    h.state
+        .oauth
+        .rate_limiter
+        .set_limit_override(McpRateLimitBucket::Authorize, 0);
+    let (status, _, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/authorize",
+        &form_headers(&[]),
+        body,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_consent_request_is_settled_once_by_a_member_allowed_to_settle_it() -> TestResult {
+    let (h, scripted) = scripted_harness();
+    let session = session_token(&h, "user-1")?;
+    let consent = |path: &'static str, body: Value| {
+        let app = h.app.clone();
+        let headers = with_session(&session);
+        async move { send(&app, Method::POST, path, &headers, Some(body.to_string())).await }
+    };
+
+    // Requests nobody opened.
+    for path in [
+        "/mcp/oauth/consent/details",
+        "/mcp/oauth/consent/approve",
+        "/mcp/oauth/consent/deny",
+    ] {
+        let (status, _, _) =
+            consent(path, json!({"requestId": "nope", "projectId": "proj-1"})).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+
+    // A member gone from the project, or without the permission, cannot approve.
+    let (client, verifier, request_id) = open_request(&h, "mcp:read mcp:write").await?;
+    let approve = json!({"requestId": request_id, "projectId": "proj-1"});
+    scripted
+        .gone
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, _, body) = consent("/mcp/oauth/consent/approve", approve.clone()).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::FORBIDDEN, json!("access_denied"))
+    );
+    scripted
+        .gone
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut lapsed = member("user-1");
+    lapsed.sso_fresh = false;
+    h.live.upsert("proj-1", lapsed);
+    let (status, _, _) = consent("/mcp/oauth/consent/approve", approve.clone()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    h.live.upsert("proj-1", member("user-1"));
+
+    // The member may grant less than was asked - read only - but never more.
+    let narrowed = json!({"requestId": request_id, "projectId": "proj-1", "scopes": ["mcp:read"]});
+    let (status, _, body) = consent("/mcp/oauth/consent/approve", narrowed).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let code = body["code"].as_str().ok_or("code")?.to_string();
+    let (status, tokens) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("client_id", &client),
+        ],
+    )
+    .await?;
+    assert_eq!(
+        (status, tokens["scope"].clone()),
+        (StatusCode::OK, json!("mcp:read"))
+    );
+
+    // Once settled, it is settled.
+    for path in [
+        "/mcp/oauth/consent/details",
+        "/mcp/oauth/consent/approve",
+        "/mcp/oauth/consent/deny",
+    ] {
+        let (status, _, _) = consent(path, approve.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+
+    // A refusal goes back to the client as access_denied, with its state.
+    let (_, _, request_id) = open_request(&h, "mcp:read").await?;
+    let (status, _, body) =
+        consent("/mcp/oauth/consent/deny", json!({"requestId": request_id})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["redirectUri"]
+        .as_str()
+        .is_some_and(|u| u.contains("error=access_denied")));
+
+    // Counted like every consent call.
+    h.state
+        .oauth
+        .rate_limiter
+        .set_limit_override(McpRateLimitBucket::Consent, 0);
+    for path in ["/mcp/oauth/consent/approve", "/mcp/oauth/consent/deny"] {
+        let (status, _, _) = consent(path, approve.clone()).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+    }
+    Ok(())
+}

@@ -36,5 +36,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# The paused clock lets a test outlive a cached metadata document without waiting.
+tokio = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
 tower.workspace = true
