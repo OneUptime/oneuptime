@@ -8,7 +8,12 @@ use serde_json::{json, Map, Value};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn read(llm_type: LlmType, body: &Value) -> Result<LLMCompletionResponse, LlmError> {
-    parse_provider_response(llm_type, "requested-model", body.to_string().as_bytes())
+    parse_provider_response(
+        llm_type,
+        "requested-model",
+        body.to_string().as_bytes(),
+        true,
+    )
 }
 
 fn call(id: &str, name: &str, arguments: Value, error: Option<&str>) -> LLMToolCall {
@@ -360,7 +365,7 @@ fn an_answer_with_nothing_to_read_is_no_response_from_its_provider() -> TestResu
         (LlmType::Anthropic, "No response from Anthropic"),
         (LlmType::Ollama, "No response from Ollama"),
     ] {
-        let read = parse_provider_response(llm_type, "m", b"<html>Bad Gateway</html>");
+        let read = parse_provider_response(llm_type, "m", b"<html>Bad Gateway</html>", true);
         assert_eq!(read.err().map(|e| e.to_string()).as_deref(), Some(expected));
     }
     // Ollama's message must be truthy to JavaScript; one that is no object
@@ -392,8 +397,66 @@ fn an_answer_with_nothing_to_read_is_no_response_from_its_provider() -> TestResu
     body.extend_from_slice(&[0xff]);
     body.extend_from_slice(br#""}}]}"#);
     assert_eq!(
-        parse_provider_response(LlmType::OpenAI, "m", &body)?.content,
+        parse_provider_response(LlmType::OpenAI, "m", &body, true)?.content,
         "caf\u{fffd}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_provider_error_is_reported_in_node_words() -> TestResult {
+    // A streamed answer with an error in it; the words only where the
+    // provider's errors may be shown, and no more than 500 of them.
+    let stream = |message: &str| {
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"error": {"message": message}})
+        )
+    };
+    let streamed = |llm_type, message: &str, details| {
+        parse_provider_response(llm_type, "m", stream(message).as_bytes(), details)
+            .err()
+            .map(|e| e.to_string())
+    };
+    assert_eq!(
+        streamed(LlmType::Mistral, "model overloaded ", true).as_deref(),
+        Some("Mistral sent an error in its streamed answer. model overloaded")
+    );
+    assert_eq!(
+        streamed(LlmType::AzureOpenAI, "model overloaded", false).as_deref(),
+        Some("Azure OpenAI sent an error in its streamed answer.")
+    );
+    let long = streamed(LlmType::OpenAI, &"x".repeat(600), true).ok_or("no error")?;
+    assert_eq!(
+        long,
+        format!(
+            "OpenAI sent an error in its streamed answer. {}",
+            "x".repeat(500)
+        )
+    );
+
+    // An HTTP error: the provider's answer as compact JSON, its keys in
+    // order, or a text body under "data"; withheld, a fixed sentence.
+    assert_eq!(
+        describe_provider_http_error(
+            LlmType::OpenAICompatible,
+            br#"{ "error": { "message": "bad \"key\" here", "code": 401 } }"#,
+            true
+        ),
+        r#"OpenAICompatible API error: {"error":{"message":"bad \"key\" here","code":401}}"#
+    );
+    assert_eq!(
+        describe_provider_http_error(LlmType::Ollama, b"model not found", true),
+        r#"Ollama API error: {"data":"model not found"}"#
+    );
+    assert_eq!(
+        describe_provider_http_error(LlmType::Anthropic, b"{}", false),
+        "Anthropic API request failed. Review the provider configuration and try again."
+    );
+    let long = describe_provider_http_error(LlmType::Groq, "y".repeat(600).as_bytes(), true);
+    assert_eq!(
+        long,
+        format!("Groq API error: {{\"data\":\"{}...", "y".repeat(503))
     );
     Ok(())
 }

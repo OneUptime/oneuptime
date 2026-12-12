@@ -585,7 +585,9 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
         .err()
         .ok_or("expected 500")?;
     assert!(!withheld.to_string().contains("secret prompt"));
-    assert!(withheld.to_string().contains("details withheld"));
+    assert!(withheld.to_string().ends_with(
+        ": OpenAICompatible API request failed. Review the provider configuration and try again."
+    ));
 
     // SSRF Policy: isGlobalProvider=true allows RFC1918 ClusterIP while STILL blocking loopback/link-local/IMDS
     let global_policy = build_llm_ssrf_policy(true, Vec::new());

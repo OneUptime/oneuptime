@@ -64,16 +64,16 @@ pub use governance::{
     WORKSPACE_CHAT_RUN_WALL_CLOCK_MS,
 };
 pub use llm::{
-    build_llm_ssrf_policy, build_provider_request_body, parse_provider_response,
-    parse_tool_arguments, scrub_internal_addresses, AnthropicPromptCache, DnsLookup, LLMClient,
-    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig, LLMReplyReasoning,
-    LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall, LLMToolDefinition, LLMUsage,
-    LlmError, LlmType, MessageRole, ModelReasoning, ModelReasoningReading, RequestAdaptation,
-    RequestAdaptationCache, StaticDnsLookup, StopReason, SystemDnsLookup, TokenLimitParam,
-    DEFAULT_THINKING_RESERVE_TOKENS, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
-    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES,
-    MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_STREAMED_TOOL_CALLS,
-    MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS,
+    build_llm_ssrf_policy, build_provider_request_body, describe_provider_http_error,
+    parse_provider_response, parse_tool_arguments, scrub_internal_addresses, AnthropicPromptCache,
+    DnsLookup, LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage,
+    LLMProviderConfig, LLMReplyReasoning, LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall,
+    LLMToolDefinition, LLMUsage, LlmError, LlmType, MessageRole, ModelReasoning,
+    ModelReasoningReading, RequestAdaptation, RequestAdaptationCache, StaticDnsLookup, StopReason,
+    SystemDnsLookup, TokenLimitParam, DEFAULT_THINKING_RESERVE_TOKENS,
+    INTERACTIVE_AI_GENERATION_TIMEOUT_MS, LLM_PROVIDER_DEFAULT_TIMEOUT_SECS,
+    LLM_PROVIDER_MAX_ANSWER_BYTES, MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS,
+    MAX_STREAMED_TOOL_CALLS, MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS,
 };
 pub use pipelines::{
     AiState, AutoMergeDecision, AutoMergeEligibilityGate, CodeFixTaskRecord, CommandPolicyVerdict,
@@ -139,9 +139,10 @@ impl From<GovernanceError> for AiError {
 impl From<LlmError> for AiError {
     fn from(err: LlmError) -> Self {
         match err {
-            LlmError::InvalidConfig(m) | LlmError::SsrfBlocked(m) | LlmError::Unanswered(m) => {
-                Self::BadData(m)
-            }
+            LlmError::InvalidConfig(m)
+            | LlmError::SsrfBlocked(m)
+            | LlmError::Unanswered(m)
+            | LlmError::ProviderHttp { message: m, .. } => Self::BadData(m),
             other => Self::Internal(other.to_string()),
         }
     }

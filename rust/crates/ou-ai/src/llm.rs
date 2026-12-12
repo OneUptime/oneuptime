@@ -1547,21 +1547,22 @@ impl LLMClient {
             }
 
             if !response.status.is_success() {
-                let message = if request.include_provider_error_details {
-                    let raw = String::from_utf8_lossy(&response.body);
-                    let trimmed = raw.trim();
-                    let snippet = truncate_chars(trimmed, 512);
-                    scrub_internal_addresses(&snippet)
-                } else {
-                    "provider request failed (details withheld)".to_string()
-                };
                 return Err(LlmError::ProviderHttp {
                     status: response.status.as_u16(),
-                    message,
+                    message: describe_provider_http_error(
+                        cfg.llm_type,
+                        &response.body,
+                        request.include_provider_error_details,
+                    ),
                 });
             }
 
-            return parse_provider_response(cfg.llm_type, &model, &response.body);
+            return parse_provider_response(
+                cfg.llm_type,
+                &model,
+                &response.body,
+                request.include_provider_error_details,
+            );
         }
     }
 }
@@ -2138,6 +2139,7 @@ pub fn parse_provider_response(
     llm_type: LlmType,
     requested_model: &str,
     body: &[u8],
+    include_provider_error_details: bool,
 ) -> Result<LLMCompletionResponse, LlmError> {
     // Node's HTTP client reads the body as UTF-8 text, a bad byte as U+FFFD.
     let text = String::from_utf8_lossy(body);
@@ -2148,9 +2150,67 @@ pub fn parse_provider_response(
         | LlmType::AzureOpenAI
         | LlmType::Groq
         | LlmType::Mistral
-        | LlmType::OpenAICompatible => parse_openai_response(&provider_name(llm_type), &text),
+        | LlmType::OpenAICompatible => parse_openai_response(
+            &provider_name(llm_type),
+            &text,
+            include_provider_error_details,
+        ),
     }?;
     to_answer(requested_model, answer)
+}
+
+/// Node's `throwProviderHTTPError` message, without its per-provider hints:
+/// the provider's answer as JSON (a body that is no JSON as `{"data": ...}`,
+/// as Node's client keeps it) where its errors may be shown. The details are
+/// scrubbed of internal addresses and cut to 512 characters: a provider's
+/// error page may be as large as the largest answer read.
+pub fn describe_provider_http_error(
+    llm_type: LlmType,
+    body: &[u8],
+    include_provider_error_details: bool,
+) -> String {
+    let provider = provider_name(llm_type);
+    if !include_provider_error_details {
+        return format!(
+            "{provider} API request failed. Review the provider configuration and try again."
+        );
+    }
+    let text = String::from_utf8_lossy(body);
+    let details = if serde_json::from_str::<Value>(&text).is_ok() {
+        compact_json(&text)
+    } else {
+        json!({ "data": text }).to_string()
+    };
+    format!(
+        "{provider} API error: {}",
+        truncate_chars(&scrub_internal_addresses(&details), 512)
+    )
+}
+
+/// JSON text without the white space between its tokens, as
+/// `JSON.stringify(JSON.parse(text))` writes it, its keys kept in order.
+fn compact_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if !ch.is_ascii_whitespace() {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// The provider's name in Node's messages: its `LlmType`, Azure's spelled
@@ -2176,16 +2236,28 @@ fn is_truthy(value: &Value) -> bool {
 /// Node's `parseOpenAIResponse`; a body that is no JSON is read as a
 /// streamed answer if it is one (`readOpenAIAnswerBody`), and an answer
 /// without a choice is "No response from <provider>".
-fn parse_openai_response(provider: &str, text: &str) -> Result<ProviderAnswer, LlmError> {
+fn parse_openai_response(
+    provider: &str,
+    text: &str,
+    include_provider_error_details: bool,
+) -> Result<ProviderAnswer, LlmError> {
     let root = match serde_json::from_str::<Value>(text) {
         Ok(root) => root,
         Err(_) => match LLMStreamedAnswer::read(text) {
             Some(streamed) => {
                 if let Some(err) = streamed.error_message {
-                    return Err(LlmError::ProviderHttp {
-                        status: 502,
-                        message: scrub_internal_addresses(&err),
-                    });
+                    // The provider's words (scrubbed) only where its errors
+                    // may be shown.
+                    let words: String = if include_provider_error_details {
+                        scrub_internal_addresses(&err).chars().take(500).collect()
+                    } else {
+                        String::new()
+                    };
+                    return Err(LlmError::Unanswered(
+                        format!("{provider} sent an error in its streamed answer. {words}")
+                            .trim_end_matches(is_js_white_space)
+                            .to_string(),
+                    ));
                 }
                 Value::Object(streamed.body)
             }
