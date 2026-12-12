@@ -632,21 +632,111 @@ impl Default for CronLockConfig {
     }
 }
 
-/// Active distributed cron lease handle with automatic background renewal and grace-bounded release.
-pub struct CronLockGuard {
+/// A taken lease, shared by the run's [`CronLockGuard`] and the task that keeps it.
+struct HeldCronLock {
     job_name: String,
     owner_id: String,
     store: Arc<dyn CronLeaseStore>,
-    released: Arc<AtomicBool>,
-    stop_tx: watch::Sender<bool>,
+    /// `true` once the lease is given back: the one record of it, which the
+    /// keeping task watches.
+    released: watch::Sender<bool>,
+}
+
+impl HeldCronLock {
+    /// Gives the lease back once, whoever asks first: the run, or the grace
+    /// after its deadline. Never fails: a lease that cannot be given back
+    /// lapses within a lease.
+    async fn give_back(&self) {
+        if self.released.send_replace(true) {
+            return;
+        }
+        if let Err(err) = self.store.release(&self.job_name, &self.owner_id).await {
+            tracing::error!(
+                "{}: could not give back the run's lock ({err}); it lapses within a lease.",
+                self.job_name
+            );
+        }
+    }
+
+    /// Renews the lease once; `false` once it is gone. A lease gone while the
+    /// run still holds it ends the run's deadline, as another run may hold it
+    /// now; one the run gave back meanwhile just stops the keeping.
+    async fn keep(&self, deadline: &JobDeadline, lease: Duration) -> bool {
+        match self
+            .store
+            .renew(&self.job_name, &self.owner_id, lease)
+            .await
+        {
+            Ok(true) => true,
+            Ok(false) => {
+                if !*self.released.borrow() {
+                    tracing::warn!(
+                        "{}: the run's lock lapsed before it finished; stopping the run, as another may have started.",
+                        self.job_name
+                    );
+                    deadline.end(DeadlineReason::LeaseLost(format!(
+                        "{} stopped: its lock lapsed, so another run may have started.",
+                        self.job_name
+                    )));
+                }
+                false
+            }
+            Err(err) => {
+                // The store could not be reached: nobody else can take the lease either.
+                tracing::error!(
+                    "{}: could not keep the run's lock ({err}); trying again at the next renewal.",
+                    self.job_name
+                );
+                true
+            }
+        }
+    }
+}
+
+/// Keeps `lock` while its run goes on (`CronLock.hold`): renews it every
+/// `renew_interval`, and gives it back `grace_duration` after `deadline`
+/// passes if the run has not by then. Stops once the lease is given back or
+/// lost. Being given back comes first, then the grace, then a renewal, so
+/// nothing is renewed that is no longer held.
+async fn keep_cron_lock(
+    lock: Arc<HeldCronLock>,
+    mut released: watch::Receiver<bool>,
+    deadline: JobDeadline,
+    config: CronLockConfig,
+) {
+    let grace_over = async {
+        deadline.cancelled().await;
+        tokio::time::sleep(config.grace_duration).await;
+    };
+    tokio::pin!(grace_over);
+    loop {
+        tokio::select! {
+            biased;
+            _ = released.changed() => break,
+            () = &mut grace_over => {
+                lock.give_back().await;
+                break;
+            }
+            () = tokio::time::sleep(config.renew_interval) => {
+                if !lock.keep(&deadline, config.lease_duration).await {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Active distributed cron lease handle with automatic background renewal and grace-bounded release.
+pub struct CronLockGuard {
+    lock: Arc<HeldCronLock>,
 }
 
 impl fmt::Debug for CronLockGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CronLockGuard")
-            .field("job_name", &self.job_name)
-            .field("owner_id", &self.owner_id)
-            .field("released", &self.released.load(Ordering::SeqCst))
+            .field("job_name", &self.lock.job_name)
+            .field("owner_id", &self.lock.owner_id)
+            .field("released", &*self.lock.released.borrow())
             .finish()
     }
 }
@@ -654,16 +744,7 @@ impl fmt::Debug for CronLockGuard {
 impl CronLockGuard {
     /// Releases the cron lease idempotently and stops background renewal/grace tasks.
     pub async fn release(&self) {
-        if self.released.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let _ = self.stop_tx.send(true);
-        if let Err(err) = self.store.release(&self.job_name, &self.owner_id).await {
-            tracing::error!(
-                "Could not release cron lease for '{}': {err}; it will expire automatically",
-                self.job_name
-            );
-        }
+        self.lock.give_back().await;
     }
 }
 
@@ -695,95 +776,27 @@ pub async fn take_cron_lock(
         Ok(false) => return CronLockTakeResult::HeldByAnotherRun,
         Err(err) => {
             tracing::error!(
-                "Could not take cron lock for '{job_name}': {err}; running fail-open without lock"
+                "{job_name}: could not take the lock that keeps two runs of a scheduled job apart ({err}); running without it."
             );
             return CronLockTakeResult::Unavailable;
         }
     }
 
-    let released = Arc::new(AtomicBool::new(false));
-    let (stop_tx, mut stop_rx) = watch::channel(false);
-
-    // Spawn periodic renewal loop
-    {
-        let store_c = Arc::clone(&store);
-        let released_c = Arc::clone(&released);
-        let deadline_c = deadline.clone();
-        let job_name_s = job_name.to_string();
-        let owner_id_s = owner_id.to_string();
-        let lease_dur = config.lease_duration;
-        let renew_every = config.renew_interval;
-        let stop_tx_c = stop_tx.clone();
-
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    () = tokio::time::sleep(renew_every) => {},
-                    _ = stop_rx.changed() => break,
-                }
-                if released_c.load(Ordering::SeqCst) || *stop_rx.borrow() {
-                    break;
-                }
-                match store_c.renew(&job_name_s, &owner_id_s, lease_dur).await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        if !released_c.load(Ordering::SeqCst) {
-                            tracing::warn!(
-                                "Cron lease for '{job_name_s}' lost mid-run; ending job deadline immediately"
-                            );
-                            deadline_c.end(DeadlineReason::LeaseLost(format!(
-                                "{job_name_s} stopped: its lock lapsed, so another run may have started."
-                            )));
-                            let _ = stop_tx_c.send(true);
-                        }
-                        break;
-                    }
-                    Err(err) => {
-                        tracing::error!(
-                            "Could not renew cron lease for '{job_name_s}': {err}; retrying on next interval"
-                        );
-                    }
-                }
-            }
-        });
-    }
-
-    // Spawn grace-bounded release watcher triggered when `deadline` passes
-    {
-        let store_c = Arc::clone(&store);
-        let released_c = Arc::clone(&released);
-        let job_name_s = job_name.to_string();
-        let owner_id_s = owner_id.to_string();
-        let grace = config.grace_duration;
-        let mut grace_stop_rx = stop_tx.subscribe();
-        let stop_tx_c = stop_tx.clone();
-
-        tokio::spawn(async move {
-            tokio::select! {
-                () = deadline.cancelled() => {},
-                _ = grace_stop_rx.changed() => return,
-            }
-            if released_c.load(Ordering::SeqCst) || *grace_stop_rx.borrow() {
-                return;
-            }
-            tokio::select! {
-                () = tokio::time::sleep(grace) => {},
-                _ = grace_stop_rx.changed() => return,
-            }
-            if !released_c.swap(true, Ordering::SeqCst) {
-                let _ = stop_tx_c.send(true);
-                let _ = store_c.release(&job_name_s, &owner_id_s).await;
-            }
-        });
-    }
-
-    CronLockTakeResult::Taken(CronLockGuard {
+    // Watching from before the task starts, so a release that comes first is seen.
+    let (released, released_rx) = watch::channel(false);
+    let lock = Arc::new(HeldCronLock {
         job_name: job_name.to_string(),
         owner_id: owner_id.to_string(),
         store,
         released,
-        stop_tx,
-    })
+    });
+    tokio::spawn(keep_cron_lock(
+        Arc::clone(&lock),
+        released_rx,
+        deadline,
+        config,
+    ));
+    CronLockTakeResult::Taken(CronLockGuard { lock })
 }
 
 // ============================================================================
