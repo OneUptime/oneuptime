@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use axum::body::{to_bytes, Body};
+use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::from_fn;
@@ -8,6 +8,7 @@ use axum::routing::{get, options, post};
 use axum::{Extension, Router};
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use http_body_util::{BodyExt as _, Full, Limited};
 use ou_cache::{CacheBackend, CacheError, DistributedLock as _, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_http_kit::CLUSTER_KEY_HEADER;
@@ -2855,5 +2856,119 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         Err(GzipBodyError::CorruptGzip)
     );
 
+    Ok(())
+}
+
+// ============================================================================
+// Edges of the gzip body and CORS middlewares, kept in this binary: their async
+// bodies are compiled into each test binary, and coverage counts one copy.
+// ============================================================================
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn gzip_limit(bytes: usize) -> RequestBodyLimit {
+    RequestBodyLimit {
+        bytes,
+        ..RequestBodyLimit::ordinary()
+    }
+}
+
+#[tokio::test]
+async fn streamed_gzip_bodies_are_held_to_their_limits() -> TestResult {
+    let json = br#"{"a":[1,2,3]}"#;
+    let compressed = gzip_compress(json)?;
+    let guard = GzipRequestBody::new(gzip_limit(1024));
+
+    // A declared length within the limit is read.
+    let inflated = guard
+        .inflate_body(Body::from(compressed.clone()), Some(compressed.len()), true)
+        .await?;
+    assert_eq!(inflated, json);
+
+    // Trailers after the data hold nothing to inflate.
+    let with_trailers = Full::new(Bytes::from(compressed.clone())).with_trailers(async {
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-checksum", HeaderValue::from_static("1"));
+        Some(Ok(trailers))
+    });
+    let inflated = guard
+        .inflate_body(Body::new(with_trailers), None, false)
+        .await?;
+    assert_eq!(inflated, json);
+
+    // A body that fails part way is not gzip that can be read.
+    let failing = Limited::new(Full::new(Bytes::from(compressed.clone())), 4);
+    assert_eq!(
+        guard.inflate_body(Body::new(failing), None, false).await,
+        Err(GzipBodyError::CorruptGzip)
+    );
+
+    // Inflating past the limit stops as the data streams in.
+    let bomb = gzip_compress(&vec![b'a'; 64 * 1024])?;
+    assert!(bomb.len() < 1024);
+    assert_eq!(
+        guard
+            .inflate_body(Body::from(bomb.clone()), None, false)
+            .await,
+        Err(GzipBodyError::TooLarge { limit: 1024 })
+    );
+    assert_eq!(
+        guard.inflate_bytes(&bomb, false),
+        Err(GzipBodyError::TooLarge { limit: 1024 })
+    );
+
+    // Bytes that are not gzip, streamed or whole.
+    assert_eq!(
+        guard
+            .inflate_body(Body::from(&b"not gzip at all"[..]), None, false)
+            .await,
+        Err(GzipBodyError::CorruptGzip)
+    );
+    let truncated = &compressed[..compressed.len() - 4];
+    assert_eq!(
+        guard.inflate_bytes(truncated, false),
+        Err(GzipBodyError::CorruptGzip)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expose_headers_list_that_is_no_header_value_is_left_out() -> TestResult {
+    let cors = CorsConfig {
+        exposed_headers: "x-one\nx-two".to_string(),
+        ..CorsConfig::default()
+    };
+    let app = Router::new()
+        .route("/api", get(|| async { "ok" }))
+        .layer(from_fn(move |req, next| cors.clone().handle(req, next)));
+    let preflight = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/api")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        preflight.headers().get(header::ACCESS_CONTROL_MAX_AGE),
+        Some(&HeaderValue::from(CORS_PREFLIGHT_MAX_AGE_SECONDS))
+    );
+    assert!(!preflight
+        .headers()
+        .contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
+
+    let answer = app
+        .oneshot(Request::get("/api").body(Body::empty())?)
+        .await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(
+        answer.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        Some(&HeaderValue::from_static("*"))
+    );
+    assert!(!answer
+        .headers()
+        .contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
     Ok(())
 }
