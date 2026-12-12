@@ -134,9 +134,12 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
         (
             "chk",
             "javascript-check",
+            // A value on its own in a JSON argument is the value itself (the
+            // number 42); in a string literal it would be the text "42", as in
+            // Node's JSONValueSlots.
             json!({
                 "code": "return { proceed: args.n === 42, reason: 'n is 42' };",
-                "arguments": { "n": "{{local.components.js.returnValues.returnValue}}" }
+                "arguments": "{ \"n\": {{local.components.js.returnValues.returnValue}} }"
             }),
             "yes",
         ),
