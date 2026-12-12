@@ -1520,19 +1520,19 @@ impl HttpDateReader<'_> {
         Some(place)
     }
 
-    /// Reads `count` ASCII digits, as the number they write.
-    fn digits(&mut self, count: usize) -> Option<u32> {
+    /// Reads `count` ASCII digits, at most four, as the number they write.
+    fn digits(&mut self, count: usize) -> Option<u16> {
         let (digits, rest) = self.0.split_at_checked(count)?;
-        let number = digits.bytes().try_fold(0, |number: u32, byte| {
+        let number = digits.bytes().try_fold(0, |number: u16, byte| {
             byte.is_ascii_digit()
-                .then(|| number * 10 + u32::from(byte - b'0'))
+                .then(|| number * 10 + u16::from(byte - b'0'))
         })?;
         self.0 = rest;
         Some(number)
     }
 
     /// Reads a time of day, `08:49:37`.
-    fn time_of_day(&mut self) -> Option<[u32; 3]> {
+    fn time_of_day(&mut self) -> Option<[u16; 3]> {
         let hour = self.digits(2)?;
         self.literal(":")?;
         let minute = self.digits(2)?;
@@ -1550,11 +1550,11 @@ impl HttpDateReader<'_> {
 /// it: `None` for a day the month does not have or a time past 23:59:60 — never the
 /// date it would roll over to — and a second of 60, a leap second, is the next
 /// minute's first.
-fn utc_ms(year: i32, month: u32, day: u32, [hour, minute, second]: [u32; 3]) -> Option<i64> {
-    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+fn utc_ms(year: i32, month: u32, day: u16, [hour, minute, second]: [u16; 3]) -> Option<i64> {
+    let date = NaiveDate::from_ymd_opt(year, month, u32::from(day))?;
     (hour <= 23 && minute <= 59 && second <= 60).then(|| {
         date.and_time(NaiveTime::MIN).and_utc().timestamp_millis()
-            + i64::from((hour * 60 + minute) * 60 + second) * 1_000
+            + ((i64::from(hour) * 60 + i64::from(minute)) * 60 + i64::from(second)) * 1_000
     })
 }
 
@@ -1572,7 +1572,7 @@ fn imf_fixdate(text: &str) -> Option<i64> {
     let time = date.time_of_day()?;
     date.literal(" GMT")?;
     date.is_done()?;
-    utc_ms(i32::try_from(year).ok()?, month, day, time)
+    utc_ms(i32::from(year), month, day, time)
 }
 
 /// An RFC 850 date, `Sunday, 06-Nov-94 08:49:37 GMT`. Its two-digit year is this
@@ -1594,17 +1594,16 @@ fn rfc_850_date(text: &str, now: DateTime<Utc>) -> Option<i64> {
     date.is_done()?;
 
     let this_year = now.year();
-    let year = this_year - this_year % 100 + i32::try_from(two_digit_year).ok()?;
+    let year = this_year - this_year % 100 + i32::from(two_digit_year);
     // Now, 50 years on, as JavaScript's setUTCFullYear moves it: from a 29 February
-    // to the 1 March of a year without one.
+    // to the 1 March of a year without one. Past the years chrono knows it is
+    // none, and no date is after it, as none is after JavaScript's NaN.
     let lookahead_end =
-        NaiveDate::from_ymd_opt(this_year + TWO_DIGIT_YEAR_LOOKAHEAD_YEARS, now.month(), 1)?
-            .checked_add_days(Days::new(u64::from(now.day() - 1)))?
-            .and_time(now.time())
-            .and_utc()
-            .timestamp_millis();
+        NaiveDate::from_ymd_opt(this_year + TWO_DIGIT_YEAR_LOOKAHEAD_YEARS, now.month(), 1)
+            .and_then(|first| first.checked_add_days(Days::new(u64::from(now.day() - 1))))
+            .map(|day| day.and_time(now.time()).and_utc().timestamp_millis());
     let at = utc_ms(year, month, day, time)?;
-    if at > lookahead_end {
+    if lookahead_end.is_some_and(|end| at > end) {
         utc_ms(year - 100, month, day, time)
     } else {
         Some(at)
@@ -1627,7 +1626,7 @@ fn asctime_date(text: &str) -> Option<i64> {
     date.literal(" ")?;
     let year = date.digits(4)?;
     date.is_done()?;
-    utc_ms(i32::try_from(year).ok()?, month, day, time)
+    utc_ms(i32::from(year), month, day, time)
 }
 
 /// An HTTP date in one of the three shapes RFC 9110 §5.6.7 has recipients read —
@@ -1780,24 +1779,30 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    /// What the dates are read at: 2026-12-12T10:00:00Z.
-    fn now() -> Result<DateTime<Utc>, &'static str> {
-        Utc.with_ymd_and_hms(2026, 12, 12, 10, 0, 0)
+    /// The start of an hour, in UTC; the epoch, which no test expects, for an hour
+    /// there is not.
+    fn at(year: i32, month: u32, day: u32, hour: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(year, month, day, hour, 0, 0)
             .single()
-            .ok_or("no such time")
+            .unwrap_or_default()
     }
 
-    fn ms(rfc3339: &str) -> Result<i64, chrono::ParseError> {
-        Ok(DateTime::parse_from_rfc3339(rfc3339)?.timestamp_millis())
+    /// What the dates are read at: 2026-12-12T10:00:00Z.
+    fn now() -> DateTime<Utc> {
+        at(2026, 12, 12, 10)
+    }
+
+    /// An RFC 3339 time in milliseconds since the epoch; `i64::MIN`, which no date
+    /// is, for text that is none.
+    fn ms(rfc3339: &str) -> i64 {
+        DateTime::parse_from_rfc3339(rfc3339).map_or(i64::MIN, |time| time.timestamp_millis())
     }
 
     // The expected values are what Node's RetryAfter.parseHttpDate and
     // RetryAfter.parseMs (minMs 0, maxMs 5000) return at the same time.
 
     #[test]
-    fn each_of_the_three_shapes_is_read() -> TestResult {
+    fn each_of_the_three_shapes_is_read() {
         for text in [
             "Sun, 06 Nov 1994 08:49:37 GMT",
             "Sunday, 06-Nov-94 08:49:37 GMT",
@@ -1805,35 +1810,32 @@ mod tests {
             "Sun Nov 06 08:49:37 1994",
         ] {
             assert_eq!(
-                parse_http_date(text, now()?),
-                Some(ms("1994-11-06T08:49:37Z")?),
+                parse_http_date(text, now()),
+                Some(ms("1994-11-06T08:49:37Z")),
                 "{text}"
             );
         }
-        Ok(())
     }
 
     #[test]
-    fn a_day_name_is_not_checked_against_the_date() -> TestResult {
+    fn a_day_name_is_not_checked_against_the_date() {
         // 6 November 1994 was a Sunday: chrono refused this, Node reads it.
         assert_eq!(
-            parse_http_date("Mon, 06 Nov 1994 08:49:37 GMT", now()?),
-            Some(ms("1994-11-06T08:49:37Z")?)
+            parse_http_date("Mon, 06 Nov 1994 08:49:37 GMT", now()),
+            Some(ms("1994-11-06T08:49:37Z"))
         );
-        Ok(())
     }
 
     #[test]
-    fn a_leap_second_is_the_next_minutes_first() -> TestResult {
+    fn a_leap_second_is_the_next_minutes_first() {
         assert_eq!(
-            parse_http_date("Thu, 31 Dec 2026 23:59:60 GMT", now()?),
-            Some(ms("2027-01-01T00:00:00Z")?)
+            parse_http_date("Thu, 31 Dec 2026 23:59:60 GMT", now()),
+            Some(ms("2027-01-01T00:00:00Z"))
         );
-        Ok(())
     }
 
     #[test]
-    fn forms_node_does_not_read_are_no_date() -> TestResult {
+    fn forms_node_does_not_read_are_no_date() {
         for text in [
             // chrono's RFC 2822 reader took each of these.
             "06 Nov 1994 08:49:37 GMT",
@@ -1865,14 +1867,35 @@ mod tests {
             "Sun, 06 Nov 1994 08:60:00 GMT",
             "Sun, 06 Nov 1994 08:49:61 GMT",
             "",
+            // Each part of each shape, as it is not written.
+            "Sun, 06 Nob 1994 08:49:37 GMT",
+            "Sun, 06 Nov-1994 08:49:37 GMT",
+            "Sun, 06 Nov 19945 08:49:37 GMT",
+            "Sun, 06 Nov 1994 x8:49:37 GMT",
+            "Sun, 06 Nov 1994 08-49:37 GMT",
+            "Sun, 06 Nov 1994 08:4x:37 GMT",
+            "Sun, 06 Nov 1994 08:49:3x GMT",
+            "Sunday 06-Nov-94 08:49:37 GMT",
+            "Sunday, 6-Nov-94 08:49:37 GMT",
+            "Sunday, 06 Nov 94 08:49:37 GMT",
+            "Sunday, 06-Nov 94 08:49:37 GMT",
+            "Sunday, 06-Nov-9x 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49 GMT",
+            "Sunday, 06-Nov-94 08:49:37 UTC",
+            "Sunday, 06-Nov-94 08:49:37 GMT (comment)",
+            "Sun Nov-06 08:49:37 1994",
+            "Sun Nov  x 08:49:37 1994",
+            "Sun Nov 066 08:49:37 1994",
+            "Sun Nov  6 08:49 1994",
+            "Sun Nov  6 08:49:37-1994",
+            "Sun Nov  6 08:49:37 1994 GMT",
         ] {
-            assert_eq!(parse_http_date(text, now()?), None, "{text:?}");
+            assert_eq!(parse_http_date(text, now()), None, "{text:?}");
         }
-        Ok(())
     }
 
     #[test]
-    fn a_two_digit_year_is_this_centurys_unless_more_than_fifty_years_ahead() -> TestResult {
+    fn a_two_digit_year_is_this_centurys_unless_more_than_fifty_years_ahead() {
         for (text, expected) in [
             // chrono's %y read this as 1975 (a Thursday, so the day name agreed): a
             // date gone by, so no wait at all.
@@ -1885,36 +1908,31 @@ mod tests {
             ("Thursday, 29-Feb-96 08:49:37 GMT", "1996-02-29T08:49:37Z"),
             ("Tuesday, 29-Feb-00 08:49:37 GMT", "2000-02-29T08:49:37Z"),
         ] {
-            assert_eq!(parse_http_date(text, now()?), Some(ms(expected)?), "{text}");
+            assert_eq!(parse_http_date(text, now()), Some(ms(expected)), "{text}");
         }
         // 2027 has no 29 February, and the century before is not tried.
         assert_eq!(
-            parse_http_date("Sunday, 29-Feb-27 08:49:37 GMT", now()?),
+            parse_http_date("Sunday, 29-Feb-27 08:49:37 GMT", now()),
             None
         );
-        Ok(())
     }
 
     #[test]
-    fn fifty_years_on_from_a_29_february_is_the_1_march() -> TestResult {
-        let leap_day = Utc
-            .with_ymd_and_hms(2028, 2, 29, 10, 0, 0)
-            .single()
-            .ok_or("no such time")?;
+    fn fifty_years_on_from_a_29_february_is_the_1_march() {
+        let leap_day = at(2028, 2, 29, 10);
         assert_eq!(
             parse_http_date("Tuesday, 01-Mar-78 10:00:00 GMT", leap_day),
-            Some(ms("2078-03-01T10:00:00Z")?)
+            Some(ms("2078-03-01T10:00:00Z"))
         );
         assert_eq!(
             parse_http_date("Tuesday, 01-Mar-78 10:00:01 GMT", leap_day),
-            Some(ms("1978-03-01T10:00:01Z")?)
+            Some(ms("1978-03-01T10:00:01Z"))
         );
-        Ok(())
     }
 
     #[test]
-    fn retry_after_is_delay_seconds_or_a_date_held_to_five_seconds() -> TestResult {
-        let now = now()?;
+    fn retry_after_is_delay_seconds_or_a_date_held_to_five_seconds() {
+        let now = now();
         for (value, expected) in [
             ("2", 2_000),
             (" \t3\t ", 3_000),
@@ -1929,11 +1947,10 @@ mod tests {
         ] {
             assert_eq!(retry_after_ms(value, now), Some(expected), "{value:?}");
         }
-        Ok(())
     }
 
     #[test]
-    fn retry_after_that_is_neither_is_none() -> TestResult {
+    fn retry_after_that_is_neither_is_none() {
         for value in [
             "",
             " \t ",
@@ -1946,8 +1963,7 @@ mod tests {
             "120, 120",
             "soon",
         ] {
-            assert_eq!(retry_after_ms(value, now()?), None, "{value:?}");
+            assert_eq!(retry_after_ms(value, now()), None, "{value:?}");
         }
-        Ok(())
     }
 }
