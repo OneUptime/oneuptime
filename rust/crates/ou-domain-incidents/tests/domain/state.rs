@@ -1105,6 +1105,8 @@ fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRec
         created_at,
         passed_on_user_ids: Vec::new(),
         is_test_page: false,
+        started_by_user_id: None,
+        execute_next_escalation_rule_in_minutes: 0,
     }
 }
 

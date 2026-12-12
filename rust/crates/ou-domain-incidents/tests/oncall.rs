@@ -24,6 +24,7 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
     OnCallTimeLogRecord, ReadinessMethodRecord, RecordingNotificationDispatcher,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, UserReadinessProfile,
+    READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -67,9 +68,10 @@ const CALENDAR: &str = "77777777-7777-4777-8777-777777777771";
 const FOREIGN_POLICY: &str = "22222222-2222-4222-8222-222222222299";
 const MONITOR: &str = "88888888-8888-4888-8888-888888888881";
 
+/// CommonAPI.assertAuthenticatedProjectMember's refusal, of a caller who is not a member
+/// of the project and of a project API key alike: the routes it guards are a person's.
 const NOT_AUTHORIZED: &str = "You are not authorized to access this project's data.";
-const READ_ONLY: &str = "This credential is read-only and cannot make changes.";
-const API_KEY_REFUSED: &str = "This endpoint requires a signed-in user session, not an API key.";
+const READ_ONLY: &str = READ_ONLY_CREDENTIAL_MESSAGE;
 
 /// Who sends a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -517,7 +519,7 @@ async fn a_test_page_is_acknowledged_only_by_its_own_person_signed_in() -> TestR
     assert_eq!(message_of(&body), TEST_PAGE_MESSAGE_NOT_FOUND);
     let (status, body) = w.post(&uri, Who::Key, json!({})).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(message_of(&body), API_KEY_REFUSED);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
     // A credential that may not write acknowledges nothing, before anything is read.
     let (status, body) = w.post(&uri, Who::ReadOnlyAdmin, json!({})).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -603,7 +605,7 @@ async fn a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it() -> 
     // A project API key sends no test page, and reads none: the route is a person's.
     let (status, body) = w.get(&uri, Who::Key).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(message_of(&body), API_KEY_REFUSED);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
     let (status, _) = w.get(&uri, Who::Outsider).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
@@ -677,7 +679,7 @@ async fn a_read_only_credential_sends_no_test_page_and_saves_no_ladder() -> Test
     for who in [Who::Key, Who::ReadOnlyKey] {
         let (status, answer) = w.post("/paging-ladder/apply", who, ladder.clone()).await?;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(message_of(&answer), API_KEY_REFUSED);
+        assert_eq!(message_of(&answer), NOT_AUTHORIZED);
     }
     let (status, answer) = w
         .post("/paging-ladder/apply", Who::Outsider, ladder.clone())
@@ -1539,7 +1541,7 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
         )
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(message_of(&body), API_KEY_REFUSED);
+    assert_eq!(message_of(&body), NOT_AUTHORIZED);
     let reads = [
         format!("/on-call-readiness/policy/{POLICY}"),
         "/on-call-readiness/project".to_string(),
@@ -1552,7 +1554,7 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
     for uri in &reads {
         let (status, body) = w.get(uri, Who::Key).await?;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
-        assert_eq!(message_of(&body), API_KEY_REFUSED, "{uri}");
+        assert_eq!(message_of(&body), NOT_AUTHORIZED, "{uri}");
         // A person reads each of them.
         let (status, body) = w.get(uri, Who::Admin).await?;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
