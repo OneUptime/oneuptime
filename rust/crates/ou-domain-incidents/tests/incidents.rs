@@ -2871,3 +2871,73 @@ async fn ai_drafts_read_the_record_with_the_callers_permissions() -> TestResult 
     assert_ne!(body["message"], "Invalid Incident ID");
     Ok(())
 }
+
+/// Who may ask for each draft (Node's lists, refused with `BadDataException`), and a record
+/// that is missing, another project's or private to others is "not found".
+#[tokio::test]
+async fn ai_drafts_answer_who_may_ask_and_what_is_missing() -> TestResult {
+    let w = World::new().await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    let mut secret_alert = alert(ALERT_1);
+    secret_alert.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_alert(secret_alert).await?;
+    let viewer = w.sign_in(LIMITED, &["IncidentViewer", "AlertViewer"])?;
+    for (uri, message) in [
+        (format!("/incident/generate-postmortem-from-ai/{INC_2}"), "You do not have permission to generate postmortem for this incident. You need to have one of these permissions: Project Owner, Project Admin, Edit Project Incident."),
+        (format!("/incident/generate-note-from-ai/{INC_2}"), "You do not have permission to generate notes for this incident."),
+        (format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"), "You do not have permission to generate postmortem for this episode. You need to have one of these permissions: Project Owner, Project Admin, Edit Incident Episode."),
+        (format!("/alert/generate-note-from-ai/{ALERT_1}"), "You do not have permission to generate notes for this alert."),
+    ] {
+        assert_refused(&w.post(&uri, &viewer, json!({})).await?, StatusCode::BAD_REQUEST, message);
+    }
+
+    let writer = w.sign_in(
+        MEMBER,
+        &[
+            "ProjectMember",
+            "EditProjectIncident",
+            "EditIncidentEpisode",
+            "EditAlert",
+        ],
+    )?;
+    let missing = "d9999999-9999-4999-8999-999999999999";
+    for (uri, message) in [
+        (
+            format!("/incident/generate-postmortem-from-ai/{missing}"),
+            "Incident not found",
+        ),
+        (
+            format!("/incident/generate-postmortem-from-ai/{INC_2}"),
+            "Incident not found",
+        ),
+        (
+            format!("/incident/generate-note-from-ai/{missing}"),
+            "Incident not found",
+        ),
+        (
+            format!("/incident/generate-note-from-ai/{INC_2}"),
+            "Incident not found",
+        ),
+        (
+            format!("/incident-episode/generate-postmortem-from-ai/{missing}"),
+            "Episode not found",
+        ),
+        (
+            format!("/alert/generate-note-from-ai/{missing}"),
+            "Alert not found",
+        ),
+        (
+            format!("/alert/generate-note-from-ai/{ALERT_1}"),
+            "Alert not found",
+        ),
+    ] {
+        assert_refused(
+            &w.post(&uri, &writer, json!({})).await?,
+            StatusCode::NOT_FOUND,
+            message,
+        );
+    }
+    Ok(())
+}
