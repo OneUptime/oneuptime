@@ -24,7 +24,8 @@
 //!   - `GET /on-call-test-page/result/:executionLogId`
 //! - `UserOnCallLogTimelineAPI` (`/user-notification-log-timeline`):
 //!   - `POST .../call/gather-input/:itemId` (Twilio DTMF keypad `1` ack / `2` escalate)
-//!   - `GET .../acknowledge-page/:itemId`, `GET|POST .../acknowledge/:itemId`
+//!   - `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId` (the page, which
+//!     acknowledges nothing), `POST .../acknowledge/:itemId`
 //!   - `GET .../pass-on-page/:itemId`, `POST .../pass-on/:itemId`
 //! - `PagingLadderAPI`: `POST /paging-ladder/{apply-default,apply}`
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
@@ -284,9 +285,12 @@ pub fn router() -> Router<Arc<IncidentsDomainState>> {
             "/user-notification-log-timeline/acknowledge-page/{itemId}",
             get(timeline_acknowledge_page),
         )
+        // Opened rather than sent - an old page's button, or a mail scanner following the
+        // links - the acknowledge link acknowledges nothing: it shows the page whose button
+        // does (`UserOnCallLogTimelineAPI`).
         .route(
             "/user-notification-log-timeline/acknowledge/{itemId}",
-            get(timeline_acknowledge).post(timeline_acknowledge),
+            get(timeline_acknowledge_page).post(timeline_acknowledge),
         )
         .route(
             "/user-notification-log-timeline/pass-on-page/{itemId}",

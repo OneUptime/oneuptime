@@ -2417,3 +2417,46 @@ async fn minutes_on_call_are_one_entry_a_person_as_the_page_lists_them() -> Test
     }
     Ok(())
 }
+
+// ============================================================================
+// Page links (UserOnCallLogTimelineAPI.ts)
+// ============================================================================
+
+#[tokio::test]
+async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let run = w.start(INCIDENT).await?;
+    let item = w
+        .messages(&run.id, MEMBER)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("no message")?;
+    let uri = format!("/user-notification-log-timeline/acknowledge/{}", item.id);
+
+    // Opened - by a mail scanner, say - it shows the page whose button acknowledges.
+    let (status, page) = w.send(Method::GET, &uri, Who::Anonymous, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    let page = page.as_str().ok_or("not a page")?;
+    assert!(page.contains(&format!(
+        "<form method=\"POST\" action=\"/user-notification-log-timeline/acknowledge/{}\">",
+        item.id
+    )));
+    let still = w.run(&run.id).await?;
+    assert_eq!(still.status, OnCallDutyPolicyStatus::Executing);
+    assert!(still.acknowledged_at.is_none());
+
+    // Its button acknowledges.
+    let (status, body) = w.send(Method::POST, &uri, Who::Anonymous, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["acknowledged"], true);
+    let acknowledged = w.run(&run.id).await?;
+    assert_eq!(acknowledged.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert_eq!(
+        acknowledged.acknowledged_by_user_id.as_deref(),
+        Some(MEMBER)
+    );
+    Ok(())
+}
