@@ -182,6 +182,9 @@ fn seed_discovered(fx: &Fixture) {
     }
 }
 
+/// When the seeded imports were started: an hour before the fixture's now.
+const SEEDED_AT: i64 = 1_767_222_000_000;
+
 fn import(id: &str, project: &str, status: &str) -> NetworkDiscoveryImportRecord {
     NetworkDiscoveryImportRecord {
         id: id.to_string(),
@@ -190,6 +193,7 @@ fn import(id: &str, project: &str, status: &str) -> NetworkDiscoveryImportRecord
         status: status.to_string(),
         imported_count: 3,
         retry_count: 0,
+        created_at_ms: SEEDED_AT,
     }
 }
 
@@ -1372,6 +1376,7 @@ fn import_json(id: &str, status: &str, retry_count: u32) -> Value {
         "status": status,
         "importedCount": 3,
         "retryCount": retry_count,
+        "createdAtMs": SEEDED_AT,
     })
 }
 
@@ -1437,6 +1442,7 @@ async fn an_import_starts_running_from_each_source() -> TestResult {
                 "status": "Running",
                 "importedCount": 0,
                 "retryCount": 0,
+                "createdAtMs": fx.now_ms(),
             } })
         );
         let stored = stored_import(&fx, &id).await?;
@@ -1546,6 +1552,67 @@ async fn retrying_a_finished_import_runs_it_again() -> TestResult {
     .await?
     .assert_error(StatusCode::NOT_FOUND, "Discovery import not found.");
     assert_eq!(stored_import(&fx, IMPORT_ELSEWHERE).await?.retry_count, 0);
+    Ok(())
+}
+
+/// The latest import of a scan is the one started last, as Node's (it
+/// reads the scan's imports newest first) - not whichever the store lists
+/// last. Each fixture's store lists its imports in its own order, so the
+/// check is made on several.
+#[tokio::test]
+async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
+    const OTHER_SCAN: &str = "5c000000-0000-4000-8000-000000000002";
+    for _ in 0..8 {
+        let fx = Fixture::new()?;
+        seed_imports(&fx).await?;
+        let mut started = Vec::new();
+        for scan in [SCAN, SCAN, SCAN, SCAN, OTHER_SCAN] {
+            fx.advance_ms(60_000);
+            let reply = fx
+                .post("/api/network-device-discovery-import/start")
+                .as_owner()
+                .json(json!({ "scanId": scan }))
+                .send()
+                .await?;
+            started.push((text(&reply.json["import"], "id")?, fx.now_ms()));
+        }
+        let (newest, at) = started.get(3).ok_or("no fourth import")?;
+        let reply = fx
+            .get(&format!(
+                "/api/network-device-discovery-import/scan/{}/latest",
+                SCAN.to_uppercase()
+            ))
+            .as_member()
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "scanId": SCAN, "latest": {
+                "id": newest,
+                "projectId": PROJECT,
+                "scanId": SCAN,
+                "status": "Running",
+                "importedCount": 0,
+                "retryCount": 0,
+                "createdAtMs": at,
+            } })
+        );
+    }
+    let fx = Fixture::new()?;
+    seed_imports(&fx).await?;
+    let none = fx
+        .get(
+            "/api/network-device-discovery-import/scan/5c000000-0000-4000-8000-000000000002/latest",
+        )
+        .as_member()
+        .send()
+        .await?;
+    none.assert_ok();
+    assert_eq!(
+        none.json,
+        json!({ "scanId": "5c000000-0000-4000-8000-000000000002", "latest": null })
+    );
     Ok(())
 }
 

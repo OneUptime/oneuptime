@@ -831,6 +831,7 @@ async fn create_discovery_import(
         status: "Running".to_string(),
         imported_count: 0,
         retry_count: 0,
+        created_at_ms: state.now_ms(),
     };
     state.store.upsert_discovery_import(job.clone()).await?;
     Ok(Json(json!({ "source": source, "import": job })))
@@ -891,11 +892,16 @@ async fn discovery_import_scan_latest(
     let (project_id, _, _) =
         auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
     let imports = state.store.list_discovery_imports(&project_id).await?;
-    let latest = imports.into_iter().rfind(|j| {
-        j.scan_id
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case(&sid))
-    });
+    // The one started last, as Node reads them newest first; the store lists
+    // them in no order. Two started in the same millisecond go by id.
+    let latest = imports
+        .into_iter()
+        .filter(|j| {
+            j.scan_id
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&sid))
+        })
+        .max_by_key(|j| (j.created_at_ms, j.id.clone()));
     Ok(Json(json!({ "scanId": sid, "latest": latest })))
 }
 

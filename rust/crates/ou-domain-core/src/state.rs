@@ -1129,6 +1129,9 @@ pub struct NetworkDiscoveryImportRecord {
     pub imported_count: u32,
     /// Retry counter.
     pub retry_count: u32,
+    /// When the import was started (epoch ms): a scan's latest import is
+    /// the one started last.
+    pub created_at_ms: i64,
 }
 
 /// Host record for `HostAPI`.
