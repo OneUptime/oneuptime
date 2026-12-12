@@ -636,7 +636,9 @@ impl EscalationEngine {
     }
 
     /// Starts a new policy execution run:
-    /// - Checks policy working hours (if outside working hours, holds in `Waiting`).
+    /// - Checks policy working hours: outside them, holds in `Waiting` until they begin.
+    ///   Hours that never begin hold nothing - the run pages right away, as
+    ///   `OnCallRulePagingHold.getHold` does: a page held for hours that never come is lost.
     /// - Otherwise transitions `Scheduled -> Started -> Executing` and executes the first
     ///   reachable level immediately.
     pub async fn start_execution(
@@ -654,9 +656,12 @@ impl EscalationEngine {
         if let Some(ref wh) = policy.working_hours {
             let tz = parse_timezone(policy.working_hours_timezone.as_deref());
             let active_now = apply_restrictions(now, now + Duration::seconds(1), wh, tz);
-            if active_now.is_empty() {
-                let next_windows = apply_restrictions(now, now + Duration::days(14), wh, tz);
-                let hold_until = next_windows.first().map(|(s, _)| *s);
+            let next_windows = apply_restrictions(now, now + Duration::days(14), wh, tz);
+            let hold_until = next_windows.first().map(|(s, _)| *s);
+            if hold_until.is_none() {
+                tracing::warn!(policy_id = %policy.id, "On-call policy pages only during working hours, but its working hours never begin. Paging right away.");
+            }
+            if let Some(hold_until) = hold_until.filter(|_| active_now.is_empty()) {
                 let log = ExecutionLogRecord {
                     id: Uuid::new_v4().to_string(),
                     project_id: req.project_id.to_lowercase(),
@@ -672,7 +677,7 @@ impl EscalationEngine {
                     execute_next_escalation_rule_in_minutes: 0,
                     executed_policy_repeats: 0,
                     user_notification_event_count: 0,
-                    wait_until: hold_until,
+                    wait_until: Some(hold_until),
                     acknowledged_by_user_id: None,
                     acknowledged_at: None,
                     created_at: now,
@@ -689,7 +694,7 @@ impl EscalationEngine {
                     paged_user_ids: Vec::new(),
                     merged_user_ids: Vec::new(),
                     skipped_rule_ids: Vec::new(),
-                    wait_until: hold_until,
+                    wait_until: Some(hold_until),
                 };
                 return Ok((log, outcome));
             }

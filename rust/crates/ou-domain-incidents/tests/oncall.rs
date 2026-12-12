@@ -16,8 +16,8 @@ use ou_domain_incidents::escalation::{
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use ou_domain_incidents::schedule_math::{
-    LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, ScheduleLayersSaveUtil,
-    UserOverrideRecord,
+    DailyRestriction, LayerConfig, RestrictionTimes, RestrictionType, RotationInterval,
+    RotationUnit, ScheduleLayersSaveUtil, UserOverrideRecord, WallClockTime,
 };
 use ou_domain_incidents::state::{
     schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
@@ -2266,5 +2266,46 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(message_of(&body), "On-call schedule not found.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
+    let w = world().await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let hours = |from: u32, to: u32| RestrictionTimes {
+        restriction_type: RestrictionType::Daily,
+        day_restriction_times: Some(DailyRestriction {
+            start_time: WallClockTime::new(from, 0, 0),
+            end_time: WallClockTime::new(to, 0, 0),
+        }),
+        weekly_restriction_times: Vec::new(),
+    };
+    let policy = |working_hours: RestrictionTimes| OnCallPolicyRecord {
+        id: POLICY.to_string(),
+        project_id: PROJ.to_string(),
+        name: "Checkout".to_string(),
+        repeat_policy_if_no_one_acknowledges: false,
+        repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+        working_hours: Some(working_hours),
+        working_hours_timezone: Some("UTC".to_string()),
+        working_hours_holiday_calendar_id: None,
+        owner_team_ids: Vec::new(),
+    };
+
+    // Outside its hours, a run waits for them to begin.
+    w.store.upsert_policy(policy(hours(11, 17))).await?;
+    let held = w.start(INCIDENT).await?;
+    assert_eq!(held.status, OnCallDutyPolicyStatus::Waiting);
+    assert_eq!(held.wait_until, Some(t0() + Duration::hours(1)));
+    assert!(w.dispatcher.sent().is_empty());
+
+    // A window that ends where it starts never opens: the run pages right away.
+    w.store.upsert_policy(policy(hours(9, 9))).await?;
+    let run = w.start(INCIDENT).await?;
+    assert_eq!(run.status, OnCallDutyPolicyStatus::Executing);
+    assert!(run.wait_until.is_none());
+    assert_eq!(w.pages(&run.id).await?.len(), 1);
+    assert_eq!(w.dispatcher.sent().len(), 1);
     Ok(())
 }
