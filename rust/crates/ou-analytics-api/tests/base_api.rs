@@ -160,7 +160,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     .await?;
     assert_eq!(st_too_big, StatusCode::BAD_REQUEST);
     assert_eq!(
-        serde_json::from_str::<Value>(&too_big)?["message"],
+        serde_json::from_str::<Value>(&too_big)?["error"],
         "Limit should be less than 10000"
     );
 
@@ -517,7 +517,7 @@ async fn get_list_reads_its_page_from_the_query_string_as_node_does(
     ] {
         let (status, refusal) = list(query).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
-        assert_eq!(refusal["message"], json!(message), "{query}");
+        assert_eq!(refusal["error"], json!(message), "{query}");
     }
     Ok(())
 }
@@ -646,7 +646,7 @@ async fn an_aggregate_is_refused_as_node_refuses_it() -> Result<(), Box<dyn std:
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{changes}");
         assert_eq!(
-            serde_json::from_str::<Value>(&body)?["message"],
+            serde_json::from_str::<Value>(&body)?["error"],
             json!(message),
             "{changes}"
         );
@@ -660,7 +660,7 @@ async fn an_aggregate_is_refused_as_node_refuses_it() -> Result<(), Box<dyn std:
         let (status, body) = send_json(&router, method, "/logs/aggregate", &hdrs, payload).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
-            serde_json::from_str::<Value>(&body)?["message"],
+            serde_json::from_str::<Value>(&body)?["error"],
             "AggregateBy is required"
         );
     }
@@ -961,7 +961,7 @@ async fn audit_log_and_cloud_cost_reads_take_what_their_rows_and_bodies_hold(
         )
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(serde_json::from_str::<Value>(&body)?["message"], message);
+        assert_eq!(serde_json::from_str::<Value>(&body)?["error"], message);
     }
 
     // CSV columns named by nobody are the rows' keys, a row that is no object

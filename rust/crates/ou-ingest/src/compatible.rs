@@ -2022,7 +2022,7 @@ async fn sentry_envelope(
         state.key_store.as_ref(),
         &headers,
         key.as_deref(),
-        TelemetryAuthPolicy::BROWSER_ALLOWED,
+        TelemetryAuthPolicy::SENTRY,
     )
     .await?;
 
@@ -2062,7 +2062,7 @@ async fn sentry_store(
         state.key_store.as_ref(),
         &headers,
         key.as_deref(),
-        TelemetryAuthPolicy::BROWSER_ALLOWED,
+        TelemetryAuthPolicy::SENTRY,
     )
     .await?;
 

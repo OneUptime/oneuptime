@@ -1,6 +1,7 @@
 //! Shared authentication, shedding, deduplication, job-queue, and ClickHouse
 //! buffer abstractions for `ou-ingest`.
 
+use crate::dsym::DsymStore;
 use crate::wire::{ct_eq_bytes, header_str, json_error, json_error_with_retry_after, sha256_hex};
 use async_trait::async_trait;
 use axum::http::{HeaderMap, StatusCode};
@@ -9,6 +10,7 @@ use chrono::{DateTime, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
+use ou_telemetry::auth::OriginAllowList;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -33,7 +35,7 @@ pub enum KeyType {
 }
 
 /// Resolved policy for an active telemetry ingestion key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelemetryKeyPolicy {
     /// Ingestion key ID (UUID).
     pub id: String,
@@ -55,6 +57,27 @@ pub struct TelemetryKeyPolicy {
     pub pinned_mobile_app_id: Option<String>,
     /// Optional Vercel webhook signing secret associated with this key.
     pub vercel_webhook_secret: Option<String>,
+}
+
+/// The key's secret and its Vercel webhook secret are credentials: never printed.
+impl std::fmt::Debug for TelemetryKeyPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryKeyPolicy")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("secret_key", &REDACTED)
+            .field("key_type", &self.key_type)
+            .field("enabled", &self.enabled)
+            .field("expired", &self.expired)
+            .field("pinned_service_name", &self.pinned_service_name)
+            .field("allowed_origins", &self.allowed_origins)
+            .field("pinned_mobile_app_id", &self.pinned_mobile_app_id)
+            .field(
+                "vercel_webhook_secret",
+                &self.vercel_webhook_secret.as_ref().map(|_| REDACTED),
+            )
+            .finish()
+    }
 }
 
 impl TelemetryKeyPolicy {
@@ -227,6 +250,9 @@ impl GcpOidcVerifier for BasicJwtOidcVerifier {
     }
 }
 
+/// What a credential is printed as.
+pub(crate) const REDACTED: &str = "[redacted]";
+
 /// Auth validation requirements for a telemetry ingest route.
 #[derive(Debug, Clone, Copy)]
 pub struct TelemetryAuthPolicy {
@@ -236,7 +262,15 @@ pub struct TelemetryAuthPolicy {
     pub allow_mobile_key: bool,
     /// Whether keys pinned to a single service are refused (e.g. OpAMP).
     pub forbid_pinned_service: bool,
+    /// What Node's refusals call the surface (`getIngestSurfaceReadableName`).
+    pub surface_name: &'static str,
 }
+
+/// `TelemetryIngest.getOriginRefusalMessage`: a browser key's request with no Origin.
+pub const BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE: &str = "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.";
+
+/// `getMobileKeyRefusalMessage`: a mobile key's request sent from a web page.
+pub const MOBILE_KEY_FROM_WEB_PAGE_MESSAGE: &str = "A mobile ingestion key cannot be used from a web page: this request sent an Origin header, which only a browser sends. Use a browser ingestion key in a web page.";
 
 impl TelemetryAuthPolicy {
     /// Server-only ingest surface.
@@ -244,13 +278,32 @@ impl TelemetryAuthPolicy {
         allow_browser_key: false,
         allow_mobile_key: false,
         forbid_pinned_service: false,
+        surface_name: "this ingest endpoint",
     };
 
-    /// Browser + Mobile + Server surface (Session Replay, Sentry).
+    /// dSYM upload: server keys only.
+    pub const DSYM: Self = Self {
+        allow_browser_key: false,
+        allow_mobile_key: false,
+        forbid_pinned_service: false,
+        surface_name: "dSYM upload",
+    };
+
+    /// Browser + Mobile + Server surface (Session Replay).
     pub const BROWSER_ALLOWED: Self = Self {
         allow_browser_key: true,
         allow_mobile_key: true,
         forbid_pinned_service: false,
+        surface_name: "session replay ingest",
+    };
+
+    /// Browser + Server surface: Sentry, which a mobile key may not write to
+    /// (`MOBILE_ALLOWED_INGEST_SURFACES`).
+    pub const SENTRY: Self = Self {
+        allow_browser_key: true,
+        allow_mobile_key: false,
+        forbid_pinned_service: false,
+        surface_name: "Sentry ingest",
     };
 
     /// Unpinned Server key only (OpAMP host collector management).
@@ -258,6 +311,7 @@ impl TelemetryAuthPolicy {
         allow_browser_key: false,
         allow_mobile_key: false,
         forbid_pinned_service: true,
+        surface_name: "this ingest endpoint",
     };
 }
 
@@ -290,12 +344,24 @@ pub trait TelemetryKeyStore: Send + Sync + std::fmt::Debug {
 }
 
 /// Thread-safe in-memory implementation of `TelemetryKeyStore`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct InMemoryTelemetryKeyStore {
     keys: RwLock<Vec<TelemetryKeyPolicy>>,
     iot_devices: RwLock<HashMap<String, IoTDeviceCredential>>,
     cloud_streams: RwLock<Vec<CloudStreamConnection>>,
     cluster_key: RwLock<Option<String>>,
+}
+
+/// The store holds every key's secret and the cluster key: only how many it holds is printed.
+impl std::fmt::Debug for InMemoryTelemetryKeyStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InMemoryTelemetryKeyStore")
+            .field("keys", &self.keys.read().len())
+            .field("iot_devices", &self.iot_devices.read().len())
+            .field("cloud_streams", &self.cloud_streams.read().len())
+            .field("cluster_key_set", &self.cluster_key.read().is_some())
+            .finish()
+    }
 }
 
 impl InMemoryTelemetryKeyStore {
@@ -440,17 +506,39 @@ pub async fn authenticate_telemetry_token(
         });
     }
 
+    // Node's TelemetryIngest middleware: a key published with a page or an
+    // app is held to where it may write and where it is sent from (422).
+    let origin = origin.map(str::trim).filter(|o| !o.is_empty());
+    let surface = auth_policy.surface_name;
     match policy.key_type {
         KeyType::Server => {}
-        KeyType::Browser if auth_policy.allow_browser_key => {}
-        KeyType::Mobile if auth_policy.allow_mobile_key => {}
-        KeyType::Browser | KeyType::Mobile => {
-            return Err(AuthRefusal {
-                status: StatusCode::FORBIDDEN,
-                message: "This telemetry ingestion key type is not allowed on this endpoint."
-                    .to_string(),
-            });
+        KeyType::Browser if !auth_policy.allow_browser_key => {
+            return Err(not_authorized(format!(
+                "A browser ingestion key cannot be used for {surface}. Use a server ingestion key."
+            )));
         }
+        KeyType::Browser => {
+            // An empty allow list admits no origin (`OriginAllowList.matches`).
+            let Some(origin) = origin else {
+                return Err(not_authorized(
+                    BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE.to_string(),
+                ));
+            };
+            if !OriginAllowList::matches(origin, &policy.allowed_origins) {
+                return Err(not_authorized(format!(
+                    "Origin {origin} is not allowed for this browser ingestion key."
+                )));
+            }
+        }
+        KeyType::Mobile if !auth_policy.allow_mobile_key => {
+            return Err(not_authorized(format!(
+                "A mobile ingestion key cannot be used for {surface}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."
+            )));
+        }
+        KeyType::Mobile if origin.is_some() => {
+            return Err(not_authorized(MOBILE_KEY_FROM_WEB_PAGE_MESSAGE.to_string()));
+        }
+        KeyType::Mobile => {}
     }
 
     if auth_policy.forbid_pinned_service && policy.pinned_service_name.is_some() {
@@ -460,22 +548,15 @@ pub async fn authenticate_telemetry_token(
         });
     }
 
-    if !policy.allowed_origins.is_empty() {
-        if let Some(req_origin) = origin.map(str::trim).filter(|o| !o.is_empty()) {
-            let allowed = policy
-                .allowed_origins
-                .iter()
-                .any(|o| o.eq_ignore_ascii_case(req_origin) || o == "*");
-            if !allowed {
-                return Err(AuthRefusal {
-                    status: StatusCode::FORBIDDEN,
-                    message: "Origin is not permitted by this telemetry ingestion key.".to_string(),
-                });
-            }
-        }
-    }
-
     Ok(policy)
+}
+
+/// Node's `NotAuthorizedException` refusal (422).
+fn not_authorized(message: String) -> AuthRefusal {
+    AuthRefusal {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message,
+    }
 }
 
 /// Reads `x-oneuptime-token` header value.
@@ -907,10 +988,12 @@ pub struct TelemetryState {
     pub pubsub_dedup: Arc<DeduplicationLedger>,
     /// Product Analytics `batchId` deduplication ledger.
     pub analytics_dedup: Arc<DeduplicationLedger>,
-    /// Optional OpenLineage / dbt / dSYM / Android session store for inspection.
+    /// Optional OpenLineage / dbt / Android session store for inspection.
     pub side_effects: Arc<Mutex<Vec<SideEffectRecord>>>,
     /// Configured product analytics application gates keyed by lowercase `appIdentifier`.
     pub analytics_apps: Arc<RwLock<HashMap<String, ProductAnalyticsAppPolicy>>>,
+    /// The dSYMs each project uploaded, by binary UUID.
+    pub dsyms: Arc<DsymStore>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -922,10 +1005,10 @@ impl std::fmt::Debug for TelemetryState {
     }
 }
 
-/// Recorded side-effect event from specialized feeds (OpenLineage, dbt, Fivetran, Airbyte, dSYMs, Android).
+/// Recorded side-effect event from specialized feeds (OpenLineage, dbt, Fivetran, Airbyte, Android).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SideEffectRecord {
-    /// Feed name (e.g. `"openlineage"`, `"dbt"`, `"fivetran"`, `"airbyte"`, `"dsym"`, `"android-log-sessions"`).
+    /// Feed name (e.g. `"openlineage"`, `"dbt"`, `"fivetran"`, `"airbyte"`, `"android-log-sessions"`).
     pub kind: String,
     /// Project ID.
     pub project_id: String,
@@ -974,6 +1057,7 @@ impl TelemetryState {
             analytics_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
             side_effects: Arc::new(Mutex::new(Vec::new())),
             analytics_apps: Arc::new(RwLock::new(HashMap::new())),
+            dsyms: Arc::new(DsymStore::new()),
         };
         (state, key_store, buffer, enqueuer, oidc)
     }

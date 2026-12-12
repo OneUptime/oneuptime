@@ -7,6 +7,7 @@ use crate::auth::{
     authenticate_http, check_signal_shed_429, read_oneuptime_token, IngestSignal, KeyType,
     TelemetryAuthPolicy, TelemetryKeyStore, TelemetryState,
 };
+use crate::dsym::{self, DsymUpload};
 use crate::wire::{
     ct_eq_bytes, decode_body_http, decode_http_body, extract_basic_credentials,
     extract_bearer_token, gunzip_bounded, header_str, is_gzip_magic, is_valid_uuid, json_error,
@@ -3586,62 +3587,33 @@ async fn dsyms_upload(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "uploaded": 0 }))).into_response());
+        return Ok((StatusCode::OK, Json(json!({}))).into_response());
     }
     let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
         token.as_deref(),
-        TelemetryAuthPolicy::SERVER_ONLY,
+        TelemetryAuthPolicy::DSYM,
     )
     .await?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ct = header_str(&headers, "content-type").unwrap_or("");
-    let (service_name, count) = if ct.to_ascii_lowercase().contains("multipart/form-data") {
+    let upload = if ct.to_ascii_lowercase().contains("multipart/form-data") {
         let mp = parse_multipart_form(ct, &decoded, 100).map_err(map_wire_codec_error)?;
-        let svc = mp.field("serviceName").unwrap_or("").trim().to_string();
-        if svc.is_empty() || mp.files.is_empty() {
-            return Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "serviceName and at least one dSYM file are required.",
-            ));
+        // Text fields alone hold no symbol files: Node reads them as a body without any.
+        if mp.files.is_empty() {
+            DsymUpload::Json(Value::Null)
+        } else {
+            DsymUpload::Parts
         }
-        (svc, mp.files.len())
     } else {
-        match serde_json::from_slice::<Value>(&decoded) {
-            Ok(Value::Object(obj)) => {
-                let svc = obj
-                    .get("serviceName")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
-                let symbols = obj
-                    .get("symbols")
-                    .and_then(Value::as_array)
-                    .map_or(0, Vec::len);
-                if svc.is_empty() || symbols == 0 {
-                    return Err(json_error(
-                        StatusCode::BAD_REQUEST,
-                        "serviceName and non-empty symbols array are required.",
-                    ));
-                }
-                (svc, symbols)
-            }
-            _ => {
-                return Err(json_error(
-                    StatusCode::BAD_REQUEST,
-                    "Invalid dSYM upload payload.",
-                ))
-            }
-        }
+        dsym::read_json_upload(ct, &decoded).map_err(IntoResponse::into_response)?
     };
-
-    let summary = json!({ "serviceName": service_name, "uploaded": count });
-    state.record_side_effect("dsym", &policy.project_id, summary.clone());
-    Ok((StatusCode::OK, Json(summary)).into_response())
+    dsym::upload_dsyms(&state.dsyms, &policy, &upload)
+        .map(|answer| Json(answer).into_response())
+        .map_err(IntoResponse::into_response)
 }
 
 async fn android_agent_log_sessions(

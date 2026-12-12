@@ -7,7 +7,7 @@ use ou_telemetry::otlp_codec::{
     decode_traces_protobuf, encode_logs_protobuf, encode_metrics_protobuf,
     encode_profiles_protobuf, encode_traces_protobuf, extract_exemplar_ids, extract_session_id,
     flatten_attributes, log_record_to_row, metric_to_rows, normalize_severity_text,
-    profile_to_rows, span_kind_to_str, span_to_row, temporality_to_str, AnyValue,
+    profile_to_rows, span_kind_to_str, span_to_row, temporality_to_str, AnyValue, CodecError,
     ExponentialBuckets, ExponentialHistogramDataPoint, HistogramDataPoint, InstrumentationScope,
     KeyValue, NumberDataPoint, NumberValue, OtlpExemplar, OtlpLogRecord, OtlpLogsRequest,
     OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfileSample,
@@ -2284,4 +2284,105 @@ fn profile_rows_skip_indexes_past_the_dictionary() {
     assert_eq!(samples.len(), 1);
     assert!(samples[0].stacktrace.is_empty());
     assert!(samples[0].labels.is_empty());
+}
+
+fn push_varint(mut value: usize, out: &mut Vec<u8>) {
+    loop {
+        let low = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(low);
+            return;
+        }
+        out.push(low | 0x80);
+    }
+}
+
+fn varint_len(value: usize) -> usize {
+    let mut len = 1;
+    let mut rest = value >> 7;
+    while rest > 0 {
+        len += 1;
+        rest >>= 7;
+    }
+    len
+}
+
+/// A length-delimited protobuf field `tag` holding `payload`.
+fn length_delimited(tag: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    push_varint(payload.len(), &mut out);
+    out.extend_from_slice(payload);
+    out
+}
+
+/// An `AnyValue` holding `levels` arrays, each inside the last, around a string.
+/// Written from the outside in, so a deep one costs no more than its bytes.
+fn nested_arrays(levels: usize) -> Vec<u8> {
+    const LEAF: [u8; 3] = [0x0a, 0x01, b'x'];
+    let mut value_lens = vec![LEAF.len()];
+    let mut array_lens = Vec::with_capacity(levels);
+    for level in 0..levels {
+        let inner = value_lens[level];
+        let array = 1 + varint_len(inner) + inner;
+        array_lens.push(array);
+        value_lens.push(1 + varint_len(array) + array);
+    }
+    let mut out = Vec::with_capacity(value_lens[levels]);
+    for level in (0..levels).rev() {
+        out.push(0x2a);
+        push_varint(array_lens[level], &mut out);
+        out.push(0x0a);
+        push_varint(value_lens[level], &mut out);
+    }
+    out.extend_from_slice(&LEAF);
+    out
+}
+
+/// An `ExportLogsServiceRequest` of one record whose body is `body`.
+fn logs_request_with_body(body: &[u8]) -> Vec<u8> {
+    let record = length_delimited(0x2a, body);
+    let scope_logs = length_delimited(0x12, &record);
+    let resource_logs = length_delimited(0x12, &scope_logs);
+    length_delimited(0x0a, &resource_logs)
+}
+
+fn array_depth(value: &AnyValue) -> usize {
+    let mut depth = 0;
+    let mut current = value;
+    while let AnyValue::Array(items) = current {
+        let Some(first) = items.first() else { break };
+        depth += 1;
+        current = first;
+    }
+    depth
+}
+
+#[test]
+fn values_nested_past_what_protobufjs_reads_are_refused_not_followed(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Deep enough to exhaust any thread's stack if each level were followed.
+    let refused = decode_logs_protobuf(&logs_request_with_body(&nested_arrays(200_000)));
+    assert!(matches!(refused, Err(CodecError::TooDeep)), "{refused:?}");
+    assert_eq!(
+        CodecError::TooDeep.to_string(),
+        "maximum nesting depth exceeded"
+    );
+    assert!(matches!(
+        decode_logs_protobuf(&logs_request_with_body(&nested_arrays(51))),
+        Err(CodecError::TooDeep)
+    ));
+
+    // As deep as protobufjs reads a log body's arrays (its limit, 100, counts
+    // the four messages around the body too): read whole.
+    let read = decode_logs_protobuf(&logs_request_with_body(&nested_arrays(48)))?;
+    let body = read
+        .resource_logs
+        .first()
+        .and_then(|r| r.scope_logs.first())
+        .and_then(|s| s.log_records.first())
+        .and_then(|l| l.body.as_ref())
+        .ok_or("the record keeps its body")?;
+    assert_eq!(array_depth(body), 48);
+    Ok(())
 }

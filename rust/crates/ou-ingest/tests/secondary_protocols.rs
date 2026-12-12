@@ -815,11 +815,13 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     );
     pinned.pinned_service_name = Some("billing".to_string());
     store.upsert_key(pinned);
-    store.upsert_key(TelemetryKeyPolicy::browser(
+    let mut browser = TelemetryKeyPolicy::browser(
         "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
         "proj-1",
         "browser-secret",
-    ));
+    );
+    browser.allowed_origins = vec!["https://shop.example".to_string()];
+    store.upsert_key(browser);
     store.set_cluster_key("cluster-secret-key-xyz");
     state.analytics_apps.write().insert(
         "shop-app".to_string(),
@@ -1036,7 +1038,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     );
     assert_eq!(buffer.rows_for_table("KubernetesCostAllocationV1").len(), 1);
 
-    // 5. Product Analytics Events `/session-replay/v1/events`: 202 accepted, 202 dup, 204 stop, 409 consent, 403 origin
+    // 5. Product Analytics Events `/session-replay/v1/events`: 202 accepted, 202 dup, 204 stop, 409 consent, 422 origin
     let pa_body = r#"{"batchId":"b-1","consentState":"Granted","events":[{"name":"page_view"}]}"#;
     assert_eq!(
         send(
@@ -1062,6 +1064,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
                 .uri("/session-replay/v1/events")
                 .header("x-oneuptime-token", "browser-secret")
                 .header("x-oneuptime-app-identifier", "shop-app")
+                .header("origin", "https://shop.example")
                 .body(Body::from(pa_body))?,
         )
         .await?
@@ -1079,6 +1082,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
                 .uri("/session-replay/v1/events")
                 .header("x-oneuptime-token", "browser-secret")
                 .header("x-oneuptime-app-identifier", "shop-app")
+                .header("origin", "https://shop.example")
                 .body(Body::from(
                     r#"{"batchId":"b-2","consentState":"Unknown","events":[]}"#
                 ))?,
@@ -1094,6 +1098,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             .uri("/session-replay/v1/events")
             .header("x-oneuptime-token", "browser-secret")
             .header("x-oneuptime-app-identifier", "off-app")
+            .header("origin", "https://shop.example")
             .body(Body::from(r#"{"events":[]}"#))?,
     )
     .await?;
@@ -1117,7 +1122,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::UNPROCESSABLE_ENTITY
     );
 
     // 6. Fivetran HMAC-SHA256 webhook (200 valid, 403 mismatch) & Airbyte webhook
@@ -1229,22 +1234,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         StatusCode::PAYLOAD_TOO_LARGE
     );
 
-    // 8. dSYMs upload & Android agent log sessions
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/dsyms/v1/upload")
-                .header("authorization", "Bearer srv-secret")
-                .body(Body::from(
-                    r#"{"serviceName":"ios-app","symbols":[{"uuid":"u1"}]}"#
-                ))?,
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+    // 8. Android agent log sessions (dSYM uploads: tests/dsym_upload.rs)
     assert_eq!(
         send(
             &app,
@@ -2293,7 +2283,7 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         TelemetryKeyPolicy::server("22222222-2222-4333-8444-555555555555", "proj-s", "srv-dis");
     dis_k.enabled = false;
     store.upsert_key(dis_k);
-    store.upsert_key(TelemetryKeyPolicy::browser("k-br-s", "proj-s", "br-spec"));
+    store.upsert_key(TelemetryKeyPolicy::server("k-br-s", "proj-s", "br-spec"));
     store.set_cluster_key("cluster-spec-secret-999");
     state.analytics_apps.write().insert(
         "pa-gated".to_string(),
@@ -2850,54 +2840,7 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         StatusCode::OK
     );
 
-    // 8. dSYMs multipart (valid + missing svc/file), JSON empty symbols / invalid, Android invalid JSON
-    let dsym_mp = "--d1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nios-app\r\n\
-                   --d1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"app.dSYM\"\r\n\r\nDATA\r\n--d1--\r\n";
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/dsyms/v1/upload")
-                .header("x-oneuptime-token", "srv-spec")
-                .header("content-type", "multipart/form-data; boundary=d1")
-                .body(Body::from(dsym_mp))?,
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    let dsym_mp_bad =
-        "--d1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nios-app\r\n--d1--\r\n";
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/dsyms/v1/upload")
-                .header("x-oneuptime-token", "srv-spec")
-                .header("content-type", "multipart/form-data; boundary=d1")
-                .body(Body::from(dsym_mp_bad))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    for body in [r#"{"serviceName":"x","symbols":[]}"#, "42"] {
-        assert_eq!(
-            send(
-                &app,
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/dsyms/v1/upload")
-                    .header("x-oneuptime-token", "srv-spec")
-                    .body(Body::from(body))?,
-            )
-            .await?
-            .0,
-            StatusCode::BAD_REQUEST
-        );
-    }
+    // 8. Android invalid JSON
     assert_eq!(
         send(
             &app,
@@ -3366,7 +3309,7 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
     let (mut state, store, buffer, _, oidc) = TelemetryState::in_memory();
     let key_id = "bbbbbbbb-1111-4111-8111-111111111111";
     store.upsert_key(TelemetryKeyPolicy::server(key_id, "proj-c", "srv-c"));
-    store.upsert_key(TelemetryKeyPolicy::browser("k-br-c", "proj-c", "br-c"));
+    store.upsert_key(TelemetryKeyPolicy::server("k-br-c", "proj-c", "br-c"));
     let app = secondary::router(state.clone());
 
     // A Pub/Sub connection that names no service account takes any sender

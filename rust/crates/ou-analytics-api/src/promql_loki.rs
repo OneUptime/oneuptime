@@ -15,12 +15,13 @@
 //!
 //! Porting Node's engine is follow-up work.
 
+use crate::caller::RequestCaller;
 use crate::scope::TelemetryServiceFilter;
 use crate::telemetry_api::authorize_guarded_read;
-use crate::AnalyticsApiState;
+use crate::{unexplained_failure, AnalyticsApiState};
 use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -293,14 +294,52 @@ pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
     Ok(expr)
 }
 
+/// How deep a PromQL expression may nest: in parentheses, calls,
+/// aggregations and signs, and in the operators that hold other operators.
+/// Every expression is read, evaluated and freed one level at a time, so one
+/// nested deeper would exhaust the stack and abort the process; no real query
+/// comes near it.
+const MAX_PROMQL_DEPTH: usize = 128;
+
+/// The refusal of an expression nested deeper than [`MAX_PROMQL_DEPTH`].
+const PROMQL_TOO_DEEP: &str = "PromQL expression is nested too deeply";
+
 struct PromParser<'a> {
     src: &'a str,
     pos: usize,
+    /// How many expressions the one being read is nested in.
+    depth: usize,
+    /// How many levels the expression read last holds, itself included.
+    height: usize,
 }
 
 impl<'a> PromParser<'a> {
     fn new(src: &'a str) -> Self {
-        Self { src, pos: 0 }
+        Self {
+            src,
+            pos: 0,
+            depth: 0,
+            height: 0,
+        }
+    }
+
+    /// Steps into a nested expression, refusing one nested too deeply.
+    fn descend(&mut self) -> Result<(), String> {
+        if self.depth >= MAX_PROMQL_DEPTH {
+            return Err(PROMQL_TOO_DEEP.to_string());
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// The height of an expression over one of `lhs_height` and the one read
+    /// last, refused past [`MAX_PROMQL_DEPTH`].
+    fn over(&self, lhs_height: usize) -> Result<usize, String> {
+        let height = lhs_height.max(self.height) + 1;
+        if height > MAX_PROMQL_DEPTH {
+            return Err(PROMQL_TOO_DEEP.to_string());
+        }
+        Ok(height)
     }
 
     fn rest(&self) -> &'a str {
@@ -337,7 +376,9 @@ impl<'a> PromParser<'a> {
     }
 
     fn parse_comparison(&mut self) -> Result<PromExpr, String> {
+        self.descend()?;
         let mut lhs = self.parse_additive()?;
+        let mut height = self.height;
         loop {
             self.skip_ws();
             let op = if self.consume_str("==") {
@@ -356,17 +397,21 @@ impl<'a> PromParser<'a> {
                 break;
             };
             let rhs = self.parse_additive()?;
+            height = self.over(height)?;
             lhs = PromExpr::Binary {
                 op,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
         }
+        self.height = height;
+        self.depth -= 1;
         Ok(lhs)
     }
 
     fn parse_additive(&mut self) -> Result<PromExpr, String> {
         let mut lhs = self.parse_multiplicative()?;
+        let mut height = self.height;
         loop {
             let op = if self.consume_str("+") {
                 BinaryOp::Add
@@ -376,17 +421,20 @@ impl<'a> PromParser<'a> {
                 break;
             };
             let rhs = self.parse_multiplicative()?;
+            height = self.over(height)?;
             lhs = PromExpr::Binary {
                 op,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
         }
+        self.height = height;
         Ok(lhs)
     }
 
     fn parse_multiplicative(&mut self) -> Result<PromExpr, String> {
         let mut lhs = self.parse_unary()?;
+        let mut height = self.height;
         loop {
             let op = if self.consume_str("*") {
                 BinaryOp::Mul
@@ -398,24 +446,32 @@ impl<'a> PromParser<'a> {
                 break;
             };
             let rhs = self.parse_unary()?;
+            height = self.over(height)?;
             lhs = PromExpr::Binary {
                 op,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
         }
+        self.height = height;
         Ok(lhs)
     }
 
     fn parse_unary(&mut self) -> Result<PromExpr, String> {
         if self.consume_str("-") {
-            return Ok(PromExpr::UnaryNeg(Box::new(self.parse_unary()?)));
+            self.descend()?;
+            let inner = self.parse_unary()?;
+            self.height = self.over(0)?;
+            self.depth -= 1;
+            return Ok(PromExpr::UnaryNeg(Box::new(inner)));
         }
         let _ = self.consume_str("+");
         self.parse_primary()
     }
 
     fn parse_primary(&mut self) -> Result<PromExpr, String> {
+        // A leaf, unless what is read below holds more.
+        self.height = 1;
         let Some(ch) = self.peek_char() else {
             return Err("unexpected end of PromQL expression".to_string());
         };
@@ -446,9 +502,11 @@ impl<'a> PromParser<'a> {
         self.skip_ws();
         if self.consume_str("(") {
             let mut args = Vec::new();
+            let mut height = 0;
             if !self.consume_str(")") {
                 loop {
                     args.push(self.parse_comparison()?);
+                    height = height.max(self.height);
                     if self.consume_str(",") {
                         continue;
                     }
@@ -458,6 +516,8 @@ impl<'a> PromParser<'a> {
                     return Err(format!("expected ',' or ')' in call to {ident}"));
                 }
             }
+            self.height = height;
+            self.height = self.over(0)?;
             return Ok(PromExpr::Call { name: ident, args });
         }
 
@@ -532,9 +592,11 @@ impl<'a> PromParser<'a> {
         if !self.consume_str(")") {
             return Err("expected ')' closing aggregation expression".to_string());
         }
+        let height = self.over(0)?;
         if grouping.is_none() {
             grouping = self.try_parse_grouping()?;
         }
+        self.height = height;
         Ok(PromExpr::Aggregation {
             op,
             grouping,
@@ -1538,7 +1600,7 @@ const NO_PROJECT: &str = "This request names no project. Use a project API key, 
 /// refuse it, in OneUptime's error envelope (`{"message": ...}`), not the
 /// API's: Node passes those refusals on to its error handler.
 fn authorize_compatible_read(
-    headers: &HeaderMap,
+    headers: &RequestCaller,
     table: &str,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
     let (project_id, scope) =
@@ -1547,7 +1609,7 @@ fn authorize_compatible_read(
 }
 
 fn authorize_prom_caller(
-    headers: &HeaderMap,
+    headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
     authorize_compatible_read(headers, "MetricItemV3")
 }
@@ -1643,7 +1705,7 @@ fn read_body_params(body: &Bytes) -> BTreeMap<String, String> {
 
 async fn prom_query(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -1680,13 +1742,7 @@ async fn prom_query(
         Err(ClickHouseError::BadQuery(m)) => {
             return prom_error(StatusCode::BAD_REQUEST, "bad_data", &m);
         }
-        Err(e) => {
-            return prom_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "execution",
-                &e.to_string(),
-            )
-        }
+        Err(e) => return unexplained_failure(&e),
     };
 
     let result: Vec<Value> = series
@@ -1704,7 +1760,7 @@ async fn prom_query(
 
 async fn prom_query_range(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -1771,13 +1827,7 @@ async fn prom_query_range(
         Err(ClickHouseError::BadQuery(m)) => {
             return prom_error(StatusCode::BAD_REQUEST, "bad_data", &m);
         }
-        Err(e) => {
-            return prom_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "execution",
-                &e.to_string(),
-            )
-        }
+        Err(e) => return unexplained_failure(&e),
     };
 
     let result: Vec<Value> = series
@@ -1796,7 +1846,7 @@ async fn prom_query_range(
 
 async fn prom_series(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -1838,15 +1888,14 @@ async fn prom_series(
                 series.into_iter().map(|s| s.labels).collect();
             prom_success(json!(label_sets))
         }
-        Err(e) => prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        ),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
-async fn prom_labels(State(state): State<Arc<AnalyticsApiState>>, headers: HeaderMap) -> Response {
+async fn prom_labels(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
     let (project_id, filter) = match authorize_prom_caller(&headers) {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1874,17 +1923,13 @@ async fn prom_labels(State(state): State<Arc<AnalyticsApiState>>, headers: Heade
             }
             prom_success(json!(labels.into_iter().collect::<Vec<_>>()))
         }
-        Err(e) => prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        ),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
 async fn prom_label_values(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     Path(label_name): Path<String>,
 ) -> Response {
     let (project_id, filter) = match authorize_prom_caller(&headers) {
@@ -1927,15 +1972,11 @@ async fn prom_label_values(
                 .collect();
             prom_success(json!(vals))
         }
-        Err(e) => prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        ),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
-async fn prom_query_exemplars(headers: HeaderMap) -> Response {
+async fn prom_query_exemplars(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_prom_caller(&headers) {
         return resp;
     }
@@ -1953,7 +1994,7 @@ async fn prom_query_exemplars(headers: HeaderMap) -> Response {
 /// is follow-up work.
 async fn prom_metadata(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(params): AxumQuery<BTreeMap<String, String>>,
 ) -> Response {
     let (project_id, filter) = match authorize_prom_caller(&headers) {
@@ -1999,15 +2040,11 @@ async fn prom_metadata(
             }
             prom_success(Value::Object(meta))
         }
-        Err(e) => prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        ),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
-async fn prom_buildinfo(headers: HeaderMap) -> Response {
+async fn prom_buildinfo(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_prom_caller(&headers) {
         return resp;
     }
@@ -2021,14 +2058,14 @@ async fn prom_buildinfo(headers: HeaderMap) -> Response {
     }))
 }
 
-async fn prom_rules(headers: HeaderMap) -> Response {
+async fn prom_rules(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_prom_caller(&headers) {
         return resp;
     }
     prom_success(json!({ "groups": [] }))
 }
 
-async fn prom_alerts(headers: HeaderMap) -> Response {
+async fn prom_alerts(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_prom_caller(&headers) {
         return resp;
     }
@@ -2327,7 +2364,7 @@ fn loki_text_error(status: StatusCode, msg: &str) -> Response {
 }
 
 fn authorize_loki_caller(
-    headers: &HeaderMap,
+    headers: &RequestCaller,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
     authorize_compatible_read(headers, "LogItemV3")
 }
@@ -2363,7 +2400,7 @@ fn ns_to_utc(ns: i128) -> DateTime<Utc> {
 
 async fn loki_query(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -2421,7 +2458,7 @@ async fn loki_query(
 
 async fn loki_query_range(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -2484,7 +2521,7 @@ async fn loki_query_range(
                     return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
                 }
                 Err(e) => {
-                    return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+                    return unexplained_failure(&e);
                 }
             };
 
@@ -2589,7 +2626,7 @@ async fn run_loki_metric_query(
         Err(e) if e.is_timeout() => {
             return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
         }
-        Err(e) => return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return unexplained_failure(&e),
     };
 
     let range_secs = (range_ms as f64 / 1000.0).max(1.0);
@@ -2673,7 +2710,10 @@ async fn run_loki_metric_query(
     }
 }
 
-async fn loki_labels(State(state): State<Arc<AnalyticsApiState>>, headers: HeaderMap) -> Response {
+async fn loki_labels(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: RequestCaller,
+) -> Response {
     let (project_id, filter) = match authorize_loki_caller(&headers) {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -2705,13 +2745,13 @@ async fn loki_labels(State(state): State<Arc<AnalyticsApiState>>, headers: Heade
             )
                 .into_response()
         }
-        Err(e) => loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
 async fn loki_label_values(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     Path(label_name): Path<String>,
 ) -> Response {
     let (project_id, filter) = match authorize_loki_caller(&headers) {
@@ -2754,13 +2794,13 @@ async fn loki_label_values(
             )
                 .into_response()
         }
-        Err(e) => loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
 async fn loki_series(
     State(state): State<Arc<AnalyticsApiState>>,
-    headers: HeaderMap,
+    headers: RequestCaller,
     AxumQuery(query_params): AxumQuery<BTreeMap<String, String>>,
     body: Bytes,
 ) -> Response {
@@ -2825,11 +2865,11 @@ async fn loki_series(
             )
                 .into_response()
         }
-        Err(e) => loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => unexplained_failure(&e),
     }
 }
 
-async fn loki_buildinfo(headers: HeaderMap) -> Response {
+async fn loki_buildinfo(headers: RequestCaller) -> Response {
     if let Err(resp) = authorize_loki_caller(&headers) {
         return resp;
     }

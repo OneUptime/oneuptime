@@ -1,12 +1,14 @@
+mod common;
+
 use axum::http::{HeaderMap, HeaderValue};
 use base64::Engine;
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use common::parse_caller_headers;
 use ou_analytics_api::scope::{
     authorize_and_scope_query, check_create_row_scope, extract_api_key_from_headers,
-    extract_requested_ids, owned_through_for_table, parse_caller_headers,
-    required_table_permissions, CallerContext, OperationKind, ScopeError, SnappedWindowBucket,
-    SnappedWindowCache, TelemetryReadScope, TelemetryServiceFilter, MIN_AGGREGATE_CACHE_TTL_SECS,
-    NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
+    extract_requested_ids, owned_through_for_table, required_table_permissions, CallerContext,
+    OperationKind, ScopeError, SnappedWindowBucket, SnappedWindowCache, TelemetryReadScope,
+    TelemetryServiceFilter, MIN_AGGREGATE_CACHE_TTL_SECS, NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
 };
 use ou_db_ch::Statement;
 use ou_schema_ir::{ch_tables, find_ch_table};
@@ -611,8 +613,12 @@ fn lib_error_conversions_and_scope_edge_cases() -> Result<(), Box<dyn std::error
 
     // AnalyticsApiState::with_cache & all AnalyticsApiError variants / From impls
     let client = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:8123"))?;
-    let st = AnalyticsApiState::new(client).with_cache(SnappedWindowCache::default());
+    let st = AnalyticsApiState::new(client, std::sync::Arc::new(common::HeaderCallers))
+        .with_cache(SnappedWindowCache::default());
     assert_eq!(st.default_retention_days, 15);
+    let printed = format!("{st:?}");
+    assert!(printed.starts_with("AnalyticsApiState {"), "{printed}");
+    assert!(!printed.contains("callers"), "{printed}");
 
     let errs = [
         (

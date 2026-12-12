@@ -152,7 +152,7 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
             Request::builder()
                 .method(Method::POST)
                 .uri("/alive")
-                .header("x-forwarded-for", "10.0.0.2")
+                .header("x-forwarded-for", "198.51.100.2")
                 .body(Body::from(format!(
                     r#"{{"probeId":"probe-1","probeKey":"guess-{i}-unique"}}"#
                 )))?,
@@ -2361,4 +2361,161 @@ fn a_verification_answer_drops_headers_it_cannot_send() {
     );
     assert!(resp.headers().get("x-good").is_none());
     assert_eq!(resp.headers().len(), 3);
+}
+
+/// Sends `body` to `uri` as from `forwarded`, the X-Forwarded-For a client
+/// wrote ahead of the one entry the trusted proxy appended.
+async fn send_forwarded(
+    app: &axum::Router,
+    uri: &str,
+    forwarded: &str,
+    extra: &[(&str, &str)],
+    body: String,
+) -> Result<StatusCode, Box<dyn std::error::Error>> {
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("x-forwarded-for", forwarded)
+        .header("content-type", "application/json");
+    for (name, value) in extra {
+        req = req.header(*name, *value);
+    }
+    let (status, _, _) = send(app, req.body(Body::from(body))?).await?;
+    Ok(status)
+}
+
+#[tokio::test]
+async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client_wrote(
+) -> TestResult {
+    let (state, _jobs, _buf) = ProbeIngestState::in_memory();
+    state.register_probe(ProbeRecord {
+        id: "probe-xff".to_string(),
+        key: concat!("probe", "-key-", "right").to_string(),
+        project_id: None,
+        name: "p".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    state.set_register_probe_key(Some(concat!("register", "-key-", "right").to_string()));
+    let probes = probe_ingest::router(state);
+
+    let (monitors_state, _jobs) = MonitorIngestState::in_memory();
+    monitors_state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: "ir-xff".to_string(),
+        secret_key: "xff-key".to_string(),
+        require_secret: true,
+        project_secrets: vec![concat!("monitor", "-secret-", "right").to_string()],
+        coalesce_pending: false,
+    });
+    let monitors = monitor_ingest::router(monitors_state);
+
+    // Each guess names a new client of its own before the proxy's entry.
+    let mut statuses = Vec::new();
+    for guess in 0..6 {
+        let forwarded = format!("192.0.2.{guess}, 198.51.100.40");
+        statuses.push(
+            send_forwarded(
+                &probes,
+                "/alive",
+                &forwarded,
+                &[],
+                format!(r#"{{"probeId":"probe-xff","probeKey":"guess-{guess}"}}"#),
+            )
+            .await?,
+        );
+    }
+    assert_eq!(
+        statuses.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "{statuses:?}"
+    );
+
+    let mut statuses = Vec::new();
+    for guess in 0..6 {
+        let forwarded = format!("192.0.2.{guess}, 198.51.100.41");
+        statuses.push(
+            send_forwarded(
+                &probes,
+                "/register",
+                &forwarded,
+                &[],
+                format!(r#"{{"registerProbeKey":"guess-{guess}","probeKey":"k","probeName":"n"}}"#),
+            )
+            .await?,
+        );
+    }
+    assert_eq!(
+        statuses.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "{statuses:?}"
+    );
+
+    let mut statuses = Vec::new();
+    for guess in 0..6 {
+        let forwarded = format!("192.0.2.{guess}, 198.51.100.42");
+        let secret = format!("wrong-secret-{guess}");
+        statuses.push(
+            send_forwarded(
+                &monitors,
+                "/incoming-request/xff-key",
+                &forwarded,
+                &[("x-oneuptime-secret", secret.as_str())],
+                "{}".to_string(),
+            )
+            .await?,
+        );
+    }
+    assert_eq!(
+        statuses.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "{statuses:?}"
+    );
+
+    // A private network address is never counted: the bundled probes share one.
+    for guess in 0..8 {
+        let status = send_forwarded(
+            &probes,
+            "/alive",
+            "10.1.2.3",
+            &[],
+            format!(r#"{{"probeId":"probe-xff","probeKey":"private-{guess}"}}"#),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    Ok(())
+}
+
+#[test]
+fn probe_and_monitor_records_print_no_secret() {
+    let probe = ProbeRecord {
+        id: "probe-1".to_string(),
+        key: concat!("probe", "-secret-", "value").to_string(),
+        project_id: None,
+        name: "p".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    };
+    let server = ServerMonitorRecord {
+        monitor_id: "sm-1".to_string(),
+        secret_key: concat!("server", "-secret-", "value").to_string(),
+        watched_processes: Vec::new(),
+    };
+    let incoming = IncomingRequestMonitorPolicy {
+        monitor_id: "ir-1".to_string(),
+        secret_key: concat!("incoming", "-secret-", "value").to_string(),
+        require_secret: true,
+        project_secrets: vec![concat!("project", "-secret-", "value").to_string()],
+        coalesce_pending: false,
+    };
+    for printed in [
+        format!("{probe:?}"),
+        format!("{server:?}"),
+        format!("{incoming:?}"),
+    ] {
+        assert!(!printed.contains("-secret-"), "{printed}");
+        assert!(printed.contains("[redacted]"), "{printed}");
+    }
 }

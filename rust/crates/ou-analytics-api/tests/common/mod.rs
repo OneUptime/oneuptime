@@ -1,13 +1,19 @@
 #![allow(dead_code)]
 
+use async_trait::async_trait;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_analytics_api::caller::CallerResolver;
+use ou_analytics_api::scope::{extract_api_key_from_headers, CallerContext, ScopeError};
+use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_wire::{HEADER_MULTI_TENANT, HEADER_TENANT_ID};
 use parking_lot::Mutex;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -115,7 +121,10 @@ impl MockClickHouse {
 
     pub fn state(&self) -> Result<Arc<AnalyticsApiState>, Box<dyn std::error::Error>> {
         let client = ClickHouseClient::new(ClickHouseConfig::new(self.url.clone()))?;
-        Ok(Arc::new(AnalyticsApiState::new(client)))
+        Ok(Arc::new(AnalyticsApiState::new(
+            client,
+            Arc::new(HeaderCallers),
+        )))
     }
 
     pub fn router(&self) -> Result<Router, Box<dyn std::error::Error>> {
@@ -216,4 +225,119 @@ pub fn ndjson(rows: &[Value]) -> String {
         s.push('\n');
     }
     s
+}
+
+/// Tells callers apart by the `x-ou-*` headers a test sends ([`parse_caller_headers`]).
+pub struct HeaderCallers;
+
+#[async_trait]
+impl CallerResolver for HeaderCallers {
+    async fn resolve_caller(&self, request: &Parts) -> Result<CallerContext, AnalyticsApiError> {
+        Ok(parse_caller_headers(&request.headers)?)
+    }
+}
+
+/// The suites' stand-in for a session: the caller the request's headers claim
+/// (`tenantid`, `apikey`, `is-multi-tenant-query`, optional
+/// `x-ou-permissions`, `x-ou-user-id`, `x-ou-readable-ids`, `x-ou-writable-ids`,
+/// `x-ou-blocked-ids`, `x-ou-llm-restricted-ids`, `x-ou-is-root`, `x-ou-is-master-admin`,
+/// `x-ou-read-only`, `x-ou-projects`, `x-ou-denied-columns`). Only tests trust them.
+pub fn parse_caller_headers(headers: &HeaderMap) -> Result<CallerContext, ScopeError> {
+    let tenant_id = headers
+        .get(HEADER_TENANT_ID)
+        .or_else(|| headers.get("projectid"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let multi_raw = headers
+        .get(HEADER_MULTI_TENANT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    let is_multi_tenant_query = multi_raw.eq_ignore_ascii_case("true") || multi_raw == "1";
+
+    if tenant_id.is_some() && is_multi_tenant_query {
+        return Err(ScopeError::BadData(
+            "Cannot send both 'tenantid' and 'is-multi-tenant-query' headers in the same request."
+                .to_string(),
+        ));
+    }
+
+    let api_key = extract_api_key_from_headers(headers);
+    let user_id = header_str(headers, "x-ou-user-id").map(ToString::to_string);
+    let is_root = header_bool(headers, "x-ou-is-root");
+    let is_master_admin = header_bool(headers, "x-ou-is-master-admin");
+    let read_only = header_bool(headers, "x-ou-read-only");
+
+    let permissions: BTreeSet<String> = parse_csv_header(headers, "x-ou-permissions")
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let blocked_permissions: BTreeSet<String> =
+        parse_csv_header(headers, "x-ou-blocked-permissions")
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+    let allowed_project_ids = parse_csv_header(headers, "x-ou-projects").unwrap_or_default();
+    let readable_resource_ids = if headers.contains_key("x-ou-readable-ids") {
+        Some(parse_csv_header(headers, "x-ou-readable-ids").unwrap_or_default())
+    } else {
+        None
+    };
+    let writable_resource_ids = if headers.contains_key("x-ou-writable-ids") {
+        Some(parse_csv_header(headers, "x-ou-writable-ids").unwrap_or_default())
+    } else {
+        None
+    };
+    let blocked_resource_ids = parse_csv_header(headers, "x-ou-blocked-ids").unwrap_or_default();
+    let llm_restricted_service_ids =
+        parse_csv_header(headers, "x-ou-llm-restricted-ids").unwrap_or_default();
+    let denied_columns: BTreeSet<String> = parse_csv_header(headers, "x-ou-denied-columns")
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+
+    Ok(CallerContext {
+        tenant_id,
+        api_key,
+        is_multi_tenant_query,
+        user_id,
+        is_root,
+        is_master_admin,
+        can_write: !read_only,
+        permissions,
+        blocked_permissions,
+        allowed_project_ids,
+        readable_resource_ids,
+        writable_resource_ids,
+        blocked_resource_ids,
+        llm_restricted_service_ids,
+        llm_restricted_services_unknown: false,
+        denied_columns,
+    })
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn header_bool(headers: &HeaderMap, name: &str) -> bool {
+    header_str(headers, name).is_some_and(|s| s.eq_ignore_ascii_case("true") || s == "1")
+}
+
+fn parse_csv_header(headers: &HeaderMap, name: &str) -> Option<Vec<String>> {
+    let raw = headers.get(name)?.to_str().ok()?;
+    let items: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    Some(items)
 }

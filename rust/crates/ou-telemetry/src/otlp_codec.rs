@@ -60,7 +60,16 @@ pub enum CodecError {
     /// Invalid JSON payload.
     #[error("invalid OTLP JSON: {0}")]
     InvalidJson(String),
+    /// Values nested deeper than protobufjs reads (`util.recursionLimit`).
+    #[error("maximum nesting depth exceeded")]
+    TooDeep,
 }
+
+/// How deep protobufjs (`util.recursionLimit`) reads nested messages. A value
+/// is counted from the attribute or body that holds it, so a payload Node
+/// reads is never refused here, and none is read deep enough to exhaust the
+/// stack.
+const MAX_NESTING_DEPTH: u32 = 100;
 
 // ============================================================================
 // 1. Zero-Unsafe Protobuf Wire Reader & Writer
@@ -947,7 +956,12 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
     hex::encode(bytes)
 }
 
-fn decode_any_value_pb(bytes: &[u8]) -> Result<AnyValue, CodecError> {
+/// An `AnyValue` at nesting `depth` (its `ArrayValue` or `KeyValueList` one
+/// deeper, their values two).
+fn decode_any_value_pb(bytes: &[u8], depth: u32) -> Result<AnyValue, CodecError> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(CodecError::TooDeep);
+    }
     let mut r = ProtoReader::new(bytes);
     let mut val = AnyValue::Empty;
     while let Some((field, wt)) = r.next_tag()? {
@@ -962,7 +976,7 @@ fn decode_any_value_pb(bytes: &[u8]) -> Result<AnyValue, CodecError> {
                 let mut ar = ProtoReader::new(inner);
                 while let Some((af, awt)) = ar.next_tag()? {
                     if af == 1 && awt == 2 {
-                        arr.push(decode_any_value_pb(ar.read_bytes()?)?);
+                        arr.push(decode_any_value_pb(ar.read_bytes()?, depth + 2)?);
                     } else {
                         ar.skip_field(awt)?;
                     }
@@ -975,7 +989,7 @@ fn decode_any_value_pb(bytes: &[u8]) -> Result<AnyValue, CodecError> {
                 let mut kr = ProtoReader::new(inner);
                 while let Some((kf, kwt)) = kr.next_tag()? {
                     if kf == 1 && kwt == 2 {
-                        kvs.push(decode_kv_pb(kr.read_bytes()?)?);
+                        kvs.push(decode_kv_pb(kr.read_bytes()?, depth + 2)?);
                     } else {
                         kr.skip_field(kwt)?;
                     }
@@ -989,14 +1003,15 @@ fn decode_any_value_pb(bytes: &[u8]) -> Result<AnyValue, CodecError> {
     Ok(val)
 }
 
-fn decode_kv_pb(bytes: &[u8]) -> Result<KeyValue, CodecError> {
+/// A `KeyValue` at nesting `depth`.
+fn decode_kv_pb(bytes: &[u8], depth: u32) -> Result<KeyValue, CodecError> {
     let mut r = ProtoReader::new(bytes);
     let mut key = String::new();
     let mut value = AnyValue::Empty;
     while let Some((field, wt)) = r.next_tag()? {
         match (field, wt) {
             (1, 2) => key = r.read_string()?,
-            (2, 2) => value = decode_any_value_pb(r.read_bytes()?)?,
+            (2, 2) => value = decode_any_value_pb(r.read_bytes()?, depth + 1)?,
             (_, w) => r.skip_field(w)?,
         }
     }
@@ -1008,7 +1023,7 @@ fn decode_resource_pb(bytes: &[u8]) -> Result<OtlpResource, CodecError> {
     let mut res = OtlpResource::default();
     while let Some((field, wt)) = r.next_tag()? {
         match (field, wt) {
-            (1, 2) => res.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (1, 2) => res.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (2, 0) => res.dropped_attributes_count = r.read_varint()? as u32,
             (_, w) => r.skip_field(w)?,
         }
@@ -1023,7 +1038,7 @@ fn decode_scope_pb(bytes: &[u8]) -> Result<InstrumentationScope, CodecError> {
         match (field, wt) {
             (1, 2) => scope.name = r.read_string()?,
             (2, 2) => scope.version = r.read_string()?,
-            (3, 2) => scope.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (3, 2) => scope.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (4, 0) => scope.dropped_attributes_count = r.read_varint()? as u32,
             (_, w) => r.skip_field(w)?,
         }
@@ -1082,8 +1097,8 @@ fn decode_log_record_pb(bytes: &[u8]) -> Result<OtlpLogRecord, CodecError> {
             (1, 1) => rec.time_unix_nano = r.read_fixed64()?,
             (2, 0) => rec.severity_number = r.read_varint()? as i32,
             (3, 2) => rec.severity_text = r.read_string()?,
-            (5, 2) => rec.body = Some(decode_any_value_pb(r.read_bytes()?)?),
-            (6, 2) => rec.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (5, 2) => rec.body = Some(decode_any_value_pb(r.read_bytes()?, 0)?),
+            (6, 2) => rec.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (7, 0) => rec.dropped_attributes_count = r.read_varint()? as u32,
             (8, 5) => rec.flags = r.read_fixed32()?,
             (9, 2) => rec.trace_id = bytes_to_hex(r.read_bytes()?),
@@ -1152,7 +1167,7 @@ fn decode_span_pb(bytes: &[u8]) -> Result<OtlpSpan, CodecError> {
             (6, 0) => span.kind = r.read_varint()? as i32,
             (7, 1) => span.start_time_unix_nano = r.read_fixed64()?,
             (8, 1) => span.end_time_unix_nano = r.read_fixed64()?,
-            (9, 2) => span.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (9, 2) => span.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (10, 0) => span.dropped_attributes_count = r.read_varint()? as u32,
             (11, 2) => span.events.push(decode_span_event_pb(r.read_bytes()?)?),
             (13, 2) => span.links.push(decode_span_link_pb(r.read_bytes()?)?),
@@ -1180,7 +1195,7 @@ fn decode_span_event_pb(bytes: &[u8]) -> Result<OtlpSpanEvent, CodecError> {
         match (field, wt) {
             (1, 1) => ev.time_unix_nano = r.read_fixed64()?,
             (2, 2) => ev.name = r.read_string()?,
-            (3, 2) => ev.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (3, 2) => ev.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (4, 0) => ev.dropped_attributes_count = r.read_varint()? as u32,
             (_, w) => r.skip_field(w)?,
         }
@@ -1196,7 +1211,7 @@ fn decode_span_link_pb(bytes: &[u8]) -> Result<OtlpSpanLink, CodecError> {
             (1, 2) => link.trace_id = bytes_to_hex(r.read_bytes()?),
             (2, 2) => link.span_id = bytes_to_hex(r.read_bytes()?),
             (3, 2) => link.trace_state = r.read_string()?,
-            (4, 2) => link.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (4, 2) => link.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (5, 0) => link.dropped_attributes_count = r.read_varint()? as u32,
             (6, 5) => link.flags = r.read_fixed32()?,
             (_, w) => r.skip_field(w)?,
@@ -1349,7 +1364,9 @@ fn decode_exemplar_pb(bytes: &[u8]) -> Result<OtlpExemplar, CodecError> {
             (4, 2) => ex.span_id = bytes_to_hex(r.read_bytes()?),
             (5, 2) => ex.trace_id = bytes_to_hex(r.read_bytes()?),
             (6, 1) => ex.value = Some(NumberValue::Int(r.read_sfixed64()?)),
-            (7, 2) => ex.filtered_attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (7, 2) => ex
+                .filtered_attributes
+                .push(decode_kv_pb(r.read_bytes()?, 0)?),
             (_, w) => r.skip_field(w)?,
         }
     }
@@ -1366,7 +1383,7 @@ fn decode_number_dp_pb(bytes: &[u8]) -> Result<NumberDataPoint, CodecError> {
             (4, 1) => dp.value = Some(NumberValue::Double(r.read_double()?)),
             (5, 2) => dp.exemplars.push(decode_exemplar_pb(r.read_bytes()?)?),
             (6, 1) => dp.value = Some(NumberValue::Int(r.read_sfixed64()?)),
-            (7, 2) => dp.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (7, 2) => dp.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (8, 0) => dp.flags = r.read_varint()? as u32,
             (_, w) => r.skip_field(w)?,
         }
@@ -1398,7 +1415,7 @@ fn decode_histogram_dp_pb(bytes: &[u8]) -> Result<HistogramDataPoint, CodecError
                 }
             }
             (8, 2) => dp.exemplars.push(decode_exemplar_pb(r.read_bytes()?)?),
-            (9, 2) => dp.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (9, 2) => dp.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (10, 0) => dp.flags = r.read_varint()? as u32,
             (11, 1) => dp.min = Some(r.read_double()?),
             (12, 1) => dp.max = Some(r.read_double()?),
@@ -1432,7 +1449,7 @@ fn decode_exp_histogram_dp_pb(bytes: &[u8]) -> Result<ExponentialHistogramDataPo
     let mut dp = ExponentialHistogramDataPoint::default();
     while let Some((field, wt)) = r.next_tag()? {
         match (field, wt) {
-            (1, 2) => dp.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (1, 2) => dp.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (2, 1) => dp.start_time_unix_nano = r.read_fixed64()?,
             (3, 1) => dp.time_unix_nano = r.read_fixed64()?,
             (4, 1) => dp.count = r.read_fixed64()?,
@@ -1473,7 +1490,7 @@ fn decode_summary_dp_pb(bytes: &[u8]) -> Result<SummaryDataPoint, CodecError> {
                 }
                 dp.quantile_values.push(qv);
             }
-            (7, 2) => dp.attributes.push(decode_kv_pb(r.read_bytes()?)?),
+            (7, 2) => dp.attributes.push(decode_kv_pb(r.read_bytes()?, 0)?),
             (8, 0) => dp.flags = r.read_varint()? as u32,
             (_, w) => r.skip_field(w)?,
         }
@@ -1633,7 +1650,7 @@ fn decode_profile_kv_unit_pb(bytes: &[u8]) -> Result<ProfileKeyValueAndUnit, Cod
     while let Some((field, wt)) = r.next_tag()? {
         match (field, wt) {
             (1, 0) => kv.key_strindex = r.read_varint()? as i32,
-            (2, 2) => kv.value = Some(decode_any_value_pb(r.read_bytes()?)?),
+            (2, 2) => kv.value = Some(decode_any_value_pb(r.read_bytes()?, 0)?),
             (3, 0) => kv.unit_strindex = r.read_varint()? as i32,
             (_, w) => r.skip_field(w)?,
         }

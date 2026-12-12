@@ -276,7 +276,7 @@ fn session_replay_envelope_parser_all_rules_and_error_codes() -> TestResult {
 async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fallback() -> TestResult
 {
     let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
-    key_store.upsert_key(TelemetryKeyPolicy::browser("k-br", "proj-1", "replay-key"));
+    key_store.upsert_key(TelemetryKeyPolicy::server("k-br", "proj-1", "replay-key"));
     let buffer = Arc::new(MemoryIngestBuffer::new());
     let blob_store = BlobStore::from_config(&BlobBackendConfig::Memory)?;
     let storage = SessionReplayChunkStorage::new(blob_store.clone(), buffer.clone(), false)
@@ -792,7 +792,7 @@ async fn source_map_vlq_symbolication_matches_trace_mapping_byte_for_byte_and_bl
             .body(Body::from(mp.clone()))?,
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Server key via Authorization: Bearer succeeds & persists to ou-blob
     let (st, _, b) = send(
@@ -981,7 +981,7 @@ async fn session_replay_all_error_codes_caps_and_directives() -> TestResult {
 
     // 4. HTTP error paths on /chunk, /config, /validate
     let keys = Arc::new(InMemoryTelemetryKeyStore::new());
-    keys.upsert_key(TelemetryKeyPolicy::browser(
+    keys.upsert_key(TelemetryKeyPolicy::server(
         "k-br-edge",
         "proj-edge",
         "br-edge",
@@ -1653,7 +1653,7 @@ async fn a_session_replay_chunk_that_cannot_be_stored_is_throttled_as_node_does(
     let buffer = Arc::new(MemoryIngestBuffer::new());
     let storage = SessionReplayChunkStorage::new(blob, buffer.clone(), true);
     let keys = Arc::new(InMemoryTelemetryKeyStore::new());
-    keys.upsert_key(TelemetryKeyPolicy::browser("k-t", "proj-t", "replay-t"));
+    keys.upsert_key(TelemetryKeyPolicy::server("k-t", "proj-t", "replay-t"));
     let state = SessionReplayState::new(keys, storage);
     let mut policy = SessionReplayAppPolicy::enabled("proj-t", "app-t");
     policy.config_epoch = 7;
@@ -1720,7 +1720,7 @@ async fn session_replay_schema_versions_legacy_payloads_and_validated_policies()
 
     // validate says whether replay is enabled for the application.
     let keys = Arc::new(InMemoryTelemetryKeyStore::new());
-    keys.upsert_key(TelemetryKeyPolicy::browser("k-v", "proj-v", "replay-v"));
+    keys.upsert_key(TelemetryKeyPolicy::server("k-v", "proj-v", "replay-v"));
     let state = SessionReplayState::new(keys, storage);
     let mut off = SessionReplayAppPolicy::enabled("proj-v", "Off-App");
     off.enabled = false;
