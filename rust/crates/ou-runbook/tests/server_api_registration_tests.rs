@@ -230,5 +230,21 @@ async fn the_in_cluster_runner_is_answered_its_identity_in_nodes_fields() -> Tes
     // A registration that names no release keeps the one known.
     assert_eq!(runner.version.as_deref(), Some("18.8.0"));
     assert_eq!(runner.connection_status, RunnerConnectionStatus::Connected);
+
+    // One that names a release records it.
+    let (status, _, _) = registrar
+        .post(
+            uri,
+            &key,
+            json!({
+                "clusterName": "eks-prod",
+                "previousRunnerKey": again["runnerKey"],
+                "agentVersion": "18.9.0",
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let runner = registrar.state.get_runner(runner_id).ok_or("not stored")?;
+    assert_eq!(runner.version.as_deref(), Some("18.9.0"));
     Ok(())
 }

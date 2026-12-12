@@ -10,10 +10,12 @@ use axum::{
 use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_runbook::{
-    build_router, InMemoryRunbookQueue, Runbook, RunbookExecutionEngine, RunbookExecutionStatus,
-    RunbookServerState, RunbookStep, RunbookStepExecutionStatus, RunbookStepType,
+    build_router, ExternalMcpServerConfig, InMemoryRunbookQueue, RegisteredRunner, Runbook,
+    RunbookExecutionEngine, RunbookExecutionStatus, RunbookServerState, RunbookStep,
+    RunbookStepExecutionStatus, RunbookStepType, RunnerCapabilitySet, RunnerConnectionStatus,
 };
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -687,5 +689,137 @@ async fn a_run_is_started_or_refused_in_nodes_words() -> TestResult {
         .post("/runbook/run/not-a-runbook", Some(EXECUTE), json!({}))
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_action_or_a_cancel_needs_a_signed_in_caller_and_a_run_id() -> TestResult {
+    let operator = Operator::new();
+    let project = operator.project_id.to_string();
+    let run = Uuid::new_v4();
+    for uri in [
+        format!("/runbook/execution/{run}/step/s1/complete"),
+        format!("/runbook/execution/{run}/cancel"),
+    ] {
+        let (status, body) = send(
+            &operator.app,
+            &uri,
+            &[
+                ("x-project-id", project.as_str()),
+                ("x-permissions", EXECUTE),
+            ],
+            json!({}),
+        )
+        .await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::UNAUTHORIZED,
+                json!({ "message": "Authentication required. Please sign in to access this resource." })
+            ),
+            "{uri}"
+        );
+    }
+    let (status, _) = operator
+        .post(
+            "/runbook/execution/run-7/step/s1/skip",
+            Some(EXECUTE),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Inputs the runbook may not take are refused in their own words.
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let rb_id = rb.id;
+    operator.engine.upsert_runbook(rb);
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/run/{rb_id}"),
+            Some(EXECUTE),
+            json!({ "inputs": { "host": "web\u{0}01" } }),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "A value in the request body contains a NUL character." })
+        )
+    );
+    Ok(())
+}
+
+/// A Runner proxying an External MCP Server call is handed the server's
+/// endpoint and headers only for a server of the job's own project, and
+/// told to hide every header value it was handed.
+#[tokio::test]
+async fn an_mcp_proxy_step_is_handed_its_own_projects_server_only() -> TestResult {
+    let operator = Operator::new();
+    let state = Arc::new(RunbookServerState::new(operator.engine.clone()));
+    let app = build_router(state.clone());
+    let runner_id = Uuid::new_v4();
+    state.upsert_runner(RegisteredRunner {
+        id: runner_id,
+        project_id: Some(operator.project_id),
+        key: "rk".to_string(),
+        is_global_runner: false,
+        is_kubernetes_agent: false,
+        cluster_identifier: None,
+        capabilities: RunnerCapabilitySet::default(),
+        version: None,
+        host_info: json!({}),
+        takes_code_fixes: false,
+        connection_status: RunnerConnectionStatus::Connected,
+        last_alive: None,
+        diagnostic_log_lines: Vec::new(),
+    });
+    let server = |project_id: Uuid| ExternalMcpServerConfig {
+        id: Uuid::new_v4(),
+        project_id,
+        endpoint: "https://mcp.internal/sse".to_string(),
+        transport: "sse".to_string(),
+        headers: HashMap::from([
+            ("Authorization".to_string(), "Bearer t-1".to_string()),
+            ("X-Unset".to_string(), String::new()),
+        ]),
+    };
+    let own = server(operator.project_id);
+    let foreign = server(Uuid::new_v4());
+    let (own_id, foreign_id) = (own.id, foreign.id);
+    state.upsert_external_mcp_server(own);
+    state.upsert_external_mcp_server(foreign);
+
+    for (server_id, handed) in [
+        (Some(own_id), true),
+        (Some(foreign_id), false),
+        (Some(Uuid::new_v4()), false),
+        (None, false),
+    ] {
+        let mut proxy = step("mcp", RunbookStepType::McpProxy);
+        proxy.runner_id = Some(runner_id);
+        proxy.external_mcp_server_id = server_id;
+        operator.started_run(vec![proxy]).await?;
+        let (status, body) = send(
+            &app,
+            "/runner-ingest/claim-next-job",
+            &[],
+            json!({ "agentId": runner_id.to_string(), "agentKey": "rk", "features": ["mcp-proxy"] }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let job = &body["job"];
+        assert_eq!(job["stepType"], "McpProxy", "{server_id:?}");
+        if handed {
+            assert_eq!(job["credential"]["endpoint"], "https://mcp.internal/sse");
+            assert_eq!(job["secretValues"], json!(["Bearer t-1"]));
+        } else {
+            assert_eq!(job["credential"], Value::Null, "{server_id:?}");
+            assert_eq!(job["secretValues"], json!([]), "{server_id:?}");
+        }
+    }
     Ok(())
 }

@@ -315,3 +315,110 @@ async fn a_resource_command_carrying_a_credential_is_failed_not_served() -> Test
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_ai_agent_registering_again_with_a_release_records_it() -> TestResult {
+    let ingress = Ingress::new();
+    for (prefix, registration) in [
+        (
+            "/kubernetes-ai-agent-ingest",
+            json!({ "clusterName": "eks-prod", "agentVersion": "18.8.0" }),
+        ),
+        (
+            "/resource-ai-agent-ingest",
+            json!({ "resourceType": "Host", "resourceIdentifier": "web-01", "agentVersion": "18.8.0" }),
+        ),
+    ] {
+        let (id, key) = ingress.register(prefix, registration.clone()).await?;
+        let again = with(
+            &with(&registration, "previousAgentKey", &key),
+            "agentVersion",
+            "18.9.0",
+        );
+        let (same, _) = ingress.register(prefix, again).await?;
+        assert_eq!(same, id, "{prefix}");
+        let version = if prefix.starts_with("/kubernetes") {
+            ingress
+                .state
+                .get_kubernetes_ai_agent(id)
+                .and_then(|agent| agent.version)
+        } else {
+            ingress
+                .state
+                .get_resource_ai_agent(id)
+                .and_then(|agent| agent.version)
+        };
+        assert_eq!(version.as_deref(), Some("18.9.0"), "{prefix}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ai_agent_with_no_work_is_answered_no_job() -> TestResult {
+    let ingress = Ingress::new();
+    for (prefix, registration) in [
+        (
+            "/kubernetes-ai-agent-ingest",
+            json!({ "clusterName": "eks-prod" }),
+        ),
+        (
+            "/resource-ai-agent-ingest",
+            json!({ "resourceType": "Host", "resourceIdentifier": "web-01" }),
+        ),
+    ] {
+        let (id, key) = ingress.register(prefix, registration).await?;
+        let (status, _, body) = ingress
+            .post(
+                &format!("{prefix}/claim-next-job"),
+                json!({ "agentId": id.to_string(), "agentKey": key }),
+            )
+            .await?;
+        assert_eq!((status, body), (StatusCode::OK, json!({ "job": null })));
+    }
+    let (status, _, body) = ingress
+        .post(
+            "/resource-ai-agent-ingest/register",
+            json!({ "resourceType": " ", "resourceIdentifier": "web-01" }),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "resourceType is required." })
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_ai_agent_route_refuses_a_caller_it_cannot_authenticate() -> TestResult {
+    let ingress = Ingress::new();
+    let job = Uuid::new_v4();
+    let required = json!({ "message": "agentId and agentKey are required." });
+    for prefix in ["/kubernetes-ai-agent-ingest", "/resource-ai-agent-ingest"] {
+        for path in [
+            "/claim-next-job".to_string(),
+            format!("/job/{job}/heartbeat"),
+            format!("/job/{job}/result"),
+            "/disconnect".to_string(),
+        ] {
+            let (status, _, body) = ingress.post(&format!("{prefix}{path}"), json!({})).await?;
+            assert_eq!(
+                (status, body),
+                (StatusCode::UNAUTHORIZED, required.clone()),
+                "{prefix}{path}"
+            );
+        }
+    }
+    for path in ["work", "result"] {
+        let uri = format!("/resource-ai-agent-ingest/data-observability/{path}");
+        let (status, _, body) = ingress.post(&uri, json!({})).await?;
+        assert_eq!(
+            (status, body),
+            (StatusCode::UNAUTHORIZED, required.clone()),
+            "{uri}"
+        );
+    }
+    Ok(())
+}

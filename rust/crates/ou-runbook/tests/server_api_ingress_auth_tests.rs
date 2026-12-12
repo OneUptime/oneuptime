@@ -7,11 +7,12 @@ use axum::{
     http::{header, HeaderMap, Method, Request, StatusCode},
     Router,
 };
+use chrono::{TimeDelta, Utc};
 use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, RegisteredKubernetesAiAgent, RegisteredResourceAiAgent, RegisteredRunner,
     RunbookExecutionEngine, RunbookServerState, RunnerCapabilitySet, RunnerConnectionStatus,
-    ServerSecurityConfig,
+    ServerSecurityConfig, WrongComponentKeyLimit,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -298,5 +299,20 @@ async fn an_ai_agent_is_refused_with_401_and_never_locked_out() -> TestResult {
         .await?;
         assert_eq!(status, StatusCode::OK, "{uri}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lockout_runs_out_and_the_count_starts_over() -> TestResult {
+    let lockout = WrongComponentKeyLimit::default();
+    let (bucket, t0) = ("runner:203.0.113.50:7", Utc::now());
+    let at = |seconds: i64| t0 + TimeDelta::seconds(seconds);
+    assert_eq!(lockout.record_failure(bucket, 2, 60, t0), None);
+    assert_eq!(lockout.record_failure(bucket, 2, 60, at(1)), Some(60));
+    assert_eq!(lockout.check_locked(bucket, at(31)), Some(30));
+    // Run out: the caller is let in, and its wrong keys are counted afresh.
+    assert_eq!(lockout.check_locked(bucket, at(62)), None);
+    assert_eq!(lockout.record_failure(bucket, 2, 60, at(63)), None);
+    assert_eq!(lockout.check_locked(bucket, at(63)), None);
     Ok(())
 }

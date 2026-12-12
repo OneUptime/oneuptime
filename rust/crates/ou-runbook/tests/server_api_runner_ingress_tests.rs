@@ -378,3 +378,76 @@ async fn a_global_runner_is_served_global_steps_while_it_runs_runbooks() -> Test
     assert_eq!(body["job"]["jobId"], json!(step));
     Ok(())
 }
+
+#[tokio::test]
+async fn every_runner_route_refuses_a_caller_it_cannot_authenticate() -> TestResult {
+    let ingress = Ingress::new();
+    let job = Uuid::new_v4();
+    for uri in [
+        "/runner-ingest/claim-next-job".to_string(),
+        format!("/runner-ingest/job/{job}/heartbeat"),
+        format!("/runner-ingest/job/{job}/result"),
+        "/runner-ingest/disconnect".to_string(),
+    ] {
+        let (status, body) = ingress.post(&uri, json!({})).await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({ "message": "agentId or agentKey is missing" })
+            ),
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_global_runner_keeps_the_log_lines_it_sent_last() -> TestResult {
+    let ingress = Ingress::new();
+    let id = ingress.runner("gk", true, caps(true, true, false));
+    let lines = |ingress: &Ingress| {
+        ingress
+            .state
+            .get_runner(id)
+            .map(|runner| runner.diagnostic_log_lines)
+    };
+    let (status, _) = ingress
+        .post(
+            "/runner-ingest/heartbeat",
+            with_auth(
+                id,
+                "gk",
+                json!({ "logLines": ["disk 91% full", 7, "retrying"] }),
+            ),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let sent = Some(vec!["disk 91% full".to_string(), "retrying".to_string()]);
+    assert_eq!(lines(&ingress), sent);
+    // A heartbeat that sends none leaves them.
+    let (status, _) = ingress
+        .post("/runner-ingest/heartbeat", with_auth(id, "gk", json!({})))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lines(&ingress), sent);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_legacy_route_remembers_at_most_a_thousand_callers() -> TestResult {
+    let ingress = Ingress::new();
+    for n in 0..1_001 {
+        let (status, _) = ingress
+            .post(
+                "/runbook-agent-ingest/heartbeat",
+                json!({ "agentId": format!("old-agent-{n}") }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let seen = ingress.state.legacy_agents_seen();
+    assert_eq!(seen.len(), 1_000);
+    assert!(!seen.contains("old-agent-1000"));
+    Ok(())
+}

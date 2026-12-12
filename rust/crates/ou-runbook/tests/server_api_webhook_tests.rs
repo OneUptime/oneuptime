@@ -7,6 +7,7 @@ use axum::{
     http::{header, HeaderMap, Method, Request, StatusCode},
     Router,
 };
+use chrono::{TimeDelta, Utc};
 use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, generate_webhook_secret_key, Runbook, RunbookExecutionEngine, RunbookServerState,
@@ -47,6 +48,10 @@ struct Webhook {
 
 impl Webhook {
     fn new(security: ServerSecurityConfig) -> Self {
+        Self::with_steps(security, vec![manual_step()])
+    }
+
+    fn with_steps(security: ServerSecurityConfig, steps: Vec<RunbookStep>) -> Self {
         let (engine, _queue) = RunbookExecutionEngine::in_memory();
         let engine = Arc::new(engine);
         let key = generate_webhook_secret_key();
@@ -57,7 +62,7 @@ impl Webhook {
             is_enabled: true,
             is_webhook_enabled: true,
             webhook_secret_key: Some(key.clone()),
-            steps: vec![manual_step()],
+            steps,
             next_scheduled_run_at: None,
             schedule_interval_secs: None,
         };
@@ -81,7 +86,26 @@ impl Webhook {
         for entry in forwarded_for {
             builder = builder.header("x-forwarded-for", *entry);
         }
-        let mut request = builder.body(Body::empty())?;
+        self.send(builder.body(Body::empty())?, peer).await
+    }
+
+    /// Calls the webhook with `body`, from no address in particular.
+    async fn call_with(
+        &self,
+        body: &'static [u8],
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(&self.url)
+            .body(Body::from(body))?;
+        self.send(request, None).await
+    }
+
+    async fn send(
+        &self,
+        mut request: Request<Body>,
+        peer: Option<&str>,
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
         if let Some(peer) = peer {
             request
                 .extensions_mut()
@@ -196,5 +220,78 @@ async fn with_no_trusted_proxy_the_header_is_not_read() -> TestResult {
         .call(&["203.0.113.10"], Some("198.51.100.20:4001"))
         .await?;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+fn roomy() -> ServerSecurityConfig {
+    ServerSecurityConfig {
+        webhook_ip_per_minute: 50,
+        webhook_runbook_per_minute: 50,
+        webhook_max_active_runs: 50,
+        ..ServerSecurityConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn every_spelling_of_an_address_is_read_as_node_reads_it() -> TestResult {
+    let webhook = Webhook::new(roomy());
+    let too_long = format!("1.1.1.1, {}", "1".repeat(65));
+    for (forwarded_for, caller) in [
+        ("1.1.1.1, [2001:db8::8]", Some("webhook:2001:db8::8")),
+        ("1.1.1.1, 203.0.113.7:51234", Some("webhook:203.0.113.7")),
+        // An empty entry, and one longer than any address, are no address.
+        ("203.0.113.9,", None),
+        (too_long.as_str(), None),
+    ] {
+        let (status, _, body) = webhook.call(&[forwarded_for], None).await?;
+        assert_eq!(status, StatusCode::OK, "{forwarded_for}");
+        assert_eq!(
+            webhook.caller_of(&body)?.as_deref(),
+            caller,
+            "{forwarded_for}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_webhook_call_the_runbook_cannot_take_is_refused() -> TestResult {
+    let webhook = Webhook::new(roomy());
+    let (status, _, body) = webhook.call_with(b"{\"host\": ").await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "Send a JSON object as the request body, or no body." })
+        )
+    );
+
+    let empty = Webhook::with_steps(roomy(), Vec::new());
+    let (status, _, body) = empty.call_with(b"{}").await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "Runbook has no steps to run" })
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_leaves_the_rate_window_a_minute_after_it_came() -> TestResult {
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let state = RunbookServerState::new(Arc::new(engine));
+    let limiter = &state.webhook_limiter;
+    let (key, t0) = ("ip:203.0.113.9", Utc::now());
+    let at = |seconds: i64| t0 + TimeDelta::seconds(seconds);
+    assert_eq!(limiter.try_consume(key, 2, t0), Ok(()));
+    assert_eq!(limiter.try_consume(key, 2, at(20)), Ok(()));
+    // Full until the first call is a minute old.
+    assert_eq!(limiter.try_consume(key, 2, at(30)), Err(30));
+    assert_eq!(limiter.try_consume(key, 2, at(61)), Ok(()));
+    assert_eq!(limiter.try_consume(key, 2, at(62)), Err(18));
+    // Another key is counted apart.
+    assert_eq!(limiter.try_consume("ip:198.51.100.4", 2, at(62)), Ok(()));
     Ok(())
 }
