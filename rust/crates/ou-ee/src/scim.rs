@@ -825,42 +825,51 @@ async fn gate_and_auth_scim(
     let now = Utc::now();
     scim_license_gate(state, now).await?;
 
-    // 2. Validate UUID + authorize via OAuth access token OR hashed bearer token
-    let Ok(scim_id) = Uuid::parse_str(scim_id_raw) else {
-        return Err(scim_error_response(
-            StatusCode::UNAUTHORIZED,
-            None,
-            "Invalid SCIM credentials",
-        ));
-    };
-    let conn = if is_status_page {
-        state.status_page_connections.read().get(&scim_id).cloned()
-    } else {
-        state.project_connections.read().get(&scim_id).cloned()
-    };
-    let Some(conn) = conn else {
-        return Err(scim_error_response(
-            StatusCode::UNAUTHORIZED,
-            None,
-            "Invalid SCIM credentials",
-        ));
-    };
-    let bearer = headers
+    // 2. `SCIMAuthorization.ts`: `Bearer ` credentials, then the connection
+    //    at that id that takes them, as an access token or its bearer token.
+    let Some(bearer) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("");
-    let ok =
-        verify_scim_oauth_access_token(&state.oauth_signing_key, bearer, &conn, now.timestamp())
-            || conn.verify_bearer_token(bearer);
-    if !ok {
-        return Err(scim_error_response(
-            StatusCode::UNAUTHORIZED,
-            None,
-            "Invalid SCIM credentials",
-        ));
+        .filter(|bearer| !bearer.is_empty())
+    else {
+        return Err(scim_unauthorized(BEARER_REQUIRED));
+    };
+    let connections = if is_status_page {
+        &state.status_page_connections
+    } else {
+        &state.project_connections
+    };
+    let conn = Uuid::parse_str(scim_id_raw)
+        .ok()
+        .and_then(|scim_id| connections.read().get(&scim_id).cloned())
+        .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM))?;
+    match read_scim_access_token(&state.oauth_signing_key, bearer, conn.id, now.timestamp()) {
+        Some(fingerprint) if conn.is_fingerprint_live(&fingerprint) => Ok(conn),
+        Some(_) => Err(scim_unauthorized(ACCESS_TOKEN_SECRET_ENDED)),
+        None if conn.verify_bearer_token(bearer) => Ok(conn),
+        None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
     }
-    Ok(conn)
+}
+
+/// Why a SCIM request without `Bearer ` credentials is refused.
+const BEARER_REQUIRED: &str = "Bearer token is required for SCIM authentication";
+
+/// Why a SCIM request is refused whose credentials no connection at that id
+/// takes: a malformed id, a missing connection and wrong credentials alike.
+const NO_CONNECTION_TAKES_THEM: &str = "Invalid bearer token or SCIM configuration not found";
+
+/// Why an access token is refused once its client secret is gone.
+const ACCESS_TOKEN_SECRET_ENDED: &str = "The client secret this access token was issued with has expired, or is no longer one of the connection's secrets. Request a new access token with a current client secret.";
+
+/// A SCIM `401` (`sendScimError`), naming the scheme to authenticate with.
+fn scim_unauthorized(detail: &str) -> Response {
+    let mut response = scim_error_response(StatusCode::UNAUTHORIZED, None, detail);
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static("Bearer realm=\"OneUptime SCIM\""),
+    );
+    response
 }
 
 async fn scim_oauth_token_handler(

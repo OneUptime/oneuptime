@@ -978,3 +978,100 @@ fn access_tokens_are_signed_bound_and_expire() -> TestResult {
     ));
     Ok(())
 }
+
+const BEARER_REQUIRED: &str = "Bearer token is required for SCIM authentication";
+const NOT_FOUND: &str = "Invalid bearer token or SCIM configuration not found";
+const SECRET_ENDED: &str = "The client secret this access token was issued with has expired, or is no longer one of the connection's secrets. Request a new access token with a current client secret.";
+
+/// Node (`SCIMAuthorization.ts`, `sendScimError`) refuses a SCIM request
+/// without `Bearer ` credentials, with credentials no connection at that id
+/// takes, and with an access token whose client secret is gone, each in its
+/// own words, as a SCIM `401` naming the Bearer scheme.
+#[tokio::test]
+async fn scim_authentication_refusals_say_what_node_says() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let page = connection("project-a", "bearer-p", "client-p", "secret-p");
+    let (id, page_id) = (conn.id, page.id);
+    let state = state_with(trial_license(), vec![conn], vec![page]);
+    let identity = build_scim_identity_router(Arc::clone(&state));
+    let (_, _, issued) = send(
+        &identity,
+        token_request(
+            None,
+            "grant_type=client_credentials&client_id=client-a&client_secret=secret-a",
+        )?,
+    )
+    .await?;
+    let access_token = issued["access_token"].as_str().ok_or("token")?.to_string();
+    let users = format!("/scim/v2/{id}/Users");
+    let page_users = format!("/status-page-scim/v2/{page_id}/Users");
+    let stored_hash = ScimConnectionConfig::hash_secret("bearer-a");
+
+    let request = |uri: &str, authorization: Option<&str>| {
+        let builder = Request::builder().uri(uri);
+        match authorization {
+            Some(value) => builder.header(header::AUTHORIZATION, value),
+            None => builder,
+        }
+        .body(Body::empty())
+    };
+    for (uri, authorization, detail) in [
+        (users.as_str(), None, BEARER_REQUIRED),
+        (users.as_str(), Some("bearer bearer-a"), BEARER_REQUIRED),
+        (users.as_str(), Some("Bearer "), BEARER_REQUIRED),
+        (page_users.as_str(), None, BEARER_REQUIRED),
+        (
+            "/scim/v2/not-a-uuid/Users",
+            Some("Bearer bearer-a"),
+            NOT_FOUND,
+        ),
+        (
+            &format!("/scim/v2/{}/Users", Uuid::new_v4()),
+            Some("Bearer bearer-a"),
+            NOT_FOUND,
+        ),
+        (users.as_str(), Some("Bearer bearer-b"), NOT_FOUND),
+        (
+            users.as_str(),
+            Some(&format!("Bearer {stored_hash}")),
+            NOT_FOUND,
+        ),
+        (page_users.as_str(), Some("Bearer bearer-a"), NOT_FOUND),
+    ] {
+        let (status, headers, body) = send(&identity, request(uri, authorization)?).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} {authorization:?}");
+        assert_eq!(
+            (&body["status"], &body["detail"]),
+            (&json!("401"), &json!(detail)),
+            "{uri} {authorization:?}"
+        );
+        assert_eq!(
+            headers
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer realm=\"OneUptime SCIM\"")
+        );
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/scim+json")
+        );
+    }
+
+    let bearer = format!("Bearer {access_token}");
+    let (status, _, _) = send(&identity, request(&users, Some(&bearer))?).await?;
+    assert_eq!(status, StatusCode::OK);
+    // The secret the token was issued with is rotated out, then deleted.
+    if let Some(c) = state.project_connections.write().get_mut(&id) {
+        c.rotate_oauth_secret("secret-b");
+        c.clear_previous_oauth_secret();
+    }
+    let (status, headers, body) = send(&identity, request(&users, Some(&bearer))?).await?;
+    assert_eq!(
+        (status, &body["detail"]),
+        (StatusCode::UNAUTHORIZED, &json!(SECRET_ENDED))
+    );
+    assert!(headers.contains_key(header::WWW_AUTHENTICATE));
+    Ok(())
+}
