@@ -494,7 +494,9 @@ async fn create_account(
         backup_code_hashes: Vec::new(),
         email_verification_token: None,
         reset_password_token: None,
+        reset_password_expires_at: None,
         magic_link_token: None,
+        magic_link_expires_at: None,
     };
     state.store.upsert_user(account).await
 }

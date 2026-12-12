@@ -9,8 +9,15 @@
 
 pub use crate::store::*;
 
-use crate::account_links::is_hyphenated_uuid;
-use crate::account_mail::{AccountMailer, UndeliveredAccountMailer};
+use crate::account_links::{
+    has_expired, hash_link_token, is_hyphenated_uuid, read_magic_link_token,
+    INCOMPLETE_RESET_LINK_MESSAGE, MAGIC_LINK_EXPIRY_MINUTES, MAGIC_LINK_INVALID_MESSAGE,
+    RESET_LINK_EXPIRED_MESSAGE, RESET_LINK_INVALID_MESSAGE, RESET_PASSWORD_LINK_EXPIRY_DAYS,
+    SET_PASSWORD_LINK_EXPIRY_DAYS,
+};
+use crate::account_mail::{
+    AccountMail, AccountMailKind, AccountMailer, UndeliveredAccountMailer, PRODUCT_NAME,
+};
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
 use crate::crypto_tokens::{
@@ -73,7 +80,7 @@ use axum::routing::{get, post, MethodRouter};
 use axum::{Form, Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::Utc;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_security::IdentityRateLimitBucket;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -697,30 +704,114 @@ async fn issue_user_session(
     Ok((session, access_token, cookies))
 }
 
+/// The account a second step proves again: by the sign-in link it carries
+/// again (`magicLinkToken`, spent only once every step has passed), or by
+/// its email and password.
 async fn verify_primary_credentials(
     state: &IdentityAppState,
     data: &Value,
 ) -> Result<UserRecord, AuthError> {
-    let settings = state.store.get_global_settings().await?;
-
-    // Allow magic-link token OR email+password
-    if let Some(magic_token) = field_str(data, "magicLinkToken").filter(|s| !s.trim().is_empty()) {
-        let user = state
-            .store
-            .find_user_by_magic_link_token(magic_token.trim())
-            .await?
-            .ok_or_else(|| AuthError::BadData("Invalid or expired sign-in link.".to_string()))?;
-        if user.is_blocked {
-            return Err(AuthError::BadData("Account is blocked.".to_string()));
-        }
-        if settings.is_sso_required && !user.is_master_admin {
-            return Err(AuthError::SsoRequired(
-                "This server requires single sign-on.".to_string(),
-            ));
-        }
-        return Ok(user);
+    match read_magic_link_token(data) {
+        Some(token) => link_account_that_may_sign_in(state, &token).await,
+        None => verify_password_credentials(state, data).await,
     }
+}
 
+/// The account whose live sign-in link `token` is
+/// (`UserService.findByMagicLinkToken`), if it may sign in with one now: not
+/// blocked, and not refused for lack of single sign-on.
+async fn link_account_that_may_sign_in(
+    state: &IdentityAppState,
+    token: &str,
+) -> Result<UserRecord, AuthError> {
+    let settings = state.store.get_global_settings().await?;
+    let user = find_sign_in_link_account(state, token).await?;
+    if user.is_blocked {
+        return Err(AuthError::BadData("Account is blocked.".to_string()));
+    }
+    if settings.is_sso_required && !user.is_master_admin {
+        return Err(AuthError::SsoRequired(
+            "This server requires single sign-on.".to_string(),
+        ));
+    }
+    Ok(user)
+}
+
+/// The account whose sign-in link `token` is, while the link works, or
+/// Node's refusal of a link that does not: one that is not a token, is not
+/// the account's latest, has been used, or has run out.
+async fn find_sign_in_link_account(
+    state: &IdentityAppState,
+    token: &str,
+) -> Result<UserRecord, AuthError> {
+    let hashed = hash_link_token(token, &state.config.encryption_secret);
+    let user = state.store.find_user_by_magic_link_token(&hashed).await?;
+    match user {
+        Some(user) if is_link_live(user.magic_link_expires_at) => Ok(user),
+        _ => Err(AuthError::BadData(MAGIC_LINK_INVALID_MESSAGE.to_string())),
+    }
+}
+
+/// Spends the sign-in link a second step carries again, if it carries one,
+/// before the session the step finishes is issued.
+async fn spend_link_carried(
+    state: &IdentityAppState,
+    user: &mut UserRecord,
+    data: &Value,
+) -> Result<(), AuthError> {
+    match read_magic_link_token(data) {
+        Some(token) => spend_sign_in_link(state, user, &token).await,
+        None => Ok(()),
+    }
+}
+
+/// Spends the sign-in link `token` that signs `user` in, so it signs in
+/// once (`UserService.consumeMagicLinkToken`), and marks the address it
+/// proved as verified.
+async fn spend_sign_in_link(
+    state: &IdentityAppState,
+    user: &mut UserRecord,
+    token: &str,
+) -> Result<(), AuthError> {
+    let secret = &state.config.encryption_secret;
+    spend_link_in(state.store.as_ref(), secret, user, token).await
+}
+
+/// [`spend_sign_in_link`] in `store`, whose links are hashed with `secret`.
+async fn spend_link_in(
+    store: &dyn IdentityStore,
+    secret: &str,
+    user: &mut UserRecord,
+    token: &str,
+) -> Result<(), AuthError> {
+    let hashed = hash_link_token(token, secret);
+    if !store
+        .consume_magic_link_token(&user.id, &hashed, Utc::now())
+        .await?
+    {
+        return Err(AuthError::BadData(MAGIC_LINK_INVALID_MESSAGE.to_string()));
+    }
+    user.magic_link_token = None;
+    user.magic_link_expires_at = None;
+    if !user.is_email_verified {
+        user.is_email_verified = true;
+        *user = store.upsert_user(user.clone()).await?;
+    }
+    Ok(())
+}
+
+/// Whether a link that stops working at `expires_at` still works.
+fn is_link_live(expires_at: Option<DateTime<Utc>>) -> bool {
+    expires_at.is_some_and(|at| !has_expired(at, Utc::now()))
+}
+
+/// The account `data`'s email and password prove (what `/login` takes:
+/// never a sign-in link).
+async fn verify_password_credentials(
+    state: &IdentityAppState,
+    data: &Value,
+) -> Result<UserRecord, AuthError> {
+    let settings = state.store.get_global_settings().await?;
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
     let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
 
@@ -864,7 +955,7 @@ async fn handle_login(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let user = verify_primary_credentials(&state, payload_data(&body)).await?;
+    let user = verify_password_credentials(&state, payload_data(&body)).await?;
     finish_login_response(&state, &user, &headers).await
 }
 
@@ -873,20 +964,12 @@ async fn handle_login_with_magic_link(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "magicLinkToken")),
-        "Magic Link Token",
-        None,
-    )?;
-    let mut user = state
-        .store
-        .find_user_by_magic_link_token(token)
-        .await?
-        .ok_or_else(|| AuthError::BadData("Invalid or expired magic link.".to_string()))?;
-    user.magic_link_token = None;
-    user.is_email_verified = true;
-    user = state.store.upsert_user(user).await?;
+    let token = read_magic_link_token(payload_data(&body)).unwrap_or_default();
+    let mut user = link_account_that_may_sign_in(&state, &token).await?;
+    // A second step to come carries the link again, and spends it.
+    if !requires_two_factor(&state, &user).await? {
+        spend_sign_in_link(&state, &mut user, &token).await?;
+    }
     finish_login_response(&state, &user, &headers).await
 }
 
@@ -944,7 +1027,9 @@ async fn handle_signup(
             backup_code_hashes: Vec::new(),
             email_verification_token: Some(generate_opaque_token()),
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
 
@@ -1008,7 +1093,9 @@ async fn handle_first_account(
             backup_code_hashes: Vec::new(),
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     finish_login_response(&state, &user, &headers).await
@@ -1066,7 +1153,9 @@ async fn handle_sign_up_invitation(
             backup_code_hashes: Vec::new(),
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     state.store.accept_invitation(inv_token, &user.id).await?;
@@ -1136,58 +1225,132 @@ async fn handle_invitation_sso_sign_in(
     response
 }
 
+/// Node's `/forgot-password`: an account with a password is emailed a link
+/// to choose a new one, for a day; one with none yet, a link to set its
+/// first, for a week. The link's token is kept only as its hash. An account
+/// whose sign-in single sign-on manages - everyone but a master admin, while
+/// the server requires it - is sent nothing, and every address gets the
+/// same answer.
 async fn handle_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        user.reset_password_token = Some(generate_opaque_token());
-        let _ = state.store.upsert_user(user).await?;
+    let Some(mut user) = state.store.find_user_by_email(email).await? else {
+        return Ok(empty_success());
+    };
+    let settings = state.store.get_global_settings().await?;
+    if settings.is_sso_required && !user.is_master_admin {
+        return Ok(empty_success());
     }
+    let (lifetime, page, kind, subject) = if user.password_hash.is_empty() {
+        let subject = format!("Set Your Password for {PRODUCT_NAME}");
+        let lifetime = ChronoDuration::days(SET_PASSWORD_LINK_EXPIRY_DAYS);
+        (
+            lifetime,
+            "set-password",
+            AccountMailKind::SetPassword,
+            subject,
+        )
+    } else {
+        let subject = format!("Password Reset Request for {PRODUCT_NAME}");
+        let lifetime = ChronoDuration::days(RESET_PASSWORD_LINK_EXPIRY_DAYS);
+        (
+            lifetime,
+            "reset-password",
+            AccountMailKind::ForgotPassword,
+            subject,
+        )
+    };
+    let token = Uuid::new_v4().to_string();
+    user.reset_password_token = Some(hash_link_token(&token, &state.config.encryption_secret));
+    user.reset_password_expires_at = Some(Utc::now() + lifetime);
+    let to = user.email.clone();
+    state.store.upsert_user(user).await?;
+    let link = format!("{}/accounts/{page}/{token}", state.config.server_address());
+    let mail = AccountMail {
+        kind,
+        to,
+        subject,
+        link: Some(link),
+    };
+    state.mailer.send(mail).await;
     Ok(empty_success())
 }
 
+/// Node's `/reset-password`: the link's token, while it works, sets the
+/// account's password once, verifies its address and ends its sessions.
 async fn handle_reset_password(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let token = CredentialGuard::assert_present(
-        field_str(data, "resetPasswordToken").or_else(|| field_str(data, "token")),
-        "Reset Password Token",
-        None,
+        field_str(data, "resetPasswordToken"),
+        "Reset password token",
+        Some(INCOMPLETE_RESET_LINK_MESSAGE),
     )?;
     let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
+    let hashed = hash_link_token(token, &state.config.encryption_secret);
     let mut user = state
         .store
-        .find_user_by_reset_token(token)
+        .find_user_by_reset_token(&hashed)
         .await?
-        .ok_or_else(|| {
-            AuthError::BadData("Invalid or expired password reset token.".to_string())
-        })?;
+        .ok_or_else(|| AuthError::BadData(RESET_LINK_INVALID_MESSAGE.to_string()))?;
+    if !is_link_live(user.reset_password_expires_at) {
+        return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
+    }
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.is_password_generated = false;
     user.reset_password_token = None;
+    user.reset_password_expires_at = None;
+    user.is_email_verified = true;
     let uid = user.id.clone();
     let _ = state.store.upsert_user(user).await?;
     let _ = state.store.revoke_all_sessions(&uid).await?;
-    Ok((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response())
+    Ok(empty_success())
 }
 
+/// Node's `/send-magic-link`: an account a link could sign in now - one with
+/// a password, not blocked, and not refused for lack of single sign-on - is
+/// emailed one, which works once, for fifteen minutes, and replaces the
+/// last. Its token is kept only as its hash, and every address gets the same
+/// answer.
 async fn handle_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    if let Some(mut user) = state.store.find_user_by_email(email).await? {
-        user.magic_link_token = Some(generate_opaque_token());
-        let _ = state.store.upsert_user(user).await?;
+    let token = Uuid::new_v4().to_string();
+    let hashed = hash_link_token(&token, &state.config.encryption_secret);
+    let Some(mut user) = state.store.find_user_by_email(email).await? else {
+        return Ok(empty_success());
+    };
+    let settings = state.store.get_global_settings().await?;
+    let is_refused_without_sso = settings.is_sso_required && !user.is_master_admin;
+    if user.password_hash.is_empty() || user.is_blocked || is_refused_without_sso {
+        return Ok(empty_success());
     }
+    user.magic_link_token = Some(hashed);
+    user.magic_link_expires_at =
+        Some(Utc::now() + ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES));
+    let to = user.email.clone();
+    state.store.upsert_user(user).await?;
+    let link = format!(
+        "{}/accounts/magic-link-login/{token}",
+        state.config.server_address()
+    );
+    let mail = AccountMail {
+        kind: AccountMailKind::MagicLink,
+        to,
+        subject: format!("Sign in to {PRODUCT_NAME}"),
+        link: Some(link),
+    };
+    state.mailer.send(mail).await;
     Ok(empty_success())
 }
 
@@ -1369,7 +1532,7 @@ async fn handle_verify_totp_auth(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data).await?;
     let code = CredentialGuard::assert_present(
         field_str(data, "token").or_else(|| field_str(data, "totpCode")),
         "TOTP Code",
@@ -1382,6 +1545,7 @@ async fn handle_verify_totp_auth(
     if !verify_totp_code(secret, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData("Invalid two-factor code.".to_string()));
     }
+    spend_link_carried(&state, &mut user, data).await?;
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
     Ok(json_with_cookies(
@@ -1420,6 +1584,8 @@ async fn handle_verify_totp_enrolment(
     user.backup_code_hashes = generated_codes.into_iter().map(|(_, h)| h).collect();
     user = state.store.upsert_user(user).await?;
 
+    spend_link_carried(&state, &mut user, data).await?;
+
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
     Ok(json_with_cookies(
@@ -1453,6 +1619,7 @@ async fn handle_verify_backup_code(
         .ok_or_else(|| AuthError::BadData("Invalid backup code.".to_string()))?;
     user.backup_code_hashes.remove(idx);
     user = state.store.upsert_user(user).await?;
+    spend_link_carried(&state, &mut user, data).await?;
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
     Ok(json_with_cookies(
@@ -1484,7 +1651,7 @@ async fn handle_verify_webauthn_auth(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let user = verify_primary_credentials(&state, data).await?;
+    let mut user = verify_primary_credentials(&state, data).await?;
     let assertion: AuthenticationAssertionPayload =
         serde_json::from_value(data.get("credential").cloned().unwrap_or(Value::Null))
             .map_err(|_| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
@@ -1509,6 +1676,8 @@ async fn handle_verify_webauthn_auth(
     )?;
     cred.counter = new_cnt;
     state.store.save_webauthn_credential(cred).await?;
+
+    spend_link_carried(&state, &mut user, data).await?;
 
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
@@ -1621,6 +1790,8 @@ async fn handle_verify_security_key_enrolment(
     user.enable_two_factor_auth = true;
     user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
     user = state.store.upsert_user(user).await?;
+
+    spend_link_carried(&state, &mut user, data).await?;
 
     let (session, access_token, cookies) =
         issue_user_session(&state, &user, true, &headers).await?;
@@ -2210,7 +2381,9 @@ async fn finish_social_provider_sign_in(
                     backup_code_hashes: Vec::new(),
                     email_verification_token: None,
                     reset_password_token: None,
+                    reset_password_expires_at: None,
                     magic_link_token: None,
+                    magic_link_expires_at: None,
                 })
                 .await?
         }
@@ -3680,7 +3853,9 @@ async fn complete_project_sso_login(
                 backup_code_hashes: Vec::new(),
                 email_verification_token: None,
                 reset_password_token: None,
+                reset_password_expires_at: None,
                 magic_link_token: None,
+                magic_link_expires_at: None,
             })
             .await?
     };
@@ -3835,7 +4010,9 @@ async fn complete_global_sso_login(
                     backup_code_hashes: Vec::new(),
                     email_verification_token: None,
                     reset_password_token: None,
+                    reset_password_expires_at: None,
                     magic_link_token: None,
+                    magic_link_expires_at: None,
                 })
                 .await?
         }
@@ -4741,6 +4918,56 @@ async fn handle_webauthn_verify_reg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two sign-ins that both found one live link: only the first to spend
+    /// it signs in (`consumeMagicLinkToken`'s conditional update).
+    #[tokio::test]
+    async fn a_link_two_sign_ins_found_is_spent_by_one() -> Result<(), AuthError> {
+        let store = InMemoryIdentityStore::new();
+        let token = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
+        let user = UserRecord {
+            id: "6f1e2d3c-4b5a-4968-8776-655443322110".to_string(),
+            email: "ada@example.com".to_string(),
+            name: "Ada".to_string(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: false,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: Vec::new(),
+            email_verification_token: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: Some(hash_link_token(token, "secret")),
+            magic_link_expires_at: Some(Utc::now() + ChronoDuration::minutes(15)),
+        };
+        let (mut first, mut second) = (user.clone(), user.clone());
+        store.upsert_user(user).await?;
+        spend_link_in(&store, "secret", &mut first, token).await?;
+        // The link proved the address, and the account says so.
+        let kept = store.find_user_by_id(&first.id).await?;
+        assert!(kept.is_some_and(|kept| kept.is_email_verified && kept.magic_link_token.is_none()));
+        let refused = spend_link_in(&store, "secret", &mut second, token).await;
+        let invalid = MAGIC_LINK_INVALID_MESSAGE.to_string();
+        assert!(matches!(refused, Err(AuthError::BadData(message)) if message == invalid));
+
+        // A verified account's next link is spent as well.
+        let next = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+        first.magic_link_token = Some(hash_link_token(next, "secret"));
+        first.magic_link_expires_at = Some(Utc::now() + ChronoDuration::minutes(15));
+        store.upsert_user(first.clone()).await?;
+        spend_link_in(&store, "secret", &mut first, next).await?;
+        assert!(spend_link_in(&store, "secret", &mut first, next)
+            .await
+            .is_err());
+        Ok(())
+    }
 
     #[test]
     fn joining_the_teams_lets_in_only_when_added() {

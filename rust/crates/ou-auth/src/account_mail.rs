@@ -17,6 +17,13 @@ pub const PRODUCT_NAME: &str = "OneUptime";
 pub enum AccountMailKind {
     /// `ConfirmProjectSsoSignIn`: a link to let a project's SSO sign an account in.
     ConfirmProjectSsoSignIn,
+    /// `ForgotPassword`: a link to choose a new password, for a day.
+    ForgotPassword,
+    /// `SetPassword`: a link for an account with no password yet to set its
+    /// first, for a week.
+    SetPassword,
+    /// `MagicLink`: a link that signs its account in, for fifteen minutes.
+    MagicLink,
 }
 
 /// One email, as the route hands it over.

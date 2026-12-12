@@ -79,10 +79,18 @@ pub struct UserRecord {
     pub backup_code_hashes: Vec<String>,
     /// Active email verification token.
     pub email_verification_token: Option<String>,
-    /// Active password reset token.
+    /// The password reset (or set-password) link's token, as Node keeps it:
+    /// its hash (`HashedString.hashValue` with the encryption secret), never
+    /// the token the email carries.
     pub reset_password_token: Option<String>,
-    /// Active magic link login token.
+    /// When that link stops working (`resetPasswordExpires`).
+    #[serde(default)]
+    pub reset_password_expires_at: Option<DateTime<Utc>>,
+    /// The sign-in link's token, kept as `reset_password_token` is.
     pub magic_link_token: Option<String>,
+    /// When that link stops working (`magicLinkExpires`).
+    #[serde(default)]
+    pub magic_link_expires_at: Option<DateTime<Utc>>,
 }
 
 /// An account's password hash, second-factor secrets, backup codes and emailed tokens are not printed.
@@ -455,6 +463,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         token: &str,
     ) -> Result<Option<UserRecord>, AuthError>;
+    /// Spends `user_id`'s sign-in link if it is still `token_hash` and works
+    /// past `now`, and says whether it did: one conditional update, so two
+    /// sign-ins racing with one link cannot both spend it (Node's
+    /// `UserService.consumeMagicLinkToken`).
+    async fn consume_magic_link_token(
+        &self,
+        user_id: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, AuthError>;
     /// Inserts or updates a user record.
     async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
 
@@ -850,6 +868,25 @@ impl IdentityStore for InMemoryIdentityStore {
             .values()
             .find(|u| u.magic_link_token.as_deref() == Some(token))
             .cloned())
+    }
+
+    async fn consume_magic_link_token(
+        &self,
+        user_id: &str,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        let Some(user) = inner.users.get_mut(user_id) else {
+            return Ok(false);
+        };
+        let is_live = user.magic_link_token.as_deref() == Some(token_hash)
+            && user.magic_link_expires_at.is_some_and(|at| at > now);
+        if is_live {
+            user.magic_link_token = None;
+            user.magic_link_expires_at = None;
+        }
+        Ok(is_live)
     }
 
     async fn upsert_user(&self, mut user: UserRecord) -> Result<UserRecord, AuthError> {

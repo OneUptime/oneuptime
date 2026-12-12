@@ -18,6 +18,7 @@ use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http::HeaderMap;
 use http_body_util::BodyExt;
+use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::InMemoryAccountMailer;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, PasswordHash};
 use ou_auth::oidc::{
@@ -45,6 +46,25 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
+
+/// Sign-in link tokens the error-branch test seeds (and one it never does).
+const ML_OK: &str = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
+const ML_BLOCKED: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+const ML_NOPE: &str = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+
+/// The token at the end of the latest emailed link to a `page` URL.
+fn emailed_token(
+    mailer: &InMemoryAccountMailer,
+    page: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let link = mailer
+        .sent()
+        .into_iter()
+        .rev()
+        .find_map(|mail| mail.link.filter(|link| link.contains(page)))
+        .ok_or("no such email")?;
+    Ok(link.rsplit('/').next().unwrap_or_default().to_string())
+}
 
 // ============================================================================
 // Test Harness Helpers
@@ -519,13 +539,8 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(fp, json!({}));
-    // The token goes to the inbox only; the test reads it where the mail would.
-    let reset_tok = app
-        .store
-        .find_user_by_email("bob@example.com")
-        .await?
-        .and_then(|u| u.reset_password_token)
-        .ok_or("reset tok")?;
+    // The token goes to the inbox only; the test reads it from the email.
+    let reset_tok = emailed_token(&app.mailer, "/accounts/reset-password/")?;
     let (st, _, _) = app
         .post_json(
             "/api/identity/reset-password",
@@ -544,16 +559,11 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ml, json!({}));
-    let ml_tok = app
-        .store
-        .find_user_by_email("bob@example.com")
-        .await?
-        .and_then(|u| u.magic_link_token)
-        .ok_or("magic link tok")?;
+    let ml_tok = emailed_token(&app.mailer, "/accounts/magic-link-login/")?;
     let (st, _, ml_login) = app
         .post_json(
             "/api/identity/login-with-magic-link",
-            json!({"token": ml_tok}),
+            json!({"magicLinkToken": ml_tok}),
             &[],
         )
         .await?;
@@ -1907,7 +1917,9 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     let (st, _, _) = app
@@ -2373,7 +2385,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: Some("ml-unv".to_string()),
+            magic_link_expires_at: None,
         })
         .await?;
     let nopass_id = Uuid::new_v4().to_string();
@@ -2396,7 +2410,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
-            magic_link_token: Some("ml-ok".to_string()),
+            reset_password_expires_at: None,
+            magic_link_token: Some(hash_link_token(ML_OK, &app.secret)),
+            magic_link_expires_at: Some(Utc::now() + ChronoDuration::minutes(15)),
         })
         .await?;
     let blocked_id = Uuid::new_v4().to_string();
@@ -2419,7 +2435,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
-            magic_link_token: Some("ml-blocked".to_string()),
+            reset_password_expires_at: None,
+            magic_link_token: Some(hash_link_token(ML_BLOCKED, &app.secret)),
+            magic_link_expires_at: Some(Utc::now() + ChronoDuration::minutes(15)),
         })
         .await?;
 
@@ -2458,53 +2476,44 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // magicLinkToken via /login: valid, invalid, blocked, SSO-required
+    // A sign-in link: never at /login; at /login-with-magic-link, or again
+    // at a second step, while it works, and once.
     let (st, _, _) = app
-        .post_json(
-            "/api/identity/login",
-            json!({"magicLinkToken":"ml-ok"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _, _) = app
-        .post_json(
-            "/api/identity/login",
-            json!({"magicLinkToken":"ml-nope"}),
-            &[],
-        )
+        .post_json("/api/identity/login", json!({"magicLinkToken": ML_OK}), &[])
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    for token in [ML_NOPE, ML_BLOCKED, "not-a-token"] {
+        let (st, _, _) = app
+            .post_json(
+                "/api/identity/verify-totp-auth",
+                json!({"magicLinkToken": token}),
+                &[],
+            )
+            .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{token}");
+    }
+    let magic = "/api/identity/login-with-magic-link";
     let (st, _, _) = app
-        .post_json(
-            "/api/identity/login",
-            json!({"magicLinkToken":"ml-blocked"}),
-            &[],
-        )
+        .post_json(magic, json!({"magicLinkToken": ML_NOPE}), &[])
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _, _) = app
-        .post_json(
-            "/api/identity/login-with-magic-link",
-            json!({"token":"ml-nope"}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
     app.store.set_global_settings(GlobalAuthSettings {
         is_sso_required: true,
         ..GlobalAuthSettings::default()
     });
     let (st, _, _) = app
-        .post_json(
-            "/api/identity/login",
-            json!({"magicLinkToken":"ml-ok"}),
-            &[],
-        )
+        .post_json(magic, json!({"magicLinkToken": ML_OK}), &[])
         .await?;
     assert_eq!(st, StatusCode::NOT_ACCEPTABLE);
     app.store.set_global_settings(GlobalAuthSettings::default());
+    let (st, _, _) = app
+        .post_json(magic, json!({"magicLinkToken": ML_OK}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, _) = app
+        .post_json(magic, json!({"magicLinkToken": ML_OK}), &[])
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Blocked user cannot authenticate session or refresh token
     let blocked_sess = app
@@ -3258,7 +3267,9 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             backup_code_hashes: vec![],
             email_verification_token: None,
             reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: None,
+            magic_link_expires_at: None,
         })
         .await?;
     let mv = "m".repeat(64);

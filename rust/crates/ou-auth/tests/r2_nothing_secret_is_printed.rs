@@ -71,7 +71,9 @@ fn nothing_secret_is_printed() {
                 backup_code_hashes: vec![secret()],
                 email_verification_token: Some(secret()),
                 reset_password_token: Some(secret()),
+                reset_password_expires_at: None,
                 magic_link_token: Some(secret()),
+                magic_link_expires_at: None,
             }
         ),
         format!(
