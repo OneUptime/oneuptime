@@ -1152,6 +1152,49 @@ pub fn parent_access_rule(table: &PgTableDescriptor) -> Option<ParentAccessRule>
     None
 }
 
+/// Node's `@CurrentUserCanAccessRecordBy`: the column naming the user a row belongs to, on the
+/// models that declare one. A caller let through only by `CurrentUser` reaches the rows this
+/// column gives them, and creates rows only for themselves (`TenantPermission`,
+/// `CreatePermission.checkCreateOwnership`).
+const CURRENT_USER_COLUMNS: &[(&str, &str)] = &[
+    ("McpOAuthGrant", "userId"),
+    ("ProjectUserProfile", "userId"),
+    ("TableView", "createdByUserId"),
+    ("TeamMember", "userId"),
+    ("User", "_id"),
+    ("UserCall", "userId"),
+    ("UserEmail", "userId"),
+    ("UserIncomingCallNumber", "userId"),
+    ("UserMattermost", "userId"),
+    ("UserMicrosoftTeams", "userId"),
+    ("UserNotificationEmailRollupSetting", "userId"),
+    ("UserNotificationRule", "userId"),
+    ("UserNotificationSetting", "userId"),
+    ("UserOnCallCalendarFeed", "userId"),
+    ("UserOnCallLog", "userId"),
+    ("UserOnCallLogTimeline", "userId"),
+    ("UserOnCallShiftReminder", "userId"),
+    ("UserPush", "userId"),
+    ("UserSMS", "userId"),
+    ("UserSession", "userId"),
+    ("UserSlack", "userId"),
+    ("UserTelegram", "userId"),
+    ("UserTotpAuth", "userId"),
+    ("UserTwoFactorBackupCode", "userId"),
+    ("UserWebAuthn", "userId"),
+    ("UserWebhook", "userId"),
+    ("UserWhatsApp", "userId"),
+    ("WorkspaceUserAuthToken", "userId"),
+];
+
+/// The column naming the user a row of `table_name` belongs to (Node's `getUserColumn()`).
+pub fn current_user_column(table_name: &str) -> Option<&'static str> {
+    CURRENT_USER_COLUMNS
+        .iter()
+        .find(|&&(t, _)| t == table_name)
+        .map(|&(_, column)| column)
+}
+
 /// All `@OwnerOnlyColumn` columns across the 10 user notification/contact tables.
 pub const OWNER_ONLY_COLUMNS: &[(&str, &[&str])] = &[
     ("UserCall", &["phone", "verificationCode"]),
@@ -1462,6 +1505,40 @@ mod tests {
             parent_fk_column: fk.to_string(),
             parent_table: parent.to_string(),
         })
+    }
+
+    #[test]
+    fn the_user_a_row_belongs_to_is_the_column_its_node_model_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for &(table_name, column) in CURRENT_USER_COLUMNS {
+            let table = find_table(table_name).ok_or(table_name)?;
+            assert!(
+                find_column(table, column).is_some(),
+                "{table_name}.{column}"
+            );
+        }
+        // TableView.ts: @CurrentUserCanAccessRecordBy("createdByUserId"); User.ts: "_id".
+        assert_eq!(current_user_column("TableView"), Some("createdByUserId"));
+        assert_eq!(current_user_column("User"), Some("_id"));
+        assert_eq!(current_user_column("UserEmail"), Some("userId"));
+        // A model that declares none, though it has a userId column.
+        assert_eq!(current_user_column("IncidentOwnerUser"), None);
+        // Every model a caller may read, change or delete as themselves names its column.
+        for table in ou_schema_ir::pg_tables() {
+            let as_themselves = [
+                table.read_permissions(),
+                table.update_permissions(),
+                table.delete_permissions(),
+            ]
+            .iter()
+            .any(|perms| perms.contains(&"CurrentUser"));
+            assert!(
+                !as_themselves || current_user_column(table.table_name).is_some(),
+                "{}",
+                table.table_name
+            );
+        }
+        Ok(())
     }
 
     #[test]

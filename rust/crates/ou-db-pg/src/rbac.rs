@@ -2,10 +2,10 @@
 //! withholding, billing/edition gates, and sort/query/create/update permission checks.
 
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, find_table, is_excluded_for_read,
-    is_owner_only_column, is_retired_column, is_server_owned_on_create, is_server_owned_on_update,
-    join_table_columns, operational_wildcard_for, parent_access_rule, target_table_of,
-    BillingPlanGateRegistry, OwnerTableRegistry,
+    current_user_column, find_column, find_link_table_relation, find_relation, find_table,
+    is_excluded_for_read, is_owner_only_column, is_retired_column, is_server_owned_on_create,
+    is_server_owned_on_update, join_table_columns, operational_wildcard_for, parent_access_rule,
+    target_table_of, BillingPlanGateRegistry, OwnerTableRegistry,
 };
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, UserPermission, UserTenantAccessPermission,
@@ -20,6 +20,15 @@ use uuid::Uuid;
 
 /// Minimum SCIM bearer token length permitted during tighten-only rotation without Enterprise license.
 pub const MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH: usize = 32;
+
+/// Permissions every caller of a project holds without being given them (Node's
+/// `AUTO_GRANTED_TENANT_PERMISSIONS`): holding one says nothing about a role.
+const AUTO_GRANTED_TENANT_PERMISSIONS: &[&str] = &[
+    "CurrentUser",
+    "Public",
+    "UnAuthorizedSsoUser",
+    "ProjectApiKey",
+];
 
 /// The teams a block comes from, said after "is blocked": `" by team Ops, Sec"`, or nothing
 /// when no team is named.
@@ -744,6 +753,52 @@ impl RbacEngine {
         })
     }
 
+    /// Node's `TenantPermission.isAccessGrantedOnlyByCurrentUser`: `CurrentUser` is what lets
+    /// the caller through `op` on `table`, and every other permission they hold for it is
+    /// auto-granted too.
+    fn is_granted_only_as_current_user(
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> bool {
+        let accepted = Self::table_permissions(table, op);
+        let roles: Vec<&str> = accepted
+            .iter()
+            .copied()
+            .filter(|p| !AUTO_GRANTED_TENANT_PERMISSIONS.contains(p))
+            .collect();
+        accepted.contains(&"CurrentUser")
+            && held.allowed.contains("CurrentUser")
+            && !held.is_granted_any(&roles, None)
+    }
+
+    /// The column a caller let through only as themselves is kept to, and the user they are;
+    /// refused as Node refuses a model that names no such column or a caller who is no user.
+    fn current_user_scope(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<(&'static str, Uuid), DbError> {
+        let Some(column) = current_user_column(table.table_name) else {
+            return Err(DbError::NotAuthorized(format!(
+                "Current user scope is not configured for {}.",
+                table.singular_name
+            )));
+        };
+        let Some(user_id) = props.user_id.as_deref() else {
+            return Err(DbError::NotAuthorized(format!(
+                "A user session is required to {} {}.",
+                op.verb(),
+                table.singular_name
+            )));
+        };
+        Ok((column, validate_uuid(user_id)?))
+    }
+
+    /// Node's `TenantPermission.addTenantScopeToQuery` and `addCurrentUserReadScopeToQuery`: a
+    /// caller let through `op` only as themselves, or (for an update or a delete) who reads the
+    /// table only as themselves, reaches only their own rows. A query that names another user,
+    /// or names its user in any other way, is refused rather than quietly rewritten.
     fn apply_current_user_scope(
         &self,
         table: &PgTableDescriptor,
@@ -752,45 +807,25 @@ impl RbacEngine {
         held: &HeldPermissions,
         query: &mut Map<String, Value>,
     ) -> Result<(), DbError> {
-        let accepted = Self::table_permissions(table, op);
-        let wildcard = operational_wildcard_for(table, op);
-        let non_self_accepted: Vec<&str> = accepted
-            .iter()
-            .copied()
-            .filter(|&p| p != "CurrentUser" && p != "Public")
-            .collect();
-
-        // Only self-pin when caller relies solely on CurrentUser (has no broader tenant grant)
-        if !held.is_granted_any(&non_self_accepted, wildcard)
-            && accepted.contains(&"CurrentUser")
-            && held.allowed.contains("CurrentUser")
-        {
-            let Some(uid_str) = props.user_id.as_deref() else {
-                return Err(DbError::NotAuthenticated(
-                    "Authentication required for CurrentUser access.".to_string(),
-                ));
-            };
-            let uid = validate_uuid(uid_str)?;
-            let pin_col = if table.table_name == "User" {
-                Some("_id")
-            } else if find_column(table, "userId").is_some() {
-                Some("userId")
-            } else {
-                None
-            };
-            if let Some(col) = pin_col {
-                if let Some(existing) = query.get(col) {
-                    if let Ok(req_uid) = extract_uuid(existing) {
-                        if req_uid != uid {
-                            return Err(DbError::NotAuthorized(
-                                "Cannot access records belonging to another user.".to_string(),
-                            ));
-                        }
-                    }
-                }
-                query.insert(col.to_string(), Value::String(uid.to_string()));
-            }
+        let writes_what_it_reads =
+            matches!(
+                op,
+                DatabaseRequestType::Update | DatabaseRequestType::Delete
+            ) && Self::is_granted_only_as_current_user(table, DatabaseRequestType::Read, held);
+        if !writes_what_it_reads && !Self::is_granted_only_as_current_user(table, op, held) {
+            return Ok(());
         }
+        let (column, user_id) = Self::current_user_scope(table, props, op)?;
+        if query
+            .get(column)
+            .is_some_and(|named| extract_uuid(named).ok() != Some(user_id))
+        {
+            return Err(DbError::NotAuthorized(format!(
+                "You do not have permission to access another user's {}.",
+                table.singular_name
+            )));
+        }
+        query.insert(column.to_string(), Value::String(user_id.to_string()));
         Ok(())
     }
 
@@ -1654,6 +1689,146 @@ mod tests {
             },
         );
         props
+    }
+
+    fn key_with_perms(tenant: &str, perms: Vec<UserPermission>) -> InteractionProps {
+        let mut props = InteractionProps::for_api_key(tenant, T1, Some("Deploy key"));
+        props.current_plan = Some(PlanType::Enterprise);
+        let access = UserTenantAccessPermission {
+            permissions: perms,
+            is_sso_sign_in_awaited: false,
+        };
+        props
+            .user_tenant_access_permission
+            .insert(tenant.to_string(), access);
+        props
+    }
+
+    fn object(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    /// TenantPermission: a caller let through only by CurrentUser keeps to the rows the model's
+    /// @CurrentUserCanAccessRecordBy column gives them (TableView's is "createdByUserId"), and an
+    /// update or a delete keeps to the rows its caller reads only as themselves.
+    #[test]
+    fn a_caller_here_only_as_themselves_keeps_to_their_own_rows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let view = find_table("TableView").ok_or("TableView")?;
+        let rule = find_table("UserNotificationRule").ok_or("UserNotificationRule")?;
+        let file = find_table("File").ok_or("File")?;
+        let (read, update, delete) = (
+            DatabaseRequestType::Read,
+            DatabaseRequestType::Update,
+            DatabaseRequestType::Delete,
+        );
+        let scoped = |table: &PgTableDescriptor, props: &InteractionProps, op, query: Value| {
+            let result =
+                rbac.check_query_permissions(table, &object(query), None, None, props, op, None)?;
+            Ok::<_, DbError>(
+                result
+                    .branches
+                    .into_iter()
+                    .map(|b| b.query)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let own = |column: &str| json!([{"projectId": P1, column: U1}]);
+
+        // A project member may change and delete only the table views they made.
+        let member = user_with_perms(P1, vec![UserPermission::allow("ProjectMember")]);
+        assert_eq!(
+            json!(scoped(view, &member, update, json!({}))?),
+            own("createdByUserId")
+        );
+        assert_eq!(
+            json!(scoped(view, &member, delete, json!({}))?),
+            own("createdByUserId")
+        );
+        assert_eq!(
+            json!(scoped(
+                view,
+                &member,
+                update,
+                json!({"createdByUserId": U1})
+            )?),
+            own("createdByUserId")
+        );
+        let another = DbError::NotAuthorized(
+            "You do not have permission to access another user's Table View.".to_string(),
+        );
+        assert_eq!(
+            scoped(view, &member, update, json!({"createdByUserId": U2})),
+            Err(another.clone())
+        );
+        let named_loosely = json!({"createdByUserId": {"_type": "Includes", "value": [U1, U2]}});
+        assert_eq!(scoped(view, &member, update, named_loosely), Err(another));
+        // One who may edit every table view is not kept to their own.
+        let editor = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::allow("EditTableView"),
+            ],
+        );
+        assert_eq!(
+            json!(scoped(view, &editor, update, json!({}))?),
+            json!([{"projectId": P1}])
+        );
+
+        // Edits every member's notification rules, reads only their own: writes only their own.
+        let fixer = user_with_perms(
+            P1,
+            vec![UserPermission::allow("EditProjectUserNotificationRule")],
+        );
+        assert_eq!(
+            json!(scoped(rule, &fixer, update, json!({}))?),
+            own("userId")
+        );
+        assert_eq!(
+            json!(scoped(rule, &fixer, delete, json!({}))?),
+            own("userId")
+        );
+        assert_eq!(json!(scoped(rule, &fixer, read, json!({}))?), own("userId"));
+        let reader = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("EditProjectUserNotificationRule"),
+                UserPermission::allow("ReadProjectUserNotificationRule"),
+            ],
+        );
+        assert_eq!(
+            json!(scoped(rule, &reader, update, json!({}))?),
+            json!([{"projectId": P1}])
+        );
+
+        // A key holding CurrentUser is no user, and a model with no user column cannot be scoped.
+        let key = key_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("CurrentUser"),
+                UserPermission::allow("ProjectMember"),
+            ],
+        );
+        let no_user = scoped(view, &key, update, json!({}))
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(
+            (no_user.http_status(), no_user.to_string()),
+            (
+                422,
+                "A user session is required to update Table View.".to_string()
+            )
+        );
+        let unscoped = RbacEngine::current_user_scope(file, &member, update)
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(
+            unscoped,
+            DbError::NotAuthorized("Current user scope is not configured for File.".to_string())
+        );
+        Ok(())
     }
 
     /// A filter on a protected column is refused, and hiding it in a plain object under

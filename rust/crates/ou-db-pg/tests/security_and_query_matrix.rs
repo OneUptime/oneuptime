@@ -1232,7 +1232,8 @@ fn rbac_current_user_self_scope_missing_uid_and_mismatched_uid(
         DatabaseRequestType::Read,
         None,
     );
-    assert!(matches!(err, Err(DbError::NotAuthorized(_))));
+    let another = "You do not have permission to access another user's Email for Notifications.";
+    assert_eq!(err.err(), Some(DbError::NotAuthorized(another.to_string())));
 
     // Querying own email pins userId = U1 and populates default owner-only withholding
     let ok_res = rbac.check_query_permissions(
@@ -1250,13 +1251,14 @@ fn rbac_current_user_self_scope_missing_uid_and_mismatched_uid(
         .owner_only_columns
         .contains(&"email".to_string()));
 
-    // Missing user_id with explicit CurrentUser global permission -> 401
+    // Missing user_id with explicit CurrentUser global permission -> 422, as Node's
+    // TenantPermission refuses it: such a grant can never be turned into an owner.
     let mut no_uid = InteractionProps::for_api_key(P1, U1, Some("k".to_string()));
     no_uid.user_global_access_permission = Some(UserGlobalAccessPermission {
         project_ids: vec![P1.to_string()],
         global_permissions: vec!["CurrentUser".to_string()],
     });
-    let err_401 = rbac.check_query_permissions(
+    let err_no_session = rbac.check_query_permissions(
         user_email,
         &Map::new(),
         None,
@@ -1265,7 +1267,11 @@ fn rbac_current_user_self_scope_missing_uid_and_mismatched_uid(
         DatabaseRequestType::Read,
         None,
     );
-    assert!(matches!(err_401, Err(DbError::NotAuthenticated(_))));
+    let no_session = "A user session is required to read Email for Notifications.";
+    assert_eq!(
+        err_no_session.err(),
+        Some(DbError::NotAuthorized(no_session.to_string()))
+    );
     Ok(())
 }
 
