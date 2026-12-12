@@ -3097,7 +3097,7 @@ async fn syslog_structured_data_lines_and_streams_are_read_as_pinned() -> TestRe
     let before = buffer.rows_for_table("LogItemV3").len();
     assert_eq!(
         listener
-            .handle_tcp_stream(&b"7 <13>hi!1  \n<13>next\n"[..])
+            .handle_tcp_stream(ScriptedStream::of(b"7 <13>hi!1  \n<13>next\n"))
             .await?,
         2
     );
@@ -3106,32 +3106,60 @@ async fn syslog_structured_data_lines_and_streams_are_read_as_pinned() -> TestRe
         (&b"12ab x\n"[..], "12ab x"),
         (&b"42\n"[..], "42"),
     ] {
-        assert_eq!(listener.handle_tcp_stream(stream).await?, 1);
+        assert_eq!(
+            listener
+                .handle_tcp_stream(ScriptedStream::of(stream))
+                .await?,
+            1
+        );
         let rows = buffer.rows_for_table("LogItemV3");
         assert_eq!(rows.last().and_then(|r| r["body"].as_str()), Some(line));
     }
     assert_eq!(buffer.rows_for_table("LogItemV3").len(), before + 5);
     // A stream that breaks, is cut short inside a frame, or sends a line
     // that is not UTF-8 is refused, and nothing it sent is written.
-    assert!(listener.handle_tcp_stream(BrokenStream).await.is_err());
-    assert!(listener.handle_tcp_stream(&b"10 abc"[..]).await.is_err());
-    assert!(listener
-        .handle_tcp_stream(&b"<13>ok\n1\xff x\n"[..])
-        .await
-        .is_err());
+    let broken = ScriptedStream(
+        [
+            Ok(b"<13>ok\n".to_vec()),
+            Err(std::io::Error::other("connection reset")),
+        ]
+        .into(),
+    );
+    for stream in [
+        broken,
+        ScriptedStream::of(b"10 abc"),
+        ScriptedStream::of(b"<13>ok\n1\xff x\n"),
+    ] {
+        assert!(listener.handle_tcp_stream(stream).await.is_err());
+    }
     assert_eq!(buffer.rows_for_table("LogItemV3").len(), before + 5);
     Ok(())
 }
 
-struct BrokenStream;
+/// A stream that reads its chunks in turn and then ends; an `Err` chunk
+/// breaks it there.
+struct ScriptedStream(std::collections::VecDeque<std::io::Result<Vec<u8>>>);
 
-impl tokio::io::AsyncRead for BrokenStream {
+impl ScriptedStream {
+    fn of(bytes: &[u8]) -> Self {
+        Self([Ok(bytes.to_vec())].into())
+    }
+}
+
+impl tokio::io::AsyncRead for ScriptedStream {
     fn poll_read(
-        self: std::pin::Pin<&mut Self>,
+        mut self: std::pin::Pin<&mut Self>,
         _cx: &mut std::task::Context<'_>,
-        _buf: &mut tokio::io::ReadBuf<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(Err(std::io::Error::other("connection reset")))
+        std::task::Poll::Ready(match self.0.pop_front() {
+            Some(Ok(bytes)) => {
+                buf.put_slice(&bytes);
+                Ok(())
+            }
+            Some(Err(err)) => Err(err),
+            None => Ok(()),
+        })
     }
 }
 
@@ -3250,21 +3278,35 @@ async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
         .position(|w| w == b"zz")
         .ok_or("client id")?;
     connect[at..at + 2].copy_from_slice(&[0xff, 0xfe]);
-    // A packet still unread past the size limit ends the session too.
+    let (mut client, server) = tokio::io::duplex(1 << 20);
+    let session = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.handle_stream(server).await }
+    });
+    client.write_all(&connect).await?;
+    let mut rest = Vec::new();
+    client.read_to_end(&mut rest).await?;
+    assert!(rest.is_empty());
+    session.await??;
+
+    // A packet still unread past the size limit ends the session too: one
+    // byte past it here, a PUBLISH that says it holds the limit.
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp_addr = tcp_listener.local_addr()?;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let tcp_task = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.serve_tcp(tcp_listener, stop_rx).await }
+    });
     let mut oversized = vec![0x30, 0x80, 0xc0, 0x10];
-    oversized.resize(4 + secondary::MQTT_MAX_PACKET_BYTES, 0);
-    for bytes in [connect, oversized] {
-        let (mut client, server) = tokio::io::duplex(1 << 20);
-        let session = tokio::spawn({
-            let broker = Arc::clone(&broker);
-            async move { broker.handle_stream(server).await }
-        });
-        client.write_all(&bytes).await?;
-        let mut rest = Vec::new();
-        client.read_to_end(&mut rest).await?;
-        assert!(rest.is_empty());
-        session.await??;
-    }
+    oversized.resize(secondary::MQTT_MAX_PACKET_BYTES + 1, 0);
+    let mut tcp = TcpStream::connect(tcp_addr).await?;
+    tcp.write_all(&oversized).await?;
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut rest)).await??;
+    assert!(rest.is_empty());
+    let _ = stop_tx.send(());
+    tcp_task.await??;
 
     // Over WebSocket, a message past the size limit ends the session, with
     // no will to publish.
@@ -3374,8 +3416,8 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
     );
 
     // Product analytics: an app with allowed origins takes a batch that
-    // names no origin, an app with no policy takes any batch, and a batch
-    // with no batchId is not deduplicated.
+    // names no origin, an app with none or with no policy takes any batch,
+    // and a batch with no batchId is not deduplicated.
     state.analytics_apps.write().insert(
         "pa-open".to_string(),
         ProductAnalyticsAppPolicy {
@@ -3386,7 +3428,17 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
             allowed_origins: vec!["https://ok.app".to_string()],
         },
     );
-    for app_id in ["pa-open", "pa-open", "pa-unknown"] {
+    state.analytics_apps.write().insert(
+        "pa-any".to_string(),
+        ProductAnalyticsAppPolicy {
+            project_id: "proj-c".to_string(),
+            app_identifier: "pa-any".to_string(),
+            enabled: true,
+            require_consent: false,
+            allowed_origins: Vec::new(),
+        },
+    );
+    for app_id in ["pa-open", "pa-open", "pa-any", "pa-unknown"] {
         let (status, _, answer) = send(
             &app,
             post("/session-replay/v1/events")
