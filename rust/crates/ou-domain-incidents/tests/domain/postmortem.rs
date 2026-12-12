@@ -307,6 +307,27 @@ async fn edits_are_written_back_once_as_the_postmortem_editor() -> TestResult {
 }
 
 #[tokio::test]
+async fn writing_back_keeps_a_note_written_elsewhere_since() -> TestResult {
+    let bundle = with_note("# A").await?;
+    let engine = &bundle.0.postmortem_engine;
+    engine.open_document(INC).await?;
+    edit(&bundle, "+local", "# A\nlocal", USER_A).await?;
+    write_note_elsewhere(&bundle, "# B").await?;
+
+    let written = engine.write_back(INC).await?;
+    assert!(written.is_note_written);
+    assert_eq!(written.markdown, "# B\n\n# A\nlocal");
+    assert_eq!(note_of(&bundle).await?, "# B\n\n# A\nlocal");
+    let doc = engine.get_document(INC).ok_or("document")?;
+    assert_eq!(doc.written_markdown.as_deref(), Some("# B\n\n# A\nlocal"));
+    // The session started from what was written then; the note written elsewhere is
+    // not the session's doing.
+    assert_eq!(doc.editing_started_markdown.as_deref(), Some("# B"));
+    assert!(!doc.is_write_back_pending);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_postmortem_nobody_opened_has_nothing_to_fold_write_back_or_close() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;

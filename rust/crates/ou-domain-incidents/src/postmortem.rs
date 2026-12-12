@@ -396,24 +396,27 @@ impl PostmortemDocumentEngine {
                 markdown: String::new(),
             });
         };
-        let markdown = {
-            let mut doc = handle.lock();
-            Self::fold_log_in_place(&mut doc);
-            if !doc.is_write_back_pending {
-                return Ok(PostmortemWriteBackResult {
-                    is_note_written: false,
-                    write_source: WriteSource::PostmortemEditor,
-                    markdown: doc.current_markdown.clone(),
-                });
-            }
-            doc.current_markdown.clone()
-        };
-
-        let mut incident = self
+        let is_waiting = handle.lock().is_write_back_pending;
+        // Nothing waiting to be written back, or no incident left to write it to.
+        let Some(mut incident) = self
             .store
             .get_incident(incident_id)
             .await?
-            .ok_or_else(|| DomainError::NotFound("Incident not found.".to_string()))?;
+            .filter(|_| is_waiting)
+        else {
+            return Ok(PostmortemWriteBackResult {
+                is_note_written: false,
+                write_source: WriteSource::PostmortemEditor,
+                markdown: handle.lock().current_markdown.clone(),
+            });
+        };
+        let markdown = {
+            let mut doc = handle.lock();
+            // A note written elsewhere since the last write-back is merged in first.
+            Self::merge_note_written_elsewhere(&mut doc, &incident.postmortem_note);
+            Self::fold_log_in_place(&mut doc);
+            doc.current_markdown.clone()
+        };
         incident.postmortem_note = markdown.clone();
         self.store.upsert_incident(incident).await?;
 
