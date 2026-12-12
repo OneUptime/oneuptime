@@ -115,3 +115,51 @@ fn an_openai_wire_answer_is_read_as_node_reads_it() -> TestResult {
     assert_eq!(answer.content, "The deploy is the cause.");
     Ok(())
 }
+
+#[test]
+fn an_ollama_answer_is_read_as_node_reads_it() -> TestResult {
+    // "length" and "limit" are cut off; counts of 0 are no usage; blank
+    // thinking is no reasoning.
+    let answer = read(
+        LlmType::Ollama,
+        &json!({"done_reason": "limit", "message": {"content": "partial", "thinking": " \n"},
+                "prompt_eval_count": 0, "eval_count": 0}),
+    )?;
+    assert_eq!(answer.stop_reason, Some(StopReason::Length));
+    assert_eq!(answer.usage, None);
+    assert_eq!(answer.reasoning, None);
+    assert_eq!(answer.content, "partial");
+
+    // Calls are named by their place, whatever id Ollama gave; arguments as
+    // an object or as JSON text, anything else an empty object.
+    let answer = read(
+        LlmType::Ollama,
+        &json!({"model": "qwen3:8b", "message": {"content": "", "tool_calls": [
+            {"id": "ollama-id", "function": {"name": "a", "arguments": {"x": 1}}},
+            {"function": {"name": "b", "arguments": "{\"y\":2}"}},
+            {"function": {"name": "c", "arguments": 5}},
+            "junk"
+        ]}, "eval_count": 3}),
+    )?;
+    assert_eq!(
+        answer.tool_calls,
+        Some(vec![
+            call("tool_call_0", "a", json!({"x": 1}), None),
+            call("tool_call_1", "b", json!({"y": 2}), None),
+            call("tool_call_2", "c", json!({}), None),
+            call("tool_call_3", "", json!({}), None),
+        ])
+    );
+    assert_eq!(answer.stop_reason, Some(StopReason::ToolUse));
+    let usage = answer.usage.ok_or("no usage")?;
+    assert_eq!(
+        (
+            usage.prompt_tokens,
+            usage.completion_tokens,
+            usage.total_tokens
+        ),
+        (0, 3, 3)
+    );
+    assert_eq!(answer.model_name.as_deref(), Some("qwen3:8b"));
+    Ok(())
+}

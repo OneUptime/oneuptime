@@ -2437,7 +2437,7 @@ fn parse_ollama_response(
     if let Some(thinking) = message
         .get("thinking")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim_matches(is_js_white_space).is_empty())
     {
         reasoning_parts.push(thinking.to_string());
     }
@@ -2454,15 +2454,11 @@ fn parse_ollama_response(
         None
     };
 
-    let tool_calls = parse_openai_tool_calls(message.get("tool_calls"));
-    let stop_reason = match root
-        .get("done_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-    {
-        "length" => Some(StopReason::Length),
-        _ if tool_calls.as_ref().is_some_and(|c| !c.is_empty()) => Some(StopReason::ToolUse),
-        _ => Some(StopReason::Stop),
+    let tool_calls = parse_ollama_tool_calls(message.get("tool_calls"));
+    let stop_reason = match root.get("done_reason").and_then(Value::as_str) {
+        Some("length" | "limit") => StopReason::Length,
+        _ if tool_calls.is_some() => StopReason::ToolUse,
+        _ => StopReason::Stop,
     };
 
     let prompt_tokens = root
@@ -2470,7 +2466,7 @@ fn parse_ollama_response(
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let completion_tokens = root.get("eval_count").and_then(Value::as_u64).unwrap_or(0);
-    let usage = if root.contains_key("prompt_eval_count") || root.contains_key("eval_count") {
+    let usage = if prompt_tokens > 0 || completion_tokens > 0 {
         Some(LLMUsage {
             prompt_tokens,
             completion_tokens,
@@ -2485,11 +2481,41 @@ fn parse_ollama_response(
     Ok(LLMCompletionResponse {
         content: reading.answer,
         tool_calls,
-        stop_reason,
+        stop_reason: Some(stop_reason),
         usage,
         model_name: Some(model_name),
         reasoning,
     })
+}
+
+/// Node's Ollama branch: every call kept and named by its place
+/// (`tool_call_<index>`), its arguments an object, JSON text, or else empty.
+fn parse_ollama_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMToolCall>> {
+    let calls: Vec<LLMToolCall> = raw?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let function = item.get("function");
+            let (arguments, arguments_parse_error) = match function.and_then(|f| f.get("arguments"))
+            {
+                Some(text @ Value::String(_)) => parse_tool_arguments(Some(text)),
+                Some(Value::Object(map)) => (map.clone(), None),
+                _ => (Map::new(), None),
+            };
+            LLMToolCall {
+                id: format!("tool_call_{index}"),
+                name: function
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                arguments,
+                arguments_parse_error,
+            }
+        })
+        .collect();
+    (!calls.is_empty()).then_some(calls)
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
