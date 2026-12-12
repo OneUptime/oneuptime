@@ -57,6 +57,10 @@ pub enum Command {
     Generate(ou_codegen::GenerateArgs),
     /// Check this Docker Compose install, as `npm run doctor` does.
     Doctor(ou_ops::doctor::DoctorArgs),
+    /// Back this Docker Compose install up, as `npm run backup` (backup.sh) does.
+    Backup(ou_ops::backup::BackupArgs),
+    /// Restore a backup into this Docker Compose install, as `npm run restore` (restore.sh) does.
+    Restore(ou_ops::restore::RestoreArgs),
 }
 
 /// Builds the Axum router for the configured `oneuptime` server role.

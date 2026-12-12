@@ -1,0 +1,263 @@
+//! PostgreSQL's tools, run as backup.sh and restore.sh run them: from the
+//! `postgres` image in Docker on the host's network (the default), or from a
+//! folder of this server's own (`--postgres-tools`), whose major version must
+//! read and write the same dumps.
+
+use std::path::{Path, PathBuf};
+
+use crate::runner::Command;
+use crate::settings::Environment;
+
+/// Where a dump is, in the container.
+pub const CONTAINER_FOLDER: &str = "/var/lib/postgresql/data";
+
+/// The network a tool's container runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Network {
+    /// Docker's own.
+    None,
+    /// The host's (`--net=host`).
+    Host,
+    /// The host's, with `host.docker.internal` this server.
+    HostAndDockerName,
+}
+
+/// Where pg_dump, pg_restore and psql come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PgTools {
+    /// `docker run --net=host --rm <image> /usr/bin/<tool>`.
+    Docker {
+        /// `${IMAGE_REGISTRY:+$IMAGE_REGISTRY/}postgres:${POSTGRES_VERSION:-15}`.
+        image: String,
+    },
+    /// `<folder>/<tool>`.
+    Local {
+        /// The folder of pg_dump, pg_restore and psql.
+        folder: PathBuf,
+    },
+}
+
+/// The image the scripts run PostgreSQL's tools from.
+pub fn postgres_image(env: &Environment) -> String {
+    let registry = env.get("IMAGE_REGISTRY").unwrap_or_default();
+    let prefix = if registry.is_empty() {
+        String::new()
+    } else {
+        format!("{registry}/")
+    };
+    format!("{prefix}postgres:{}", env.or("POSTGRES_VERSION", "15"))
+}
+
+/// A database to connect to, as the scripts name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgTarget {
+    /// Its host, as config.env says it.
+    pub host: String,
+    /// Its port.
+    pub port: String,
+    /// Its database.
+    pub name: String,
+    /// Who connects.
+    pub user: String,
+    /// Their password (PGPASSWORD).
+    pub password: String,
+}
+
+impl PgTarget {
+    /// `postgresql://user@host:port/name`, as pg_dump is given it.
+    pub fn url(&self) -> String {
+        self.url_of(&self.name)
+    }
+
+    /// The URL of another database on the same server.
+    pub fn url_of(&self, database: &str) -> String {
+        format!(
+            "postgresql://{}@{}:{}/{database}",
+            self.user, self.host, self.port
+        )
+    }
+}
+
+impl PgTools {
+    /// Docker's, unless a folder of tools is given.
+    pub fn of(env: &Environment, folder: Option<&Path>) -> Self {
+        match folder {
+            Some(folder) => Self::Local {
+                folder: folder.to_path_buf(),
+            },
+            None => Self::Docker {
+                image: postgres_image(env),
+            },
+        }
+    }
+
+    /// `tool` with `args`; `mount` is the folder its files are in, which
+    /// Docker mounts at [`CONTAINER_FOLDER`]; `host_network` runs it on the
+    /// host's network, with `host.docker.internal` this server.
+    fn command(
+        &self,
+        tool: &str,
+        args: Vec<String>,
+        mount: Option<&Path>,
+        password: Option<&str>,
+        network: Network,
+    ) -> Command {
+        let mut command = match self {
+            Self::Docker { image } => {
+                let mut docker = Vec::new();
+                docker.push("run".to_string());
+                if network != Network::None {
+                    docker.push("--net=host".to_string());
+                }
+                docker.push("--rm".to_string());
+                if password.is_some() {
+                    docker.extend(["-e".to_string(), "PGPASSWORD".to_string()]);
+                }
+                if network == Network::HostAndDockerName {
+                    docker.push("--add-host=host.docker.internal:127.0.0.1".to_string());
+                }
+                if let Some(mount) = mount {
+                    docker.push(format!("--volume={}:{CONTAINER_FOLDER}", mount.display()));
+                }
+                docker.push(image.clone());
+                docker.push(format!("/usr/bin/{tool}"));
+                docker.extend(args);
+                Command::new("docker", docker)
+            }
+            Self::Local { folder } => {
+                let args = args
+                    .into_iter()
+                    .map(|arg| arg.replace("@host.docker.internal:", "@127.0.0.1:"))
+                    .collect::<Vec<_>>();
+                Command::new(&folder.join(tool).display().to_string(), args)
+            }
+        };
+        if let Some(password) = password {
+            command = command.env("PGPASSWORD", password);
+        }
+        command
+    }
+
+    /// psql running each of `statements` on `database`, as restore.sh's
+    /// `restore_psql` does: stopping at the first that fails, and printing
+    /// each value of what they select on a line.
+    pub fn psql(&self, target: &PgTarget, database: &str, statements: &[String]) -> Command {
+        let mut args: Vec<String> = [
+            "--no-psqlrc",
+            "--quiet",
+            "--tuples-only",
+            "--no-align",
+            "--set=ON_ERROR_STOP=1",
+        ]
+        .iter()
+        .map(|flag| flag.to_string())
+        .collect();
+        args.push(format!("--dbname={}", target.url_of(database)));
+        args.extend(
+            statements
+                .iter()
+                .map(|statement| format!("--command={statement}")),
+        );
+        self.command(
+            "psql",
+            args,
+            None,
+            Some(&target.password),
+            Network::HostAndDockerName,
+        )
+    }
+
+    /// `pg_isready`, `df`, `createdb`, `pg_restore` or `psql` run in the
+    /// scratch container `name`, as BackupVerify.sh runs them.
+    pub fn in_container(name: &str, tool: &str, args: &[&str]) -> Command {
+        let mut all = vec!["exec".to_string(), name.to_string(), tool.to_string()];
+        all.extend(args.iter().map(|arg| arg.to_string()));
+        Command::new("docker", all)
+    }
+
+    /// The path a file of `folder` has for the tool.
+    pub fn path_of(&self, folder: &Path, name: &str) -> String {
+        match self {
+            Self::Docker { .. } => format!("{CONTAINER_FOLDER}/{name}"),
+            Self::Local { .. } => folder.join(name).display().to_string(),
+        }
+    }
+
+    /// pg_dump of `target` into `folder/partial`, as backup.sh runs it.
+    pub fn dump(&self, target: &PgTarget, folder: &Path, partial: &str) -> Command {
+        let args = vec![
+            "--format=custom".to_string(),
+            format!("--dbname={}", target.url()),
+            format!("--file={}", self.path_of(folder, partial)),
+        ];
+        self.command(
+            "pg_dump",
+            args,
+            Some(folder),
+            Some(&target.password),
+            Network::Host,
+        )
+    }
+
+    /// pg_dump of the database restore.sh restores into, kept before it is replaced.
+    pub fn safety_dump(&self, target: &PgTarget, folder: &Path, partial: &str) -> Command {
+        let args = vec![
+            "--format=custom".to_string(),
+            format!("--dbname={}", target.url()),
+            format!("--file={}", self.path_of(folder, partial)),
+        ];
+        self.command(
+            "pg_dump",
+            args,
+            Some(folder),
+            Some(&target.password),
+            Network::HostAndDockerName,
+        )
+    }
+
+    /// `pg_restore --list`: whether pg_restore reads a dump.
+    pub fn list(&self, folder: &Path, name: &str) -> Command {
+        self.command(
+            "pg_restore",
+            vec!["--list".to_string(), self.path_of(folder, name)],
+            Some(folder),
+            None,
+            Network::None,
+        )
+    }
+
+    /// pg_restore of a dump into `database`, as restore.sh runs it.
+    pub fn restore(
+        &self,
+        target: &PgTarget,
+        database: &str,
+        folder: &Path,
+        name: &str,
+        role: Option<&str>,
+    ) -> Command {
+        let mut args: Vec<String> = [
+            "--no-owner",
+            "--no-acl",
+            "--no-comments",
+            "--no-publications",
+            "--no-subscriptions",
+            "--no-security-labels",
+            "--exit-on-error",
+        ]
+        .iter()
+        .map(|flag| flag.to_string())
+        .collect();
+        if let Some(role) = role {
+            args.push(format!("--role={role}"));
+        }
+        args.push(format!("--dbname={}", target.url_of(database)));
+        args.push(self.path_of(folder, name));
+        self.command(
+            "pg_restore",
+            args,
+            Some(folder),
+            Some(&target.password),
+            Network::HostAndDockerName,
+        )
+    }
+}

@@ -5,14 +5,23 @@
 //! they say, write and exit with is theirs, so an install can move between
 //! them in either direction.
 
+pub mod backup;
+pub mod clickhouse;
+pub mod compose;
 pub mod console;
 pub mod doctor;
+pub mod dumps;
 pub mod files;
 pub mod http;
 pub mod ingress;
+pub mod install;
+pub mod postgres;
+pub mod report;
+pub mod restore;
 pub mod runner;
 pub mod secrets;
 pub mod settings;
+pub mod verify;
 
 /// The file every command reads its settings from, in the install's folder.
 pub const CONFIG_FILE: &str = "config.env";

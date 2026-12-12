@@ -10,7 +10,10 @@ use crate::{Cli, Command};
 
 /// Whether `command` is one of ou-ops'.
 pub fn is_ops_command(command: &Command) -> bool {
-    matches!(command, Command::Doctor(_))
+    matches!(
+        command,
+        Command::Doctor(_) | Command::Backup(_) | Command::Restore(_)
+    )
 }
 
 /// Runs the ou-ops command `args` name, if they name one: its exit code.
@@ -18,6 +21,8 @@ pub async fn run_ops_command(args: Vec<OsString>) -> Option<u8> {
     let command = Cli::try_parse_from(args).ok()?.command?;
     let code = match command {
         Command::Doctor(args) => ou_ops::doctor::main(&args).await,
+        Command::Backup(args) => ou_ops::backup::main(&args).await,
+        Command::Restore(args) => ou_ops::restore::main(&args).await,
         Command::Migrate { .. } => return None,
     };
     Some(u8::try_from(code).unwrap_or(1))

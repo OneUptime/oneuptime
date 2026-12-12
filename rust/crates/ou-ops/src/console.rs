@@ -63,6 +63,15 @@ impl<'a> Console<'a> {
         let _ = self.err.flush();
     }
 
+    /// Passes on what a command said on its standard error, as a terminal
+    /// shows it, when it said anything.
+    pub fn relay(&mut self, said: &str) {
+        let said = said.trim_end();
+        if !said.is_empty() {
+            self.warn(said);
+        }
+    }
+
     /// Prints `prompt`, with no line break, and reads one line of answer
     /// without its line ending; `None` at the end of the input.
     pub fn ask(&mut self, prompt: &str) -> Option<String> {
