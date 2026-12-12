@@ -130,7 +130,8 @@ enum Tok {
     In,
 }
 
-fn tokenize_filter(query: &str) -> Vec<Tok> {
+/// `None` for a `!` not followed by `=`, which no token starts with.
+fn tokenize_filter(query: &str) -> Option<Vec<Tok>> {
     let mut toks = Vec::new();
     let bytes = query.as_bytes();
     let mut i = 0usize;
@@ -183,8 +184,10 @@ fn tokenize_filter(query: &str) -> Vec<Tok> {
                 let mut val = String::new();
                 while i < bytes.len() {
                     if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        val.push(bytes[i + 1] as char);
-                        i += 2;
+                        // The whole next character, which may be several bytes.
+                        let escaped = query[i + 1..].chars().next().unwrap_or('\\');
+                        val.push(escaped);
+                        i += 1 + escaped.len_utf8();
                     } else if bytes[i] == quote {
                         i += 1;
                         break;
@@ -207,6 +210,9 @@ fn tokenize_filter(query: &str) -> Vec<Tok> {
                 {
                     i += 1;
                 }
+                if i == start {
+                    return None;
+                }
                 let word = &query[start..i];
                 match word.to_ascii_uppercase().as_str() {
                     "AND" => toks.push(Tok::And),
@@ -220,7 +226,7 @@ fn tokenize_filter(query: &str) -> Vec<Tok> {
             }
         }
     }
-    toks
+    Some(toks)
 }
 
 struct FilterParser {
@@ -373,7 +379,9 @@ pub fn compile_filter(query: &str, empty_query_matches: bool) -> CompiledFilter 
             CompiledFilter::AlwaysFalse
         };
     }
-    let toks = tokenize_filter(trimmed);
+    let Some(toks) = tokenize_filter(trimmed) else {
+        return CompiledFilter::AlwaysFalse;
+    };
     let mut parser = FilterParser { toks, pos: 0 };
     parser.parse_or().unwrap_or(CompiledFilter::AlwaysFalse)
 }

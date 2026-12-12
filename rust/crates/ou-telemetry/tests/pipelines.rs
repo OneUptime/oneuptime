@@ -2307,3 +2307,25 @@ fn pipelines_final_98_percent_polish() -> TestResult {
 
     Ok(())
 }
+
+#[test]
+fn filter_queries_that_crashed_the_tokenizer_compile_safely() {
+    // A backslash before a multi-byte character escapes the whole character
+    // (it used to split it and panic on the next slice); Node's tokenizer
+    // takes the next character as it is.
+    let log = make_log("é", "INFO", 9, &[]);
+    assert!(evaluate_filter(
+        &log,
+        &compile_filter(r"body = '\é'", false)
+    ));
+
+    // A `!` not followed by `=` cannot be parsed (Node's tokenizer stops
+    // advancing on it and never returns; the old Rust one looped pushing
+    // empty identifiers until memory ran out): the query never matches,
+    // not even where an empty query would.
+    assert!(!evaluate_filter(
+        &log,
+        &compile_filter("body = 'é' AND !", false)
+    ));
+    assert!(!evaluate_filter(&log, &compile_filter("!", true)));
+}
