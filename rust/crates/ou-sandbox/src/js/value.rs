@@ -193,6 +193,100 @@ pub fn string_to_number(text: &str) -> f64 {
     text.parse::<f64>().unwrap_or(f64::NAN)
 }
 
+/// JavaScript's `Number::toString(n)` (ECMA-262 `Number::toString`, radix
+/// 10): the shortest digits that read back as `n`, written out in full from
+/// 1e-7 up to 1e21 and in exponential notation (`1e+21`, `1.5e-7`) beyond.
+pub fn number_to_js_string(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".to_string();
+    }
+    if n == 0.0 {
+        // -0 too.
+        return "0".to_string();
+    }
+    if n.is_infinite() {
+        return if n > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    let sign = if n < 0.0 { "-" } else { "" };
+    // Rust's exponential form has the same shortest round-trip digits:
+    // "1.5e-7", "1e21".
+    let scientific = format!("{:e}", n.abs());
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .unwrap_or((scientific.as_str(), "0"));
+    let mut digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let exponent = exponent.parse::<i64>().unwrap_or(0);
+    // When the value lies exactly halfway between the two shortest
+    // candidates, JavaScript takes the one whose last digit is even; Rust
+    // may take the other: 1114584122027411.25 is "1114584122027411.2".
+    if let Some((exact, exact_exponent)) = exact_decimal(n.abs()) {
+        if exact_exponent == exponent && exact.len() == digits.len() + 1 && exact.ends_with('5') {
+            let below = &exact[..digits.len()];
+            let even = below
+                .bytes()
+                .last()
+                .is_some_and(|digit| (digit - b'0').is_multiple_of(2));
+            digits = if even {
+                below.to_string()
+            } else {
+                // The digit below is odd, so not 9: adding one carries nowhere.
+                let mut above = below.as_bytes().to_vec();
+                if let Some(last) = above.last_mut() {
+                    *last += 1;
+                }
+                String::from_utf8_lossy(&above).into_owned()
+            };
+        }
+    }
+    let k = digits.len() as i64;
+    // Where the decimal point falls after the first `point` digits.
+    let point = exponent + 1;
+    let written = if k <= point && point <= 21 {
+        format!("{digits}{}", "0".repeat((point - k) as usize))
+    } else if 0 < point && point <= 21 {
+        let (whole, fraction) = digits.split_at(point as usize);
+        format!("{whole}.{fraction}")
+    } else if -6 < point && point <= 0 {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
+    } else {
+        let exponent_sign = if point > 0 { '+' } else { '-' };
+        let exponent = (point - 1).abs();
+        match digits.split_at(1) {
+            (first, "") => format!("{first}e{exponent_sign}{exponent}"),
+            (first, rest) => format!("{first}.{rest}e{exponent_sign}{exponent}"),
+        }
+    };
+    format!("{sign}{written}")
+}
+
+/// The exact decimal value of a positive finite `n`, as its significant
+/// digits (no trailing zeros) and the exponent of the first, when they fit
+/// in 128 bits; `None` otherwise. Only a double whose exact value has 17 or
+/// 18 significant digits can lie halfway between two shortest forms, and
+/// every such double fits: `m · 2^q` with `q` between -20 and 74.
+fn exact_decimal(n: f64) -> Option<(String, i64)> {
+    let bits = n.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i64;
+    let fraction = bits & ((1 << 52) - 1);
+    let (mantissa, power) = if biased == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1 << 52), biased - 1075)
+    };
+    let (value, fraction_digits) = if power >= 0 {
+        // m < 2^53, so m · 2^74 still fits.
+        let shift = u32::try_from(power).ok().filter(|shift| *shift <= 74)?;
+        (u128::from(mantissa) << shift, 0)
+    } else {
+        // m · 2^-p is m · 5^p over 10^p, and m · 5^20 fits.
+        let places = u32::try_from(-power).ok().filter(|places| *places <= 20)?;
+        (u128::from(mantissa) * 5u128.pow(places), i64::from(places))
+    };
+    let all = value.to_string();
+    let exponent = all.len() as i64 - 1 - fraction_digits;
+    Some((all.trim_end_matches('0').to_string(), exponent))
+}
+
 /// The global functions scripts have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
@@ -426,21 +520,7 @@ impl JsValue {
             Self::Undefined => "undefined".to_string(),
             Self::Null => "null".to_string(),
             Self::Bool(b) => b.to_string(),
-            Self::Number(n) => {
-                if n.is_nan() {
-                    "NaN".to_string()
-                } else if n.is_infinite() {
-                    if n.is_sign_positive() {
-                        "Infinity".to_string()
-                    } else {
-                        "-Infinity".to_string()
-                    }
-                } else if n.fract() == 0.0 && n.abs() < 1e15 {
-                    format!("{}", *n as i64)
-                } else {
-                    n.to_string()
-                }
-            }
+            Self::Number(n) => number_to_js_string(*n),
             Self::String(s) => s.to_string(),
             Self::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
             Self::Array(items) => items
@@ -584,7 +664,8 @@ impl JsValue {
             Self::Number(n) => {
                 if !n.is_finite() {
                     Some(Value::Null)
-                } else if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n <= (i64::MAX as f64) {
+                } else if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n < (i64::MAX as f64) {
+                    // `i64::MAX as f64` is 2^63, one past the last i64.
                     Some(Value::Number(Number::from(*n as i64)))
                 } else {
                     Number::from_f64(*n)
