@@ -1454,6 +1454,42 @@ async fn a_monitor_is_unlinked_from_its_template() -> TestResult {
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
 }
 
+/// A monitor is unlinked only from the template it is linked to, as in
+/// Node: unlinking it from another template, or unlinking a monitor linked
+/// to none, is refused and leaves every link as it was.
+#[tokio::test]
+async fn a_monitor_is_unlinked_only_from_the_template_it_is_linked_to() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    for (template, monitor) in [(OTHER_TEMPLATE, MONITOR), (TEMPLATE, SECOND_MONITOR)] {
+        fx.post(&format!(
+            "/api/monitor-template/{template}/unlink-monitor/{monitor}"
+        ))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "This monitor is not linked to this template.",
+        );
+    }
+    assert_eq!(
+        stored_monitor(&fx, MONITOR).await?.monitor_template_id,
+        Some(TEMPLATE.to_string())
+    );
+    assert_eq!(
+        stored_monitor(&fx, SECOND_MONITOR)
+            .await?
+            .monitor_template_id,
+        None
+    );
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.linked_monitor_ids,
+        [MONITOR]
+    );
+    Ok(())
+}
+
 // ============================================================================
 // MonitorTemplateChangeAPI
 // ============================================================================

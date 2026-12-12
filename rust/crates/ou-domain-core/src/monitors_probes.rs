@@ -61,6 +61,10 @@ pub const PACKET_CAPTURE_DOWNLOAD_PERMISSIONS: &[&str] = &[
     "NetworkAdmin",
 ];
 
+/// Node's refusal to unlink a monitor from a template it is not linked to
+/// (`MONITOR_NOT_LINKED_REFUSAL`, `Utils/Monitor/MonitorTemplateLinkRefusal.ts`).
+pub const MONITOR_NOT_LINKED_MESSAGE: &str = "This monitor is not linked to this template.";
+
 /// Node's refusal to stop a capture its probe has not started
 /// (`NOT_STARTED_MESSAGE`, `Server/Services/PacketCaptureService.ts`).
 pub const PACKET_CAPTURE_NOT_STARTED_MESSAGE: &str =
@@ -907,6 +911,15 @@ async fn template_unlink_monitor(
         .filter(|t| t.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))?;
     let mut mon = require_project_monitor(&state, &project_id, &mid).await?;
+    // Unlinking from another template must not cut the monitor loose from
+    // its own (Node's `MonitorTemplateService.unlinkMonitor`).
+    if !mon
+        .monitor_template_id
+        .as_deref()
+        .is_some_and(|linked| linked.eq_ignore_ascii_case(&tid))
+    {
+        return Err(DomainError::BadData(MONITOR_NOT_LINKED_MESSAGE.to_string()));
+    }
     tpl.linked_monitor_ids
         .retain(|id| !id.eq_ignore_ascii_case(&mid));
     mon.monitor_template_id = None;
