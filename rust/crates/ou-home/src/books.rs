@@ -3,7 +3,7 @@
 //! (`packages/Home/Utils/Books/*`, `#13771`).
 
 use crate::catalog::{home_catalog, BookDefinition, BookLicense};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -550,15 +550,14 @@ pub fn sanitize_book_html(raw_xhtml: &str) -> (String, usize) {
                 }
                 continue;
             }
-            if !is_close && DROP_CONTENT_TAGS.contains(&tag_name.as_str()) {
+            let dropped = DROP_CONTENT_TAGS
+                .iter()
+                .copied()
+                .find(|&t| !is_close && t == tag_name);
+            if let Some(dropped) = dropped {
+                // A self-closing `<script/>` has no content to drop.
                 if !is_self_close {
-                    drop_depth = Some(
-                        DROP_CONTENT_TAGS
-                            .iter()
-                            .copied()
-                            .find(|&t| t == tag_name)
-                            .unwrap_or("script"),
-                    );
+                    drop_depth = Some(dropped);
                 }
                 continue;
             }
@@ -805,8 +804,8 @@ pub type BookArchiveFetcher = Arc<
 #[derive(Debug, Default)]
 struct BookCacheEntry {
     loaded: Option<LoadedBook>,
-    last_failure_ms: Option<u64>,
-    last_error: Option<String>,
+    /// When the last load failed and why, until a load succeeds.
+    last_failure: Option<(u64, String)>,
 }
 
 /// In-memory SWR cache for parsed books.
@@ -918,27 +917,19 @@ impl BookStore {
         {
             let guard = self.cache.lock();
             if let Some(entry) = guard.get(slug) {
+                let backing_off = entry.last_failure.as_ref().filter(|(failed_at, _)| {
+                    now.saturating_sub(*failed_at) < self.retry_after_failure_ms
+                });
                 if let Some(ref loaded) = entry.loaded {
                     if now.saturating_sub(loaded.loaded_at_ms) < self.fresh_for_ms {
                         return Ok(Some(loaded.clone()));
                     }
                     // Stale copy: serve immediately if within failure backoff.
-                    if entry
-                        .last_failure_ms
-                        .is_some_and(|f| now.saturating_sub(f) < self.retry_after_failure_ms)
-                    {
+                    if backing_off.is_some() {
                         return Ok(Some(loaded.clone()));
                     }
-                } else if entry
-                    .last_failure_ms
-                    .is_some_and(|f| now.saturating_sub(f) < self.retry_after_failure_ms)
-                {
-                    return Err(BookError::Unavailable(
-                        entry
-                            .last_error
-                            .clone()
-                            .unwrap_or_else(|| "the last load failed".to_string()),
-                    ));
+                } else if let Some((_, error)) = backing_off {
+                    return Err(BookError::Unavailable(error.clone()));
                 }
             }
         }
@@ -947,8 +938,8 @@ impl BookStore {
             Ok(bytes) => {
                 let parsed = parse_epub(bytes, self.limits)?;
                 let payload = build_book_payload(book, parsed);
-                let json =
-                    serde_json::to_string(&payload).map_err(|e| BookError::Epub(e.to_string()))?;
+                // Strings, numbers and lists of them always serialize.
+                let json = serde_json::to_string(&payload).unwrap_or_default();
                 let digest = Sha256::digest(json.as_bytes());
                 let etag = format!("\"{}\"", &URL_SAFE_NO_PAD.encode(digest)[..32]);
                 let loaded = LoadedBook {
@@ -960,15 +951,13 @@ impl BookStore {
                 let mut guard = self.cache.lock();
                 let entry = guard.entry(slug.to_string()).or_default();
                 entry.loaded = Some(loaded.clone());
-                entry.last_failure_ms = None;
-                entry.last_error = None;
+                entry.last_failure = None;
                 Ok(Some(loaded))
             }
             Err(err) => {
                 let mut guard = self.cache.lock();
                 let entry = guard.entry(slug.to_string()).or_default();
-                entry.last_failure_ms = Some(now_ms());
-                entry.last_error = Some(err.to_string());
+                entry.last_failure = Some((now_ms(), err.to_string()));
                 if let Some(ref stale) = entry.loaded {
                     return Ok(Some(stale.clone()));
                 }
@@ -1004,47 +993,27 @@ impl BookStore {
         let inm = headers
             .get(header::IF_NONE_MATCH)
             .and_then(|v| v.to_str().ok());
+        let cache_headers = [
+            (
+                header::CACHE_CONTROL,
+                "public, max-age=300, stale-while-revalidate=86400",
+            ),
+            (
+                header::HeaderName::from_static("x-content-type-options"),
+                "nosniff",
+            ),
+            (header::ETAG, loaded.etag.as_str()),
+        ];
         if etag_matches(inm, &loaded.etag) {
-            let mut resp = (
-                StatusCode::NOT_MODIFIED,
-                [
-                    (
-                        header::CACHE_CONTROL,
-                        "public, max-age=300, stale-while-revalidate=86400",
-                    ),
-                    (
-                        header::HeaderName::from_static("x-content-type-options"),
-                        "nosniff",
-                    ),
-                ],
-            )
-                .into_response();
-            if let Ok(etag_val) = HeaderValue::from_str(&loaded.etag) {
-                resp.headers_mut().insert(header::ETAG, etag_val);
-            }
-            return resp;
+            return (StatusCode::NOT_MODIFIED, cache_headers).into_response();
         }
-
-        let mut resp = (
+        (
             StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-                (
-                    header::CACHE_CONTROL,
-                    "public, max-age=300, stale-while-revalidate=86400",
-                ),
-                (
-                    header::HeaderName::from_static("x-content-type-options"),
-                    "nosniff",
-                ),
-            ],
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            cache_headers,
             loaded.json,
         )
-            .into_response();
-        if let Ok(etag_val) = HeaderValue::from_str(&loaded.etag) {
-            resp.headers_mut().insert(header::ETAG, etag_val);
-        }
-        resp
+            .into_response()
     }
 }
 
@@ -1063,7 +1032,7 @@ fn book_json_error(
     payload: serde_json::Value,
     retry_after: Option<&str>,
 ) -> Response {
-    let mut resp = (
+    (
         status,
         [
             (header::CONTENT_TYPE, "application/json; charset=utf-8"),
@@ -1073,20 +1042,16 @@ fn book_json_error(
                 "nosniff",
             ),
         ],
+        retry_after.map(|seconds| [(header::RETRY_AFTER, seconds)]),
         payload.to_string(),
     )
-        .into_response();
-    if let Some(ra) = retry_after {
-        if let Ok(v) = HeaderValue::from_str(ra) {
-            resp.headers_mut().insert(header::RETRY_AFTER, v);
-        }
-    }
-    resp
+        .into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
     use flate2::write::DeflateEncoder;
     use flate2::Compression;
     use std::io::Write;
@@ -1321,9 +1286,11 @@ mod tests {
 
         // Corrupt CRC-32 inside ZIP triggers verification error
         let mut bad_crc = build_test_zip(&[("a.txt", b"hello", false)]);
-        if let Some(pos) = bad_crc.iter().position(|&b| b == b'h') {
-            bad_crc[pos] = b'X';
-        }
+        let pos = bad_crc
+            .iter()
+            .position(|&b| b == b'h')
+            .ok_or("no stored 'hello'")?;
+        bad_crc[pos] = b'X';
         let bad_zip = ZipArchive::open(bad_crc, EpubLimits::default())?;
         assert!(bad_zip.read_entry("a.txt").is_err());
         assert!(bad_zip.read_entry("missing.txt").is_err());
@@ -1361,15 +1328,14 @@ mod tests {
         let chunk_addr = chunk_listener.local_addr()?;
         let chunk_srv = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            if let Ok((mut sock, _)) = chunk_listener.accept().await {
-                let mut buf = [0u8; 512];
-                let _ = sock.read(&mut buf).await;
-                let _ = sock
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n14\r\n12345678901234567890\r\n0\r\n\r\n",
-                    )
-                    .await;
-            }
+            let (mut sock, _) = chunk_listener.accept().await?;
+            let mut buf = [0u8; 512];
+            let request_len = sock.read(&mut buf).await?;
+            assert!(request_len > 0);
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n14\r\n12345678901234567890\r\n0\r\n\r\n",
+            )
+            .await
         });
 
         let fetcher = http_epub_fetcher(1024 * 1024);
@@ -1393,7 +1359,7 @@ mod tests {
             .is_err());
         let _ = tx_srv.send(());
         let _ = srv.await;
-        let _ = chunk_srv.await;
+        chunk_srv.await??;
 
         // Unknown book slug returns None
         assert!(http_store
@@ -1453,10 +1419,8 @@ mod tests {
         ]);
         assert!(parse_epub(unclosed_spine, EpubLimits::default()).is_err());
         // Directory entry in ZIP, truncated central-dir name, truncated local data
-        let dir_zip = ZipArchive::open(
-            build_test_zip(&[("OEBPS/", b"", false), ("OEBPS/a.txt", b"ok", false)]),
-            EpubLimits::default(),
-        )?;
+        let with_dir = build_test_zip(&[("OEBPS/", b"", false), ("OEBPS/a.txt", b"ok", false)]);
+        let dir_zip = ZipArchive::open(with_dir, EpubLimits::default())?;
         assert_eq!(dir_zip.read_text("OEBPS/a.txt")?, "ok");
         let mut trunc_name = build_test_zip(&[("a.txt", b"ok", false)]);
         let cd_off_t = u32::from_le_bytes([
@@ -1567,13 +1531,11 @@ mod tests {
             bomb[bomb.len() - 3],
         ]) as usize;
         bomb[cd_off3 + 24..cd_off3 + 28].copy_from_slice(&5u32.to_le_bytes());
-        let bomb_zip = ZipArchive::open(
-            bomb,
-            EpubLimits {
-                max_entry_bytes: 20,
-                ..EpubLimits::default()
-            },
-        )?;
+        let bomb_limits = EpubLimits {
+            max_entry_bytes: 20,
+            ..EpubLimits::default()
+        };
+        let bomb_zip = ZipArchive::open(bomb, bomb_limits)?;
         assert!(bomb_zip.read_entry("bomb.txt").is_err());
 
         // Corrupt deflate payload -> inflate error
@@ -1616,14 +1578,63 @@ mod tests {
         let parsed_rich = parse_epub(rich_epub, EpubLimits::default())?;
         assert_eq!(parsed_rich.sections.len(), 1);
         assert_eq!(parsed_rich.sections[0].title, "ch");
-        if let Some(book_def) = home_catalog().book_by_slug("back-to-metal") {
-            let payload = build_book_payload(book_def, parsed_rich);
-            assert_eq!(payload.title, book_def.title);
-            assert_eq!(payload.author, book_def.author);
-            assert_eq!(payload.subtitle, "Custom Desc");
-            assert_eq!(payload.publisher, "Custom Pub");
-            assert_eq!(payload.language, "fr");
-        }
+        let book_def = home_catalog()
+            .book_by_slug("back-to-metal")
+            .ok_or("back-to-metal is not in the catalog")?;
+        let payload = build_book_payload(book_def, parsed_rich);
+        assert_eq!(payload.title, book_def.title);
+        assert_eq!(payload.author, book_def.author);
+        assert_eq!(payload.subtitle, "Custom Desc");
+        assert_eq!(payload.publisher, "Custom Pub");
+        assert_eq!(payload.language, "fr");
+        Ok(())
+    }
+
+    #[test]
+    fn sanitizer_keeps_text_after_a_self_closing_script_and_drops_anchor_names() {
+        let (html, _) = sanitize_book_html(r#"<body><p>a<script/>b <a name="n">c</a></p></body>"#);
+        assert_eq!(html, "<p>ab <a>c</a></p>");
+    }
+
+    #[test]
+    fn attribute_lookup_skips_longer_names_and_tag_text_needs_a_closed_start_tag() {
+        assert_eq!(
+            extract_xml_attr(r#"link hreflang="en" href="ch2.xhtml""#, "href").as_deref(),
+            Some("ch2.xhtml")
+        );
+        assert_eq!(extract_first_tag_text("<dc:title", &["dc:title"]), None);
+    }
+
+    #[tokio::test]
+    async fn a_failed_book_load_is_retried_once_the_backoff_has_passed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let epub = minimal_epub_bytes();
+        let fetcher: BookArchiveFetcher = Arc::new(move |_| {
+            let first = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let data = epub.clone();
+            Box::pin(async move {
+                if first {
+                    Err(BookError::Unavailable("upstream 500".into()))
+                } else {
+                    Ok(data)
+                }
+            })
+        });
+        let store = BookStore::with_fetcher(fetcher, EpubLimits::default(), 60_000, 0);
+
+        assert!(matches!(
+            store.get_book("back-to-metal").await,
+            Err(BookError::Unavailable(_))
+        ));
+        let book = store
+            .get_book("back-to-metal")
+            .await?
+            .ok_or("no book after the retry")?;
+
+        assert_eq!(book.payload.title, "Back to Metal");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         Ok(())
     }
 }
