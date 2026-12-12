@@ -973,6 +973,10 @@ pub struct MonitorRecord {
     pub probe_ids: Vec<String>,
     /// Suggested cloud resource IDs.
     pub suggested_cloud_resources: Vec<String>,
+    /// The labels it carries (its `labels`), which grants and blocks
+    /// limited to labels weigh.
+    #[serde(default)]
+    pub label_ids: Vec<String>,
 }
 
 /// Single status transition row for `MonitorStatusTimelineEngine`.
@@ -1013,6 +1017,10 @@ pub struct MonitorTemplateRecord {
     pub linked_monitor_ids: Vec<String>,
     /// Last synced epoch ms.
     pub last_synced_at_ms: Option<i64>,
+    /// The labels it carries (its `labels`), which grants and blocks
+    /// limited to labels weigh.
+    #[serde(default)]
+    pub label_ids: Vec<String>,
 }
 
 /// Monitor template rollout change job.
@@ -1045,6 +1053,10 @@ pub struct MonitorGroupRecord {
     pub name: String,
     /// Member monitor UUIDs.
     pub monitor_ids: Vec<String>,
+    /// The labels it carries (its `labels`), which grants and blocks
+    /// limited to labels weigh.
+    #[serde(default)]
+    pub label_ids: Vec<String>,
 }
 
 /// Probe entity.
@@ -1189,6 +1201,13 @@ pub struct NetworkDiscoveryImportRecord {
     pub project_id: String,
     /// Optional scan UUID.
     pub scan_id: Option<String>,
+    /// Whether it gives monitors to network devices the project has already
+    /// (Node reads this from its results naming an existing device): such
+    /// an import is shown to whoever may read the devices, one of no scan
+    /// to whoever may read the discovered devices. Not part of what the
+    /// routes answer.
+    #[serde(default, skip_serializing)]
+    pub is_of_devices: bool,
     /// Status (`Running`, `Completed`, `Stopped`).
     pub status: String,
     /// Imported device count.

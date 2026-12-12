@@ -12,6 +12,7 @@ pub mod rbac;
 pub mod schema_migrations;
 pub mod service;
 pub mod sql_script;
+pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 

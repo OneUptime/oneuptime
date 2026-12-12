@@ -1003,7 +1003,7 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
             .with_api_key()
             .send()
             .await?
-            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NEEDS_SESSION);
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
         fx.post(uri)
             .by_outsider()
             .send()

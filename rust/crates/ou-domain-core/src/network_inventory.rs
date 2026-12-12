@@ -8,9 +8,10 @@ use crate::state::{
     CoreDomainState, NetworkDeviceRecord, NetworkDiscoveryImportRecord, ResourceAiAgentRecord,
 };
 use crate::{
-    assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
-    assert_permitted_in_project, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
-    keyed_secret_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+    assert_authenticated_project_member, assert_authenticated_project_principal,
+    assert_authenticated_user, assert_credential_can_write, assert_permitted_in_project,
+    assert_tenant_scoped, authenticate, generate_random_secret_uuid, keyed_secret_hash,
+    no_store_json, parse_json_object, parse_uuid, refused_as, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -18,6 +19,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ou_db_pg::table_permission::{
+    assert_may_change_every_record, check_model_permissions, check_table_level_permissions,
+    CLOUD_CONNECTION, CLOUD_RESOURCE, MONITOR, NETWORK_DEVICE, NETWORK_DEVICE_DISCOVERY_SCAN,
+    NETWORK_DEVICE_NAMING_RULE, NETWORK_ENDPOINT,
+};
+use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -469,6 +476,9 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
     router
 }
 
+/// An authenticated request's project, props and body.
+type ProjectRequest = (String, InteractionProps, Map<String, Value>);
+
 /// Helper authenticating a project-scoped request and optionally asserting write capability.
 async fn auth_project_request(
     state: &CoreDomainState,
@@ -476,22 +486,195 @@ async fn auth_project_request(
     qp: HashMap<String, String>,
     body: &Bytes,
     require_write: bool,
-) -> Result<
-    (
-        String,
-        ou_db_pg::InteractionProps,
-        serde_json::Map<String, Value>,
-    ),
-    DomainError,
-> {
+) -> Result<ProjectRequest, DomainError> {
+    auth_request(state, headers, qp, body, require_write, false).await
+}
+
+/// [`auth_project_request`] for a route that acts as the person who asks:
+/// only a person of the project, never one of its API keys (Node's
+/// `assertAuthenticatedProjectMember`).
+async fn auth_person_request(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    body: &Bytes,
+    require_write: bool,
+) -> Result<ProjectRequest, DomainError> {
+    auth_request(state, headers, qp, body, require_write, true).await
+}
+
+async fn auth_request(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    body: &Bytes,
+    require_write: bool,
+    persons_only: bool,
+) -> Result<ProjectRequest, DomainError> {
     let payload = parse_json_object(body)?;
     let props = authenticate(state, headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    if persons_only {
+        assert_authenticated_project_member(&props, &project_id)?;
+    } else {
+        assert_authenticated_project_principal(&props, &project_id)?;
+    }
     if require_write {
         assert_credential_can_write(&props)?;
     }
     Ok((project_id, props, payload))
+}
+
+/// Node's refusal of a person who may not read the discovery scans asking
+/// about their imports (`assertCanSeeImports`).
+pub const SEE_IMPORTS_REFUSED_MESSAGE: &str =
+    "You may not see this project's discovery scans, so you cannot see their imports.";
+
+/// Node's refusal of a person who may not create network devices importing
+/// them (`DiscoveryImportRunner.assertCanCreateDevices`).
+pub const CREATE_DEVICES_REFUSED_MESSAGE: &str = "You may not create network devices in this project, so you cannot import them. Ask a Project Owner or Project Admin.";
+
+/// Node's refusal of a person who may not read the network devices giving
+/// them monitors (`DiscoveryImportRunner.assertCanReadDevices`).
+pub const READ_DEVICES_REFUSED_MESSAGE: &str =
+    "You may not read this project's network devices, so you cannot give them monitors.";
+
+/// Node's refusal of a person who may not create monitors asking an import
+/// for them (`DiscoveryImportRunner.assertCanCreateMonitors`).
+pub const CREATE_MONITORS_REFUSED_MESSAGE: &str = "You may not create monitors in this project, so the import cannot give each device a monitor. Import them without monitors, or ask a Project Owner or Project Admin.";
+
+/// Node's refusal of a person who may not read the discovered devices
+/// (`DiscoveredDevices.assertCanRead`).
+pub const SEE_DISCOVERED_DEVICES_REFUSED_MESSAGE: &str =
+    "You may not see this project's discovered devices.";
+
+/// Node's refusal of a person who may not connect, test or read the
+/// project's cloud accounts (`CloudConnectionAPI.assertCanOperate`).
+pub const OPERATE_CLOUD_REFUSED_MESSAGE: &str =
+    "Project Owners and Project Admins can connect, test and read cloud accounts.";
+
+/// Node's refusal of a person who may not change what a cloud connection
+/// reads (`CloudConnectionAPI.assertCanChangeReads`).
+pub const CHANGE_CLOUD_READS_REFUSED_MESSAGE: &str =
+    "Project Owners and Project Admins can change what a cloud connection reads.";
+
+fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
+    let read = DatabaseRequestType::Read;
+    refused_as(
+        check_table_level_permissions(&NETWORK_DEVICE_DISCOVERY_SCAN, props, read),
+        SEE_IMPORTS_REFUSED_MESSAGE,
+    )
+}
+
+fn assert_can_read_discovered_devices(props: &InteractionProps) -> Result<(), DomainError> {
+    let read = DatabaseRequestType::Read;
+    refused_as(
+        check_table_level_permissions(&NETWORK_ENDPOINT, props, read),
+        SEE_DISCOVERED_DEVICES_REFUSED_MESSAGE,
+    )
+}
+
+fn assert_can_read_devices(props: &InteractionProps) -> Result<(), DomainError> {
+    let read = DatabaseRequestType::Read;
+    refused_as(
+        check_table_level_permissions(&NETWORK_DEVICE, props, read),
+        READ_DEVICES_REFUSED_MESSAGE,
+    )
+}
+
+fn assert_can_create_devices(props: &InteractionProps) -> Result<(), DomainError> {
+    let create = DatabaseRequestType::Create;
+    refused_as(
+        check_model_permissions(&NETWORK_DEVICE, props, create),
+        CREATE_DEVICES_REFUSED_MESSAGE,
+    )
+}
+
+fn assert_can_create_monitors(props: &InteractionProps) -> Result<(), DomainError> {
+    let create = DatabaseRequestType::Create;
+    refused_as(
+        check_model_permissions(&MONITOR, props, create),
+        CREATE_MONITORS_REFUSED_MESSAGE,
+    )
+}
+
+/// Who may see an import: a scan's, whoever may see the scans; one that
+/// gives the project's devices monitors, whoever may read the devices; any
+/// other, whoever may read the discovered devices (Node's `assertCanSeeImport`).
+fn assert_can_see_import(
+    props: &InteractionProps,
+    job: &NetworkDiscoveryImportRecord,
+) -> Result<(), DomainError> {
+    if job.scan_id.is_some() {
+        assert_can_see_imports(props)
+    } else if job.is_of_devices {
+        assert_can_read_devices(props)
+    } else {
+        assert_can_read_discovered_devices(props)
+    }
+}
+
+/// Whether an import asks for a monitor for each device (its settings'
+/// `alerting` is `MonitorTemplate`).
+fn asks_for_monitors(payload: &Map<String, Value>) -> bool {
+    payload
+        .get("settings")
+        .and_then(|settings| settings.get("alerting"))
+        .and_then(Value::as_str)
+        == Some("MonitorTemplate")
+}
+
+/// A person of the project who may connect, test and read its cloud accounts.
+fn assert_can_operate_cloud(props: &InteractionProps, project_id: &str) -> Result<(), DomainError> {
+    let update = CLOUD_CONNECTION.names(DatabaseRequestType::Update);
+    assert_permitted_in_project(props, project_id, &update, OPERATE_CLOUD_REFUSED_MESSAGE)
+}
+
+/// A person of the project who may change what a cloud connection reads.
+fn assert_can_change_cloud_reads(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    let update = CLOUD_CONNECTION.names(DatabaseRequestType::Update);
+    assert_permitted_in_project(
+        props,
+        project_id,
+        &update,
+        CHANGE_CLOUD_READS_REFUSED_MESSAGE,
+    )
+}
+
+/// A person of the project who may read its cloud resources, as Node reads
+/// the resource with the caller's props.
+fn assert_can_read_cloud_resource(
+    props: &InteractionProps,
+    _project_id: &str,
+) -> Result<(), DomainError> {
+    Ok(check_model_permissions(
+        &CLOUD_RESOURCE,
+        props,
+        DatabaseRequestType::Read,
+    )?)
+}
+
+/// Node's `assertCanApplyNamingRules`: a plan or a run of the naming rules
+/// edits the rules and renames every network device of the project.
+fn assert_can_apply_naming_rules(props: &InteractionProps) -> Result<(), DomainError> {
+    let update = DatabaseRequestType::Update;
+    assert_may_change_every_record(
+        &NETWORK_DEVICE_NAMING_RULE,
+        props,
+        update,
+        "You do not have permission to apply the naming rules.",
+        Some("Edit Network Device Naming Rule"),
+    )?;
+    Ok(assert_may_change_every_record(
+        &NETWORK_DEVICE,
+        props,
+        update,
+        "You do not have permission to rename every network device in this project, which applying the naming rules does.",
+        Some("Edit Network Device"),
+    )?)
 }
 
 // ============================================================================
@@ -809,7 +992,10 @@ async fn network_discovery_scan_run(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let sid = parse_uuid(&scan_id, "Invalid scanId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    // Running a scan edits it, as the CRUD API asks.
+    let update = DatabaseRequestType::Update;
+    check_model_permissions(&NETWORK_DEVICE_DISCOVERY_SCAN, &props, update)?;
     Ok(Json(json!({
         "projectId": project_id,
         "scanId": sid,
@@ -824,7 +1010,25 @@ async fn create_discovery_import(
     body: Bytes,
     source: &str,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    // Node's `DiscoveryImportRunner.start`, `startFromDiscoveredDevices` and
+    // `startFromDevices`, with what their routes ask first.
+    let is_of_devices = source == "devices";
+    if is_of_devices {
+        assert_can_read_devices(&props)?;
+        assert_can_create_monitors(&props)?;
+    } else {
+        if source == "scan" {
+            assert_can_see_imports(&props)?;
+        } else {
+            assert_can_read_discovered_devices(&props)?;
+        }
+        assert_can_create_devices(&props)?;
+        if asks_for_monitors(&payload) {
+            assert_can_create_monitors(&props)?;
+        }
+    }
     let scan_id = payload
         .get("scanId")
         .and_then(Value::as_str)
@@ -833,6 +1037,7 @@ async fn create_discovery_import(
         id: Uuid::new_v4().to_string(),
         project_id,
         scan_id,
+        is_of_devices,
         status: "Running".to_string(),
         imported_count: 0,
         retry_count: 0,
@@ -876,14 +1081,15 @@ async fn discovery_import_get(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let iid = parse_uuid(&import_id, "Invalid importId.")?;
-    let (project_id, _, _) =
-        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
     let job = state
         .store
         .get_discovery_import(&iid)
         .await?
         .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    assert_can_see_import(&props, &job)?;
     Ok(Json(json!({ "import": job })))
 }
 
@@ -894,8 +1100,9 @@ async fn discovery_import_scan_latest(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let sid = parse_uuid(&scan_id, "Invalid scanId.")?;
-    let (project_id, _, _) =
-        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    assert_can_see_imports(&props)?;
     let imports = state.store.list_discovery_imports(&project_id).await?;
     // The one started last, as Node reads them newest first; the store lists
     // them in no order. Two started in the same millisecond go by id.
@@ -915,14 +1122,31 @@ async fn discovery_import_active(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) =
-        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    // The imports the person may see (Node's route): refused only when
+    // they may see none.
+    let can_see_scans = assert_can_see_imports(&props).is_ok();
+    let can_see_list = assert_can_read_discovered_devices(&props).is_ok();
+    let can_see_devices = assert_can_read_devices(&props).is_ok();
+    if !can_see_scans && !can_see_list && !can_see_devices {
+        assert_can_see_imports(&props)?;
+    }
     let active: Vec<NetworkDiscoveryImportRecord> = state
         .store
         .list_discovery_imports(&project_id)
         .await?
         .into_iter()
         .filter(|j| j.status == "Running")
+        .filter(|j| {
+            if j.scan_id.is_some() {
+                can_see_scans
+            } else if j.is_of_devices {
+                can_see_devices
+            } else {
+                can_see_list
+            }
+        })
         .collect();
     Ok(Json(json!({ "active": active })))
 }
@@ -935,7 +1159,8 @@ async fn discovery_import_stop(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let iid = parse_uuid(&import_id, "Invalid importId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_create_devices(&props)?;
     let mut job = state
         .store
         .get_discovery_import(&iid)
@@ -961,7 +1186,7 @@ async fn discovery_import_retry(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let iid = parse_uuid(&import_id, "Invalid importId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
     let mut job = state
         .store
         .get_discovery_import(&iid)
@@ -973,6 +1198,11 @@ async fn discovery_import_retry(
             "This import is still running. Its failed hosts can be tried again once it finishes."
                 .to_string(),
         ));
+    }
+    if job.is_of_devices {
+        assert_can_read_devices(&props)?;
+    } else {
+        assert_can_create_devices(&props)?;
     }
     job.status = "Running".to_string();
     job.retry_count = job.retry_count.saturating_add(1);
@@ -988,8 +1218,13 @@ async fn network_naming_op(
     action: &str,
     require_write: bool,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) =
-        auth_project_request(&state, &headers, qp, &body, require_write).await?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, require_write).await?;
+    match action {
+        "preview-scan" => assert_can_see_imports(&props)?,
+        "preview-discovered-devices" => assert_can_read_discovered_devices(&props)?,
+        _ => assert_can_apply_naming_rules(&props)?,
+    }
     let template = payload
         .get("template")
         .and_then(Value::as_str)
@@ -2054,7 +2289,9 @@ async fn cloud_connection_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_can_operate_cloud(&props, &project_id)?;
     let res = state
         .cloud_client
         .test_connection(&Value::Object(payload))
@@ -2070,7 +2307,8 @@ async fn cloud_connection_read_now(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_operate_cloud(&props, &project_id)?;
     let _conn = state
         .store
         .get_cloud_connection(&project_id, &cid)
@@ -2088,7 +2326,8 @@ async fn cloud_connection_stream_key(
     body: Bytes,
 ) -> Result<Response, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_operate_cloud(&props, &project_id)?;
     let mut conn = state
         .store
         .get_cloud_connection(&project_id, &cid)
@@ -2123,7 +2362,8 @@ async fn cloud_connection_set_streaming(
     streaming: bool,
 ) -> Result<Json<Value>, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_operate_cloud(&props, &project_id)?;
     let mut conn = state
         .store
         .get_cloud_connection(&project_id, &cid)
@@ -2165,7 +2405,8 @@ async fn cloud_metrics_published(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read_cloud_resource(&props, &project_id)?;
     let metrics = state
         .store
         .get_cloud_resource_metrics(&project_id, &rid)
@@ -2181,7 +2422,9 @@ async fn cloud_metrics_add(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_change_cloud_reads(&props, &project_id)?;
     let metric = payload
         .get("metricName")
         .and_then(Value::as_str)
@@ -2209,7 +2452,9 @@ async fn cloud_metrics_remove(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_change_cloud_reads(&props, &project_id)?;
     let metric = payload
         .get("metricName")
         .and_then(Value::as_str)
@@ -2226,18 +2471,34 @@ async fn cloud_metrics_remove(
     Ok(Json(json!({ "cloudResourceId": rid, "metrics": metrics })))
 }
 
+/// What a resource-metrics route asks of the person, given the project.
+type CloudGate = fn(&InteractionProps, &str) -> Result<(), DomainError>;
+
+/// A resource-metrics route that reads the resource's metrics, once `gate`
+/// lets the person through.
+struct CloudMetricsAction {
+    action: &'static str,
+    require_write: bool,
+    gate: CloudGate,
+}
+
 async fn cloud_metrics_query_action(
     state: Arc<CoreDomainState>,
     rid_raw: String,
-    action: &str,
+    route: CloudMetricsAction,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     body: Bytes,
-    require_write: bool,
 ) -> Result<Json<Value>, DomainError> {
+    let CloudMetricsAction {
+        action,
+        require_write,
+        gate,
+    } = route;
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
-    let (project_id, _, _) =
-        auth_project_request(&state, &headers, qp, &body, require_write).await?;
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &body, require_write).await?;
+    gate(&props, &project_id)?;
     let metrics = state
         .store
         .get_cloud_resource_metrics(&project_id, &rid)
@@ -2256,7 +2517,12 @@ async fn cloud_metrics_keep_for(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    cloud_metrics_query_action(st, rid, "keep-for", headers, qp, body, true).await
+    let route = CloudMetricsAction {
+        action: "keep-for",
+        require_write: true,
+        gate: assert_can_change_cloud_reads,
+    };
+    cloud_metrics_query_action(st, rid, route, headers, qp, body).await
 }
 
 async fn cloud_metrics_readers(
@@ -2266,7 +2532,12 @@ async fn cloud_metrics_readers(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    cloud_metrics_query_action(st, rid, "readers", headers, qp, body, false).await
+    let route = CloudMetricsAction {
+        action: "readers",
+        require_write: false,
+        gate: assert_can_change_cloud_reads,
+    };
+    cloud_metrics_query_action(st, rid, route, headers, qp, body).await
 }
 
 async fn cloud_metrics_unreported(
@@ -2276,7 +2547,12 @@ async fn cloud_metrics_unreported(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    cloud_metrics_query_action(st, rid, "unreported", headers, qp, body, false).await
+    let route = CloudMetricsAction {
+        action: "unreported",
+        require_write: false,
+        gate: assert_can_read_cloud_resource,
+    };
+    cloud_metrics_query_action(st, rid, route, headers, qp, body).await
 }
 
 async fn cloud_metrics_collection(
@@ -2286,7 +2562,12 @@ async fn cloud_metrics_collection(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    cloud_metrics_query_action(st, rid, "collection", headers, qp, body, false).await
+    let route = CloudMetricsAction {
+        action: "collection",
+        require_write: false,
+        gate: assert_can_operate_cloud,
+    };
+    cloud_metrics_query_action(st, rid, route, headers, qp, body).await
 }
 
 async fn cloud_aws_role_setup(
@@ -2294,8 +2575,9 @@ async fn cloud_aws_role_setup(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) =
-        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    assert_can_operate_cloud(&props, &project_id)?;
     Ok(Json(json!({
         "projectId": project_id,
         "externalId": format!("oneuptime-{project_id}"),
@@ -2310,8 +2592,9 @@ async fn cloud_app_service_site_activity(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
-    let (project_id, _, _) =
-        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let (project_id, props, _) =
+        auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    assert_can_read_cloud_resource(&props, &project_id)?;
     Ok(Json(json!({
         "projectId": project_id,
         "cloudResourceId": rid,

@@ -359,18 +359,19 @@ pub(crate) fn assert_authenticated_user(props: &InteractionProps) -> Result<Stri
 /// `CommonAPI.assertAuthenticatedProjectMember`): someone, and a member of
 /// the project. Being a master admin makes nobody a member - neither a
 /// signed-in master admin of a project they are not in, nor the master API
-/// key, which holds no project's permissions.
+/// key, which holds no project's permissions. A caller that is no person -
+/// a project API key - is told what somebody outside the project is.
 pub(crate) fn assert_authenticated_project_member(
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<String, DomainError> {
-    let uid = assert_authenticated_user(props)?;
-    if props.tenant_access(project_id).is_none() {
-        return Err(DomainError::NotAuthorized(
-            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-        ));
-    }
-    Ok(uid)
+    assert_credentials_present(props)?;
+    props
+        .user_id
+        .clone()
+        .filter(|u| props.user_type != UserType::Api && !u.trim().is_empty())
+        .filter(|_| props.tenant_access(project_id).is_some())
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string()))
 }
 
 /// Whether the caller is a member of `project_id` (Node's
@@ -506,6 +507,18 @@ pub(crate) fn assert_permitted_in_project(
         return Ok(());
     }
     Err(DomainError::NotAuthorized(message.to_string()))
+}
+
+/// A check of the person's rights that a route refuses in its own words:
+/// a refusal for want of a permission or of a plan becomes `message`, as
+/// Node's runners refuse (`isRefusalOfThePerson`); anything else stays.
+pub(crate) fn refused_as(result: Result<(), DbError>, message: &str) -> Result<(), DomainError> {
+    match result {
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => {
+            Err(DomainError::NotAuthorized(message.to_string()))
+        }
+        other => Ok(other?),
+    }
 }
 
 /// Parses and canonicalizes a UUID parameter.

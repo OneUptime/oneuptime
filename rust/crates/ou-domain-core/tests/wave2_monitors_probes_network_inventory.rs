@@ -88,12 +88,14 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         network_device_id: Some(DEV_1.to_string()),
         probe_ids: vec![PROBE_1.to_string()],
         suggested_cloud_resources: vec!["arn:aws:ec2:us-east-1:123:instance/i-1".to_string()],
+        label_ids: Vec::new(),
     });
     store.insert_monitor_group(MonitorGroupRecord {
         id: MGRP_1.to_string(),
         project_id: PROJ_ID.to_string(),
         name: "Core APIs".to_string(),
         monitor_ids: vec![MON_1.to_string()],
+        label_ids: Vec::new(),
     });
     store.insert_monitor_template(MonitorTemplateRecord {
         id: MTPL_1.to_string(),
@@ -101,6 +103,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         name: "HTTP Standard".to_string(),
         linked_monitor_ids: vec![MON_1.to_string()],
         last_synced_at_ms: None,
+        label_ids: Vec::new(),
     });
     store.insert_probe(ProbeRecord {
         id: PROBE_1.to_string(),

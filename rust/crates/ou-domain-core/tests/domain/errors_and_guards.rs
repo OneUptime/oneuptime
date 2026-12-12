@@ -308,7 +308,7 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "A logged-in user session is required.",
+            "You are not authorized to access this project's data.",
         );
 
     // The master API key names no one while the instance has no master admin,
