@@ -358,6 +358,14 @@ fn twiml_response(xml: String) -> Response {
 // 1. OnCallDutyPolicyAPI
 // ============================================================================
 
+/// The escalation rules the caller is on duty for now, in the tenant project.
+///
+/// Not yet Node's answer: `OnCallDutyPolicyAPI` answers the rule-user, rule-team and
+/// rule-schedule rows naming the caller (`escalationRulesByUser`, `...ByTeam`,
+/// `...BySchedule`), with the `is-multi-tenant-query` header for every project they may
+/// open. This store keeps a rule's people, teams and schedules as lists, not rows, so the
+/// route answers each policy with the rules whose targets now include the caller, a port
+/// left to do.
 async fn current_on_duty_escalation_policies(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -932,6 +940,12 @@ async fn post_mark_seen(
 // ============================================================================
 // 6. OnCallReadinessAPI
 // ============================================================================
+//
+// Not yet Node's answers: `OnCallReadinessAPI` answers paged summaries (`limit`, `skip`,
+// whole-scope counts, the most broken first) and sends setup reminders to a list of
+// `userIds`, answering each person's result - one reminded in the last day is skipped, not
+// refused. These routes answer one person, or every person in one page sorted by id, and
+// remind one person at most once an hour: a port left to do.
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1096,12 +1110,13 @@ async fn readiness_send_setup_reminder(
         .ok_or_else(|| DomainError::NotFound("User readiness profile not found.".to_string()))?;
 
     let now = state.clock.now();
-    if let Some(last_sent) = prof.last_setup_reminder_sent_at {
-        if (now - last_sent).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS {
-            return Err(DomainError::TooManyRequests(
-                "A setup reminder was already sent to this user recently.".to_string(),
-            ));
-        }
+    if prof
+        .last_setup_reminder_sent_at
+        .is_some_and(|last_sent| (now - last_sent).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS)
+    {
+        return Err(DomainError::TooManyRequests(
+            "A setup reminder was already sent to this user recently.".to_string(),
+        ));
     }
 
     state
@@ -1122,6 +1137,11 @@ async fn readiness_send_setup_reminder(
 // ============================================================================
 // 7. OnCallScheduleTimelineAPI
 // ============================================================================
+//
+// Not yet Node's route: `GET /on-call-schedule-timeline?from=&to=[&teamId=]` answers every
+// schedule the caller may read, with each one's shifts, teams and on-call hours over a
+// clamped window. This one answers one schedule's resolved events over the range asked: a
+// port left to do.
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
