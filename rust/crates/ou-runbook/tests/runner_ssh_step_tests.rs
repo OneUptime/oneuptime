@@ -194,6 +194,22 @@ async fn an_ssh_script_runs_with_bash_quoted_once_and_a_password_signs_in() -> T
 }
 
 #[tokio::test]
+async fn an_ssh_command_that_is_no_text_runs_as_nodes_string_writes_it() -> TestResult {
+    // `String(payload.command || "")`.
+    for (command, runs) in [(json!(true), "true"), (json!(7), "7")] {
+        let (_, asked) = ssh(
+            ran(0, "", None),
+            json!({ "command": command }),
+            Some(json!({"hostname": "db-1", "username": "ops", "password": "pw"})),
+        )
+        .await?;
+        assert_eq!(asked.len(), 1, "{command}");
+        assert_eq!(asked[0].command, runs);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_ssh_step_without_what_it_needs_is_refused_in_nodes_words_before_it_signs_in(
 ) -> TestResult {
     let machine = |extra: Value| {
@@ -301,6 +317,25 @@ async fn an_ssh_step_reports_how_its_command_ended_as_node_does() -> TestResult 
     )
     .await?;
     assert_eq!(quiet.output, note);
+    // A key whose type the transport did not tell is named by its
+    // fingerprint alone (Node's describePresentedHostKey).
+    let (untyped, _) = ssh(
+        Ok(SshRun {
+            exit_code: 0,
+            output: String::new(),
+            presented_host_key: Some(SshHostKey {
+                fingerprint: "SHA256:zzz".to_string(),
+                key_type: None,
+            }),
+        }),
+        command.clone(),
+        credential.clone(),
+    )
+    .await?;
+    assert_eq!(
+        untyped.output,
+        "[OneUptime] The machine's host key was not checked: it presented SHA256:zzz. Put it in the step's Host key, under More fields, to check it on every run."
+    );
 
     let long = "x".repeat(MAX_BASH_OUTPUT_BYTES + 10);
     let (cut, _) = ssh(ran(0, &long, None), command.clone(), credential.clone()).await?;

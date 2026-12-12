@@ -306,6 +306,19 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
                 .unwrap_or_else(|| "null".to_string())
         )
     );
+    // A job sent without inputs hands the script no inputs and no trigger
+    // (Node's getRunbookInputArgs).
+    let without_inputs = exec
+        .execute(&ClaimedRunnerJob {
+            script: "return JSON.stringify(args);".to_string(),
+            inputs: Value::Null,
+            ..js_job.clone()
+        })
+        .await;
+    assert_eq!(
+        (without_inputs.success, without_inputs.output.as_str()),
+        (true, "Return: {}")
+    );
     let thrown = exec
         .execute(&ClaimedRunnerJob {
             script: "console.log('before'); throw new Error('no route');".to_string(),
@@ -372,7 +385,7 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
         .unwrap_or("")
         .contains("template file"));
 
-    // 5. McpProxy: fail-closed stdio allowlist, hard-disabled on k8s-agent & Global Runner, SSRF guard on HTTP
+    // 5. McpProxy: fail-closed stdio allowlist, refused on k8s-agent Runners, SSRF guard on HTTP
     let mcp_stdio_job = ClaimedRunnerJob {
         origin: RunnerJobOrigin::Runbook,
         step_type: RunbookStepType::McpProxy,
@@ -398,12 +411,20 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
         Some("This Runner does not run stdio MCP servers yet, so the call was not made. Reach the MCP server over HTTP, or use a Runner that runs stdio servers.")
     );
 
-    // Hard-disabled in k8s-agent mode!
+    // The Kubernetes agent's Runner refuses it before anything runs.
     let mut k8s_cfg = cfg.clone();
     k8s_cfg.is_kubernetes_agent_mode = true;
     k8s_cfg.mcp_stdio_allowlist = vec!["my-mcp-bin".to_string()];
     let k8s_exec = RunnerStepExecutor::new(k8s_cfg, "kk");
-    assert!(!k8s_exec.execute(&mcp_stdio_job).await.success);
+    let k8s_refused = k8s_exec.execute(&mcp_stdio_job).await;
+    assert!(
+        k8s_refused
+            .error_message
+            .as_deref()
+            .is_some_and(|message| message
+                .starts_with("This Runner is the Kubernetes agent's in-cluster Runner")),
+        "{k8s_refused:?}"
+    );
 
     // HTTP MCP proxy refuses metadata IP via SsrfPolicy
     let mcp_ssrf = ClaimedRunnerJob {

@@ -2152,18 +2152,6 @@ impl RunnerStepExecutor {
     }
 
     async fn execute_mcp_proxy(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        if self.standing.is_global_runner() || self.config.is_kubernetes_agent_mode {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(
-                    "McpProxy is hard-disabled on Global Runners and Kubernetes-agent Runners."
-                        .to_string(),
-                ),
-            };
-        }
-
         let transport = job
             .credential
             .as_ref()
