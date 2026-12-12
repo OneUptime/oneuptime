@@ -397,10 +397,9 @@ fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, DbError> {
 
 fn json_response(
     status: StatusCode,
-    body: Value,
+    body: impl Serialize,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
 ) -> Response {
-    let payload = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -410,7 +409,7 @@ fn json_response(
     for (k, v) in extra_headers {
         headers.insert(k, v);
     }
-    (status, headers, payload).into_response()
+    (status, headers, axum::Json(body)).into_response()
 }
 
 /// A CSV export, with the headers Node's `Response.setCsvResponseHeaders` sends: a download,
@@ -440,13 +439,12 @@ fn csv_response(csv_text: String) -> Response {
 fn error_response(err: &DbError, request_id: Option<&str>) -> Response {
     let wire = err.to_wire_error(ErrorField::Message, request_id);
     let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let mut extra = Vec::new();
-    if let Some(ra) = wire.retry_after {
-        if let Ok(hv) = HeaderValue::from_str(&ra) {
-            extra.push((header::RETRY_AFTER, hv));
-        }
-    }
-    json_response(status, Value::Object(wire.body), extra)
+    // Whole seconds, so always a header value.
+    let retry_after = wire
+        .retry_after
+        .and_then(|seconds| HeaderValue::from_str(&seconds).ok())
+        .map(|value| (header::RETRY_AFTER, value));
+    json_response(status, wire.body, retry_after.into_iter().collect())
 }
 
 async fn auth_for(
@@ -567,19 +565,15 @@ async fn handle_create(
         .await
     {
         Ok(res) => {
-            let mut extra = Vec::new();
             let refs: Vec<&str> = res.fields_left_out.iter().map(String::as_str).collect();
-            if let Some(hdr_val) = format_fields_left_out(refs) {
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_lowercase(
-                        HEADER_FIELDS_LEFT_OUT.to_ascii_lowercase().as_bytes(),
-                    ),
-                    HeaderValue::from_str(&hdr_val),
-                ) {
-                    extra.push((name, val));
-                }
-            }
-            json_response(StatusCode::OK, Value::Object(res.record), extra)
+            // Column names, so always a header value.
+            let left_out = format_fields_left_out(refs).and_then(|names| {
+                Some((
+                    HeaderName::try_from(HEADER_FIELDS_LEFT_OUT).ok()?,
+                    HeaderValue::from_str(&names).ok()?,
+                ))
+            });
+            json_response(StatusCode::OK, res.record, left_out.into_iter().collect())
         }
         Err(e) => error_response(&e, req_id.as_deref()),
     }
@@ -712,8 +706,7 @@ async fn handle_get_list(
     // limit 10 there, whatever it served; this says what it served.)
     let envelope = ListData::new(list.rows, count.count, pagination.skip, pagination.limit)
         .with_count_capped(count.is_capped);
-    let body_json = serde_json::to_value(envelope).unwrap_or_else(|_| json!({}));
-    json_response(StatusCode::OK, body_json, Vec::new())
+    json_response(StatusCode::OK, envelope, Vec::new())
 }
 
 async fn handle_count(
@@ -796,11 +789,7 @@ async fn handle_count_by_group(
         .count_by_group(table, query, &group_by, &props, false)
         .await
     {
-        Ok(res) => {
-            let v =
-                serde_json::to_value(res).unwrap_or_else(|_| json!({"groups":[],"hasMore":false}));
-            json_response(StatusCode::OK, v, Vec::new())
-        }
+        Ok(res) => json_response(StatusCode::OK, res, Vec::new()),
         Err(e) => error_response(&e, req_id.as_deref()),
     }
 }
@@ -844,7 +833,7 @@ async fn handle_get_item(
         .find_one_by_id(table, id, select.as_ref(), &props)
         .await
     {
-        Ok(Some(item)) => json_response(StatusCode::OK, Value::Object(item), Vec::new()),
+        Ok(Some(item)) => json_response(StatusCode::OK, item, Vec::new()),
         Ok(None) => error_response(
             &DbError::NotFound(format!("{} not found.", table.singular_name)),
             req_id.as_deref(),
@@ -1244,6 +1233,11 @@ mod tests {
         ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError> {
             let mut found = Vec::new();
             let mut left = Vec::new();
+            if tokens.iter().any(|t| t.starts_with("ee")) {
+                return Err(DbError::ServiceUnavailable(
+                    "The file store is restarting.".into(),
+                ));
+            }
             for t in tokens {
                 if t.starts_with("aa") {
                     found.push(MarkdownFileEntry {
@@ -1290,7 +1284,13 @@ mod tests {
     }
 
     fn build_test_app() -> Result<TestApp, Box<dyn std::error::Error>> {
-        let exec = Arc::new(InMemoryPgExecutor::new());
+        build_test_app_on(Arc::new(InMemoryPgExecutor::new()), HashMap::new())
+    }
+
+    fn build_test_app_on(
+        exec: Arc<InMemoryPgExecutor>,
+        hooks: HashMap<&'static str, Arc<dyn PgHooks>>,
+    ) -> Result<TestApp, Box<dyn std::error::Error>> {
         let auth = Arc::new(InMemoryAuthResolver::new("test-secret"));
         auth.add_project(ProjectAuthState {
             project_id: P1.into(),
@@ -1350,7 +1350,7 @@ mod tests {
             executor: exec.clone(),
             auth_resolver: auth.clone(),
             service_config: PgServiceConfig::default(),
-            hooks: HashMap::new(),
+            hooks,
             markdown_files_resolver: Some(Arc::new(StubMarkdownResolver)),
             mount_prefix: "/api".to_string(),
         };
@@ -2362,6 +2362,293 @@ mod tests {
                 .get("content-type")
                 .and_then(|v| v.to_str().ok()),
             Some("application/json; charset=utf-8")
+        );
+        Ok(())
+    }
+
+    /// A driver error the in-memory executor answers its next call with: a statement timeout.
+    fn timed_out() -> ou_db_pg::PgDriverErrorInfo {
+        ou_db_pg::PgDriverErrorInfo {
+            code: Some("57014".into()),
+            message: "canceling statement due to statement timeout".into(),
+            detail: None,
+            table: None,
+            constraint: None,
+        }
+    }
+
+    /// Times out the read that follows a list's: its count.
+    struct TimesOutTheCount(Arc<InMemoryPgExecutor>);
+
+    #[async_trait]
+    impl PgHooks for TimesOutTheCount {
+        async fn on_find_success(
+            &self,
+            _table: &'static PgTableDescriptor,
+            rows: Vec<ou_db_pg::PgRow>,
+            _props: &InteractionProps,
+        ) -> Result<Vec<ou_db_pg::PgRow>, DbError> {
+            self.0.inject_next_driver_error(timed_out());
+            Ok(rows)
+        }
+    }
+
+    #[tokio::test]
+    async fn every_route_answers_a_bad_body_a_bad_key_and_a_failed_statement(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&["one"]).await?;
+        let app = &test_app.app;
+        let id = Uuid::new_v4().to_string();
+        let routes: Vec<(Method, String, Value)> = vec![
+            (
+                Method::POST,
+                "/api/incident".into(),
+                json!({"data": {"title": "t"}}),
+            ),
+            (Method::POST, "/api/incident/get-list".into(), json!({})),
+            (Method::POST, "/api/incident/count".into(), json!({})),
+            (
+                Method::POST,
+                "/api/incident/count-by-group".into(),
+                json!({"groupBy": ["isVisibleOnStatusPage"]}),
+            ),
+            (
+                Method::POST,
+                format!("/api/incident/{id}/get-item"),
+                json!({}),
+            ),
+            (
+                Method::PUT,
+                format!("/api/incident/{id}"),
+                json!({"data": {"title": "t"}}),
+            ),
+            (Method::DELETE, format!("/api/incident/{id}"), json!({})),
+            (
+                Method::POST,
+                "/api/incident/record-ownership".into(),
+                json!({"ids": [id]}),
+            ),
+            (
+                Method::POST,
+                format!("/api/status-page-group/{id}/move"),
+                json!({"placeOfId": Uuid::new_v4().to_string()}),
+            ),
+        ];
+
+        for (method, uri, body) in &routes {
+            // A body that is not JSON.
+            let mut builder = Request::builder().method(method.clone()).uri(uri.as_str());
+            for (name, value) in borrowed(&user) {
+                builder = builder.header(name, value);
+            }
+            let answer = app
+                .clone()
+                .oneshot(builder.body(Body::from("{\"data\":"))?)
+                .await?;
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            let raw = answer.into_body().collect().await?.to_bytes();
+            let message = serde_json::from_slice::<Value>(&raw)?["message"].clone();
+            assert!(
+                message
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("Invalid JSON body: ")),
+                "{method} {uri} {message}"
+            );
+
+            // A key that is no key.
+            let (status, _, raw) = send_req(
+                app,
+                method.clone(),
+                uri,
+                &[("apikey", "not-a-key")],
+                Some(body.clone()),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw)?["message"],
+                json!("Invalid API Key"),
+                "{method} {uri}"
+            );
+
+            // A statement that times out.
+            test_app.exec.inject_next_driver_error(timed_out());
+            let (status, _, raw) = send_req(
+                app,
+                method.clone(),
+                uri,
+                &[("apikey", K1)],
+                Some(body.clone()),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{method} {uri}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw)?["message"],
+                json!("Database query timed out."),
+                "{method} {uri}"
+            );
+        }
+
+        // The markdown files of a record: a bad key, then a statement that times out.
+        let md = format!("/api/incident/{id}/markdown-files");
+        let (status, _, _) =
+            send_req(app, Method::GET, &md, &[("apikey", "not-a-key")], None).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        test_app.exec.inject_next_driver_error(timed_out());
+        let (status, _, _) = send_req(app, Method::GET, &md, &[("apikey", K1)], None).await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+
+        // A list whose count times out after the list was read answers the count's failure.
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let mut hooks: HashMap<&'static str, Arc<dyn PgHooks>> = HashMap::new();
+        hooks.insert("Incident", Arc::new(TimesOutTheCount(exec.clone())));
+        let counted = build_test_app_on(exec, hooks)?;
+        let (status, answer) = post_json(
+            &counted.app,
+            "/api/incident/get-list",
+            &[("apikey", K1.to_string())],
+            json!({}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(answer["message"], json!("Database query timed out."));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_of_null_is_an_empty_one_and_a_bad_wire_value_is_refused(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&["one"]).await?;
+        let (status, headers, raw) = send_req(
+            &test_app.app,
+            Method::POST,
+            "/api/incident/count",
+            &borrowed(&user),
+            Some(Value::Null),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&raw)?["count"], json!(1));
+        // Express's res.json type, sent once.
+        let types: Vec<_> = headers.get_all(header::CONTENT_TYPE).iter().collect();
+        assert_eq!(types, ["application/json; charset=utf-8"]);
+
+        let (status, answer) = post_json(
+            &test_app.app,
+            "/api/incident/count",
+            &user,
+            json!({"query": {"title": {"_type": "Port", "value": 70000}}}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            answer["message"],
+            json!("Invalid wire payload: invalid wire payload for Port: port 70000 out of range 0..=65535")
+        );
+
+        // A body that is JSON, but not an object.
+        let (status, answer) =
+            post_json(&test_app.app, "/api/incident/count", &user, json!([1])).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            answer["message"],
+            json!("Request body must be a JSON object.")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn readable_columns_only_without_a_select_reads_every_readable_column(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&["one"]).await?;
+        let (status, list) = post_json(
+            &test_app.app,
+            "/api/incident/get-list?readableColumnsOnly=true",
+            &user,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let id = list["data"][0]["_id"]
+            .as_str()
+            .ok_or("no incident")?
+            .to_string();
+        let (status, item) = post_json(
+            &test_app.app,
+            &format!("/api/incident/{id}/get-item"),
+            &user,
+            json!({"readableColumnsOnly": true}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(item["_id"], json!(id));
+
+        // An update whose list changes are not an object is refused before anything is written.
+        let (status, answer) = post_json(
+            &test_app.app,
+            &format!("/api/incident/{id}/update-item"),
+            &user,
+            json!({"addToList": "labels"}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            answer["message"],
+            json!("addToList must be an object mapping list fields to arrays of IDs.")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn markdown_files_name_each_file_once_and_pass_on_the_store_failing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&[]).await?;
+        let mut ids = Vec::new();
+        let shown = "![a](/file/image/access-token/aa0001)";
+        for data in [
+            // The same file in two of the record's Markdown columns.
+            json!({"title": "t", "description": shown, "rootCause": shown}),
+            json!({"title": "t", "description": "![e](/file/image/access-token/ee0001)"}),
+        ] {
+            let (status, created) = post_json(
+                &test_app.app,
+                "/api/incident",
+                &user,
+                json!({ "data": data }),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK);
+            ids.push(created["_id"].as_str().ok_or("no id")?.to_string());
+        }
+
+        let (status, _, raw) = send_req(
+            &test_app.app,
+            Method::GET,
+            &format!("/api/incident/{}/markdown-files", ids[0]),
+            &borrowed(&user),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let files: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(files["files"].as_array().map(Vec::len), Some(1));
+        assert_eq!(files["files"][0]["token"], json!("aa0001"));
+        assert_eq!(files["leftOut"], json!([]));
+
+        let (status, headers, _) = send_req(
+            &test_app.app,
+            Method::GET,
+            &format!("/api/incident/{}/markdown-files", ids[1]),
+            &borrowed(&user),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
         );
         Ok(())
     }
