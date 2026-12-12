@@ -73,6 +73,9 @@ pub struct Evaluator {
     /// the scope keeps it: a cycle nothing outside the run can see. Dropping
     /// the evaluator empties these scopes, which breaks every such cycle.
     closure_scopes: Mutex<Vec<Weak<Mutex<EnvFrame>>>>,
+    /// A value the script threw, while it leaves a function as an error: the
+    /// message that error carries, and the value a `catch` gets back.
+    thrown: Mutex<Option<(String, JsValue)>>,
 }
 
 impl Drop for Evaluator {
@@ -93,6 +96,41 @@ impl Evaluator {
             host,
             pending_timers: Mutex::new(Vec::new()),
             closure_scopes: Mutex::new(Vec::new()),
+            thrown: Mutex::new(None),
+        }
+    }
+
+    /// The error a thrown `value` leaves a function as. A `catch` it reaches
+    /// gets `value` itself back.
+    fn throw_value(&self, value: JsValue) -> SandboxError {
+        let message = thrown_message(&value);
+        *self.thrown.lock() = Some((message.clone(), value));
+        SandboxError::RuntimeError(message)
+    }
+
+    /// What a `catch` binds for the error `message`: the value the script
+    /// threw, or for an error the sandbox raised, an error object.
+    fn caught_value(&self, message: &str) -> JsValue {
+        match self.thrown.lock().take() {
+            Some((thrown_message, value)) if thrown_message == message => value,
+            _ => {
+                let (name, message) = error_name_and_message(message);
+                error_object(name, message.to_string())
+            }
+        }
+    }
+
+    /// `error` as VMRunner reports a script's error: a thrown value by its
+    /// message, an error the sandbox raised by its message without its name.
+    fn reported(&self, error: SandboxError) -> SandboxError {
+        match error {
+            SandboxError::RuntimeError(message) => match self.thrown.lock().take() {
+                Some((thrown_message, _)) if thrown_message == message => {
+                    SandboxError::RuntimeError(message)
+                }
+                _ => SandboxError::RuntimeError(error_name_and_message(&message).1.to_string()),
+            },
+            other => other,
         }
     }
 
@@ -193,6 +231,12 @@ impl Evaluator {
             "String",
             "Boolean",
             "Error",
+            "TypeError",
+            "RangeError",
+            "ReferenceError",
+            "SyntaxError",
+            "URIError",
+            "EvalError",
             "parseInt",
             "parseFloat",
             "isNaN",
@@ -211,9 +255,19 @@ impl Evaluator {
         Ok(env)
     }
 
-    /// Executes a parsed program and drains any scheduled `setTimeout` callbacks before
-    /// returning the top-level return value.
+    /// Executes a parsed program and returns its top-level return value, or
+    /// its error as VMRunner reports it.
     pub async fn run_program(
+        &self,
+        stmts: &[Stmt],
+        env: Arc<Mutex<EnvFrame>>,
+    ) -> Result<JsValue, SandboxError> {
+        self.run_statements(stmts, env)
+            .await
+            .map_err(|error| self.reported(error))
+    }
+
+    async fn run_statements(
         &self,
         stmts: &[Stmt],
         env: Arc<Mutex<EnvFrame>>,
@@ -231,7 +285,7 @@ impl Evaluator {
                 }
                 ControlFlow::Throw(err) => {
                     self.cancel_all_timers();
-                    return Err(SandboxError::RuntimeError(format_thrown(&err)));
+                    return Err(self.throw_value(err));
                 }
                 ControlFlow::Break | ControlFlow::Continue => {
                     self.cancel_all_timers();
@@ -499,17 +553,9 @@ impl Evaluator {
                         Err(err @ (SandboxError::RuntimeError(_) | SandboxError::HttpError(_))) => {
                             if let Some((binding, catch_body)) = catch_clause {
                                 let catch_env = EnvFrame::child(Arc::clone(&env));
+                                let caught = self.caught_value(&err.to_string());
                                 if let Some(name) = binding {
-                                    let mut obj = BTreeMap::new();
-                                    obj.insert(
-                                        "message".to_string(),
-                                        JsValue::string(err.to_string()),
-                                    );
-                                    EnvFrame::define(
-                                        &catch_env,
-                                        name.clone(),
-                                        JsValue::object(obj),
-                                    )?;
+                                    EnvFrame::define(&catch_env, name.clone(), caught)?;
                                 }
                                 self.exec_block(catch_body, catch_env, depth + 1).await?
                             } else {
@@ -760,7 +806,12 @@ impl Evaluator {
                 Expr::New { callee, args } => {
                     let target = self.eval_expr(callee, Arc::clone(&env), depth + 1).await?;
                     let eval_args = self.eval_arg_list(args, env, depth + 1).await?;
-                    self.eval_new(target, eval_args)
+                    self.eval_new(target, eval_args).ok_or_else(|| {
+                        SandboxError::RuntimeError(format!(
+                            "TypeError: {} is not a constructor",
+                            source_text(callee)
+                        ))
+                    })
                 }
                 Expr::Await(inner) => self.eval_expr(inner, env, depth + 1).await,
             }
@@ -1060,9 +1111,11 @@ impl Evaluator {
 
     fn get_index(&self, obj: &JsValue, idx: &JsValue) -> Result<JsValue, SandboxError> {
         match obj {
-            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(
-                "TypeError: Cannot index null or undefined".to_string(),
-            )),
+            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
+                "TypeError: Cannot read properties of {} (reading '{}')",
+                obj.to_js_string(),
+                idx.to_js_string()
+            ))),
             JsValue::Array(items) => {
                 let n = idx.to_number();
                 if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
@@ -1165,39 +1218,34 @@ impl Evaluator {
                 self.call_native_method(&receiver, &method, args, depth)
                     .await
             }
-            _ => Err(SandboxError::RuntimeError(
-                "TypeError: Callee is not a function".to_string(),
-            )),
+            _ => Err(not_a_function(&source_text(callee))),
         }
     }
 
-    fn eval_new(&self, target: JsValue, args: Vec<JsValue>) -> Result<JsValue, SandboxError> {
+    /// What `new target(...args)` makes, or `None` if `target` is not a
+    /// constructor.
+    fn eval_new(&self, target: JsValue, args: Vec<JsValue>) -> Option<JsValue> {
         match target {
             JsValue::Native(NativeHandle::NativeMethod { receiver, method })
                 if method == "Agent" =>
             {
-                let tag = match receiver.as_ref() {
-                    NativeHandle::HttpModule { is_https: true } => "__https_agent__",
-                    NativeHandle::HttpModule { is_https: false } => "__http_agent__",
-                    _ => {
-                        return Err(SandboxError::RuntimeError(
-                            "TypeError: Not a constructor".to_string(),
-                        ));
-                    }
+                let NativeHandle::HttpModule { is_https } = *receiver else {
+                    return None;
+                };
+                let tag = if is_https {
+                    "__https_agent__"
+                } else {
+                    "__http_agent__"
                 };
                 let mut obj = BTreeMap::new();
                 obj.insert("__agentType".to_string(), JsValue::string(tag.to_string()));
                 if let Some(opts) = args.into_iter().next() {
                     obj.insert("options".to_string(), opts);
                 }
-                Ok(JsValue::object(obj))
+                Some(JsValue::object(obj))
             }
-            JsValue::Native(NativeHandle::BuiltinFn("Error")) => {
-                let msg = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                let mut obj = BTreeMap::new();
-                obj.insert("name".to_string(), JsValue::string("Error".to_string()));
-                obj.insert("message".to_string(), JsValue::string(msg));
-                Ok(JsValue::object(obj))
+            JsValue::Native(NativeHandle::BuiltinFn(name)) if ERROR_NAMES.contains(&name) => {
+                Some(new_error(name, args.first()))
             }
             JsValue::Native(NativeHandle::DateNs) => {
                 let now_ms = if let Some(first) = args.first() {
@@ -1213,11 +1261,9 @@ impl Evaluator {
                 };
                 let mut obj = BTreeMap::new();
                 obj.insert("_ms".to_string(), JsValue::Number(now_ms as f64));
-                Ok(JsValue::object(obj))
+                Some(JsValue::object(obj))
             }
-            _ => Err(SandboxError::RuntimeError(
-                "TypeError: Target is not a constructor".to_string(),
-            )),
+            _ => None,
         }
     }
 
@@ -1245,7 +1291,7 @@ impl Evaluator {
         }
         match self.exec_block(&func.body, fn_env, depth + 1).await? {
             ControlFlow::Return(v) => Ok(v),
-            ControlFlow::Throw(err) => Err(SandboxError::RuntimeError(format_thrown(&err))),
+            ControlFlow::Throw(err) => Err(self.throw_value(err)),
             _ => Ok(JsValue::Undefined),
         }
     }
@@ -1320,7 +1366,7 @@ impl Evaluator {
                 args.first().map(JsValue::to_js_string).unwrap_or_default(),
             )),
             "Boolean" => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
-            "Error" => self.eval_new(JsValue::Native(NativeHandle::BuiltinFn("Error")), args),
+            name if ERROR_NAMES.contains(&name) => Ok(new_error(name, args.first())),
             "parseInt" => {
                 let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
                 let radix = args
@@ -1419,12 +1465,18 @@ impl Evaluator {
                 if let Some(JsValue::Function(func)) = map.get(method) {
                     return self.call_user_fn(func, args, depth + 1).await;
                 }
-                Err(SandboxError::RuntimeError(format!(
-                    "TypeError: {method} is not a function"
+                Err(not_a_function(&format!(
+                    "{}.{method}",
+                    source_text(object_expr)
                 )))
             }
-            _ => Err(SandboxError::RuntimeError(format!(
-                "TypeError: {method} is not a function"
+            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
+                "TypeError: Cannot read properties of {} (reading '{method}')",
+                target.to_js_string()
+            ))),
+            _ => Err(not_a_function(&format!(
+                "{}.{method}",
+                source_text(object_expr)
             ))),
         }
     }
@@ -1739,11 +1791,7 @@ impl Evaluator {
                     .unwrap_or(JsValue::array(Vec::new()))),
                 "resolve" => Ok(args.into_iter().next().unwrap_or(JsValue::Undefined)),
                 "reject" => {
-                    let err = args
-                        .first()
-                        .map(format_thrown)
-                        .unwrap_or_else(|| "Rejected".to_string());
-                    Err(SandboxError::RuntimeError(err))
+                    Err(self.throw_value(args.into_iter().next().unwrap_or(JsValue::Undefined)))
                 }
                 _ => Err(SandboxError::RuntimeError(format!(
                     "Promise.{method} is not a function"
@@ -2336,14 +2384,86 @@ fn cut_to_utf16_units(text: String, limit: usize) -> String {
     text
 }
 
-fn format_thrown(val: &JsValue) -> String {
-    match val {
-        JsValue::Object(map) => map
-            .get("message")
-            .map(JsValue::to_js_string)
-            .unwrap_or_else(|| val.to_console_string()),
-        other => other.to_js_string(),
+/// The message VMRunner reports a thrown value by: a string itself, an
+/// object's `message` if that is a string. Anything else has none, and is
+/// reported as "Sandbox script failed".
+fn thrown_message(value: &JsValue) -> String {
+    match value {
+        JsValue::String(text) => text.to_string(),
+        JsValue::Object(map) => match map.get("message") {
+            Some(JsValue::String(message)) => message.to_string(),
+            _ => String::new(),
+        },
+        _ => String::new(),
     }
+}
+
+/// The error constructors scripts have, by the names their errors carry.
+const ERROR_NAMES: [&str; 7] = [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "URIError",
+    "EvalError",
+];
+
+/// An error the sandbox raised, as the name its message starts with (as in
+/// "TypeError: x is not a function") and the message after it.
+fn error_name_and_message(error: &str) -> (&str, &str) {
+    ERROR_NAMES
+        .iter()
+        .find_map(|name| {
+            let message = error.strip_prefix(name)?.strip_prefix(": ")?;
+            Some((*name, message))
+        })
+        .unwrap_or(("Error", error))
+}
+
+/// The TypeError for calling what is not a function, named as V8 names it.
+fn not_a_function(callee: &str) -> SandboxError {
+    SandboxError::RuntimeError(format!("TypeError: {callee} is not a function"))
+}
+
+/// How V8 names the value of `expr` in a TypeError, as in "o.f is not a
+/// function": names, property chains and literals as written, anything else
+/// as "(intermediate value)".
+fn source_text(expr: &Expr) -> String {
+    match expr {
+        Expr::Ident(name) => name.clone(),
+        Expr::Member {
+            object, property, ..
+        } => format!("{}.{property}", source_text(object)),
+        Expr::Index { object, index, .. } => match index.as_ref() {
+            Expr::String(key) => format!("{}.{key}", source_text(object)),
+            index => format!("{}[{}]", source_text(object), source_text(index)),
+        },
+        Expr::Number(number) => JsValue::Number(*number).to_js_string(),
+        Expr::String(text) => format!("\"{text}\""),
+        Expr::Bool(value) => value.to_string(),
+        Expr::Null => "null".to_string(),
+        Expr::Undefined => "undefined".to_string(),
+        _ => "(intermediate value)".to_string(),
+    }
+}
+
+/// The error `new Error(message)` makes (or `new TypeError(message)` and so
+/// on, as `name` says), called with or without `new`.
+fn new_error(name: &str, message: Option<&JsValue>) -> JsValue {
+    let message = match message {
+        None | Some(JsValue::Undefined) => String::new(),
+        Some(message) => message.to_js_string(),
+    };
+    error_object(name, message)
+}
+
+/// An error object, as `new TypeError(message)` makes: its name and message.
+fn error_object(name: &str, message: String) -> JsValue {
+    let mut fields = BTreeMap::new();
+    fields.insert("name".to_string(), JsValue::string(name.to_string()));
+    fields.insert("message".to_string(), JsValue::string(message));
+    JsValue::object(fields)
 }
 
 #[cfg(test)]

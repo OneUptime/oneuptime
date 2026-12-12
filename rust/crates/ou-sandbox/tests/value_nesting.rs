@@ -29,7 +29,7 @@ async fn nesting_values_without_end_fails_the_script_instead_of_the_process() {
     .await;
     assert_eq!(
         result.script_error.as_deref(),
-        Some("RangeError: Value nesting exceeds the maximum depth (1000)")
+        Some("Value nesting exceeds the maximum depth (1000)")
     );
     assert_eq!(MAX_VALUE_DEPTH, 1_000);
 }
@@ -49,9 +49,6 @@ async fn values_nested_up_to_the_limit_work_and_the_error_can_be_caught() {
     assert_eq!(result.script_error, None);
     assert_eq!(
         result.return_value,
-        json!([
-            1000,
-            "RangeError: Value nesting exceeds the maximum depth (1000) / 999"
-        ])
+        json!([1000, "Value nesting exceeds the maximum depth (1000) / 999"])
     );
 }

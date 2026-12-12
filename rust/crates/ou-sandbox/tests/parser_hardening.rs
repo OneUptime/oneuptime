@@ -1,5 +1,5 @@
 //! A script cannot make the parser recurse without bound: however it nests,
-//! it gets a `SyntaxError` naming the depth limit, never a native stack
+//! it gets a syntax error naming the depth limit, never a native stack
 //! overflow (which aborts the whole host process, every other run with it).
 
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
@@ -18,7 +18,7 @@ fn is_depth_error(result: &SandboxResult) -> bool {
     result
         .script_error
         .as_deref()
-        .is_some_and(|e| e.starts_with("SyntaxError") && e.contains("maximum depth"))
+        .is_some_and(|e| e == "Expression nesting exceeds maximum depth (256)")
 }
 
 const DEEP: usize = 20_000;
@@ -153,10 +153,7 @@ async fn arrow_functions_are_still_told_from_parenthesised_expressions() {
     assert!(bad
         .script_error
         .as_deref()
-        .is_some_and(|e| e.starts_with("SyntaxError: Expected identifier")));
+        .is_some_and(|e| e.starts_with("Expected identifier")));
     let unclosed = run("const f = (a, b").await;
-    assert!(unclosed
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.starts_with("SyntaxError")));
+    assert!(unclosed.script_error.is_some());
 }

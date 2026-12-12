@@ -321,11 +321,10 @@ async fn sandbox_enforces_zero_host_fs_process_require_and_sanitizes_errors() {
         let res = runner
             .run_code(&format!("return {forbidden};"), SandboxOptions::default())
             .await;
-        assert!(
-            res.script_error
-                .as_deref()
-                .is_some_and(|e| e.contains("ReferenceError")),
-            "expected ReferenceError for {forbidden}, got {res:?}"
+        assert_eq!(
+            res.script_error,
+            Some(format!("{forbidden} is not defined")),
+            "{forbidden}"
         );
     }
 

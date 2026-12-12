@@ -197,7 +197,7 @@ impl ScriptEngineDriver for BoundedJsDriver {
                 return_value: Value::Null,
                 log_messages,
                 captured_metrics,
-                script_error: Some(sanitize_error_message(&err.to_string())),
+                script_error: Some(sanitize_error_message(&script_error_message(&err))),
                 fuel_consumed,
                 peak_memory_bytes,
                 elapsed_ms,
@@ -245,11 +245,20 @@ impl SandboxRunner {
                 return_value: Value::Null,
                 log_messages: Vec::new(),
                 captured_metrics: Vec::new(),
-                script_error: Some(sanitize_error_message(&err.to_string())),
+                script_error: Some(sanitize_error_message(&script_error_message(&err))),
                 fuel_consumed: 0,
                 peak_memory_bytes: 0,
                 elapsed_ms: 0,
             },
         }
+    }
+}
+
+/// The message VMRunner reports `error` by: a script that does not compile
+/// by the compiler's message alone, as `error.message` has it.
+fn script_error_message(error: &SandboxError) -> String {
+    match error {
+        SandboxError::SyntaxError(message) => message.clone(),
+        other => other.to_string(),
     }
 }
