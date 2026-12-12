@@ -389,3 +389,80 @@ fn a_license_is_valid_until_its_expiry_instant() -> TestResult {
     assert_eq!(trial.valid_until_ms, trial_ends_at.timestamp_millis() + 1);
     Ok(())
 }
+
+#[test]
+fn tokens_are_normalised_as_node_normalises_them() -> TestResult {
+    let s = signer()?;
+    let now = Utc::now();
+    let token = signed(
+        &s.key_pair,
+        &json!({"alg": "EdDSA", "kid": s.kid}),
+        &claims(
+            (now + ChronoDuration::days(30)).timestamp(),
+            Some("instance-a"),
+        ),
+    );
+    let (head, tail) = token.split_at(20);
+    let judge = |inputs: LicenseInputs| {
+        classify_license(
+            &LicenseInputs {
+                instance_id: Some("instance-a".to_string()),
+                ..inputs
+            },
+            &s.ring,
+            now,
+        )
+    };
+
+    // A token file saved with a byte order mark and Windows line endings,
+    // named by a padded path: JavaScript's \s strips the mark.
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("license.jwt");
+    std::fs::write(&file, format!("\u{feff}{head}\r\n{tail}\r\n"))?;
+    let from_file = judge(LicenseInputs {
+        token_file_path: Some(format!("\u{feff} {} ", file.display())),
+        ..Default::default()
+    });
+    assert_eq!(from_file.source, LicenseTokenSource::File);
+    assert_eq!(from_file.status, LicenseStatus::Valid);
+
+    // Bytes that are not UTF-8 are read, as Node reads them, into a malformed token.
+    std::fs::write(&file, [0xff, 0xfe, 0x41])?;
+    let not_utf8 = judge(LicenseInputs {
+        token_file_path: Some(file.display().to_string()),
+        ..Default::default()
+    });
+    assert!(invalid_because(&not_utf8, "malformed"));
+
+    // \s does not know U+0085, so a declared token holding one is malformed.
+    let from_env = |declared: String| {
+        judge(LicenseInputs {
+            env_token: Some(declared),
+            ..Default::default()
+        })
+    };
+    assert_eq!(
+        from_env(format!(" {head}\t{tail}\n")).status,
+        LicenseStatus::Valid
+    );
+    assert!(invalid_because(
+        &from_env(format!("{head}\u{85}{tail}")),
+        "malformed"
+    ));
+
+    // A stored token is only trimmed: whitespace inside it is kept, and refused.
+    let from_db = |stored: String| {
+        judge(LicenseInputs {
+            db_token: Some(stored),
+            ..Default::default()
+        })
+    };
+    let trimmed = from_db(format!("\u{feff}\n {token} \n"));
+    assert_eq!(trimmed.source, LicenseTokenSource::Database);
+    assert_eq!(trimmed.status, LicenseStatus::Valid);
+    assert!(invalid_because(
+        &from_db(format!("{head}\n{tail}")),
+        "malformed"
+    ));
+    Ok(())
+}

@@ -823,17 +823,33 @@ impl LicenseSnapshot {
     }
 }
 
+/// Whitespace as JavaScript's `\s` and `String.prototype.trim` know it: Unicode
+/// white space except U+0085, plus the byte order mark U+FEFF a token file
+/// saved by a Windows editor starts with.
+fn is_js_whitespace(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// A declared token with every whitespace character removed (`normalizeToken`).
+fn strip_js_whitespace(value: &str) -> String {
+    value.chars().filter(|&c| !is_js_whitespace(c)).collect()
+}
+
 /// Resolves the highest-precedence token source (`File` > `Env` > `Database` > `None`).
-/// Strips all whitespace from file contents; never logs raw token bytes.
+/// A declared token (file or env) loses all its whitespace, as
+/// `readDeclarativeLicenseToken` does; a stored one is only trimmed, as
+/// `LicenseInputsUtil.fromGlobalConfig` does. Never logs raw token bytes.
 pub fn resolve_token_from_inputs(
     inputs: &LicenseInputs,
 ) -> Result<(LicenseTokenSource, Option<String>), &'static str> {
     if let Some(ref path_str) = inputs.token_file_path {
-        let trimmed_path = path_str.trim();
+        let trimmed_path = path_str.trim_matches(is_js_whitespace);
         if !trimmed_path.is_empty() {
-            let content = std::fs::read_to_string(Path::new(trimmed_path))
-                .map_err(|_| "declarative-read-error")?;
-            let stripped: String = content.chars().filter(|c| !c.is_whitespace()).collect();
+            // Read as `readFileSync(path, "utf8")` reads: bytes that are not
+            // UTF-8 become U+FFFD rather than a read error.
+            let content =
+                std::fs::read(Path::new(trimmed_path)).map_err(|_| "declarative-read-error")?;
+            let stripped = strip_js_whitespace(&String::from_utf8_lossy(&content));
             if stripped.is_empty() {
                 return Err("declarative-read-error");
             }
@@ -841,15 +857,15 @@ pub fn resolve_token_from_inputs(
         }
     }
     if let Some(ref env_tok) = inputs.env_token {
-        let stripped: String = env_tok.chars().filter(|c| !c.is_whitespace()).collect();
+        let stripped = strip_js_whitespace(env_tok);
         if !stripped.is_empty() {
             return Ok((LicenseTokenSource::Env, Some(stripped)));
         }
     }
     if let Some(ref db_tok) = inputs.db_token {
-        let stripped: String = db_tok.chars().filter(|c| !c.is_whitespace()).collect();
-        if !stripped.is_empty() {
-            return Ok((LicenseTokenSource::Database, Some(stripped)));
+        let trimmed = db_tok.trim_matches(is_js_whitespace);
+        if !trimmed.is_empty() {
+            return Ok((LicenseTokenSource::Database, Some(trimmed.to_string())));
         }
     }
     Ok((LicenseTokenSource::None, None))
