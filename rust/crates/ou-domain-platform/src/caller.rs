@@ -14,10 +14,11 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::HeaderMap;
 use axum::middleware::{self, Next};
@@ -157,14 +158,23 @@ fn principal_of(props: &InteractionProps) -> Option<CallerPrincipal> {
     })
 }
 
-/// The request's headers, with its caller as the caller layer verified it.
-/// Only the layer attaches what this reads.
+/// The request's headers, with its caller as the caller layer verified it
+/// and the address it came from. Only the layer attaches what this reads.
 pub struct RequestHeaders {
     headers: HeaderMap,
     caller: Result<Option<CallerPrincipal>, Refusal>,
+    client_ip: Option<String>,
 }
 
 impl RequestHeaders {
+    /// The address the request came from (`resolveClientIp`): read from the
+    /// trusted, right-hand end of `X-Forwarded-For` (the transport peer's
+    /// without proxies), never an entry the caller wrote; `None` when it
+    /// cannot be told.
+    pub fn client_ip(&self) -> Option<&str> {
+        self.client_ip.as_deref()
+    }
+
     /// Who is calling: `None` for a request with no credential, and for one
     /// whose credential was refused.
     pub fn principal(&self) -> Option<CallerPrincipal> {
@@ -207,10 +217,13 @@ impl fmt::Debug for RequestHeaders {
     }
 }
 
-impl<S: Send + Sync> FromRequestParts<S> for RequestHeaders {
+impl FromRequestParts<Arc<PlatformDomainState>> for RequestHeaders {
     type Rejection = PlatformError;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<PlatformDomainState>,
+    ) -> Result<Self, Self::Rejection> {
         let VerifiedCaller(caller) = parts
             .extensions
             .get::<VerifiedCaller>()
@@ -220,7 +233,12 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestHeaders {
                     "This route was served without its caller layer.".to_string(),
                 )
             })?;
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(peer)| peer.ip());
         Ok(Self {
+            client_ip: state.config.client_ip.resolve(&parts.headers, peer),
             headers: parts.headers.clone(),
             caller,
         })

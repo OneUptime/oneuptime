@@ -11,7 +11,7 @@
 
 mod common;
 
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{Method, StatusCode};
 use axum::response::IntoResponse as _;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use common::{
@@ -30,7 +30,7 @@ use ou_domain_platform::state::{
     PlatformConfig, PlatformDomainState, PlatformStore as _, ScheduledMaintenanceRecord,
     ToolImportSource,
 };
-use ou_domain_platform::{extract_client_ip, PlatformError};
+use ou_domain_platform::PlatformError;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -1600,12 +1600,6 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
 
 #[tokio::test]
 async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() -> TestResult {
-    // extract_client_ip: x-real-ip fallback + default
-    let mut h_real = HeaderMap::new();
-    h_real.insert("x-real-ip", HeaderValue::from_static("198.51.100.42"));
-    assert_eq!(extract_client_ip(&h_real), "198.51.100.42");
-    assert_eq!(extract_client_ip(&HeaderMap::new()), "127.0.0.1");
-
     // PlatformError::Conflict -> HTTP 409
     let conflict_resp =
         PlatformError::Conflict("concurrent modification".to_string()).into_response();
@@ -1802,36 +1796,6 @@ async fn every_platform_error_answers_with_its_status_and_message() -> TestResul
         assert_eq!(body["message"], "Back soon.");
     }
     Ok(())
-}
-
-#[test]
-fn the_client_ip_is_the_first_forwarded_address_then_the_real_ip() {
-    let headers = |pairs: &[(&'static str, &'static str)]| {
-        let mut map = HeaderMap::new();
-        for (name, value) in pairs {
-            map.insert(*name, HeaderValue::from_static(value));
-        }
-        map
-    };
-    assert_eq!(
-        extract_client_ip(&headers(&[
-            ("x-forwarded-for", " 203.0.113.9 , 10.0.0.1"),
-            ("x-real-ip", "198.51.100.42"),
-        ])),
-        "203.0.113.9"
-    );
-    // A forwarded list whose first entry is blank says nothing: the real IP does.
-    assert_eq!(
-        extract_client_ip(&headers(&[
-            ("x-forwarded-for", " , 10.0.0.1"),
-            ("x-real-ip", "198.51.100.42"),
-        ])),
-        "198.51.100.42"
-    );
-    assert_eq!(
-        extract_client_ip(&headers(&[("x-forwarded-for", "")])),
-        "127.0.0.1"
-    );
 }
 
 fn state_with_probe(probe: &Arc<InMemoryHealthProbe>) -> Arc<PlatformDomainState> {

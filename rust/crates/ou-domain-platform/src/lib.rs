@@ -28,9 +28,11 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 pub use caller::{PlatformAuth, RequestHeaders};
 use ou_db_pg::DatabaseRequestType;
+use ou_security::{canonicalize_ip, get_embedded_ipv4};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::Value;
 use state::{CallerPrincipal, CredentialKind, PlatformDomainState};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -185,27 +187,58 @@ fn error_envelope(code: ExceptionCode, message: &str) -> Response {
 // Caller Principal Extraction & CommonAPI Guards
 // ============================================================================
 
-/// Extracts client IP from forwarded headers (`x-forwarded-for`, `x-real-ip`), defaulting to `"127.0.0.1"`.
-pub fn extract_client_ip(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return first.to_string();
-        }
+/// Whether `client_ip` passes an IP allowlist (`FormService.isClientIpAllowed`
+/// over `IP.isInWhitelist`): an empty list lets everyone in, and an address
+/// that cannot be told no one. Entries and the address are compared in
+/// their canonical spelling, an IPv4 host written as IPv6 as its IPv4
+/// address, and an IPv4 `network/prefix` entry takes the addresses in it.
+pub fn ip_allowlist_allows(entries: &[String], client_ip: Option<&str>) -> bool {
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.trim())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| match entry.parse::<IpAddr>() {
+            Ok(_) => canonicalize_ip(entry),
+            Err(_) => entry.to_string(),
+        })
+        .collect();
+    if entries.is_empty() {
+        return true;
     }
-    if let Some(xri) = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return xri.to_string();
-    }
-    "127.0.0.1".to_string()
+    let Some(client_ip) = client_ip else {
+        return false;
+    };
+    let client_ip = match get_embedded_ipv4(client_ip) {
+        Some(ipv4) => ipv4.to_string(),
+        None => canonicalize_ip(client_ip),
+    };
+    entries
+        .iter()
+        .any(|entry| *entry == client_ip || in_ipv4_range(entry, &client_ip))
+}
+
+/// `IP.isInWhitelist`'s range check: an IPv4 `network/prefix` entry, its
+/// prefix read as `parseInt` reads it and from 0 to 32, takes the IPv4
+/// addresses in it. A `/0` takes only its own address, as Node's
+/// `1 << 32` leaves it.
+fn in_ipv4_range(entry: &str, client_ip: &str) -> bool {
+    let Some((network, prefix)) = entry.split_once('/') else {
+        return false;
+    };
+    let (Ok(network), Ok(address)) = (network.parse::<Ipv4Addr>(), client_ip.parse::<Ipv4Addr>())
+    else {
+        return false;
+    };
+    let digits: String = prefix
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let Some(prefix) = digits.parse::<u32>().ok().filter(|prefix| *prefix <= 32) else {
+        return false;
+    };
+    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(u32::MAX);
+    u32::from(address) & mask == u32::from(network) & mask
 }
 
 /// The caller the caller layer verified, or `None` if anonymous (or refused).

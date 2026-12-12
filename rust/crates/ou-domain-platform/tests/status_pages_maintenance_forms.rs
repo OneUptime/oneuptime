@@ -2204,3 +2204,52 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
     assert_eq!(expired.status, StatusCode::UNAUTHORIZED);
     Ok(())
 }
+
+/// FormService.isClientIpAllowed reads the address from the trusted,
+/// right-hand end of X-Forwarded-For (resolveClientIp, one proxy): an
+/// allowlisted address the caller writes on the left is not theirs, and
+/// with no address at all no one passes the list.
+#[tokio::test]
+async fn a_forms_allowlist_reads_the_address_the_proxy_wrote() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let share_key = Uuid::new_v4().to_string();
+    state
+        .store
+        .upsert_form(FormRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: Uuid::new_v4().to_string(),
+            share_key: share_key.clone(),
+            custom_domain: None,
+            cname_verification_token: None,
+            title: "Office only".to_string(),
+            description: String::new(),
+            fields: vec![json!({ "name": "summary", "type": "text" })],
+            is_enabled: true,
+            require_sign_in: false,
+            ip_allowlist: vec!["203.0.113.10".to_string()],
+        })
+        .await;
+    let router = common::router(state);
+    for (forwarded, status) in [
+        (Some("203.0.113.10, 198.51.100.99"), StatusCode::FORBIDDEN),
+        (Some("198.51.100.99, 203.0.113.10"), StatusCode::OK),
+        (None, StatusCode::FORBIDDEN),
+    ] {
+        let mut headers = vec![
+            ("origin", "https://oneuptime.com"),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+        ];
+        headers.extend(forwarded.map(|chain| ("x-forwarded-for", chain)));
+        let answer = send(
+            &router,
+            Method::GET,
+            &format!("/api/form/public/{share_key}"),
+            &headers,
+            None,
+        )
+        .await?;
+        assert_eq!(answer.status, status, "{forwarded:?}");
+    }
+
+    Ok(())
+}

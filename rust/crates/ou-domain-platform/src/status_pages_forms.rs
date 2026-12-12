@@ -10,7 +10,7 @@ use crate::state::{
 };
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
-    extract_client_ip, PlatformError, RequestHeaders,
+    ip_allowlist_allows, PlatformError, RequestHeaders,
 };
 
 /// A project attachment that is not there, or not the reader's (Node's words).
@@ -1913,12 +1913,14 @@ fn require_json_content_type(headers: &HeaderMap) -> Result<(), PlatformError> {
 
 async fn enforce_form_rate_limit(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     bucket: FormRateLimitBucket,
     form_key: &str,
 ) -> Result<(), PlatformError> {
-    let ip = extract_client_ip(headers);
-    match state.form_rate_limit.consume(bucket, form_key, &ip).await {
+    // `FormRateLimit.resolveClientIp`: everyone whose address cannot be told
+    // shares one bucket, "unknown".
+    let ip = headers.client_ip().unwrap_or("unknown");
+    match state.form_rate_limit.consume(bucket, form_key, ip).await {
         RateLimitDecision::Allowed => Ok(()),
         RateLimitDecision::RateLimited {
             retry_after_seconds,
@@ -1941,7 +1943,7 @@ async fn enforce_form_rate_limit(
 async fn resolve_public_form(
     state: &PlatformDomainState,
     share_key: &str,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
 ) -> Result<FormRecord, PlatformError> {
     let form = state
         .store
@@ -1955,7 +1957,7 @@ async fn resolve_public_form(
 
 async fn resolve_custom_domain_form(
     state: &PlatformDomainState,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
 ) -> Result<FormRecord, PlatformError> {
     let host = extract_host_without_port(headers);
     let form = state
@@ -1968,12 +1970,14 @@ async fn resolve_custom_domain_form(
     Ok(form)
 }
 
-fn check_form_ip_allowlist(form: &FormRecord, headers: &HeaderMap) -> Result<(), PlatformError> {
+fn check_form_ip_allowlist(
+    form: &FormRecord,
+    headers: &RequestHeaders,
+) -> Result<(), PlatformError> {
     if form.ip_allowlist.is_empty() {
         return Ok(());
     }
-    let ip = extract_client_ip(headers);
-    if !form.ip_allowlist.iter().any(|allowed| allowed == &ip) {
+    if !ip_allowlist_allows(&form.ip_allowlist, headers.client_ip()) {
         return Err(PlatformError::Forbidden(
             "Your network address is not allowed to access this form.".to_string(),
         ));

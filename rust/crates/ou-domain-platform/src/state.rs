@@ -5,8 +5,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEngine};
 use ou_security::{
-    FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, OnCallCalendarFeedRateLimit,
-    OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit, PublicDashboardRateLimitConfig,
+    ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
+    OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
+    PublicDashboardRateLimitConfig,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -151,6 +152,9 @@ pub struct PlatformConfig {
     pub calendar_render_concurrency: usize,
     /// Retry-After seconds returned on kill switch or render cap.
     pub calendar_kill_switch_retry_after_secs: u64,
+    /// How the client's address is read (`TRUSTED_PROXY_HOPS`): from the
+    /// trusted, right-hand end of `X-Forwarded-For`.
+    pub client_ip: ClientIpResolver,
     /// Graceful shutdown flag (immediately fails `/status/ready` with 503).
     pub graceful_shutdown: AtomicBool,
     /// Process liveness error (causes `/status/live` to return 500 without hitting datastores).
@@ -174,6 +178,7 @@ impl Default for PlatformConfig {
             health_check_cache_ttl_ms: 5000,
             calendar_render_concurrency: 4,
             calendar_kill_switch_retry_after_secs: 3600,
+            client_ip: ClientIpResolver::default(),
             graceful_shutdown: AtomicBool::new(false),
             process_liveness_error: RwLock::new(None),
             now_override: RwLock::new(None),

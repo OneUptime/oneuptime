@@ -12,7 +12,7 @@ use crate::state::{
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
-    assert_table_permission, caller_reads_in_project, extract_client_ip, PlatformError,
+    assert_table_permission, caller_reads_in_project, ip_allowlist_allows, PlatformError,
     RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
@@ -1573,7 +1573,7 @@ async fn blocklist_feed_dispatch(
 async fn handle_blocklist_feed_fetch(
     state: &PlatformDomainState,
     method: Method,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     feed_id: &str,
     path_secret: Option<&str>,
     file_name: &str,
@@ -1628,15 +1628,12 @@ async fn handle_blocklist_feed_fetch(
         };
     }
 
-    // Source IP allowlist
-    if !feed.source_ip_allowlist.is_empty() {
-        let client_ip = extract_client_ip(headers);
-        if !feed.source_ip_allowlist.iter().any(|ip| ip == &client_ip) {
-            return PlatformError::Forbidden(
-                "This feed answers only the addresses on its allowlist. Add the firewall's address to the feed on its page in OneUptime.".to_string(),
-            )
-            .into_response();
-        }
+    // Source IP allowlist (an empty one lets every address in)
+    if !ip_allowlist_allows(&feed.source_ip_allowlist, headers.client_ip()) {
+        return PlatformError::Forbidden(
+            "This feed answers only the addresses on its allowlist. Add the firewall's address to the feed on its page in OneUptime.".to_string(),
+        )
+        .into_response();
     }
 
     // Protected address availability check -> 503 + Retry-After: 60

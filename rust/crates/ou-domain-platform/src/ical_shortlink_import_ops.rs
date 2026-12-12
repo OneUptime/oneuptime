@@ -13,10 +13,7 @@ use crate::state::{
     PlatformDomainState, ShortLinkRecord, ToolImportProgress, ToolImportRunRecord,
     ToolImportRunStatus, ToolImportSource,
 };
-use crate::{
-    assert_authenticated_project_member, assert_can_write, extract_client_ip, PlatformError,
-    RequestHeaders,
-};
+use crate::{assert_authenticated_project_member, assert_can_write, PlatformError, RequestHeaders};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -632,7 +629,7 @@ async fn serve_public_ics_feed(
     state: &PlatformDomainState,
     kind: CalendarFeedKind,
     method: Method,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     token: &str,
     schedule_filter: Option<&str>,
 ) -> Response {
@@ -667,13 +664,14 @@ async fn serve_public_ics_feed(
 
     // 2. Rate limit (fail-open token-hash + IP counters)
     let token_key = OnCallCalendarFeedRateLimit::resolve_token_key(Some(token));
-    let client_ip = extract_client_ip(headers);
+    // An address that cannot be told shares one bucket with the others.
+    let client_ip = headers.client_ip().unwrap_or("unknown");
     if let RateLimitDecision::RateLimited {
         retry_after_seconds,
         ..
     } = state
         .calendar_rate_limit
-        .consume(&token_key, &client_ip)
+        .consume(&token_key, client_ip)
         .await
     {
         return PlatformError::TooManyRequests {
