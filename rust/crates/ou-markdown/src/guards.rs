@@ -2074,21 +2074,17 @@ pub fn clamp_markdown_image_width(width: f64, min: Option<u32>, max: Option<u32>
     let lo = min
         .unwrap_or(MIN_MARKDOWN_IMAGE_WIDTH_PX)
         .max(MIN_MARKDOWN_IMAGE_WIDTH_PX);
+    // Node: Math.min(MAX, Math.max(min, max)) - the maximum wins over a
+    // minimum above it.
     let hi = max
         .unwrap_or(MAX_MARKDOWN_IMAGE_WIDTH_PX)
-        .min(MAX_MARKDOWN_IMAGE_WIDTH_PX)
-        .max(lo);
+        .max(lo)
+        .min(MAX_MARKDOWN_IMAGE_WIDTH_PX);
     if !width.is_finite() {
         return lo;
     }
-    let rounded = width.round();
-    if rounded <= f64::from(lo) {
-        lo
-    } else if rounded >= f64::from(hi) {
-        hi
-    } else {
-        rounded as u32
-    }
+    // Node: Math.min(max, Math.max(min, Math.round(width))).
+    width.round().max(f64::from(lo)).min(f64::from(hi)) as u32
 }
 
 /// Extracts `#width=24..4096` from a Markdown image URL while preserving other fragment params.
@@ -2117,8 +2113,10 @@ pub fn parse_markdown_image_size(raw_url: &str) -> ParsedMarkdownImageSize {
     let mut kept = Vec::new();
     let mut width = None;
     for part in fragment.split('&') {
+        // Node: /^width=(\d{1,5})$/ - digits only, no white space around them.
         if let Some(val_str) = part.strip_prefix("width=") {
-            if let Some(w) = parse_markdown_image_width(val_str) {
+            let digits_only = val_str.bytes().all(|b| b.is_ascii_digit());
+            if let Some(w) = parse_markdown_image_width(val_str).filter(|_| digits_only) {
                 width = Some(w);
                 continue;
             }
