@@ -73,3 +73,42 @@ fn a_next_line_character_is_part_of_an_address() -> Result<(), String> {
     assert!(carried.logos.is_empty());
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// The logos carried.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn logos_go_in_the_order_the_email_shows_them() -> Result<(), String> {
+    let (one, two, three) = (
+        png_logo(1, "one")?,
+        png_logo(2, "two")?,
+        png_logo(3, "three")?,
+    );
+    let (carried, _) = carry(
+        r#"<img src="https://a/1"><img src="https://b/2"><img src="https://c/3">"#,
+        &[
+            ("https://c/3", &three),
+            ("https://a/1", &one),
+            ("https://b/2", &two),
+        ],
+    );
+    assert_eq!(carried.logos, [one, two, three]);
+    Ok(())
+}
+
+#[test]
+fn a_logo_two_addresses_show_goes_once_under_the_first_ones_name() -> Result<(), String> {
+    let first = png_logo(1, "first")?;
+    let second = png_logo(1, "second")?;
+    let (carried, _) = carry(
+        r#"<img src="https://a/1"><img src="https://b/2">"#,
+        &[("https://a/1", &first), ("https://b/2", &second)],
+    );
+    assert_eq!(
+        carried.html,
+        format!(r#"<img src="{0}"><img src="{0}">"#, first.data_uri)
+    );
+    assert_eq!(carried.logos, [first]);
+    Ok(())
+}

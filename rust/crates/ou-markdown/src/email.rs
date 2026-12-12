@@ -12,7 +12,7 @@ use base64::Engine as _;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use uuid::Uuid;
@@ -946,45 +946,27 @@ impl EmailCarriedLogos {
     where
         F: FnMut(&str) -> Option<CarriedLogo>,
     {
+        // The web addresses its images show, in order, each once.
         let mut addresses: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-
         EmailInlineImages::replace_image_sources(html, |source| {
             if addresses.len() < MAX_ADDRESSES_READ_PER_EMAIL {
-                if let Some(addr) = to_web_logo_address(source) {
-                    if seen.insert(addr.clone()) {
-                        addresses.push(addr);
-                    }
+                if let Some(address) =
+                    to_web_logo_address(source).filter(|address| !addresses.contains(address))
+                {
+                    addresses.push(address);
                 }
             }
             None
         });
 
-        let mut carried: HashMap<String, CarriedLogo> = HashMap::new();
-        for addr in addresses {
+        // In the order the email shows them, as Node's Map keeps them.
+        let mut carried: Vec<(String, CarriedLogo)> = Vec::new();
+        for address in addresses {
             if carried.len() >= MAX_CARRIED_LOGOS_PER_EMAIL {
                 break;
             }
-            if let Some(logo) = read(&addr) {
-                if let Some(parsed) = parse_inline_image_data_uri(&logo.data_uri) {
-                    if parsed.data_uri == logo.data_uri
-                        && is_carried_logo_mime(parsed.mime_type)
-                        && parsed.byte_length <= MAX_CARRIED_LOGO_BYTES
-                    {
-                        let file_name = if is_safe_attachment_name(&logo.file_name) {
-                            logo.file_name
-                        } else {
-                            format!("logo.{}", parsed.file_extension)
-                        };
-                        carried.insert(
-                            addr,
-                            CarriedLogo {
-                                data_uri: parsed.data_uri,
-                                file_name,
-                            },
-                        );
-                    }
-                }
+            if let Some(logo) = read(&address).and_then(as_carried_logo) {
+                carried.push((address, logo));
             }
         }
 
@@ -996,14 +978,17 @@ impl EmailCarriedLogos {
         }
 
         let carried_html = EmailInlineImages::replace_image_sources(html, |source| {
-            let addr = to_web_logo_address(source)?;
-            carried.get(&addr).map(|l| l.data_uri.clone())
+            let address = to_web_logo_address(source)?;
+            carried
+                .iter()
+                .find(|(carried_address, _)| *carried_address == address)
+                .map(|(_, logo)| logo.data_uri.clone())
         });
 
+        // Two addresses of one logo (two pages with the same file) carry it once.
         let mut logos: Vec<CarriedLogo> = Vec::new();
-        let mut kept_uris: HashSet<String> = HashSet::new();
-        for logo in carried.into_values() {
-            if kept_uris.insert(logo.data_uri.clone()) {
+        for (_, logo) in carried {
+            if !logos.iter().any(|kept| kept.data_uri == logo.data_uri) {
                 logos.push(logo);
             }
         }
@@ -1013,6 +998,29 @@ impl EmailCarriedLogos {
             logos,
         }
     }
+}
+
+/// The logo a reader answered, as the email carries it - or None unless it is a logo as
+/// [`to_carried_logo`] writes one (Node's `readLogo`): an image every mail client draws,
+/// small enough, and its data: URL written out as the parser writes it, because it goes
+/// into the `<img>` as it is. A name that is not a plain file name becomes `logo.<ext>`.
+fn as_carried_logo(logo: CarriedLogo) -> Option<CarriedLogo> {
+    let parsed = parse_inline_image_data_uri(&logo.data_uri)?;
+    if parsed.data_uri != logo.data_uri
+        || !is_carried_logo_mime(parsed.mime_type)
+        || parsed.byte_length > MAX_CARRIED_LOGO_BYTES
+    {
+        return None;
+    }
+    let file_name = if is_safe_attachment_name(&logo.file_name) {
+        logo.file_name
+    } else {
+        format!("logo.{}", parsed.file_extension)
+    };
+    Some(CarriedLogo {
+        data_uri: parsed.data_uri,
+        file_name,
+    })
 }
 
 // ============================================================================
