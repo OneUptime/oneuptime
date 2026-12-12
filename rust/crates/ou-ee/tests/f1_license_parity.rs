@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_ee::license::{
-    classify_license, compute_ed25519_jwk_thumbprint, encode_ed25519_spki_pem,
+    classify_license, compute_ed25519_jwk_thumbprint, encode_ed25519_spki_pem, pick_better_license,
     verify_license_token, EnterpriseFeature, LicenseError, LicenseInputs, LicenseSnapshot,
     LicenseStatus, LicenseTokenSource, LicenseVerification, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
@@ -560,4 +560,96 @@ fn claims_are_judged_by_nodes_rules() -> TestResult {
         assert!(invalid_because(&snapshot, "bad-claims"), "{claim}");
     }
     Ok(())
+}
+
+/// A self-hosted marketplace license whose entitlement ends at `ends_at`.
+fn marketplace(
+    status: LicenseStatus,
+    verification: LicenseVerification,
+    ends_at: DateTime<Utc>,
+) -> LicenseSnapshot {
+    LicenseSnapshot {
+        status,
+        verification,
+        source: LicenseTokenSource::None,
+        reason: Some("marketplace".to_string()),
+        company_name: None,
+        user_limit: None,
+        is_evaluation: false,
+        features: [EnterpriseFeature::All].into(),
+        expires_at: Some(ends_at - ChronoDuration::days(30)),
+        grace_ends_at: Some(ends_at),
+        can_be_white_labelled: false,
+        valid_until_ms: 0,
+    }
+}
+
+#[test]
+fn a_marketplace_license_overtakes_a_token_as_node_ranks_them() -> TestResult {
+    let s = signer()?;
+    let now = Utc::now();
+    let trial = classify_license(
+        &LicenseInputs {
+            enterprise_edition_first_seen_at: Some(now),
+            ..Default::default()
+        },
+        &s.ring,
+        now,
+    );
+    let trial_ends = trial.grace_ends_at.ok_or("trial end")?;
+    let legacy_without_expiry = classify_license(
+        &LicenseInputs {
+            db_legacy_expires_at: None,
+            enterprise_edition_first_seen_at: Some(now),
+            ..stored(legacy_hs256_token(), true, now)
+        },
+        &s.ring,
+        now,
+    );
+    assert_eq!(legacy_without_expiry.status, LicenseStatus::Trial);
+    let winner = |token: &LicenseSnapshot, market: &LicenseSnapshot| {
+        pick_better_license(token.clone(), market.clone())
+    };
+
+    // Whatever the marketplace snapshot claims, Node's is never verified.
+    for label in [LicenseVerification::Verified, LicenseVerification::None] {
+        let ends_sooner = marketplace(
+            LicenseStatus::Grace,
+            label,
+            trial_ends - ChronoDuration::days(1),
+        );
+        let ends_later = marketplace(
+            LicenseStatus::Grace,
+            label,
+            trial_ends + ChronoDuration::days(1),
+        );
+
+        // The trial ranks as the grace it is in Node: a marketplace license in
+        // grace takes over from the unlicensed trial only by lasting longer...
+        assert_eq!(winner(&trial, &ends_sooner), trial);
+        assert_eq!(winner(&trial, &ends_later), ends_later);
+        // ...and never from a license that is at least unverified.
+        assert_eq!(
+            winner(&legacy_without_expiry, &ends_later),
+            legacy_without_expiry
+        );
+
+        // A better status still wins outright, and a worse or missing one never.
+        let valid = marketplace(LicenseStatus::Valid, label, trial_ends);
+        assert_eq!(winner(&legacy_without_expiry, &valid), valid);
+        let expired = marketplace(LicenseStatus::Expired, label, now);
+        assert_eq!(winner(&trial, &expired), trial);
+        let mut nothing = marketplace(LicenseStatus::Missing, label, now);
+        nothing.grace_ends_at = None;
+        nothing.expires_at = None;
+        let broken = invalid_snapshot_of(&s, now);
+        assert_eq!(winner(&broken, &nothing), broken);
+        assert_eq!(winner(&broken, &expired), expired);
+    }
+    Ok(())
+}
+
+/// A stored token that fails to verify.
+fn invalid_snapshot_of(s: &Signer, now: DateTime<Utc>) -> LicenseSnapshot {
+    classify_license(&stored("not-a-token".to_string(), false, now), &s.ring, now)
 }

@@ -724,12 +724,16 @@ pub enum LicenseStatus {
 }
 
 impl LicenseStatus {
-    /// Numeric ranking for comparing a token license against a marketplace license.
+    /// Rank for choosing between a token license and a marketplace license
+    /// (`STATUS_RANK` in `LicenseRanking.ts`). The trial ranks as the grace it
+    /// is in Node (`grace`, `graceReason` `"unlicensed"`). `Missing` ranks below
+    /// `Invalid`, where Node has it above: a marketplace snapshot is `Missing`
+    /// exactly where `MarketplaceLicense.classify` finds no license at all,
+    /// which must never replace the token's.
     pub fn rank(self) -> u8 {
         match self {
-            Self::Valid => 5,
-            Self::Grace => 4,
-            Self::Trial => 3,
+            Self::Valid => 4,
+            Self::Grace | Self::Trial => 3,
             Self::Expired => 2,
             Self::Invalid => 1,
             Self::Missing => 0,
@@ -1343,18 +1347,44 @@ impl LicenseProvider {
     }
 }
 
-/// Compares a signed token license against a self-hosted marketplace license:
-/// marketplace wins **only** if strictly higher rank (ties keep the signed token
-/// to preserve signed claims and custom-branding entitlements).
+/// `MarketplaceLicense.pickBetter`: the self-hosted marketplace license
+/// replaces the token's only when it ranks strictly higher
+/// (`LicenseRanking.compare`), so a tie keeps the token and the terms only a
+/// token carries (a seat limit, a verified token's white-label right).
+///
+/// Status ranks first. On equal status verification decides, and a
+/// marketplace license is never verified (`verification: "none"`), whatever
+/// its snapshot says: it overtakes only a token as unverified as itself, the
+/// unlicensed trial, and then only while both are usable and its entitlement
+/// ends later.
 pub fn pick_better_license(
     token: LicenseSnapshot,
     marketplace: LicenseSnapshot,
 ) -> LicenseSnapshot {
-    if marketplace.status.rank() > token.status.rank() {
+    let marketplace_wins = match marketplace.status.rank().cmp(&token.status.rank()) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            token.verification == LicenseVerification::None
+                && token.status.is_usable()
+                && marketplace.status.is_usable()
+                && matches!(
+                    (effective_end(&marketplace), effective_end(&token)),
+                    (Some(marketplace_end), Some(token_end)) if marketplace_end > token_end
+                )
+        }
+    };
+    if marketplace_wins {
         marketplace
     } else {
         token
     }
+}
+
+/// When a usable license stops entitling the installation (`effectiveEndsAt`):
+/// the end of its grace or trial when it has one, else its expiry.
+fn effective_end(snapshot: &LicenseSnapshot) -> Option<DateTime<Utc>> {
+    snapshot.grace_ends_at.or(snapshot.expires_at)
 }
 
 // ============================================================================
