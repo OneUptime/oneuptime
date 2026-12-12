@@ -797,54 +797,48 @@ impl StateTimelineEngine {
             .position(|r| r.id.eq_ignore_ascii_case(row_id))
             .ok_or_else(|| DomainError::NotFound("State timeline row not found.".to_string()))?;
 
-        let has_before = target_idx > 0;
-        let has_after = target_idx + 1 < rows.len();
-        let effect = decide_state_row_delete(has_before, has_after);
+        let before = target_idx.checked_sub(1).and_then(|i| rows.get(i));
+        let after = rows.get(target_idx + 1);
+        let effect = decide_state_row_delete(before.is_some(), after.is_some());
 
-        if effect == StateRowDeleteEffect::OnlyState {
+        // The row the record is in once this one is gone: none when it is the only row.
+        let Some(latest) = rows
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, row)| (i != target_idx).then_some(row))
+        else {
             return Err(DomainError::BadData(
                 only_state_delete_message(record_kind).to_string(),
             ));
-        }
+        };
 
         self.store
             .delete_timeline_row(record_kind, record_id, row_id)
             .await?;
 
-        match effect {
-            StateRowDeleteEffect::PreviousIsCurrentAgain => {
-                if let Some(mut prev) = rows.get(target_idx - 1).cloned() {
-                    prev.ends_at = None;
-                    self.store.save_timeline_row(prev).await?;
-                }
-            }
-            StateRowDeleteEffect::PreviousTakesOver => {
-                if let (Some(mut prev), Some(next)) =
-                    (rows.get(target_idx - 1).cloned(), rows.get(target_idx + 1))
-                {
-                    prev.ends_at = Some(next.starts_at);
-                    self.store.save_timeline_row(prev).await?;
-                }
-            }
-            StateRowDeleteEffect::NothingMoves | StateRowDeleteEffect::OnlyState => {}
+        // The row before runs on to the start of the row after, or on with no end when the
+        // deleted row was the newest.
+        if let Some(prev) = before {
+            let mut prev = prev.clone();
+            prev.ends_at = after.map(|next| next.starts_at);
+            self.store.save_timeline_row(prev).await?;
         }
 
         // The record is where its latest row now puts it (`onDeleteSuccess`): deleting the
         // row that resolved it reopens it, and one resolved again keeps the time it was
         // resolved at, or takes the time its latest row started.
-        if let Some((_, latest)) = rows.iter().enumerate().rfind(|(i, _)| *i != target_idx) {
-            let states = self
-                .store
-                .list_states(&latest.project_id, record_kind)
-                .await?;
-            let resolved = is_resolved_among(&states, &latest.state_id);
-            let resolved_at = self
-                .resolved_at_of(record_kind, record_id, resolved, latest.starts_at)
-                .await?;
-            self.store
-                .set_record_current_state(record_kind, record_id, &latest.state_id, resolved_at)
-                .await?;
-        }
+        let states = self
+            .store
+            .list_states(&latest.project_id, record_kind)
+            .await?;
+        let resolved = is_resolved_among(&states, &latest.state_id);
+        let resolved_at = self
+            .resolved_at_of(record_kind, record_id, resolved, latest.starts_at)
+            .await?;
+        self.store
+            .set_record_current_state(record_kind, record_id, &latest.state_id, resolved_at)
+            .await?;
 
         Ok(effect)
     }
