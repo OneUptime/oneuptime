@@ -1182,3 +1182,30 @@ async fn the_listeners_go_on_past_what_they_cannot_take() -> TestResult {
     serving.await??;
     Ok(())
 }
+
+/// A resource's page shows the code examples drawn for it. The template read them by names the
+/// examples are not serialized with, so every block of every resource page was empty.
+#[tokio::test]
+async fn a_resource_page_shows_its_code_examples() -> TestResult {
+    let engine = reference(true);
+    let monitor = engine
+        .catalog
+        .find_resource("monitor")
+        .ok_or("no monitor")?;
+    let examples = generate_model_code_examples(monitor, ORIGIN);
+    let page = engine
+        .render_page_html("en", "monitor")
+        .await
+        .ok_or("no page")?;
+    for shown in [
+        format!("<section data-endpoint=\"{ORIGIN}/api/monitor\">"),
+        format!("<pre class=\"code-curl\">{}</pre>", examples.curl_list),
+        format!("<pre class=\"code-js\">{}</pre>", examples.js_list),
+        format!("<pre class=\"code-curl\">{}</pre>", examples.curl_create),
+        format!("<pre class=\"code-js\">{}</pre>", examples.js_create),
+        format!("<pre class=\"code-json\">{}</pre>", examples.response_json),
+    ] {
+        assert!(page.contains(&shown), "{shown}");
+    }
+    Ok(())
+}

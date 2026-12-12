@@ -663,15 +663,15 @@ const REFERENCE_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
 <h1>{{ title }}</h1>
 <p>{{ description }}</p>
 {% if examples %}
-<section data-endpoint="{{ examples.endpoint_url }}">
+<section data-endpoint="{{ examples.endpointUrl }}">
 <h2>List {{ title }}</h2>
-<pre class="code-curl">{{ examples.curl_list }}</pre>
-<pre class="code-js">{{ examples.js_list }}</pre>
+<pre class="code-curl">{{ examples.curlList }}</pre>
+<pre class="code-js">{{ examples.jsList }}</pre>
 <h2>Create {{ title }}</h2>
-<pre class="code-curl">{{ examples.curl_create }}</pre>
-<pre class="code-js">{{ examples.js_create }}</pre>
+<pre class="code-curl">{{ examples.curlCreate }}</pre>
+<pre class="code-js">{{ examples.jsCreate }}</pre>
 <h2>Example Response</h2>
-<pre class="code-json">{{ examples.response_json }}</pre>
+<pre class="code-json">{{ examples.responseJson }}</pre>
 </section>
 {% endif %}
 </main>
