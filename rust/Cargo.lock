@@ -2479,6 +2479,7 @@ name = "ou-jobs"
 version = "18.7.0"
 dependencies = [
  "chrono",
+ "ou-testkit",
  "serde",
  "serde_json",
  "sqlx",

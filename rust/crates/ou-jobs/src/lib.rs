@@ -449,15 +449,10 @@ mod tests {
     #[tokio::test]
     async fn live_postgres_skip_locked_lease_recovery_retries_dlq_and_cron(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let pool = match std::env::var("OU_TEST_PG_URL") {
-            Ok(url) => {
-                sqlx::postgres::PgPoolOptions::new()
-                    .max_connections(8)
-                    .connect(&url)
-                    .await?
-            }
-            Err(_) => return Ok(()),
-        };
+        // Its own database, so the ou_jobs tables it creates never land in the
+        // server's shared admin database or collide with another test's.
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
         let queue = PgJobQueue::new(pool.clone());
         queue.ensure_schema().await?;
 
