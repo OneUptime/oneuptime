@@ -4,7 +4,7 @@
 <head>
     <title>{{ seo.title }}</title>
     <meta name="description" content="{{ seo.description }}">
-    {% set _faqItems = (((productConfig.faq) or ([]))) %}
+    {% set _faqList = namespace(items=[]) %}{% for f in (((productConfig.faq) or ([]))) %}{% set _faqList.items = js_push(_faqList.items, {"@type": "Question", "name": f.question, "acceptedAnswer": {"@type": "Answer", "text": f.answer}}) %}{% endfor %}{% set _faqItems = _faqList.items %}
     {% if ((_faqItems | length) > 0) %}
     <!-- FAQ Schema for rich snippets -->
     {{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": _faqItems}}) | safe }}    {% endif %}

@@ -25,7 +25,7 @@
 {{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "Organization", "@id": "https://oneuptime.com/#organization", "name": "OneUptime", "legalName": "HackerBay, Inc.", "url": "https://oneuptime.com", "logo": "https://oneuptime.com/img/ou-bb.svg", "sameAs": ["https://www.facebook.com/oneuptimeinc", "https://x.com/oneuptimehq", "https://njump.me/npub1kggtaw83q0mctlwvh854xdu3wjmen8tmq9cx9l030x2ylay6wk8qy2f2e6", "https://www.linkedin.com/company/oneuptime", "https://github.com/oneuptime/oneuptime"], "description": "OneUptime is an open-source complete observability platform. Monitor websites, APIs, and servers. Get alerts, manage incidents, and keep customers informed with status pages.", "foundingDate": "2020", "email": "support@oneuptime.com", "contactPoint": {"@type": "ContactPoint", "email": "support@oneuptime.com", "contactType": "customer service", "url": "https://oneuptime.com/support"}}}) | safe }}
 <!-- BreadcrumbList Schema -->
 {% if ((breadcrumbs) and (((breadcrumbs | length) > 0))) %}
-{{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": breadcrumbs}}) | safe }}{% endif %}
+{% set crumbList = namespace(items=[]) %}{% for crumb in breadcrumbs %}{% set crumbList.items = js_push(crumbList.items, {"@type": "ListItem", "position": loop.index, "name": crumb.name, "item": js_add(baseUrl, crumb.url)}) %}{% endfor %}{{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": crumbList.items}}) | safe }}{% endif %}
 
 <!--
     SoftwareApplication Schema for Product Pages.

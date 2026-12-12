@@ -10,7 +10,7 @@
     The questions below, for search results (Partials/json-ld.ejs writes every
     JSON-LD block), in plain words: a search result shows no code, so the
     backticks around a setting come out (Utils/AirGapped.ts, plainText).
-  #}  {{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": airGapped.faqs}}) | safe }}  {# Open Graph and Twitter tags come from head-social.ejs, built from seo. #}  {{ include_partial("head.html.j2", {"enableGoogleTagManager": ((enableGoogleTagManager) if ((enableGoogleTagManager is defined and enableGoogleTagManager is not none)) else (false))}) | safe }}
+  #}  {% set faqList = namespace(items=[]) %}{% for faq in airGapped.faqs %}{% set faqList.items = js_push(faqList.items, {"@type": "Question", "name": faq.question, "acceptedAnswer": {"@type": "Answer", "text": (js_split(faq.answer, "`") | join(""))}}) %}{% endfor %}{{ include_partial("Partials/json-ld.html.j2", {"schema": {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": faqList.items}}) | safe }}  {# Open Graph and Twitter tags come from head-social.ejs, built from seo. #}  {{ include_partial("head.html.j2", {"enableGoogleTagManager": ((enableGoogleTagManager) if ((enableGoogleTagManager is defined and enableGoogleTagManager is not none)) else (false))}) | safe }}
   <style>
     .ag-card {
       transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s ease;

@@ -2532,6 +2532,98 @@ mod tests {
         Ok(())
     }
 
+    /// Every JSON-LD block on a page, parsed.
+    fn json_ld_blocks(html: &str) -> Result<Vec<Value>, serde_json::Error> {
+        html.split(r#"<script type="application/ld+json">"#)
+            .skip(1)
+            .filter_map(|rest| rest.split("</script>").next())
+            .map(serde_json::from_str)
+            .collect()
+    }
+
+    /// The `mainEntity` of the FAQPage block on `route`.
+    async fn faq_questions(app: &Router, route: &str) -> Result<Value, Box<dyn std::error::Error>> {
+        let (_, _, html) = get_text(app, route).await?;
+        let blocks = json_ld_blocks(&html)?;
+        let faq = blocks
+            .into_iter()
+            .find(|block| block["@type"] == "FAQPage")
+            .ok_or("no FAQPage block")?;
+        Ok(faq["mainEntity"].clone())
+    }
+
+    /// FAQs as the views write them for search engines, optionally taking backticks out
+    /// (`faq.answer.split('`').join('')`).
+    fn as_questions(faqs: &Value, without_backticks: bool) -> Value {
+        let empty = Vec::new();
+        let questions = faqs.as_array().unwrap_or(&empty).iter().map(|faq| {
+            let answer = faq["answer"].as_str().unwrap_or("");
+            let text = if without_backticks {
+                answer.replace('`', "")
+            } else {
+                answer.to_string()
+            };
+            json!({
+                "@type": "Question",
+                "name": faq["question"],
+                "acceptedAnswer": { "@type": "Answer", "text": text }
+            })
+        });
+        Value::Array(questions.collect())
+    }
+
+    #[tokio::test]
+    async fn breadcrumbs_are_written_as_schema_org_list_items(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = open_app(HomeState::new(HomeServerConfig::default())?);
+        let (_, _, html) = get_text(&app, "/enterprise/air-gapped").await?;
+        let blocks = json_ld_blocks(&html)?;
+        let crumbs = blocks
+            .iter()
+            .find(|block| block["@type"] == "BreadcrumbList")
+            .ok_or("no BreadcrumbList block")?;
+        // head-social.ejs: each crumb as a ListItem with its position and full address.
+        assert_eq!(
+            crumbs["itemListElement"],
+            json!([
+                {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://oneuptime.com/"},
+                {"@type": "ListItem", "position": 2, "name": "Enterprise", "item": "https://oneuptime.com/enterprise/overview"},
+                {"@type": "ListItem", "position": 3, "name": "Self-Hosted", "item": "https://oneuptime.com/enterprise/self-hosted"},
+                {"@type": "ListItem", "position": 4, "name": "Air-Gapped", "item": "https://oneuptime.com/enterprise/air-gapped"}
+            ])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn faqs_are_written_as_schema_org_questions() -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let app = open_app(state.clone());
+        let air_gapped = &state.catalog.air_gapped;
+        assert_eq!(
+            faq_questions(&app, "/enterprise/air-gapped").await?,
+            as_questions(&air_gapped.hub["faqs"], true)
+        );
+        for (slug, raw) in &air_gapped.topics {
+            let topic: Value = serde_json::from_str(raw.get())?;
+            assert_eq!(
+                faq_questions(&app, &format!("/enterprise/air-gapped/{slug}")).await?,
+                as_questions(&topic["faqs"], true),
+                "{slug}"
+            );
+        }
+        // product-compare.ejs keeps the answers as they are.
+        for (slug, raw) in &state.catalog.compare_page_locals {
+            let locals: Value = serde_json::from_str(raw.get())?;
+            assert_eq!(
+                faq_questions(&app, &format!("/compare/{slug}")).await?,
+                as_questions(&locals["productConfig"]["faq"], false),
+                "{slug}"
+            );
+        }
+        Ok(())
+    }
+
     /// The counts product-compare.ejs works out from a comparison page's locals, as the page
     /// shows them.
     fn node_compare_snippets(locals: &Value) -> Vec<String> {
