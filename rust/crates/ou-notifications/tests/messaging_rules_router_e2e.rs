@@ -1551,7 +1551,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             .body(Body::empty())?;
         assert_eq!(app.clone().oneshot(wa_get).await?.status(), StatusCode::OK);
 
-        let wa_ev = br#"{"statuses":[{"id":"wamid.R1","status":"delivered"}]}"#;
+        let wa_ev = br#"{"object":"whatsapp_business_account","entry":[{"changes":[{"value":{"statuses":[{"id":"wamid.R1","status":"delivered"}]}}]}]}"#;
         let wa_post = Request::builder()
             .method("POST")
             .uri(format!("{prefix}/whatsapp/webhook"))
@@ -1560,7 +1560,12 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
                 sign_oneuptime_webhook("wa-sec", wa_ev),
             )
             .body(Body::from(&wa_ev[..]))?;
-        assert_eq!(app.clone().oneshot(wa_post).await?.status(), StatusCode::OK);
+        let wa_resp = app.clone().oneshot(wa_post).await?;
+        assert_eq!(wa_resp.status(), StatusCode::OK);
+        let wa_body = wa_resp.into_body().collect().await?.to_bytes();
+        let wa_ack: Value = serde_json::from_slice(&wa_body)?;
+        // The send above logged wamid.R1 as sent; Meta's delivery status advances it.
+        assert_eq!(wa_ack, json!({ "ok": true, "updated": 1 }));
 
         // Outgoing signed webhook
         let (st, _) = send_json(

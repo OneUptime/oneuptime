@@ -965,71 +965,123 @@ struct WhatsAppVerifyQuery {
     challenge: Option<String>,
 }
 
+/// Meta's webhook verification, as Node's `API/WhatsApp.ts` (`GET /webhook`) answers
+/// it: only a `subscribe` request carrying a challenge is answered (`400` otherwise),
+/// echoing the challenge when the verify token matches the configured one (`403`
+/// otherwise, and always while none is configured).
 async fn handle_whatsapp_webhook_verify(
     State(state): State<Arc<NotificationRouterState>>,
     Query(q): Query<WhatsAppVerifyQuery>,
 ) -> Response {
-    let expected = state.whatsapp_verify_token.as_deref().unwrap_or("");
-    if q.mode.as_deref() == Some("subscribe")
-        && !expected.is_empty()
-        && constant_time_str_eq(q.verify_token.as_deref().unwrap_or(""), expected)
-    {
-        return (StatusCode::OK, q.challenge.unwrap_or_default()).into_response();
+    let (Some("subscribe"), Some(challenge)) = (
+        q.mode.as_deref(),
+        q.challenge.filter(|challenge| !challenge.is_empty()),
+    ) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "not a whatsapp webhook verification request",
+        );
+    };
+    let expected = state.whatsapp_verify_token.as_deref().map_or("", str::trim);
+    let provided = q.verify_token.as_deref().map_or("", str::trim);
+    if expected.is_empty() || !constant_time_str_eq(provided, expected) {
+        return json_error(StatusCode::FORBIDDEN, "whatsapp verification failed");
     }
-    json_error(StatusCode::FORBIDDEN, "whatsapp verification failed")
+    (StatusCode::OK, challenge).into_response()
 }
 
+/// The statuses of a Meta webhook event: `entry[].changes[].value.statuses[]` of a
+/// `whatsapp_business_account` event, where Meta puts them (Node's `API/WhatsApp.ts`).
+fn whatsapp_status_items(event: &Value) -> Vec<&Value> {
+    if event.get("object").and_then(Value::as_str) != Some("whatsapp_business_account") {
+        return Vec::new();
+    }
+    event
+        .get("entry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("changes").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|change| change.pointer("/value/statuses").and_then(Value::as_array))
+        .flatten()
+        .collect()
+}
+
+/// How long ago Meta says a status happened. Meta sends `timestamp` as a string of
+/// Unix seconds; a status without a readable one is never recent (Node's
+/// `isRecentStatus`, `API/WhatsApp.ts`).
+fn whatsapp_status_age_secs(item: &Value, now: i64) -> Option<i64> {
+    let ts = match item.get("timestamp")? {
+        Value::String(raw) => raw.trim().parse::<i64>().ok()?,
+        other => other.as_i64()?,
+    };
+    Some((now - ts).max(0))
+}
+
+/// Meta's delivery statuses, authenticated as Node's `WhatsAppAuthorization` does it
+/// (the signature is the only authentication, so an unset app secret refuses every
+/// event, with `400` as every refusal there). Every status is applied before the
+/// answer, and `503` asks Meta to send the event again when a recent status names a
+/// message not known yet.
 async fn handle_whatsapp_webhook_event(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(secret) = state.whatsapp_app_secret.as_deref() {
-        let sig = header_str(&headers, "x-hub-signature-256").unwrap_or("");
-        if !verify_whatsapp_signature(secret, &body, sig) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid whatsapp signature");
-        }
-    }
-    let parsed: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+    let Some(secret) = state
+        .whatsapp_app_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+    else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "whatsapp app secret not configured",
+        );
     };
+    let sig = header_str(&headers, "x-hub-signature-256").unwrap_or("");
+    if !verify_whatsapp_signature(secret, &body, sig) {
+        return json_error(StatusCode::BAD_REQUEST, "invalid whatsapp signature");
+    }
+    let Ok(event) = serde_json::from_slice::<Value>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid json");
+    };
+    let now = Utc::now().timestamp();
     let mut updated = 0usize;
-    if let Some(statuses) = parsed.get("statuses").and_then(Value::as_array) {
+    let mut send_again = false;
+    {
         let mut store = state.whatsapp_statuses.lock();
-        let now = Utc::now().timestamp();
-        for item in statuses {
-            let Some(msg_id) = item.get("id").and_then(Value::as_str) else {
+        for item in whatsapp_status_items(&event) {
+            let (Some(msg_id), Some(next)) = (
+                item.get("id").and_then(Value::as_str),
+                item.get("status")
+                    .and_then(|raw| WhatsAppDeliveryStatus::deserialize(raw).ok()),
+            ) else {
                 continue;
             };
-            let Some(status_str) = item.get("status").and_then(Value::as_str) else {
-                continue;
-            };
-            let next = match status_str {
-                "sent" => WhatsAppDeliveryStatus::Sent,
-                "delivered" => WhatsAppDeliveryStatus::Delivered,
-                "read" => WhatsAppDeliveryStatus::Read,
-                "failed" => WhatsAppDeliveryStatus::Failed,
-                _ => continue,
-            };
-            if let Some(&current) = store.get(msg_id) {
-                if can_transition_whatsapp_status(Some(current), next) {
-                    store.insert(msg_id.to_owned(), next);
-                    updated += 1;
+            match store.get(msg_id).copied() {
+                Some(current) => {
+                    if can_transition_whatsapp_status(Some(current), next) {
+                        store.insert(msg_id.to_owned(), next);
+                        updated += 1;
+                    }
                 }
-            } else {
-                let ts = item.get("timestamp").and_then(Value::as_i64).unwrap_or(now);
-                let age = (now - ts).max(0);
-                let status = whatsapp_unknown_id_http_status(age, false);
-                if status == StatusCode::SERVICE_UNAVAILABLE {
-                    return (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({ "retry": true, "unknown_id": msg_id })),
-                    )
-                        .into_response();
+                None => {
+                    send_again |= whatsapp_status_age_secs(item, now).is_some_and(|age| {
+                        whatsapp_unknown_id_http_status(age, false)
+                            == StatusCode::SERVICE_UNAVAILABLE
+                    });
                 }
             }
         }
+    }
+    if send_again {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "retry": true, "updated": updated })),
+        )
+            .into_response();
     }
     (
         StatusCode::OK,
