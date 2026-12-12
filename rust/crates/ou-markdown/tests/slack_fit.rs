@@ -1,7 +1,15 @@
 //! Slack section texts and pipe tables: `chunk_slack_section_text` and
-//! `convert_markdown_tables_for_slack`.
+//! `convert_markdown_tables_for_slack`. The section texts are what Node's
+//! `SlackUtil.splitSectionText` (Server/Utils/Workspace/Slack/Slack.ts)
+//! returns for the same text with the same section length.
 
-use ou_markdown::{chunk_slack_section_text, convert_markdown_tables_for_slack};
+use ou_markdown::{
+    chunk_slack_section_text, convert_markdown_tables_for_slack, SLACK_TRUNCATED_SECTION_NOTE,
+};
+
+fn strings(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|text| (*text).to_owned()).collect()
+}
 
 #[test]
 fn text_is_split_between_lines_when_the_next_line_does_not_fit() {
@@ -16,6 +24,88 @@ fn line_longer_than_the_limit_is_cut_into_pieces_that_fit() {
     assert_eq!(
         chunk_slack_section_text(&"x".repeat(25), 10),
         vec!["x".repeat(10), "x".repeat(10), "x".repeat(5)]
+    );
+}
+
+#[test]
+fn text_is_split_between_paragraphs_first() {
+    assert_eq!(
+        chunk_slack_section_text("p1 aaaa\n\np2 bbbb\n\np3 cccc", 16),
+        strings(&["p1 aaaa\n\np2 bbbb", "p3 cccc"])
+    );
+}
+
+#[test]
+fn indented_lines_stay_with_the_line_before_them() {
+    assert_eq!(
+        chunk_slack_section_text("item one\n  more of one\n  and more\nitem two", 30),
+        strings(&["item one\n  more of one", "  and more\nitem two"])
+    );
+}
+
+#[test]
+fn indented_first_line_is_a_group_of_its_own() {
+    assert_eq!(
+        chunk_slack_section_text("  lead line\nitem one\n  sub of one", 20),
+        strings(&["  lead line", "item one", "  sub of one"])
+    );
+}
+
+#[test]
+fn line_is_cut_after_its_last_space_in_the_second_half() {
+    assert_eq!(
+        chunk_slack_section_text(&"word ".repeat(10), 22),
+        strings(&["word word word word ", "word word word word ", "word word "])
+    );
+    assert_eq!(
+        chunk_slack_section_text("ab cdefghijklmnopqrstuvwxyz", 10),
+        strings(&["ab cdefghi", "jklmnopqrs", "tuvwxyz"])
+    );
+}
+
+#[test]
+fn code_block_a_section_cuts_through_is_closed_and_opened_again() {
+    let x12 = format!("```\n{}\n```", "x".repeat(12));
+    assert_eq!(
+        chunk_slack_section_text(&format!("```\n{}\n```", "x".repeat(40)), 20),
+        vec![
+            "```\n```".to_owned(),
+            x12.clone(),
+            x12.clone(),
+            x12,
+            format!("```\n{}\n```", "x".repeat(4)),
+        ]
+    );
+}
+
+#[test]
+fn text_past_ten_sections_ends_with_the_note() {
+    let paragraph = "para para para para para ";
+    let sections = chunk_slack_section_text(&format!("{paragraph}\n\n").repeat(40), 100);
+    let full = [paragraph; 3].join("\n\n");
+    let mut expected = vec![full; 9];
+    expected.push(format!("{paragraph}{SLACK_TRUNCATED_SECTION_NOTE}"));
+    assert_eq!(sections, expected);
+}
+
+#[test]
+fn code_block_cut_short_is_closed_before_the_note() {
+    let sections = chunk_slack_section_text(&format!("```\n{}```", "line\n".repeat(300)), 100);
+    assert_eq!(sections.len(), 10);
+    assert_eq!(
+        sections[9],
+        format!(
+            "```\n{}\n```{SLACK_TRUNCATED_SECTION_NOTE}",
+            ["line"; 8].join("\n")
+        )
+    );
+}
+
+#[test]
+fn text_of_nothing_but_white_space_is_one_empty_section() {
+    assert_eq!(
+        chunk_slack_section_text(&" \n\n \n".repeat(40), 100),
+        vec![String::new()]
     );
 }
 

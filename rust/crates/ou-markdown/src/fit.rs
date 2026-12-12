@@ -536,8 +536,29 @@ pub fn convert_markdown_tables_for_slack(markdown: &str) -> String {
     out.join("\n")
 }
 
-/// Splits Slack `mrkdwn` text into chunks `<= max_len` (default 3,000), cleanly
-/// closing and reopening `` ``` `` fenced code blocks when a boundary falls inside one.
+/// Most section blocks one Markdown payload is split into (Node's
+/// `SlackUtil.MAX_SECTIONS_PER_MARKDOWN_BLOCK`).
+pub const SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK: usize = 10;
+/// Ends the last section of a payload that did not fit in
+/// [`SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK`] sections (Node's
+/// `SlackUtil.TRUNCATED_SECTION_NOTE`).
+pub const SLACK_TRUNCATED_SECTION_NOTE: &str =
+    "\n\n_\u{2026} (truncated \u{2014} see OneUptime for the full text)_";
+
+const SLACK_CODE_FENCE: &str = "```";
+const SLACK_CODE_FENCE_CLOSE: &str = "\n```";
+const SLACK_CODE_FENCE_REOPEN: &str = "```\n";
+
+/// Splits Slack `mrkdwn` text into section texts of at most `max_len` UTF-16
+/// units, as Node's `SlackUtil.splitSectionText` (Server/Utils/Workspace/
+/// Slack/Slack.ts) does with `max_len` as its section length: between
+/// paragraphs where it can, else between groups of indented lines, else
+/// between lines, else in a line at its last space in the second half. A
+/// ``` code block that a section boundary cuts through is closed and opened
+/// again. Text that needs more than [`SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK`]
+/// sections keeps that many, the last ending with
+/// [`SLACK_TRUNCATED_SECTION_NOTE`]. Text that fits is returned as it is; empty
+/// text gives no section.
 pub fn chunk_slack_section_text(text: &str, max_len: usize) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
@@ -546,77 +567,174 @@ pub fn chunk_slack_section_text(text: &str, max_len: usize) -> Vec<String> {
         return vec![text.to_owned()];
     }
 
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut in_code_block = false;
-    let fence_reserve = 5; // "\n```" + safety
-
-    for line in text.split('\n') {
-        let trimmed = line.trim_start();
-        let toggles_fence = trimmed.starts_with("```");
-
-        let needed = if current.is_empty() {
-            utf16_len(line)
-        } else {
-            utf16_len(line) + 1
-        };
-        let limit = if in_code_block {
-            max_len.saturating_sub(fence_reserve)
-        } else {
-            max_len
-        };
-
-        if !current.is_empty() && utf16_len(&current) + needed > limit {
-            if in_code_block {
-                current.push_str("\n```");
-            }
-            chunks.push(std::mem::take(&mut current));
-            if in_code_block {
-                current.push_str("```\n");
-            }
-        }
-
-        if utf16_len(line) > limit {
-            let mut rem = line;
-            while utf16_len(rem) > limit {
-                let piece = cut_to_length(rem, limit.max(1));
-                let taken = if piece.is_empty() {
-                    rem.chars().next().map_or(0, char::len_utf8)
-                } else {
-                    piece.len()
-                };
-                if !current.is_empty() {
-                    current.push('\n');
-                }
-                current.push_str(&rem[..taken]);
-                if in_code_block {
-                    current.push_str("\n```");
-                }
-                chunks.push(std::mem::take(&mut current));
-                if in_code_block {
-                    current.push_str("```\n");
-                }
-                rem = &rem[taken..];
-            }
-            if !rem.is_empty() {
-                current.push_str(rem);
-            }
-        } else {
-            if !current.is_empty() && !current.ends_with('\n') {
-                current.push('\n');
-            }
-            current.push_str(line);
-        }
-
-        if toggles_fence {
-            in_code_block = !in_code_block;
-        }
+    let piece_max_len = if text.contains(SLACK_CODE_FENCE) {
+        max_len.saturating_sub(SLACK_CODE_FENCE_REOPEN.len() + SLACK_CODE_FENCE_CLOSE.len())
+    } else {
+        max_len
+    };
+    let mut pieces = split_slack_text_at_boundaries(text, piece_max_len);
+    if pieces.is_empty() {
+        // Nothing but white space: there is nothing to show.
+        return vec![String::new()];
     }
 
-    if !current.is_empty() {
-        chunks.push(current);
+    let is_truncated = pieces.len() > SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK;
+    if is_truncated {
+        // The last section shown keeps what fits before the note.
+        let last = std::mem::take(&mut pieces[SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK - 1]);
+        let note_len = utf16_len(SLACK_TRUNCATED_SECTION_NOTE);
+        pieces.truncate(SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK - 1);
+        pieces.push(
+            split_slack_text_at_boundaries(&last, piece_max_len.saturating_sub(note_len))
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+        );
     }
-    chunks
+
+    let count = pieces.len();
+    let mut is_inside_code_block = false;
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(index, piece)| {
+            let is_last = index + 1 == count;
+            let mut section = if is_inside_code_block {
+                format!("{SLACK_CODE_FENCE_REOPEN}{piece}")
+            } else {
+                piece.clone()
+            };
+            // An odd number of fences opens or closes a code block.
+            if piece.matches(SLACK_CODE_FENCE).count() % 2 == 1 {
+                is_inside_code_block = !is_inside_code_block;
+            }
+            if is_inside_code_block && (!is_last || is_truncated) {
+                section.push_str(SLACK_CODE_FENCE_CLOSE);
+            }
+            if is_last && is_truncated {
+                section.push_str(SLACK_TRUNCATED_SECTION_NOTE);
+            }
+            section
+        })
+        .collect()
+}
+
+/// Node's `splitTextAtBoundaries`: paragraphs, then groups of indented lines,
+/// then lines, then cuts in a line, packed into pieces of at most `max_len`
+/// UTF-16 units, without the line breaks around them and leaving out pieces
+/// of nothing but white space.
+fn split_slack_text_at_boundaries(text: &str, max_len: usize) -> Vec<String> {
+    let mut cut_line = |line: &str| hard_cut_slack_line(line, max_len);
+    let mut split_group =
+        |group: &str| pack_slack_section_pieces(group.split('\n'), "\n", max_len, &mut cut_line);
+    let mut split_paragraph = |paragraph: &str| {
+        let groups = group_indented_slack_lines(paragraph);
+        pack_slack_section_pieces(
+            groups.iter().map(String::as_str),
+            "\n",
+            max_len,
+            &mut split_group,
+        )
+    };
+    pack_slack_section_pieces(text.split("\n\n"), "\n\n", max_len, &mut split_paragraph)
+        .into_iter()
+        .map(|piece| piece.trim_matches(['\n', '\r']).to_owned())
+        .filter(|piece| !piece.trim().is_empty())
+        .collect()
+}
+
+/// Node's `packSectionPieces`: joins units with `separator` while they fit in
+/// `max_len` UTF-16 units, and splits a unit that is longer on its own.
+fn pack_slack_section_pieces<'a>(
+    units: impl Iterator<Item = &'a str>,
+    separator: &str,
+    max_len: usize,
+    split_oversized_unit: &mut dyn FnMut(&str) -> Vec<String>,
+) -> Vec<String> {
+    let separator_len = utf16_len(separator);
+    let mut pieces = Vec::new();
+    // The piece being packed and its length; none until the first unit, so
+    // an empty unit still keeps its separator.
+    let mut current: Option<(String, usize)> = None;
+
+    for unit in units {
+        let unit_len = utf16_len(unit);
+        if let Some((mut piece, piece_len)) = current.take() {
+            if piece_len + separator_len + unit_len <= max_len {
+                piece.push_str(separator);
+                piece.push_str(unit);
+                current = Some((piece, piece_len + separator_len + unit_len));
+                continue;
+            }
+            pieces.push(piece);
+        }
+        if unit_len <= max_len {
+            current = Some((unit.to_owned(), unit_len));
+            continue;
+        }
+        let mut parts = split_oversized_unit(unit);
+        let last = parts.pop();
+        pieces.extend(parts);
+        current = last.map(|part| {
+            let part_len = utf16_len(&part);
+            (part, part_len)
+        });
+    }
+
+    pieces.extend(current.map(|(piece, _)| piece));
+    pieces
+}
+
+/// Node's `groupIndentedLines`: a line starting with a space or a tab goes
+/// with the line before it.
+fn group_indented_slack_lines(paragraph: &str) -> Vec<String> {
+    let mut groups: Vec<String> = Vec::new();
+    for line in paragraph.split('\n') {
+        if line.starts_with([' ', '\t']) {
+            if let Some(group) = groups.last_mut() {
+                group.push('\n');
+                group.push_str(line);
+                continue;
+            }
+        }
+        groups.push(line.to_owned());
+    }
+    groups
+}
+
+/// Node's `hardCutLine`: cuts a line into pieces of at most `max_len` UTF-16
+/// units, after its last space when that is in the second half, else between
+/// whole characters. A character wider than `max_len` is taken whole, so
+/// every cut moves on.
+fn hard_cut_slack_line(line: &str, max_len: usize) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut rest = line;
+
+    while utf16_len(rest) > max_len {
+        let mut units = 0usize;
+        let mut cut = 0usize;
+        let mut after_last_space = None;
+        for (idx, ch) in rest.char_indices() {
+            if units + ch.len_utf16() > max_len {
+                break;
+            }
+            units += ch.len_utf16();
+            cut = idx + ch.len_utf8();
+            if ch == ' ' {
+                after_last_space = Some((cut, units));
+            }
+        }
+        let cut = match after_last_space {
+            Some((space_cut, space_units)) if space_units >= max_len.div_ceil(2) => space_cut,
+            _ if cut == 0 => rest.chars().next().map_or(rest.len(), char::len_utf8),
+            _ => cut,
+        };
+        pieces.push(rest[..cut].to_owned());
+        rest = &rest[cut..];
+    }
+
+    pieces.push(rest.to_owned());
+    pieces
 }
 
 // ============================================================================
