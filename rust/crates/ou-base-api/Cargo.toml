@@ -1,0 +1,31 @@
+[package]
+name = "ou-base-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+http.workspace = true
+ou-cache.workspace = true
+ou-crypto.workspace = true
+ou-db-pg.workspace = true
+ou-schema-ir.workspace = true
+ou-wire.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true

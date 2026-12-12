@@ -1,0 +1,1691 @@
+//! Generic `BaseApiRouter` factory mounting CRUD HTTP routes for all 659 CRUD-enabled
+//! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
+
+use crate::auth::{authenticate_request, AuthRequestInput, AuthResolver};
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::Router;
+use ou_crypto::extract_inline_image_tokens;
+use ou_db_pg::{
+    has_markdown_columns, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
+    DatabaseRequestType, DbError, InteractionProps, OwnerTableRegistry, PgExecutor, PgHooks,
+    PgService, PgServiceConfig, ReadReplicaRouter,
+};
+use ou_schema_ir::{pg_tables, PgTableDescriptor};
+use ou_wire::{
+    deserialize_value, format_fields_left_out, is_valid_request_id, serialize_value, ErrorField,
+    ListData, PaginationQuery, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, HEADER_REQUEST_ID, LIMIT_MAX,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Descriptor of an inline Markdown file returned by `GET|POST /<path>/:id/markdown-files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownFileEntry {
+    /// Inline image access token.
+    pub token: String,
+    /// Original file name.
+    pub name: String,
+    /// MIME content type.
+    pub content_type: String,
+    /// Base64-encoded file bytes.
+    pub data_base64: String,
+}
+
+/// Pluggable inline Markdown file reader backing `GET|POST /<path>/:id/markdown-files`.
+#[async_trait]
+pub trait MarkdownFilesResolver: Send + Sync {
+    /// Resolves inline image tokens extracted from a caller-readable record.
+    /// Returns `(files_found, left_out_tokens)`.
+    async fn resolve_tokens(
+        &self,
+        tokens: &[String],
+        props: &InteractionProps,
+    ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError>;
+}
+
+/// Default `MarkdownFilesResolver` returning tokens as `leftOut` when no blob store is wired.
+#[derive(Debug, Default)]
+pub struct NoopMarkdownFilesResolver;
+
+#[async_trait]
+impl MarkdownFilesResolver for NoopMarkdownFilesResolver {
+    async fn resolve_tokens(
+        &self,
+        tokens: &[String],
+        _props: &InteractionProps,
+    ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError> {
+        Ok((Vec::new(), tokens.to_vec()))
+    }
+}
+
+/// Configuration for building a `BaseApiRouter`.
+pub struct BaseApiConfig {
+    /// Underlying Postgres executor (`SqlxPgExecutor` or `InMemoryPgExecutor`).
+    pub executor: Arc<dyn PgExecutor>,
+    /// Authentication & tenant resolver (`AuthResolver`).
+    pub auth_resolver: Arc<dyn AuthResolver>,
+    /// Core `PgService` configuration (encryption keys, RBAC, emitters, replica router).
+    pub service_config: PgServiceConfig,
+    /// Optional per-model `PgHooks` overrides keyed by exact Postgres table name.
+    pub hooks: HashMap<&'static str, Arc<dyn PgHooks>>,
+    /// Optional inline Markdown file resolver for `/:id/markdown-files`.
+    pub markdown_files_resolver: Option<Arc<dyn MarkdownFilesResolver>>,
+    /// Optional URL mount prefix (e.g. `""` or `"/api"`).
+    pub mount_prefix: String,
+}
+
+impl std::fmt::Debug for BaseApiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BaseApiConfig")
+            .field("mount_prefix", &self.mount_prefix)
+            .field("hook_count", &self.hooks.len())
+            .field(
+                "has_markdown_resolver",
+                &self.markdown_files_resolver.is_some(),
+            )
+            .finish()
+    }
+}
+
+/// Shared runtime state held by every mounted `BaseApiRouter` handler.
+#[derive(Clone)]
+pub struct BaseApiState {
+    service: Arc<PgService>,
+    auth_resolver: Arc<dyn AuthResolver>,
+    markdown_resolver: Arc<dyn MarkdownFilesResolver>,
+}
+
+impl std::fmt::Debug for BaseApiState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BaseApiState")
+            .field("service", &self.service)
+            .finish()
+    }
+}
+
+/// Summary of mounted routes produced by `BaseApiRouter::build_with_stats`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountedRouteSummary {
+    /// Total Postgres models in `ou-schema-ir::pg_tables()`.
+    pub total_pg_models: usize,
+    /// Total CRUD-enabled models mounted (`crud_api_path.is_some()`).
+    pub mounted_crud_models: usize,
+    /// Models with conditional `/:id/markdown-files` routes mounted.
+    pub markdown_files_models: usize,
+    /// Models with conditional `/record-ownership` routes mounted.
+    pub record_ownership_models: usize,
+    /// Models with conditional `/:id/move` routes mounted.
+    pub move_in_list_models: usize,
+}
+
+/// Generic `BaseAPI` router factory mounting all CRUD endpoints from `ou-schema-ir`.
+#[derive(Debug, Clone, Copy)]
+pub struct BaseApiRouter;
+
+impl BaseApiRouter {
+    /// Builds an Axum `Router` mounting every CRUD-enabled table in `ou-schema-ir::pg_tables()`.
+    pub fn build(config: BaseApiConfig) -> Router {
+        Self::build_with_summary(config).0
+    }
+
+    /// Builds the Axum `Router` and returns exact mounted route statistics.
+    pub fn build_with_summary(config: BaseApiConfig) -> (Router, MountedRouteSummary) {
+        let mut pg_service = PgService::new(config.executor, config.service_config);
+        for (table_name, hooks) in config.hooks {
+            pg_service.register_hooks(table_name, hooks);
+        }
+        let state = BaseApiState {
+            service: Arc::new(pg_service),
+            auth_resolver: config.auth_resolver,
+            markdown_resolver: config
+                .markdown_files_resolver
+                .unwrap_or_else(|| Arc::new(NoopMarkdownFilesResolver)),
+        };
+
+        let prefix = config.mount_prefix.trim_end_matches('/').to_string();
+        let tables = pg_tables();
+        let mut router = Router::new();
+        let mut summary = MountedRouteSummary {
+            total_pg_models: tables.len(),
+            mounted_crud_models: 0,
+            markdown_files_models: 0,
+            record_ownership_models: 0,
+            move_in_list_models: 0,
+        };
+
+        for table in tables {
+            let Some(crud_path) = table.crud_api_path else {
+                continue;
+            };
+            summary.mounted_crud_models += 1;
+            let base = format!("{prefix}{crud_path}");
+
+            // POST <path> (createItem)
+            router = router.route(
+                &base,
+                post(
+                    move |State(st): State<BaseApiState>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_create(&st, table, headers, qp, body).await
+                    },
+                ),
+            );
+
+            // POST|GET <path>/get-list
+            let list_path = format!("{base}/get-list");
+            router = router.route(
+                &list_path,
+                post(
+                    move |State(st): State<BaseApiState>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_get_list(&st, table, headers, qp, body).await
+                    },
+                )
+                .get(
+                    move |State(st): State<BaseApiState>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_get_list(&st, table, headers, qp, Bytes::new()).await
+                    },
+                ),
+            );
+
+            // POST <path>/count
+            let count_path = format!("{base}/count");
+            router = router.route(
+                &count_path,
+                post(
+                    move |State(st): State<BaseApiState>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_count(&st, table, headers, qp, body).await
+                    },
+                ),
+            );
+
+            // POST <path>/count-by-group
+            let cbg_path = format!("{base}/count-by-group");
+            router = router.route(
+                &cbg_path,
+                post(
+                    move |State(st): State<BaseApiState>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_count_by_group(&st, table, headers, qp, body).await
+                    },
+                ),
+            );
+
+            // POST|GET <path>/{id}/get-item
+            let get_item_path = format!("{base}/{{id}}/get-item");
+            router = router.route(
+                &get_item_path,
+                post(
+                    move |State(st): State<BaseApiState>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_get_item(&st, table, id, headers, qp, body).await
+                    },
+                )
+                .get(
+                    move |State(st): State<BaseApiState>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_get_item(&st, table, id, headers, qp, Bytes::new()).await
+                    },
+                ),
+            );
+
+            // PUT <path>/{id} and DELETE <path>/{id}
+            let by_id_path = format!("{base}/{{id}}");
+            router = router.route(
+                &by_id_path,
+                put(
+                    move |State(st): State<BaseApiState>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_update_item(&st, table, id, headers, qp, body).await
+                    },
+                )
+                .delete(
+                    move |State(st): State<BaseApiState>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_delete_item(&st, table, id, headers, qp, body).await
+                    },
+                ),
+            );
+
+            // POST <path>/{id}/update-item
+            let update_item_path = format!("{base}/{{id}}/update-item");
+            router = router.route(
+                &update_item_path,
+                post(
+                    move |State(st): State<BaseApiState>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_update_item(&st, table, id, headers, qp, body).await
+                    },
+                ),
+            );
+
+            // POST <path>/{id}/delete-item
+            let delete_item_path = format!("{base}/{{id}}/delete-item");
+            router = router.route(
+                &delete_item_path,
+                post(
+                    move |State(st): State<BaseApiState>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>,
+                          body: Bytes| async move {
+                        handle_delete_item(&st, table, id, headers, qp, body).await
+                    },
+                ),
+            );
+
+            // Conditional: GET|POST <path>/{id}/markdown-files
+            if has_markdown_columns(table) {
+                summary.markdown_files_models += 1;
+                let md_path = format!("{base}/{{id}}/markdown-files");
+                router = router.route(
+                    &md_path,
+                    get(
+                        move |State(st): State<BaseApiState>,
+                              Path(id): Path<String>,
+                              headers: HeaderMap,
+                              Query(qp): Query<HashMap<String, String>>| async move {
+                            handle_markdown_files(&st, table, id, headers, qp).await
+                        },
+                    )
+                    .post(
+                        move |State(st): State<BaseApiState>,
+                              Path(id): Path<String>,
+                              headers: HeaderMap,
+                              Query(qp): Query<HashMap<String, String>>| async move {
+                            handle_markdown_files(&st, table, id, headers, qp).await
+                        },
+                    ),
+                );
+            }
+
+            // Conditional: POST <path>/record-ownership
+            if OwnerTableRegistry::has_owner_tables(table.table_name) {
+                summary.record_ownership_models += 1;
+                let own_path = format!("{base}/record-ownership");
+                router = router.route(
+                    &own_path,
+                    post(
+                        move |State(st): State<BaseApiState>,
+                              headers: HeaderMap,
+                              Query(qp): Query<HashMap<String, String>>,
+                              body: Bytes| async move {
+                            handle_record_ownership(&st, table, headers, qp, body).await
+                        },
+                    ),
+                );
+            }
+
+            // Conditional: POST <path>/{id}/move
+            if list_order_spec(table.table_name).is_some() {
+                summary.move_in_list_models += 1;
+                let move_path = format!("{base}/{{id}}/move");
+                router = router.route(
+                    &move_path,
+                    post(
+                        move |State(st): State<BaseApiState>,
+                              Path(id): Path<String>,
+                              headers: HeaderMap,
+                              Query(qp): Query<HashMap<String, String>>,
+                              body: Bytes| async move {
+                            handle_move_item(&st, table, id, headers, qp, body).await
+                        },
+                    ),
+                );
+            }
+        }
+
+        (router.with_state(state), summary)
+    }
+}
+
+// ============================================================================
+// HTTP Handlers & Wire Helpers
+// ============================================================================
+
+fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, DbError> {
+    if bytes.is_empty() {
+        return Ok(Map::new());
+    }
+    let raw: Value = serde_json::from_slice(bytes)
+        .map_err(|e| DbError::BadData(format!("Invalid JSON body: {e}")))?;
+    let wire = deserialize_value(&raw, false)
+        .map_err(|e| DbError::BadData(format!("Invalid wire payload: {e}")))?;
+    match serialize_value(&wire) {
+        Value::Object(map) => Ok(map),
+        Value::Null => Ok(Map::new()),
+        _ => Err(DbError::BadData(
+            "Request body must be a JSON object.".to_string(),
+        )),
+    }
+}
+
+fn req_id_from_headers(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-request-id")
+        .or_else(|| headers.get(HEADER_REQUEST_ID))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| is_valid_request_id(s))
+        .map(ToString::to_string)
+}
+
+fn json_response(
+    status: StatusCode,
+    body: Value,
+    extra_headers: Vec<(HeaderName, HeaderValue)>,
+) -> Response {
+    let payload = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    for (k, v) in extra_headers {
+        headers.insert(k, v);
+    }
+    (status, headers, payload).into_response()
+}
+
+fn csv_response(csv_text: String) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    (StatusCode::OK, headers, csv_text).into_response()
+}
+
+fn error_response(err: &DbError, request_id: Option<&str>) -> Response {
+    let wire = err.to_wire_error(ErrorField::Message, request_id);
+    let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut extra = Vec::new();
+    if let Some(ra) = wire.retry_after {
+        if let Ok(hv) = HeaderValue::from_str(&ra) {
+            extra.push((header::RETRY_AFTER, hv));
+        }
+    }
+    json_response(status, Value::Object(wire.body), extra)
+}
+
+async fn auth_for(
+    state: &BaseApiState,
+    headers: HeaderMap,
+    query_params: HashMap<String, String>,
+    body: Option<Map<String, Value>>,
+) -> Result<InteractionProps, DbError> {
+    let input = AuthRequestInput {
+        path_params: HashMap::new(),
+        query_params,
+        headers,
+        body,
+    };
+    authenticate_request(state.auth_resolver.as_ref(), &input).await
+}
+
+fn parse_u64_param(
+    qp: &HashMap<String, String>,
+    body: &Map<String, Value>,
+    keys: &[&str],
+) -> Option<i64> {
+    for &k in keys {
+        if let Some(s) = qp.get(k) {
+            if let Ok(v) = s.trim().parse::<i64>() {
+                return Some(v);
+            }
+        }
+        if let Some(v) = body.get(k) {
+            if let Some(n) = v.as_i64() {
+                return Some(n);
+            }
+            if let Some(s) = v.as_str() {
+                if let Ok(n) = s.trim().parse::<i64>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_bool_param(qp: &HashMap<String, String>, body: &Map<String, Value>, key: &str) -> bool {
+    if let Some(s) = qp.get(key) {
+        return s.trim().eq_ignore_ascii_case("true");
+    }
+    match body.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+fn parse_count_up_to(
+    qp: &HashMap<String, String>,
+    body: &Map<String, Value>,
+) -> Result<Option<u64>, DbError> {
+    let raw: Option<Value> = qp
+        .get("countUpTo")
+        .map(|s| Value::String(s.clone()))
+        .or_else(|| body.get("countUpTo").cloned());
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    if val.is_null() || val.as_str().is_some_and(|s| s.trim().is_empty()) {
+        return Ok(None);
+    }
+    let parsed = match &val {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    };
+    match parsed {
+        Some(n) if n >= 1 => Ok(Some(n as u64)),
+        _ => Err(DbError::BadData(
+            "The list's countUpTo must be a whole number of at least 1.".to_string(),
+        )),
+    }
+}
+
+async fn handle_create(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let props = match auth_for(state, headers, qp, Some(body.clone())).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+
+    let mut data = match body.get("data").and_then(Value::as_object) {
+        Some(obj) => obj.clone(),
+        None => {
+            return error_response(
+                &DbError::BadData(
+                    "Invalid request body. Expected { \"data\": { ...fields... } }.".to_string(),
+                ),
+                req_id.as_deref(),
+            )
+        }
+    };
+
+    // Track retired columns and clear top-level `_id`/`id` (BaseAPI create parity)
+    let mut initial_left_out = Vec::new();
+    for key in data.keys() {
+        if is_retired_column(table, key) {
+            initial_left_out.push(key.clone());
+        }
+    }
+    data.remove("_id");
+    data.remove("id");
+
+    match state
+        .service
+        .create(table, data, &props, initial_left_out)
+        .await
+    {
+        Ok(res) => {
+            let mut extra = Vec::new();
+            let refs: Vec<&str> = res.fields_left_out.iter().map(String::as_str).collect();
+            if let Some(hdr_val) = format_fields_left_out(refs) {
+                if let (Ok(name), Ok(val)) = (
+                    HeaderName::from_lowercase(
+                        HEADER_FIELDS_LEFT_OUT.to_ascii_lowercase().as_bytes(),
+                    ),
+                    HeaderValue::from_str(&hdr_val),
+                ) {
+                    extra.push((name, val));
+                }
+            }
+            json_response(StatusCode::OK, Value::Object(res.record), extra)
+        }
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+async fn handle_get_list(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let mut props = match auth_for(state, headers, qp.clone(), Some(body.clone())).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+
+    let skip_raw = parse_u64_param(&qp, &body, &["skip", "offset"]).unwrap_or(0);
+    if skip_raw < 0 {
+        return error_response(
+            &DbError::BadData("Skip should be greater than or equal to 0.".to_string()),
+            req_id.as_deref(),
+        );
+    }
+    let limit_raw = parse_u64_param(&qp, &body, &["limit"]).unwrap_or(i64::from(DEFAULT_LIMIT));
+    if limit_raw <= 0 || limit_raw > i64::from(LIMIT_MAX) {
+        return error_response(
+            &DbError::BadData(format!("Limit must be between 1 and {LIMIT_MAX}.")),
+            req_id.as_deref(),
+        );
+    }
+    let pagination = match PaginationQuery::new(Some(skip_raw as u64), Some(limit_raw as u32)) {
+        Ok(p) => p,
+        Err(e) => return error_response(&DbError::BadData(e.to_string()), req_id.as_deref()),
+    };
+
+    let count_up_to = match parse_count_up_to(&qp, &body) {
+        Ok(c) => c,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let count_cap =
+        count_up_to.map(|c| c.max(pagination.skip.saturating_add(u64::from(pagination.limit))));
+
+    let query = body
+        .get("query")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut select = body.get("select").and_then(Value::as_object).cloned();
+    let sort = body.get("sort").and_then(Value::as_object).cloned();
+
+    let readable_only = parse_bool_param(&qp, &body, "readableColumnsOnly");
+    if readable_only {
+        if let Some(ref sel) = select {
+            select = Some(
+                state
+                    .service
+                    .rbac()
+                    .without_unreadable_columns(table, sel, &props),
+            );
+        }
+    }
+
+    let skip_count = parse_bool_param(&qp, &body, "skipCount");
+    props.use_read_replica = ReadReplicaRouter::reads_lists_from_replica(table.table_name);
+
+    let (list_res, count_res) = if skip_count {
+        let lr = state
+            .service
+            .find_by(
+                table,
+                query,
+                select.as_ref(),
+                sort.as_ref(),
+                pagination.skip,
+                pagination.limit,
+                &props,
+                false,
+            )
+            .await;
+        (
+            lr,
+            Ok(ou_db_pg::CountResult {
+                count: 0,
+                is_capped: false,
+            }),
+        )
+    } else {
+        let mut count_props = props.clone();
+        count_props.use_read_replica = true;
+        tokio::join!(
+            state.service.find_by(
+                table,
+                query.clone(),
+                select.as_ref(),
+                sort.as_ref(),
+                pagination.skip,
+                pagination.limit,
+                &props,
+                false,
+            ),
+            state
+                .service
+                .count_by(table, query, count_cap, &count_props, false)
+        )
+    };
+
+    let list = match list_res {
+        Ok(l) => l,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let count = match count_res {
+        Ok(c) => c,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+
+    if qp
+        .get("output-type")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("csv"))
+    {
+        return csv_response(render_rows_as_csv(&list.rows));
+    }
+
+    let envelope = ListData::new(list.rows, count.count, pagination.skip, pagination.limit)
+        .with_count_capped(count.is_capped);
+    let body_json = serde_json::to_value(envelope).unwrap_or_else(|_| json!({}));
+    json_response(StatusCode::OK, body_json, Vec::new())
+}
+
+async fn handle_count(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let mut props = match auth_for(state, headers, qp, Some(body.clone())).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    props.use_read_replica = true;
+    let query = body
+        .get("query")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    match state
+        .service
+        .count_by(table, query, None, &props, false)
+        .await
+    {
+        Ok(res) => json_response(StatusCode::OK, json!({ "count": res.count }), Vec::new()),
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+async fn handle_count_by_group(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let mut props = match auth_for(state, headers, qp, Some(body.clone())).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    props.use_read_replica = true;
+    let query = body
+        .get("query")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    let Some(group_arr) = body.get("groupBy").and_then(Value::as_array) else {
+        return error_response(
+            &DbError::BadData(
+                "A grouped count requires a 'groupBy' array of 1 to 3 column names.".to_string(),
+            ),
+            req_id.as_deref(),
+        );
+    };
+    let mut group_by = Vec::with_capacity(group_arr.len());
+    for item in group_arr {
+        let Some(s) = item.as_str() else {
+            return error_response(
+                &DbError::BadData("Each groupBy entry must be a string column name.".to_string()),
+                req_id.as_deref(),
+            );
+        };
+        group_by.push(s.to_string());
+    }
+
+    match state
+        .service
+        .count_by_group(table, query, &group_by, &props, false)
+        .await
+    {
+        Ok(res) => {
+            let v =
+                serde_json::to_value(res).unwrap_or_else(|_| json!({"groups":[],"hasMore":false}));
+            json_response(StatusCode::OK, v, Vec::new())
+        }
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+async fn handle_get_item(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    id_param: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let id = match validate_uuid(&id_param) {
+        Ok(u) => u,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let mut props = match auth_for(state, headers, qp.clone(), Some(body.clone())).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let mut select = body.get("select").and_then(Value::as_object).cloned();
+    if parse_bool_param(&qp, &body, "readableColumnsOnly") {
+        if let Some(ref sel) = select {
+            select = Some(
+                state
+                    .service
+                    .rbac()
+                    .without_unreadable_columns(table, sel, &props),
+            );
+        }
+    }
+    props.use_read_replica = ReadReplicaRouter::reads_lists_from_replica(table.table_name);
+
+    match state
+        .service
+        .find_one_by_id(table, id, select.as_ref(), &props)
+        .await
+    {
+        Ok(Some(item)) => json_response(StatusCode::OK, Value::Object(item), Vec::new()),
+        Ok(None) => error_response(
+            &DbError::NotFound(format!("{} not found.", table.singular_name)),
+            req_id.as_deref(),
+        ),
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+async fn handle_update_item(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    id_param: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let id = match validate_uuid(&id_param) {
+        Ok(u) => u,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let props = match auth_for(state, headers, qp, Some(body.clone())).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+
+    let data_ref = body.get("data").and_then(Value::as_object);
+    let list_changes = match parse_list_changes(table, &body, data_ref) {
+        Ok(lc) => lc,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+
+    let data = match body.get("data") {
+        None if list_changes.is_some() => Map::new(),
+        Some(Value::Object(obj)) => obj.clone(),
+        _ => {
+            return error_response(
+                &DbError::BadData(
+                    "Invalid request body. The update payload should be an object of the form { \"data\": { ...fields to update... } }."
+                        .to_string(),
+                ),
+                req_id.as_deref(),
+            )
+        }
+    };
+
+    if data.is_empty() && list_changes.is_none() {
+        return error_response(
+            &DbError::BadData(
+                "No fields to update. Please include at least one field to update in \"data\" or list changes."
+                    .to_string(),
+            ),
+            req_id.as_deref(),
+        );
+    }
+
+    match state
+        .service
+        .update_one_by_id(table, id, data, list_changes, &props)
+        .await
+    {
+        Ok(0) => {
+            let err = state
+                .service
+                .get_unwritten_by_id_error(table, id, &props, DatabaseRequestType::Update)
+                .await;
+            error_response(&err, req_id.as_deref())
+        }
+        Ok(_) => json_response(StatusCode::OK, json!({}), Vec::new()),
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+async fn handle_delete_item(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    id_param: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let id = match validate_uuid(&id_param) {
+        Ok(u) => u,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let props = match auth_for(state, headers, qp, Some(body)).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+
+    match state
+        .service
+        .delete_one_by_id(table, id, false, &props)
+        .await
+    {
+        Ok(0) => {
+            let err = state
+                .service
+                .get_unwritten_by_id_error(table, id, &props, DatabaseRequestType::Delete)
+                .await;
+            error_response(&err, req_id.as_deref())
+        }
+        Ok(_) => json_response(StatusCode::OK, json!({}), Vec::new()),
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+async fn handle_markdown_files(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    id_param: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let props = match auth_for(state, headers, qp, None).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    if props.is_anonymous() {
+        return error_response(
+            &DbError::NotAuthenticated(
+                "Authentication is required to read markdown files.".to_string(),
+            ),
+            req_id.as_deref(),
+        );
+    }
+    let Ok(id) = validate_uuid(&id_param) else {
+        return error_response(
+            &DbError::NotFound(format!("{} not found.", table.singular_name)),
+            req_id.as_deref(),
+        );
+    };
+
+    let mut md_select = Map::new();
+    md_select.insert("_id".to_string(), Value::Bool(true));
+    for col in table.columns() {
+        if col.column_type == Some("Markdown") {
+            md_select.insert(col.name.to_string(), Value::Bool(true));
+        }
+    }
+    let readable_select = state
+        .service
+        .rbac()
+        .without_unreadable_columns(table, &md_select, &props);
+
+    let record = match state
+        .service
+        .find_one_by_id(table, id, Some(&readable_select), &props)
+        .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return error_response(
+                &DbError::NotFound(format!("{} not found.", table.singular_name)),
+                req_id.as_deref(),
+            )
+        }
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+
+    let mut tokens = Vec::new();
+    for col in table.columns() {
+        if col.column_type != Some("Markdown") {
+            continue;
+        }
+        if let Some(md) = record.get(col.name).and_then(Value::as_str) {
+            for tok in extract_inline_image_tokens(md) {
+                if !tokens.contains(&tok) {
+                    tokens.push(tok);
+                }
+            }
+        }
+    }
+
+    match state
+        .markdown_resolver
+        .resolve_tokens(&tokens, &props)
+        .await
+    {
+        Ok((files, left_out)) => json_response(
+            StatusCode::OK,
+            json!({ "files": files, "leftOut": left_out }),
+            Vec::new(),
+        ),
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+async fn handle_record_ownership(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let props = match auth_for(state, headers, qp, Some(body.clone())).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let Some(raw_ids) = body.get("ids").and_then(Value::as_array) else {
+        return error_response(
+            &DbError::BadData("Expected { \"ids\": [\"<uuid>\", ...] }.".to_string()),
+            req_id.as_deref(),
+        );
+    };
+    let mut ids: Vec<Uuid> = Vec::with_capacity(raw_ids.len());
+    for item in raw_ids {
+        let Some(s) = item.as_str() else {
+            return error_response(
+                &DbError::BadData("Each id in 'ids' must be a UUID string.".to_string()),
+                req_id.as_deref(),
+            );
+        };
+        match validate_uuid(s) {
+            Ok(u) => ids.push(u),
+            Err(e) => return error_response(&e, req_id.as_deref()),
+        }
+    }
+
+    match state.service.record_ownership(table, &ids, &props).await {
+        Ok(map) => json_response(StatusCode::OK, json!({ "ownership": map }), Vec::new()),
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+async fn handle_move_item(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    id_param: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = req_id_from_headers(&headers);
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let props = match auth_for(state, headers, qp, Some(body.clone())).await {
+        Ok(p) => p,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    if props.is_anonymous() {
+        return error_response(
+            &DbError::NotAuthenticated("Authentication is required to move a row.".to_string()),
+            req_id.as_deref(),
+        );
+    }
+    if props.normalized_tenant_id().is_none() && !props.is_master_admin {
+        return error_response(
+            &DbError::BadData("A tenant/project ID is required to move a row.".to_string()),
+            req_id.as_deref(),
+        );
+    }
+    let id = match validate_uuid(&id_param) {
+        Ok(u) => u,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let place_of_id = match body.get("placeOfId").and_then(Value::as_str) {
+        Some(raw) => match validate_uuid(raw) {
+            Ok(u) => u,
+            Err(e) => return error_response(&e, req_id.as_deref()),
+        },
+        None => {
+            return error_response(
+                &DbError::BadData(
+                    "Send placeOfId: the ID of the row whose place this row takes, as { \"placeOfId\": \"<id>\" }."
+                        .to_string(),
+                ),
+                req_id.as_deref(),
+            )
+        }
+    };
+
+    match state
+        .service
+        .move_in_list(table, id, place_of_id, &props)
+        .await
+    {
+        Ok(res) => json_response(StatusCode::OK, res.to_wire_json(), Vec::new()),
+        Err(e) => error_response(&e, req_id.as_deref()),
+    }
+}
+
+/// Renders a slice of JSON record maps as RFC-4180 CSV (`?output-type=csv`).
+pub fn render_rows_as_csv(rows: &[Map<String, Value>]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut columns = Vec::new();
+    for row in rows {
+        for key in row.keys() {
+            if !columns.contains(key) {
+                columns.push(key.clone());
+            }
+        }
+    }
+    let mut out = String::new();
+    for (idx, col) in columns.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(&escape_csv_cell(col));
+    }
+    out.push_str("\r\n");
+
+    for row in rows {
+        for (idx, col) in columns.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            let text = match row.get(col) {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Bool(b)) => b.to_string(),
+                Some(Value::Number(n)) => n.to_string(),
+                Some(other) => other.to_string(),
+            };
+            out.push_str(&escape_csv_cell(&text));
+        }
+        out.push_str("\r\n");
+    }
+    out
+}
+
+fn escape_csv_cell(raw: &str) -> String {
+    if raw.contains([',', '"', '\n', '\r']) {
+        let escaped = raw.replace('"', "\"\"");
+        format!("\"{escaped}\"")
+    } else {
+        raw.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{
+        InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
+        HEADER_MCP_DELEGATION,
+    };
+    use axum::body::Body;
+    use http::{Method, Request};
+    use http_body_util::BodyExt as _;
+    use ou_db_pg::{
+        InMemoryPgExecutor, PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+        UserTenantAccessPermission,
+    };
+    use tower::ServiceExt as _;
+
+    const P1: &str = "11111111-1111-4111-8111-111111111111";
+    const P2: &str = "22222222-2222-4222-8222-222222222222";
+    const U1: &str = "33333333-3333-4333-8333-333333333333";
+    const K1: &str = "44444444-4444-4444-8444-444444444444";
+    const MK: &str = "55555555-5555-4555-8555-555555555555";
+    const T1: &str = "66666666-6666-4666-8666-666666666666";
+    const L1: &str = "77777777-7777-4777-8777-777777777777";
+    const L2: &str = "88888888-8888-4888-8888-888888888888";
+
+    struct StubMarkdownResolver;
+
+    #[async_trait]
+    impl MarkdownFilesResolver for StubMarkdownResolver {
+        async fn resolve_tokens(
+            &self,
+            tokens: &[String],
+            _props: &InteractionProps,
+        ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError> {
+            let mut found = Vec::new();
+            let mut left = Vec::new();
+            for t in tokens {
+                if t.starts_with("aa") {
+                    found.push(MarkdownFileEntry {
+                        token: t.clone(),
+                        name: "diagram.png".into(),
+                        content_type: "image/png".into(),
+                        data_base64: "iVBORw0KGgo=".into(),
+                    });
+                } else {
+                    left.push(t.clone());
+                }
+            }
+            Ok((found, left))
+        }
+    }
+
+    async fn send_req(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+        let mut builder = Request::builder().method(method).uri(uri);
+        for &(k, v) in headers {
+            builder = builder.header(k, v);
+        }
+        let req_body = match body {
+            Some(v) => Body::from(serde_json::to_vec(&v)?),
+            None => Body::empty(),
+        };
+        let resp = app.clone().oneshot(builder.body(req_body)?).await?;
+        let status = resp.status();
+        let resp_headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
+        Ok((status, resp_headers, bytes))
+    }
+
+    struct TestApp {
+        app: Router,
+        summary: MountedRouteSummary,
+        exec: Arc<InMemoryPgExecutor>,
+        auth: Arc<InMemoryAuthResolver>,
+    }
+
+    fn build_test_app() -> Result<TestApp, Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let auth = Arc::new(InMemoryAuthResolver::new("test-secret"));
+        auth.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.add_project(ProjectAuthState {
+            project_id: P2.into(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.set_master_api_key(Uuid::parse_str(MK)?, Some(U1.into()));
+        auth.add_project_api_key(
+            Uuid::parse_str(K1)?,
+            P1,
+            "99999999-9999-4999-8999-999999999999",
+            "Owner Key",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        auth.set_user_global_permissions(
+            U1,
+            UserGlobalAccessPermission {
+                project_ids: vec![P1.into(), P2.into()],
+                global_permissions: vec!["CurrentUser".into()],
+            },
+        );
+        auth.set_user_tenant_permissions(
+            U1,
+            P1,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![T1.into()],
+        );
+        auth.add_mcp_token(
+            "mcp-ro",
+            McpDelegationClaims {
+                grant_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+                client_id: "mcp-cli".into(),
+                client_name: "MCP Client".into(),
+                user_id: U1.into(),
+                project_id: P1.into(),
+                can_write: false,
+            },
+        );
+
+        let cfg = BaseApiConfig {
+            executor: exec.clone(),
+            auth_resolver: auth.clone(),
+            service_config: PgServiceConfig::default(),
+            hooks: HashMap::new(),
+            markdown_files_resolver: Some(Arc::new(StubMarkdownResolver)),
+            mount_prefix: "/api".to_string(),
+        };
+        let _ = format!("{cfg:?}");
+        let (app, summary) = BaseApiRouter::build_with_summary(cfg);
+        Ok(TestApp {
+            app,
+            summary,
+            exec,
+            auth,
+        })
+    }
+
+    #[tokio::test]
+    async fn mounts_all_659_crud_models_and_exercises_every_http_route(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let TestApp {
+            app,
+            summary,
+            exec,
+            auth,
+        } = build_test_app()?;
+        assert_eq!(summary.total_pg_models, 707);
+        assert_eq!(summary.mounted_crud_models, 659);
+        assert_eq!(summary.markdown_files_models, 73);
+        assert!(summary.record_ownership_models >= 42);
+        assert_eq!(summary.move_in_list_models, 45);
+
+        let jwt = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: Some("s-1".into()),
+            is_master_admin: false,
+            exp: Some(chrono::Utc::now().timestamp() + 3600),
+        })?;
+        let bearer = format!("Bearer {jwt}");
+        let user_hdrs = [("authorization", bearer.as_str()), ("tenantid", P1)];
+
+        // 1. POST /api/incident — prototype pollution stripped, retired/server-owned reported in X-OneUptime-Fields-Left-Out, Cache-Control: no-store
+        let (st, hdrs, raw) = send_req(
+            &app,
+            Method::POST,
+            "/api/incident",
+            &user_hdrs,
+            Some(json!({
+                "__proto__": {"polluted": true},
+                "data": {
+                    "_id": "ignored-on-create",
+                    "title": "API Latency, Spike \"Severe\"",
+                    "description": "See ![img](/file/image/access-token/aa112233) and ![miss](/file/image/access-token/bb445566)",
+                    "createdAt": "2020-01-01T00:00:00Z",
+                    "deletedByUserId": U1,
+                    "labels": [L1]
+                }
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            hdrs.get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let left_out = hdrs
+            .get("x-oneuptime-fields-left-out")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(left_out.contains("createdAt") && left_out.contains("deletedByUserId"));
+        let created: Value = serde_json::from_slice(&raw)?;
+        let inc_id = created["_id"].as_str().ok_or("inc_id")?.to_string();
+
+        // 2. POST /api/incident/get-list (parallel find + count, countUpTo, skipCount, readableColumnsOnly, CSV)
+        let (st, _, raw) = send_req(
+            &app,
+            Method::POST,
+            "/api/incident/get-list?countUpTo=10",
+            &user_hdrs,
+            Some(json!({
+                "select": {"title": true, "deletedByUserId": true},
+                "limit": 10,
+                "skip": 0
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        let list_json: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(list_json["count"], json!(1));
+        assert_eq!(list_json["data"][0]["deletedByUserId"], Value::Null);
+
+        // GET /api/incident/get-list?output-type=csv&skipCount=true
+        let (st, hdrs, raw) = send_req(
+            &app,
+            Method::GET,
+            "/api/incident/get-list?output-type=csv&skipCount=true",
+            &user_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert!(hdrs
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("text/csv")));
+        let csv = String::from_utf8(raw)?;
+        assert!(csv.contains("\"API Latency, Spike \"\"Severe\"\"\""));
+
+        // Invalid limit > 10_000 refused with 400
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/incident/get-list?limit=10001",
+            &user_hdrs,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 3. POST /api/incident/count & POST /api/incident/count-by-group
+        let (st, _, raw) = send_req(
+            &app,
+            Method::POST,
+            "/api/incident/count",
+            &user_hdrs,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&raw)?["count"], json!(1));
+
+        let (st, _, raw) = send_req(
+            &app,
+            Method::POST,
+            "/api/incident/count-by-group",
+            &user_hdrs,
+            Some(json!({"groupBy": ["isVisibleOnStatusPage"]})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        let cbg: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(cbg["hasMore"], json!(false));
+        assert_eq!(cbg["groups"][0]["count"], json!(1));
+
+        // 4. GET & POST /api/incident/{id}/get-item (200 found vs 404 missing)
+        let (st, _, raw) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/incident/{inc_id}/get-item"),
+            &user_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&raw)?["_id"], json!(inc_id));
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/incident/{}/get-item", Uuid::new_v4()),
+            &user_hdrs,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 5. Conditional: GET /api/incident/{id}/markdown-files (401 anonymous, 200 authenticated with files & leftOut)
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/incident/{inc_id}/markdown-files"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let (st, _, raw) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/incident/{inc_id}/markdown-files"),
+            &user_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        let md_json: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(md_json["files"][0]["token"], json!("aa112233"));
+        assert_eq!(md_json["leftOut"], json!(["bb445566"]));
+
+        // 6. Conditional: POST /api/incident/record-ownership
+        exec.seed_row(
+            "IncidentOwnerUser",
+            json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": inc_id, "userId": U1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        let (st, _, raw) = send_req(
+            &app,
+            Method::POST,
+            "/api/incident/record-ownership",
+            &user_hdrs,
+            Some(json!({"ids": [inc_id]})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&raw)?["ownership"][&inc_id]["isOwner"],
+            json!(true)
+        );
+
+        // 7. PUT /api/incident/{id} with ListChanges & POST /api/incident/{id}/update-item + 422 on MCP read-only
+        let (st, _, _) = send_req(
+            &app,
+            Method::PUT,
+            &format!("/api/incident/{inc_id}"),
+            &user_hdrs,
+            Some(json!({"addToList": {"labels": [L2]}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/incident/{inc_id}/update-item"),
+            &[(HEADER_MCP_DELEGATION, "mcp-ro")],
+            Some(json!({"data": {"title": "Blocked write"}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 8. Conditional: POST /api/status-page-group/{id}/move (MoveInList)
+        let sp_id = Uuid::new_v4().to_string();
+        let (_, _, r1) = send_req(
+            &app,
+            Method::POST,
+            "/api/status-page-group",
+            &[("apikey", K1)],
+            Some(json!({"data": {"name": "G1", "statusPageId": sp_id, "order": 1}})),
+        )
+        .await?;
+        let (_, _, r2) = send_req(
+            &app,
+            Method::POST,
+            "/api/status-page-group",
+            &[("apikey", K1)],
+            Some(json!({"data": {"name": "G2", "statusPageId": sp_id, "order": 2}})),
+        )
+        .await?;
+        let g1_id = serde_json::from_slice::<Value>(&r1)?["_id"]
+            .as_str()
+            .ok_or("g1")?
+            .to_string();
+        let g2_id = serde_json::from_slice::<Value>(&r2)?["_id"]
+            .as_str()
+            .ok_or("g2")?
+            .to_string();
+        let (st, _, raw) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/status-page-group/{g2_id}/move"),
+            &[("apikey", K1)],
+            Some(json!({"placeOfId": g1_id})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&raw)?["changedRows"][0]["_id"],
+            json!(g2_id)
+        );
+
+        // 9. DELETE /api/incident/{id} -> 200 {}, second DELETE -> 404 NotFound
+        let (st, _, _) = send_req(
+            &app,
+            Method::DELETE,
+            &format!("/api/incident/{inc_id}"),
+            &user_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/api/incident/{inc_id}/delete-item"),
+            &user_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // 10. Viewer readableColumnsOnly=true strips secretToken on CodeRepository without 422
+        auth.set_user_tenant_permissions(
+            U1,
+            P2,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("Viewer")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![],
+        );
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/api/code-repository/get-list?readableColumnsOnly=true",
+            &[("authorization", bearer.as_str()), ("tenantid", P2)],
+            Some(json!({"select": {"name": true, "secretToken": true}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        // 11. Label-scoped write refusal surfaces 422 when readable, 404 when unreadable
+        let (_, _, new_inc_raw) = send_req(
+            &app,
+            Method::POST,
+            "/api/incident",
+            &[("apikey", K1)],
+            Some(json!({"data": {"title": "Protected"}})),
+        )
+        .await?;
+        let prot_id = serde_json::from_slice::<Value>(&new_inc_raw)?["_id"]
+            .as_str()
+            .ok_or("pid")?
+            .to_string();
+        let limited_key = Uuid::new_v4();
+        auth.add_project_api_key(
+            limited_key,
+            P1,
+            Uuid::new_v4().to_string(),
+            "Limited Editor",
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ReadProjectIncident"),
+                    UserPermission::allow("EditProjectIncident")
+                        .with_scope(PermissionScope::Labels)
+                        .with_labels([L1]),
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        let (st, _, _) = send_req(
+            &app,
+            Method::PUT,
+            &format!("/api/incident/{prot_id}"),
+            &[("apikey", &limited_key.to_string())],
+            Some(json!({"data": {"title": "No permission"}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+        Ok(())
+    }
+}

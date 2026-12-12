@@ -1,0 +1,1200 @@
+//! `UserAuthorization`, `ProjectAuthorization`, and `McpDelegation` authentication &
+//! tenant-resolution middleware matching OneUptime's exact precedence rules:
+//!
+//! 1. `x-oneuptime-mcp-delegation` (exclusive; rejects if `apikey` also present)
+//! 2. `ProjectMiddleware` tenant extraction (`params.projectId` -> `params.tenantid` ->
+//!    `query.tenantid` -> `headers.tenantid` -> `headers.projectid` -> `body.projectId`)
+//!    + mutual exclusion with `is-multi-tenant-query` (`400`)
+//! 3. `apikey` header (Project API Key or Master API Key -> `400 "Invalid API Key"` on bad key;
+//!    never falls through to anonymous)
+//! 4. User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous `Public`),
+//!    project existence (`405`), blocked project (`403`), and SSO checks (`406`)
+
+use async_trait::async_trait;
+use http::HeaderMap;
+use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
+use ou_db_pg::{
+    validate_uuid, DbError, InteractionProps, PlanType, UserGlobalAccessPermission,
+    UserTenantAccessPermission, UserType,
+};
+use ou_wire::{
+    is_valid_request_id, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
+};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+/// Header name carrying an MCP server delegation token (`McpDelegationToken.HEADER_NAME`).
+pub const HEADER_MCP_DELEGATION: &str = "x-oneuptime-mcp-delegation";
+/// Secondary tenant header accepted by `ProjectMiddleware.getProjectId`.
+pub const HEADER_PROJECT_ID: &str = "projectid";
+/// Cookie name carrying the signed-in dashboard user's JWT.
+pub const COOKIE_USER_TOKEN: &str = "user-token";
+/// Audit label recorded for instance-wide Master API Key calls.
+pub const MASTER_API_KEY_AUDIT_NAME: &str = "Master API Key";
+
+/// Extracted HTTP request metadata fed into `authenticate_request`.
+#[derive(Debug, Clone, Default)]
+pub struct AuthRequestInput {
+    /// Route path params (e.g. `projectId`, `tenantid`).
+    pub path_params: HashMap<String, String>,
+    /// URL query string parameters (e.g. `tenantid`).
+    pub query_params: HashMap<String, String>,
+    /// HTTP headers.
+    pub headers: HeaderMap,
+    /// Parsed JSON body object, if any.
+    pub body: Option<Map<String, Value>>,
+}
+
+/// Verified MCP OAuth delegation token claims.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDelegationClaims {
+    /// Grant UUID.
+    pub grant_id: String,
+    /// OAuth client ID.
+    pub client_id: String,
+    /// Human-readable OAuth client name.
+    pub client_name: String,
+    /// Acting user UUID.
+    pub user_id: String,
+    /// Pinned project UUID.
+    pub project_id: String,
+    /// Whether the OAuth grant permits write operations (`false` -> `is_read_only_credential = true`).
+    pub can_write: bool,
+}
+
+/// Resolved API key credential returned by `AuthResolver::resolve_api_key`.
+#[derive(Debug, Clone)]
+pub enum ResolvedApiKey {
+    /// Instance-wide Master API Key.
+    Master {
+        /// Optional master admin user ID associated with the instance.
+        master_admin_user_id: Option<String>,
+    },
+    /// Project-scoped API Key.
+    Project {
+        /// Project UUID the key belongs to.
+        project_id: String,
+        /// API key row UUID.
+        api_key_id: String,
+        /// API key display name.
+        api_key_name: String,
+        /// Permissions granted to this key in `project_id`.
+        permissions: UserTenantAccessPermission,
+        /// Whether the key is read-only.
+        is_read_only: bool,
+    },
+}
+
+/// Verified user JWT session claims returned by `AuthResolver::resolve_user_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserSessionClaims {
+    /// User UUID.
+    pub user_id: String,
+    /// Optional session UUID.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Whether this user is currently a master administrator.
+    #[serde(default)]
+    pub is_master_admin: bool,
+    /// Optional Unix expiration timestamp in seconds.
+    #[serde(default)]
+    pub exp: Option<i64>,
+}
+
+/// Standing of a project / tenant for request authorization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectAuthState {
+    /// Project UUID.
+    pub project_id: String,
+    /// Whether the project has been blocked by instance admins (`403 Forbidden`).
+    pub is_blocked: bool,
+    /// Active subscription plan tier.
+    pub current_plan: Option<PlanType>,
+    /// Whether the project's subscription is unpaid (`402`).
+    pub is_subscription_unpaid: bool,
+    /// Whether the project requires SSO sign-in (`406` unless satisfied).
+    pub requires_sso: bool,
+}
+
+/// Outcome of checking SSO satisfaction for `(user_id, project_id)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SsoCheckStatus {
+    /// Project does not require SSO or request already satisfied it.
+    Satisfied,
+    /// Project requires SSO sign-in not yet satisfied by this request (`406`).
+    Awaited,
+}
+
+/// Pluggable asynchronous authentication, session, project, SSO, and permission resolver.
+#[async_trait]
+pub trait AuthResolver: Send + Sync {
+    /// Whether MCP OAuth delegation is enabled on this server.
+    async fn is_mcp_oauth_enabled(&self) -> bool;
+    /// Whether the instance runs Enterprise Edition.
+    async fn is_enterprise_edition(&self) -> bool {
+        true
+    }
+    /// Verifies an `x-oneuptime-mcp-delegation` header token.
+    async fn verify_mcp_delegation(&self, raw_token: &str) -> Result<McpDelegationClaims, DbError>;
+    /// Resolves a validated UUID `apikey` header into a Master or Project API key.
+    async fn resolve_api_key(&self, key_uuid: Uuid) -> Result<Option<ResolvedApiKey>, DbError>;
+    /// Verifies a user JWT (`user-token` cookie or `Authorization: Bearer`) and checks live session.
+    async fn resolve_user_session(&self, raw_token: &str) -> Result<UserSessionClaims, DbError>;
+    /// Returns `true` if `user_id` is blocked (`401`).
+    async fn is_user_blocked(&self, user_id: &str) -> Result<bool, DbError>;
+    /// Fetches project existence, blocked state, billing plan, and SSO requirement (`None` -> `405`).
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError>;
+    /// Checks whether the request satisfies `project_id`'s SSO requirement.
+    async fn check_project_sso(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoCheckStatus, DbError>;
+    /// Loads a user's global permissions and accessible project IDs.
+    async fn get_user_global_permissions(
+        &self,
+        user_id: &str,
+    ) -> Result<UserGlobalAccessPermission, DbError>;
+    /// Loads a user's tenant permissions in `project_id` (`None` if not a member).
+    async fn get_user_tenant_permissions(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<UserTenantAccessPermission>, DbError>;
+    /// Loads the accepted team UUIDs `user_id` belongs to in `project_id`.
+    async fn get_user_team_ids(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<String>, DbError>;
+}
+
+/// Extracts `tenant_id` using exact `ProjectMiddleware.getProjectId` precedence:
+/// 1. `params.projectId`
+/// 2. `params.tenantid`
+/// 3. `query.tenantid`
+/// 4. `headers.tenantid`
+/// 5. `headers.projectid`
+/// 6. `body.projectId`
+pub fn extract_project_id_raw(input: &AuthRequestInput) -> Option<String> {
+    if let Some(v) = input
+        .path_params
+        .get("projectId")
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(v.trim().to_string());
+    }
+    if let Some(v) = input
+        .path_params
+        .get("tenantid")
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(v.trim().to_string());
+    }
+    if let Some(v) = input
+        .query_params
+        .get("tenantid")
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(v.trim().to_string());
+    }
+    if let Some(v) = header_str(&input.headers, HEADER_TENANT_ID).filter(|s| !s.trim().is_empty()) {
+        return Some(v.trim().to_string());
+    }
+    if let Some(v) = header_str(&input.headers, HEADER_PROJECT_ID).filter(|s| !s.trim().is_empty())
+    {
+        return Some(v.trim().to_string());
+    }
+    if let Some(v) = input
+        .body
+        .as_ref()
+        .and_then(|b| b.get("projectId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(v.trim().to_string());
+    }
+    None
+}
+
+/// Extracts `user-token` cookie value from a `Cookie` header.
+pub fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
+    let raw = header_str(headers, "cookie")?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == cookie_name {
+                let val = v.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Extracts a user access token (`user-token` cookie first, then `Authorization: Bearer <token>`).
+pub fn extract_user_access_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(cookie) = extract_cookie_value(headers, COOKIE_USER_TOKEN) {
+        return Some(cookie);
+    }
+    let auth = header_str(headers, "authorization")?;
+    let token = auth.strip_prefix("Bearer ")?.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+fn is_multi_tenant_header(headers: &HeaderMap) -> bool {
+    header_str(headers, HEADER_MULTI_TENANT).is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+}
+
+fn extract_request_id(headers: &HeaderMap) -> Option<String> {
+    let raw = header_str(headers, "x-request-id")
+        .or_else(|| header_str(headers, HEADER_REQUEST_ID))?
+        .trim();
+    if is_valid_request_id(raw) {
+        Some(raw.to_string())
+    } else {
+        None
+    }
+}
+
+/// Full authentication & tenant-resolution pipeline executing exact OneUptime middleware precedence.
+pub async fn authenticate_request(
+    resolver: &dyn AuthResolver,
+    input: &AuthRequestInput,
+) -> Result<InteractionProps, DbError> {
+    let request_id = extract_request_id(&input.headers);
+    let is_enterprise = resolver.is_enterprise_edition().await;
+
+    // ------------------------------------------------------------------------
+    // Precedence 1: `x-oneuptime-mcp-delegation` (exclusive; claims request on presence)
+    // ------------------------------------------------------------------------
+    if input.headers.contains_key(HEADER_MCP_DELEGATION) {
+        if !resolver.is_mcp_oauth_enabled().await {
+            return Err(DbError::NotAuthenticated(
+                "The MCP delegation token is invalid or has expired.".to_string(),
+            ));
+        }
+        if input.headers.contains_key(HEADER_API_KEY) {
+            return Err(DbError::BadData(
+                "A request cannot carry both an API key and an MCP delegation token.".to_string(),
+            ));
+        }
+        let raw_token = header_str(&input.headers, HEADER_MCP_DELEGATION).ok_or_else(|| {
+            DbError::NotAuthenticated(
+                "The MCP delegation token is invalid or has expired.".to_string(),
+            )
+        })?;
+        let claims = resolver.verify_mcp_delegation(raw_token).await?;
+        if resolver.is_user_blocked(&claims.user_id).await? {
+            return Err(DbError::NotAuthenticated(
+                "User account is blocked.".to_string(),
+            ));
+        }
+        let project = resolver
+            .get_project(&claims.project_id)
+            .await?
+            .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
+        if project.is_blocked {
+            return Err(DbError::Forbidden("This project is blocked.".to_string()));
+        }
+
+        let Some(tenant_perms) = resolver
+            .get_user_tenant_permissions(&claims.user_id, &claims.project_id)
+            .await?
+        else {
+            return Err(DbError::NotAuthenticated(
+                "You are no longer a member of the project this MCP client is connected to."
+                    .to_string(),
+            ));
+        };
+        let mut global_perms = resolver
+            .get_user_global_permissions(&claims.user_id)
+            .await?;
+        global_perms.project_ids = vec![claims.project_id.to_ascii_lowercase()];
+        let team_ids = resolver
+            .get_user_team_ids(&claims.user_id, &claims.project_id)
+            .await?;
+
+        let mut props = InteractionProps::for_user(&claims.user_id, Some(&claims.project_id));
+        props.is_master_admin = false; // Always a User request, never MasterAdmin!
+        props.is_multi_tenant_request = false;
+        props.is_read_only_credential = !claims.can_write;
+        props.mcp_oauth_grant_id = Some(claims.grant_id);
+        props.mcp_client_name = Some(claims.client_name);
+        props.user_global_access_permission = Some(global_perms);
+        props
+            .user_tenant_access_permission
+            .insert(claims.project_id.to_ascii_lowercase(), tenant_perms);
+        props.user_team_ids = team_ids;
+        props.current_plan = project.current_plan;
+        props.is_subscription_unpaid = project.is_subscription_unpaid;
+        props.is_enterprise_edition = is_enterprise;
+        props.request_id = request_id;
+        return Ok(props);
+    }
+
+    // ------------------------------------------------------------------------
+    // Precedence 2: `ProjectMiddleware` tenant extraction + mutual exclusion
+    // ------------------------------------------------------------------------
+    let raw_tenant = extract_project_id_raw(input);
+    let multi_tenant = is_multi_tenant_header(&input.headers);
+    if raw_tenant.is_some() && multi_tenant {
+        return Err(DbError::BadData(
+            "Cannot specify both a tenant/project ID and is-multi-tenant-query.".to_string(),
+        ));
+    }
+    let validated_tenant = match raw_tenant {
+        Some(raw) => Some(validate_uuid(&raw)?.to_string()),
+        None => None,
+    };
+
+    // ------------------------------------------------------------------------
+    // Precedence 3: `apikey` header (presence claims request -> never falls through!)
+    // ------------------------------------------------------------------------
+    if input.headers.contains_key(HEADER_API_KEY) {
+        let raw_key = header_str(&input.headers, HEADER_API_KEY)
+            .map(str::trim)
+            .unwrap_or("");
+        let key_uuid = Uuid::parse_str(raw_key)
+            .map_err(|_| DbError::BadData("Invalid API Key".to_string()))?;
+        let Some(resolved) = resolver.resolve_api_key(key_uuid).await? else {
+            return Err(DbError::BadData("Invalid API Key".to_string()));
+        };
+
+        match resolved {
+            ResolvedApiKey::Master {
+                master_admin_user_id,
+            } => {
+                let mut props = InteractionProps::master_admin(master_admin_user_id);
+                props.tenant_id = validated_tenant;
+                props.is_multi_tenant_request = multi_tenant;
+                props.api_key_name = Some(MASTER_API_KEY_AUDIT_NAME.to_string());
+                props.is_enterprise_edition = is_enterprise;
+                props.request_id = request_id;
+                return Ok(props);
+            }
+            ResolvedApiKey::Project {
+                project_id,
+                api_key_id,
+                api_key_name,
+                permissions,
+                is_read_only,
+            } => {
+                let project = resolver
+                    .get_project(&project_id)
+                    .await?
+                    .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
+                if project.is_blocked {
+                    return Err(DbError::Forbidden("This project is blocked.".to_string()));
+                }
+                let mut props =
+                    InteractionProps::for_api_key(&project_id, &api_key_id, Some(api_key_name));
+                props.is_multi_tenant_request = false;
+                props.is_read_only_credential = is_read_only;
+                props
+                    .user_tenant_access_permission
+                    .insert(project_id.to_ascii_lowercase(), permissions);
+                props.current_plan = project.current_plan;
+                props.is_subscription_unpaid = project.is_subscription_unpaid;
+                props.is_enterprise_edition = is_enterprise;
+                props.request_id = request_id;
+                return Ok(props);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Precedence 4: User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous `Public`)
+    // ------------------------------------------------------------------------
+    let Some(token) = extract_user_access_token(&input.headers) else {
+        let mut props = InteractionProps::public();
+        props.is_enterprise_edition = is_enterprise;
+        props.request_id = request_id;
+        props.is_multi_tenant_request = multi_tenant;
+        if let Some(ref tid) = validated_tenant {
+            let project = resolver
+                .get_project(tid)
+                .await?
+                .ok_or_else(|| DbError::TenantNotFound("Tenant not found.".to_string()))?;
+            if project.is_blocked {
+                return Err(DbError::Forbidden("This project is blocked.".to_string()));
+            }
+            props.tenant_id = Some(tid.clone());
+            props.current_plan = project.current_plan;
+            props.is_subscription_unpaid = project.is_subscription_unpaid;
+        }
+        return Ok(props);
+    };
+
+    let session = resolver.resolve_user_session(&token).await?;
+    if resolver.is_user_blocked(&session.user_id).await? {
+        return Err(DbError::NotAuthenticated(
+            "User account is blocked.".to_string(),
+        ));
+    }
+
+    let mut props = if session.is_master_admin {
+        let mut ma = InteractionProps::master_admin(Some(&session.user_id));
+        ma.session_id = session.session_id.clone();
+        ma
+    } else {
+        let mut u = InteractionProps::for_user(&session.user_id, validated_tenant.as_deref());
+        u.session_id = session.session_id.clone();
+        u
+    };
+    props.is_enterprise_edition = is_enterprise;
+    props.request_id = request_id;
+    props.is_multi_tenant_request = multi_tenant;
+
+    if let Some(ref tid) = validated_tenant {
+        let project = resolver
+            .get_project(tid)
+            .await?
+            .ok_or_else(|| DbError::TenantNotFound("Tenant not found.".to_string()))?;
+        if project.is_blocked && !session.is_master_admin {
+            return Err(DbError::Forbidden("This project is blocked.".to_string()));
+        }
+        if project.requires_sso && !session.is_master_admin {
+            let sso = resolver
+                .check_project_sso(&session.user_id, tid, &input.headers)
+                .await?;
+            if sso == SsoCheckStatus::Awaited {
+                return Err(DbError::SsoRequired(
+                    "SSO sign-in is required to access this project.".to_string(),
+                ));
+            }
+        }
+        props.tenant_id = Some(tid.clone());
+        props.current_plan = project.current_plan;
+        props.is_subscription_unpaid = project.is_subscription_unpaid;
+        if !session.is_master_admin {
+            let global = resolver
+                .get_user_global_permissions(&session.user_id)
+                .await?;
+            let tenant_perms = resolver
+                .get_user_tenant_permissions(&session.user_id, tid)
+                .await?;
+            let team_ids = resolver.get_user_team_ids(&session.user_id, tid).await?;
+            props.user_global_access_permission = Some(global);
+            if let Some(tp) = tenant_perms {
+                props
+                    .user_tenant_access_permission
+                    .insert(tid.to_ascii_lowercase(), tp);
+            }
+            props.user_team_ids = team_ids;
+        }
+    } else if multi_tenant && !session.is_master_admin {
+        let global = resolver
+            .get_user_global_permissions(&session.user_id)
+            .await?;
+        for pid in &global.project_ids {
+            let Some(project) = resolver.get_project(pid).await? else {
+                continue;
+            };
+            if project.is_blocked {
+                continue;
+            }
+            if project.requires_sso {
+                let sso = resolver
+                    .check_project_sso(&session.user_id, pid, &input.headers)
+                    .await?;
+                if sso == SsoCheckStatus::Awaited {
+                    props.user_tenant_access_permission.insert(
+                        pid.to_ascii_lowercase(),
+                        UserTenantAccessPermission {
+                            permissions: Vec::new(),
+                            is_sso_sign_in_awaited: true,
+                        },
+                    );
+                    continue;
+                }
+            }
+            if let Some(tp) = resolver
+                .get_user_tenant_permissions(&session.user_id, pid)
+                .await?
+            {
+                props
+                    .user_tenant_access_permission
+                    .insert(pid.to_ascii_lowercase(), tp);
+            }
+        }
+        props.user_global_access_permission = Some(global);
+    } else if !session.is_master_admin {
+        let global = resolver
+            .get_user_global_permissions(&session.user_id)
+            .await?;
+        props.user_global_access_permission = Some(global);
+    }
+
+    if session.is_master_admin {
+        props.user_type = UserType::MasterAdmin;
+    }
+
+    Ok(props)
+}
+
+// ============================================================================
+// In-Memory AuthResolver for Comprehensive Unit & HTTP Integration Tests
+// ============================================================================
+
+#[derive(Debug, Default)]
+struct InMemoryAuthState {
+    jwt_secret: String,
+    mcp_oauth_enabled: bool,
+    enterprise_edition: bool,
+    master_api_key: Option<(Uuid, Option<String>)>,
+    project_api_keys: HashMap<Uuid, ResolvedApiKey>,
+    mcp_tokens: HashMap<String, McpDelegationClaims>,
+    projects: HashMap<String, ProjectAuthState>,
+    blocked_users: HashSet<String>,
+    revoked_sessions: HashSet<String>,
+    sso_satisfied: HashSet<(String, String)>,
+    global_perms: HashMap<String, UserGlobalAccessPermission>,
+    tenant_perms: HashMap<(String, String), UserTenantAccessPermission>,
+    team_ids: HashMap<(String, String), Vec<String>>,
+}
+
+/// Deterministic in-memory `AuthResolver` supporting real HS256 JWT verification (`ou-crypto`),
+/// MCP delegation, Master & Project API keys, blocked users/projects, and SSO enforcement.
+#[derive(Debug)]
+pub struct InMemoryAuthResolver {
+    state: RwLock<InMemoryAuthState>,
+}
+
+impl Default for InMemoryAuthResolver {
+    fn default() -> Self {
+        Self::new("test-jwt-signing-secret")
+    }
+}
+
+impl InMemoryAuthResolver {
+    /// Creates an `InMemoryAuthResolver` verifying HS256 JWTs with `jwt_secret`.
+    pub fn new(jwt_secret: impl Into<String>) -> Self {
+        Self {
+            state: RwLock::new(InMemoryAuthState {
+                jwt_secret: jwt_secret.into(),
+                mcp_oauth_enabled: true,
+                enterprise_edition: true,
+                ..InMemoryAuthState::default()
+            }),
+        }
+    }
+
+    /// Toggles MCP OAuth delegation availability.
+    pub fn set_mcp_oauth_enabled(&self, enabled: bool) {
+        self.state.write().mcp_oauth_enabled = enabled;
+    }
+
+    /// Toggles Enterprise Edition status.
+    pub fn set_enterprise_edition(&self, enabled: bool) {
+        self.state.write().enterprise_edition = enabled;
+    }
+
+    /// Registers the instance-wide Master API Key.
+    pub fn set_master_api_key(&self, key: Uuid, master_admin_user_id: Option<String>) {
+        self.state.write().master_api_key = Some((key, master_admin_user_id));
+    }
+
+    /// Registers a project-scoped API key.
+    pub fn add_project_api_key(
+        &self,
+        key: Uuid,
+        project_id: impl Into<String>,
+        api_key_id: impl Into<String>,
+        api_key_name: impl Into<String>,
+        permissions: UserTenantAccessPermission,
+        is_read_only: bool,
+    ) {
+        self.state.write().project_api_keys.insert(
+            key,
+            ResolvedApiKey::Project {
+                project_id: project_id.into().to_ascii_lowercase(),
+                api_key_id: api_key_id.into().to_ascii_lowercase(),
+                api_key_name: api_key_name.into(),
+                permissions,
+                is_read_only,
+            },
+        );
+    }
+
+    /// Registers a valid MCP delegation token.
+    pub fn add_mcp_token(&self, token: impl Into<String>, claims: McpDelegationClaims) {
+        self.state.write().mcp_tokens.insert(token.into(), claims);
+    }
+
+    /// Registers a project's standing (plan, unpaid, blocked, SSO).
+    pub fn add_project(&self, project: ProjectAuthState) {
+        self.state
+            .write()
+            .projects
+            .insert(project.project_id.to_ascii_lowercase(), project);
+    }
+
+    /// Marks a user as blocked.
+    pub fn block_user(&self, user_id: impl Into<String>) {
+        self.state
+            .write()
+            .blocked_users
+            .insert(user_id.into().to_ascii_lowercase());
+    }
+
+    /// Marks a session ID as revoked.
+    pub fn revoke_session(&self, session_id: impl Into<String>) {
+        self.state
+            .write()
+            .revoked_sessions
+            .insert(session_id.into().to_ascii_lowercase());
+    }
+
+    /// Marks `(user_id, project_id)` as having satisfied SSO.
+    pub fn mark_sso_satisfied(&self, user_id: impl Into<String>, project_id: impl Into<String>) {
+        self.state.write().sso_satisfied.insert((
+            user_id.into().to_ascii_lowercase(),
+            project_id.into().to_ascii_lowercase(),
+        ));
+    }
+
+    /// Sets global permissions for `user_id`.
+    pub fn set_user_global_permissions(
+        &self,
+        user_id: impl Into<String>,
+        perms: UserGlobalAccessPermission,
+    ) {
+        self.state
+            .write()
+            .global_perms
+            .insert(user_id.into().to_ascii_lowercase(), perms);
+    }
+
+    /// Sets tenant permissions and team IDs for `(user_id, project_id)`.
+    pub fn set_user_tenant_permissions(
+        &self,
+        user_id: impl Into<String>,
+        project_id: impl Into<String>,
+        perms: UserTenantAccessPermission,
+        team_ids: Vec<String>,
+    ) {
+        let u = user_id.into().to_ascii_lowercase();
+        let p = project_id.into().to_ascii_lowercase();
+        let mut s = self.state.write();
+        s.tenant_perms.insert((u.clone(), p.clone()), perms);
+        s.team_ids.insert((u, p), team_ids);
+    }
+
+    /// Signs a valid HS256 user JWT matching this resolver's secret.
+    pub fn sign_user_jwt(&self, claims: &UserSessionClaims) -> Result<String, DbError> {
+        let secret = self.state.read().jwt_secret.clone();
+        ou_crypto::sign_hs256_jwt(claims, &secret).map_err(|e| DbError::Database(e.to_string()))
+    }
+}
+
+#[async_trait]
+impl AuthResolver for InMemoryAuthResolver {
+    async fn is_mcp_oauth_enabled(&self) -> bool {
+        self.state.read().mcp_oauth_enabled
+    }
+
+    async fn is_enterprise_edition(&self) -> bool {
+        self.state.read().enterprise_edition
+    }
+
+    async fn verify_mcp_delegation(&self, raw_token: &str) -> Result<McpDelegationClaims, DbError> {
+        let s = self.state.read();
+        s.mcp_tokens.get(raw_token.trim()).cloned().ok_or_else(|| {
+            DbError::NotAuthenticated(
+                "The MCP delegation token is invalid or has expired.".to_string(),
+            )
+        })
+    }
+
+    async fn resolve_api_key(&self, key_uuid: Uuid) -> Result<Option<ResolvedApiKey>, DbError> {
+        let s = self.state.read();
+        if let Some((master_key, ref uid)) = s.master_api_key {
+            if timing_safe_equal(&key_uuid.to_string(), &master_key.to_string()) {
+                return Ok(Some(ResolvedApiKey::Master {
+                    master_admin_user_id: uid.clone(),
+                }));
+            }
+        }
+        Ok(s.project_api_keys.get(&key_uuid).cloned())
+    }
+
+    async fn resolve_user_session(&self, raw_token: &str) -> Result<UserSessionClaims, DbError> {
+        let s = self.state.read();
+        let claims: UserSessionClaims =
+            verify_hs256_jwt(raw_token.trim(), &s.jwt_secret).map_err(|_| {
+                DbError::NotAuthenticated("Invalid or expired access token.".to_string())
+            })?;
+        if let Some(exp) = claims.exp {
+            if chrono::Utc::now().timestamp() >= exp {
+                return Err(DbError::NotAuthenticated(
+                    "Access token has expired.".to_string(),
+                ));
+            }
+        }
+        if let Some(ref sid) = claims.session_id {
+            if s.revoked_sessions.contains(&sid.to_ascii_lowercase()) {
+                return Err(DbError::NotAuthenticated(
+                    "The session this access token belongs to has ended: it was signed out or revoked."
+                        .to_string(),
+                ));
+            }
+        }
+        Ok(claims)
+    }
+
+    async fn is_user_blocked(&self, user_id: &str) -> Result<bool, DbError> {
+        Ok(self
+            .state
+            .read()
+            .blocked_users
+            .contains(&user_id.to_ascii_lowercase()))
+    }
+
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectAuthState>, DbError> {
+        Ok(self
+            .state
+            .read()
+            .projects
+            .get(&project_id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn check_project_sso(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoCheckStatus, DbError> {
+        if headers.contains_key("x-sso-verified") {
+            return Ok(SsoCheckStatus::Satisfied);
+        }
+        let s = self.state.read();
+        if s.sso_satisfied.contains(&(
+            user_id.to_ascii_lowercase(),
+            project_id.to_ascii_lowercase(),
+        )) {
+            Ok(SsoCheckStatus::Satisfied)
+        } else {
+            Ok(SsoCheckStatus::Awaited)
+        }
+    }
+
+    async fn get_user_global_permissions(
+        &self,
+        user_id: &str,
+    ) -> Result<UserGlobalAccessPermission, DbError> {
+        Ok(self
+            .state
+            .read()
+            .global_perms
+            .get(&user_id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn get_user_tenant_permissions(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<UserTenantAccessPermission>, DbError> {
+        Ok(self
+            .state
+            .read()
+            .tenant_perms
+            .get(&(
+                user_id.to_ascii_lowercase(),
+                project_id.to_ascii_lowercase(),
+            ))
+            .cloned())
+    }
+
+    async fn get_user_team_ids(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        Ok(self
+            .state
+            .read()
+            .team_ids
+            .get(&(
+                user_id.to_ascii_lowercase(),
+                project_id.to_ascii_lowercase(),
+            ))
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::HeaderValue;
+    use ou_db_pg::UserPermission;
+    use serde_json::json;
+
+    const P1: &str = "11111111-1111-4111-8111-111111111111";
+    const P2: &str = "22222222-2222-4222-8222-222222222222";
+    const U1: &str = "33333333-3333-4333-8333-333333333333";
+    const K1: &str = "44444444-4444-4444-8444-444444444444";
+    const MK: &str = "55555555-5555-4555-8555-555555555555";
+    const T1: &str = "66666666-6666-4666-8666-666666666666";
+
+    fn setup_resolver() -> Result<InMemoryAuthResolver, Box<dyn std::error::Error>> {
+        let r = InMemoryAuthResolver::new("jwt-secret-test");
+        r.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        r.add_project(ProjectAuthState {
+            project_id: P2.into(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Growth),
+            is_subscription_unpaid: false,
+            requires_sso: true,
+        });
+        r.set_master_api_key(Uuid::parse_str(MK)?, Some(U1.into()));
+        r.add_project_api_key(
+            Uuid::parse_str(K1)?,
+            P1,
+            "99999999-9999-4999-8999-999999999999",
+            "CI Deploy Key",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        r.set_user_global_permissions(
+            U1,
+            UserGlobalAccessPermission {
+                project_ids: vec![P1.into(), P2.into()],
+                global_permissions: vec!["CurrentUser".into()],
+            },
+        );
+        r.set_user_tenant_permissions(
+            U1,
+            P1,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![T1.into()],
+        );
+        r.set_user_tenant_permissions(
+            U1,
+            P2,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ReadProjectIncident")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![],
+        );
+        Ok(r)
+    }
+
+    #[test]
+    fn project_id_precedence_and_cookie_parsing() -> Result<(), Box<dyn std::error::Error>> {
+        // 6-level ProjectMiddleware.getProjectId priority
+        let mut inp = AuthRequestInput {
+            body: Some(
+                json!({"projectId": "body-p"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("b")?,
+            ),
+            ..AuthRequestInput::default()
+        };
+        assert_eq!(extract_project_id_raw(&inp).as_deref(), Some("body-p"));
+
+        inp.headers
+            .insert(HEADER_PROJECT_ID, HeaderValue::from_static("hdr-proj"));
+        assert_eq!(extract_project_id_raw(&inp).as_deref(), Some("hdr-proj"));
+
+        inp.headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static("hdr-ten"));
+        assert_eq!(extract_project_id_raw(&inp).as_deref(), Some("hdr-ten"));
+
+        inp.query_params.insert("tenantid".into(), "qry-ten".into());
+        assert_eq!(extract_project_id_raw(&inp).as_deref(), Some("qry-ten"));
+
+        inp.path_params.insert("tenantid".into(), "path-ten".into());
+        assert_eq!(extract_project_id_raw(&inp).as_deref(), Some("path-ten"));
+
+        inp.path_params
+            .insert("projectId".into(), "path-proj".into());
+        assert_eq!(extract_project_id_raw(&inp).as_deref(), Some("path-proj"));
+
+        // Cookie takes precedence over Authorization: Bearer
+        let mut h = HeaderMap::new();
+        h.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer bearer-tok"),
+        );
+        assert_eq!(extract_user_access_token(&h).as_deref(), Some("bearer-tok"));
+        h.insert(
+            "cookie",
+            HeaderValue::from_static("other=1; user-token=cookie-tok; theme=dark"),
+        );
+        assert_eq!(extract_user_access_token(&h).as_deref(), Some("cookie-tok"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn full_auth_precedence_mcp_apikey_jwt_sso_and_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+
+        // 1. MCP Delegation: exclusive, rejects if apikey also present, ignores tenant/multi-tenant, sets read-only
+        resolver.add_mcp_token(
+            "mcp-ro-tok",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "claude".into(),
+                client_name: "Claude Desktop".into(),
+                user_id: U1.into(),
+                project_id: P1.into(),
+                can_write: false,
+            },
+        );
+        let mut mcp_both = AuthRequestInput::default();
+        mcp_both.headers.insert(
+            HEADER_MCP_DELEGATION,
+            HeaderValue::from_static("mcp-ro-tok"),
+        );
+        mcp_both
+            .headers
+            .insert(HEADER_API_KEY, HeaderValue::from_static(K1));
+        assert_eq!(
+            authenticate_request(&resolver, &mcp_both)
+                .await
+                .err()
+                .ok_or("400")?
+                .http_status(),
+            400
+        );
+
+        let mut mcp_ok = AuthRequestInput::default();
+        mcp_ok.headers.insert(
+            HEADER_MCP_DELEGATION,
+            HeaderValue::from_static("mcp-ro-tok"),
+        );
+        mcp_ok
+            .headers
+            .insert(HEADER_MULTI_TENANT, HeaderValue::from_static("true"));
+        mcp_ok
+            .headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static(P2));
+        let mcp_props = authenticate_request(&resolver, &mcp_ok).await?;
+        assert_eq!(mcp_props.tenant_id.as_deref(), Some(P1));
+        assert!(!mcp_props.is_multi_tenant_request);
+        assert!(!mcp_props.is_master_admin);
+        assert!(mcp_props.is_read_only_credential);
+        assert_eq!(mcp_props.mcp_client_name.as_deref(), Some("Claude Desktop"));
+
+        // Invalid MCP token returns 401 (never falls through)
+        let mut mcp_bad = AuthRequestInput::default();
+        mcp_bad
+            .headers
+            .insert(HEADER_MCP_DELEGATION, HeaderValue::from_static("bogus"));
+        assert_eq!(
+            authenticate_request(&resolver, &mcp_bad)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+
+        // 2. Mutual exclusion between tenantid and is-multi-tenant-query -> 400
+        let mut both_mt = AuthRequestInput::default();
+        both_mt
+            .headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static(P1));
+        both_mt
+            .headers
+            .insert(HEADER_MULTI_TENANT, HeaderValue::from_static("true"));
+        assert_eq!(
+            authenticate_request(&resolver, &both_mt)
+                .await
+                .err()
+                .ok_or("400")?
+                .http_status(),
+            400
+        );
+
+        // 3. API Key: empty/non-UUID/unknown -> 400 "Invalid API Key"; Project Key pins project; Master Key -> MasterAdmin
+        for bad_val in ["", "not-a-uuid", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] {
+            let mut bad_key = AuthRequestInput::default();
+            bad_key
+                .headers
+                .insert(HEADER_API_KEY, HeaderValue::from_str(bad_val)?);
+            let err = authenticate_request(&resolver, &bad_key)
+                .await
+                .err()
+                .ok_or("expected 400")?;
+            assert_eq!(err.http_status(), 400);
+            assert_eq!(err.to_string(), "Invalid API Key");
+        }
+
+        let mut proj_key = AuthRequestInput::default();
+        proj_key
+            .headers
+            .insert(HEADER_API_KEY, HeaderValue::from_static(K1));
+        proj_key
+            .headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static(P2));
+        let pk_props = authenticate_request(&resolver, &proj_key).await?;
+        assert_eq!(pk_props.user_type, UserType::Api);
+        assert_eq!(pk_props.tenant_id.as_deref(), Some(P1)); // Credential wins over tenantid header!
+        assert_eq!(pk_props.api_key_name.as_deref(), Some("CI Deploy Key"));
+
+        let mut master_key = AuthRequestInput::default();
+        master_key
+            .headers
+            .insert(HEADER_API_KEY, HeaderValue::from_static(MK));
+        let mk_props = authenticate_request(&resolver, &master_key).await?;
+        assert!(mk_props.is_master_admin);
+        assert_eq!(mk_props.user_type, UserType::MasterAdmin);
+        assert_eq!(
+            mk_props.api_key_name.as_deref(),
+            Some(MASTER_API_KEY_AUDIT_NAME)
+        );
+
+        // 4. User JWT: single-tenant OK, unknown tenant -> 405, SSO required -> 406, multi-tenant marks SSO awaited, anonymous -> Public
+        let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: Some("sess-1".into()),
+            is_master_admin: false,
+            exp: Some(chrono::Utc::now().timestamp() + 3600),
+        })?;
+
+        let mut user_req = AuthRequestInput::default();
+        user_req.headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {jwt}"))?,
+        );
+        user_req
+            .headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static(P1));
+        let u_props = authenticate_request(&resolver, &user_req).await?;
+        assert_eq!(u_props.user_type, UserType::User);
+        assert_eq!(u_props.user_team_ids, vec![T1]);
+
+        // Unknown tenant -> 405 TenantNotFound
+        let mut unknown_t = AuthRequestInput::default();
+        unknown_t.headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {jwt}"))?,
+        );
+        unknown_t.headers.insert(
+            HEADER_TENANT_ID,
+            HeaderValue::from_static("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+        );
+        assert_eq!(
+            authenticate_request(&resolver, &unknown_t)
+                .await
+                .err()
+                .ok_or("405")?
+                .http_status(),
+            405
+        );
+
+        // SSO required -> 406 SsoAuthorizationException
+        let mut sso_req = AuthRequestInput::default();
+        sso_req.headers.insert(
+            "cookie",
+            HeaderValue::from_str(&format!("user-token={jwt}"))?,
+        );
+        sso_req
+            .headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static(P2));
+        assert_eq!(
+            authenticate_request(&resolver, &sso_req)
+                .await
+                .err()
+                .ok_or("406")?
+                .http_status(),
+            406
+        );
+
+        // Multi-tenant request includes P1 active & P2 marked is_sso_sign_in_awaited
+        let mut mt_req = AuthRequestInput::default();
+        mt_req.headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {jwt}"))?,
+        );
+        mt_req
+            .headers
+            .insert(HEADER_MULTI_TENANT, HeaderValue::from_static("true"));
+        let mt_props = authenticate_request(&resolver, &mt_req).await?;
+        assert!(mt_props.is_multi_tenant_request);
+        assert!(
+            !mt_props
+                .tenant_access(P1)
+                .ok_or("p1")?
+                .is_sso_sign_in_awaited
+        );
+        assert!(
+            mt_props
+                .tenant_access(P2)
+                .ok_or("p2")?
+                .is_sso_sign_in_awaited
+        );
+
+        // Blocked project -> 403 Forbidden
+        resolver.add_project(ProjectAuthState {
+            project_id: P2.into(),
+            is_blocked: true,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        assert_eq!(
+            authenticate_request(&resolver, &sso_req)
+                .await
+                .err()
+                .ok_or("403")?
+                .http_status(),
+            403
+        );
+
+        // Revoked session -> 401
+        resolver.revoke_session("sess-1");
+        assert_eq!(
+            authenticate_request(&resolver, &user_req)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+
+        // Anonymous request -> Public
+        let anon_props = authenticate_request(&resolver, &AuthRequestInput::default()).await?;
+        assert!(anon_props.is_anonymous());
+        assert_eq!(anon_props.user_type, UserType::Public);
+
+        Ok(())
+    }
+}
