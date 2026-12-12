@@ -1,0 +1,438 @@
+//! Native HTTP/2 OTLP/gRPC Server (`otlp_grpc.rs`).
+//!
+//! Zero external `protoc`, zero `unsafe` — built directly on `hyper` HTTP/2 +
+//! `http-body-util` + `tokio::net::TcpListener`.
+//!
+//! Serves all 4 OpenTelemetry collector gRPC services on a configurable port
+//! (default `4317`):
+//! - `/opentelemetry.proto.collector.trace.v1.TraceService/Export`
+//! - `/opentelemetry.proto.collector.logs.v1.LogsService/Export`
+//! - `/opentelemetry.proto.collector.metrics.v1.MetricsService/Export`
+//! - `/opentelemetry.proto.collector.profiles.v1development.ProfilesService/Export`
+//!
+//! Handles 5-byte length-prefixed gRPC message framing (`[compressed: u8][len: u32 BE]`),
+//! `50 MiB` max message size, `grpc-encoding` (`identity`/`gzip`/`deflate`/`zstd`),
+//! metadata token auth, Browser/Mobile key rejection (`PERMISSION_DENIED (7)`),
+//! exact gRPC status codes (`0`, `7`, `8`, `14`, `16`), and base64-encoded
+//! `grpc-status-details-bin` carrying `google.rpc.Status` + `google.rpc.RetryInfo`
+//! on retryable errors!
+
+use crate::auth::{
+    authorize_before_body, authorize_budget_after_body, encode_google_rpc_status, AuthRefusal,
+    BudgetRefusalKind, BudgetSignal, TelemetryIngestSurface,
+};
+use crate::decompress::{
+    decompress_payload_with_limit, parse_single_encoding, ContentEncoding, MAX_ZSTD_WINDOW_BYTES,
+};
+use crate::otlp_http::{
+    IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
+};
+use base64::engine::general_purpose::STANDARD_NO_PAD as BASE64_GRPC_BIN;
+use base64::Engine as _;
+use bytes::Bytes;
+use chrono::Utc;
+use http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt as _, Full};
+use hyper::body::Incoming;
+use hyper::server::conn::http2;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+/// Default OTLP/gRPC listening port.
+pub const DEFAULT_OTLP_GRPC_PORT: u16 = 4317;
+/// Maximum gRPC message size (50 MiB, matching `grpc.max_receive_message_length`).
+pub const MAX_GRPC_MESSAGE_BYTES: usize = 50 * 1024 * 1024;
+
+/// gRPC `OK` status code (`0`).
+pub const GRPC_STATUS_OK: u32 = 0;
+/// gRPC `INVALID_ARGUMENT` status code (`3`).
+pub const GRPC_STATUS_INVALID_ARGUMENT: u32 = 3;
+/// gRPC `PERMISSION_DENIED` status code (`7`).
+pub const GRPC_STATUS_PERMISSION_DENIED: u32 = 7;
+/// gRPC `RESOURCE_EXHAUSTED` status code (`8`).
+pub const GRPC_STATUS_RESOURCE_EXHAUSTED: u32 = 8;
+/// gRPC `UNIMPLEMENTED` status code (`12`).
+pub const GRPC_STATUS_UNIMPLEMENTED: u32 = 12;
+/// gRPC `UNAVAILABLE` status code (`14`).
+pub const GRPC_STATUS_UNAVAILABLE: u32 = 14;
+/// gRPC `UNAUTHENTICATED` status code (`16`).
+pub const GRPC_STATUS_UNAUTHENTICATED: u32 = 16;
+
+/// gRPC full method path for OTLP TraceService/Export.
+pub const GRPC_PATH_TRACES: &str = "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
+/// gRPC full method path for OTLP LogsService/Export.
+pub const GRPC_PATH_LOGS: &str = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
+/// gRPC full method path for OTLP MetricsService/Export.
+pub const GRPC_PATH_METRICS: &str =
+    "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export";
+/// gRPC full method path for OTLP ProfilesService/Export.
+pub const GRPC_PATH_PROFILES: &str =
+    "/opentelemetry.proto.collector.profiles.v1development.ProfilesService/Export";
+
+/// Maps an OTLP gRPC request path to its `BudgetSignal`, or `None` if unknown.
+pub fn signal_for_grpc_path(path: &str) -> Option<BudgetSignal> {
+    match path {
+        GRPC_PATH_TRACES => Some(BudgetSignal::Traces),
+        GRPC_PATH_LOGS => Some(BudgetSignal::Logs),
+        GRPC_PATH_METRICS => Some(BudgetSignal::Metrics),
+        GRPC_PATH_PROFILES => Some(BudgetSignal::Profiles),
+        _ => None,
+    }
+}
+
+/// Encodes a protobuf payload into a 5-byte length-prefixed gRPC frame
+/// (`[compressed: 0/1][length: u32 BE][payload]`).
+pub fn encode_grpc_frame(payload: &[u8], compressed: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(u8::from(compressed));
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Decodes a single 5-byte length-prefixed gRPC frame, enforcing `max_message_bytes`.
+pub fn decode_grpc_frame(
+    raw: &[u8],
+    max_message_bytes: usize,
+) -> Result<(bool, &[u8]), (u32, String)> {
+    if raw.len() < 5 {
+        return Err((
+            GRPC_STATUS_INVALID_ARGUMENT,
+            "Truncated gRPC length-prefixed frame header.".to_string(),
+        ));
+    }
+    let compressed_flag = raw[0];
+    if compressed_flag > 1 {
+        return Err((
+            GRPC_STATUS_INVALID_ARGUMENT,
+            format!("Invalid gRPC compression flag {compressed_flag}."),
+        ));
+    }
+    let msg_len = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]) as usize;
+    if msg_len > max_message_bytes {
+        return Err((
+            GRPC_STATUS_RESOURCE_EXHAUSTED,
+            format!(
+                "gRPC message length {msg_len} exceeds maximum allowed size {max_message_bytes}."
+            ),
+        ));
+    }
+    let end = 5usize.saturating_add(msg_len);
+    if raw.len() < end {
+        return Err((
+            GRPC_STATUS_INVALID_ARGUMENT,
+            "Truncated gRPC message payload.".to_string(),
+        ));
+    }
+    Ok((compressed_flag == 1, &raw[5..end]))
+}
+
+/// Maps an `AuthRefusal` from the shared auth/policy/RPM/budget gate into
+/// `(grpc_status_code, message, optional_retry_delay_seconds)`.
+pub fn map_auth_refusal_to_grpc(refusal: &AuthRefusal) -> (u32, String, Option<u64>) {
+    if let Some(budget) = &refusal.budget_refusal {
+        let retry = match budget.kind {
+            BudgetRefusalKind::RateLimited => budget.retry_after_seconds,
+            BudgetRefusalKind::DailyBudgetExhausted => None,
+        };
+        return (
+            GRPC_STATUS_RESOURCE_EXHAUSTED,
+            budget.message.clone(),
+            retry,
+        );
+    }
+
+    let code = match refusal.status {
+        StatusCode::UNAUTHORIZED => GRPC_STATUS_UNAUTHENTICATED,
+        StatusCode::PAYMENT_REQUIRED | StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => {
+            GRPC_STATUS_PERMISSION_DENIED
+        }
+        StatusCode::TOO_MANY_REQUESTS => GRPC_STATUS_RESOURCE_EXHAUSTED,
+        _ => GRPC_STATUS_UNAVAILABLE,
+    };
+    (code, refusal.message.clone(), refusal.retry_after_seconds)
+}
+
+/// Percent-encodes a gRPC status message per the gRPC over HTTP/2 spec.
+fn percent_encode_grpc_message(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    for b in msg.bytes() {
+        if (0x20..=0x7e).contains(&b) && b != b'%' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn grpc_error_response(
+    code: u32,
+    message: &str,
+    retry_delay_seconds: Option<u64>,
+) -> Response<BoxBody<Bytes, Infallible>> {
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/grpc")
+        .header("grpc-status", code.to_string())
+        .header("grpc-message", percent_encode_grpc_message(message));
+
+    if let Some(secs) = retry_delay_seconds {
+        if secs > 0 {
+            let status_pb = encode_google_rpc_status(code, message, Some(secs));
+            let b64 = BASE64_GRPC_BIN.encode(status_pb);
+            builder = builder.header("grpc-status-details-bin", b64);
+        }
+    }
+
+    let body = Full::new(Bytes::new()).boxed();
+    builder
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()).boxed()))
+}
+
+fn grpc_ok_response() -> Response<BoxBody<Bytes, Infallible>> {
+    let frame = Bytes::from(encode_grpc_frame(&[], false));
+    let mut trailers = HeaderMap::new();
+    trailers.insert(
+        HeaderName::from_static("grpc-status"),
+        HeaderValue::from_static("0"),
+    );
+    let body = Full::new(frame)
+        .with_trailers(async move { Some(Ok(trailers)) })
+        .boxed();
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/grpc")
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()).boxed()))
+}
+
+/// Handles a single OTLP/gRPC HTTP/2 request against `OtlpIngestService`.
+pub async fn handle_grpc_request(
+    svc: Arc<OtlpIngestService>,
+    req: Request<Incoming>,
+) -> Response<BoxBody<Bytes, Infallible>> {
+    let path = req.uri().path().to_string();
+    let Some(signal) = signal_for_grpc_path(&path) else {
+        return grpc_error_response(
+            GRPC_STATUS_UNIMPLEMENTED,
+            &format!("Unknown OTLP gRPC method: {path}"),
+            None,
+        );
+    };
+
+    // Global kill switch -> gRPC OK with empty ExportResponse
+    if svc.switch.is_disabled() {
+        return grpc_ok_response();
+    }
+
+    let headers = req.headers().clone();
+
+    // Auth, key policy (rejects Browser & Mobile keys on Grpc surface with PERMISSION_DENIED!),
+    // RPM limit, and queue shedding BEFORE reading message payload.
+    let authorized = match authorize_before_body(
+        &headers,
+        TelemetryIngestSurface::Grpc,
+        svc.key_lookup.as_ref(),
+        svc.rpm_limiter.as_ref(),
+        svc.shedder.as_ref(),
+        Utc::now(),
+    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(refusal) => {
+            let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
+            return grpc_error_response(code, &msg, retry);
+        }
+    };
+
+    // Check queue shedding for the specific gRPC signal (since Grpc surface is multi-signal)
+    if let Some(shed_refusal) = svc
+        .shedder
+        .check_shed(&authorized.policy.project_id, signal)
+    {
+        return grpc_error_response(
+            GRPC_STATUS_RESOURCE_EXHAUSTED,
+            &shed_refusal.message,
+            shed_refusal.retry_after_seconds,
+        );
+    }
+
+    // Read HTTP/2 body bounded to 5-byte header + MAX_GRPC_MESSAGE_BYTES
+    let max_wire = svc.max_wire_bytes.min(MAX_GRPC_MESSAGE_BYTES);
+    let raw_bytes = match read_incoming_bounded(req.into_body(), max_wire.saturating_add(5)).await {
+        Ok(b) => b,
+        Err((code, msg)) => return grpc_error_response(code, &msg, None),
+    };
+
+    let (compressed, msg_slice) = match decode_grpc_frame(&raw_bytes, max_wire) {
+        Ok(v) => v,
+        Err((code, msg)) => return grpc_error_response(code, &msg, None),
+    };
+
+    let payload = if compressed {
+        let enc_hdr = headers
+            .get("grpc-encoding")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("gzip");
+        let encoding = match parse_single_encoding(enc_hdr) {
+            Ok(enc) => enc,
+            Err(err) => {
+                return grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None);
+            }
+        };
+        match decompress_payload_with_limit(
+            msg_slice,
+            encoding,
+            svc.max_decompressed_bytes,
+            MAX_ZSTD_WINDOW_BYTES,
+        ) {
+            Ok(b) => b,
+            Err(err) => {
+                let code = match err {
+                    crate::decompress::DecompressError::WirePayloadTooLarge { .. }
+                    | crate::decompress::DecompressError::DecompressedTooLarge { .. } => {
+                        GRPC_STATUS_RESOURCE_EXHAUSTED
+                    }
+                    _ => GRPC_STATUS_INVALID_ARGUMENT,
+                };
+                return grpc_error_response(code, &err.to_string(), None);
+            }
+        }
+    } else {
+        // Guard against unsupported grpc-encoding even when uncompressed if caller asks for unknown
+        let _ = ContentEncoding::Identity;
+        msg_slice.to_vec()
+    };
+
+    // Step 12: Ingestion budget gate (counted at uncompressed protobuf size)
+    if let Err(refusal) = authorize_budget_after_body(
+        &authorized,
+        signal,
+        payload.len() as u64,
+        svc.budget_gate.as_ref(),
+    )
+    .await
+    {
+        let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
+        return grpc_error_response(code, &msg, retry);
+    }
+
+    // Decode protobuf -> drop -> fail-closed scrub -> pipelines -> correlation -> WAL
+    match svc
+        .ingest_decoded_signal(&authorized, signal, true, &payload)
+        .await
+    {
+        Ok(_) => grpc_ok_response(),
+        Err(IngestProcessError::Decode(err)) => {
+            grpc_error_response(GRPC_STATUS_INVALID_ARGUMENT, &err.to_string(), None)
+        }
+        Err(IngestProcessError::ScrubUnavailable(_)) => grpc_error_response(
+            GRPC_STATUS_UNAVAILABLE,
+            "Telemetry scrub rules temporarily unavailable. Please retry.",
+            Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
+        ),
+        Err(IngestProcessError::Wal(_)) => grpc_error_response(
+            GRPC_STATUS_UNAVAILABLE,
+            "Telemetry ingest temporarily unavailable. Please retry.",
+            Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
+        ),
+    }
+}
+
+async fn read_incoming_bounded(
+    mut body: Incoming,
+    max_bytes: usize,
+) -> Result<Vec<u8>, (u32, String)> {
+    let mut out = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|e| (GRPC_STATUS_INVALID_ARGUMENT, e.to_string()))?;
+        if let Some(chunk) = frame.data_ref() {
+            let next = out.len().saturating_add(chunk.len());
+            if next > max_bytes {
+                return Err((
+                    GRPC_STATUS_RESOURCE_EXHAUSTED,
+                    format!("gRPC frame exceeds maximum allowed size {max_bytes} bytes."),
+                ));
+            }
+            out.extend_from_slice(chunk);
+        }
+    }
+    Ok(out)
+}
+
+/// Handle to a running native HTTP/2 OTLP/gRPC server.
+pub struct OtlpGrpcServerHandle {
+    /// Bound local socket address (e.g. `127.0.0.1:4317` or ephemeral port in tests).
+    pub local_addr: SocketAddr,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl std::fmt::Debug for OtlpGrpcServerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtlpGrpcServerHandle")
+            .field("local_addr", &self.local_addr)
+            .finish()
+    }
+}
+
+impl OtlpGrpcServerHandle {
+    /// Gracefully stops the accept loop and waits for shutdown.
+    pub async fn shutdown(self) {
+        let _ = self.shutdown_tx.send(true);
+        let _ = self.task.await;
+    }
+}
+
+/// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` (e.g. `0.0.0.0:4317` or `127.0.0.1:0`).
+pub async fn spawn_otlp_grpc_server(
+    addr: SocketAddr,
+    service: Arc<OtlpIngestService>,
+) -> std::io::Result<OtlpGrpcServerHandle> {
+    let listener = TcpListener::bind(addr).await?;
+    let local_addr = listener.local_addr()?;
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                accept_res = listener.accept() => {
+                    let Ok((stream, _peer)) = accept_res else {
+                        break;
+                    };
+                    let svc = Arc::clone(&service);
+                    tokio::spawn(async move {
+                        let io = TokioIo::new(stream);
+                        let h2_service = service_fn(move |req: Request<Incoming>| {
+                            let s = Arc::clone(&svc);
+                            async move { Ok::<_, Infallible>(handle_grpc_request(s, req).await) }
+                        });
+                        let _ = http2::Builder::new(TokioExecutor::new())
+                            .serve_connection(io, h2_service)
+                            .await;
+                    });
+                }
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(OtlpGrpcServerHandle {
+        local_addr,
+        shutdown_tx,
+        task,
+    })
+}

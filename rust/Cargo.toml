@@ -22,6 +22,7 @@ members = [
     "crates/ou-probe",
     "crates/ou-security",
     "crates/ou-realtime",
+    "crates/ou-telemetry",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -63,8 +64,9 @@ hex = "0.4"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
+ruzstd = "0.8"
 maxminddb = "0.24"
 md-5 = "0.10"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }

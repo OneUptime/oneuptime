@@ -1,0 +1,833 @@
+//! Axum OTLP/HTTP Ingest Router (`otlp_http.rs`).
+//!
+//! Mounts `/otlp/v1/{traces,metrics,logs,profiles}` and `/otlp/v1/validate`
+//! under BOTH `/` and `/telemetry` prefixes, executing:
+//! - `TelemetryIngestionDisabled` short-circuit (`200 {}`)
+//! - Exact 12-step `OtelRequestMiddleware` auth/policy/RPM/shedding/body/budget gate
+//! - Streaming Content-Encoding decompression + wire/decompressed size caps
+//! - Protobuf + JSON decoding -> Drop -> Fail-Closed Scrub -> Pipelines + LLM Pricing
+//!   -> Correlation -> Pre-Scrub Exception Fingerprinting -> Bounded WAL Writer
+//! - Exact HTTP responses (`200`, `400`, `401`, `402`, `403`, `413`, `415`, `422`,
+//!   `429`, `503` + `Retry-After: 5`).
+
+use crate::auth::{
+    authorize_before_body, authorize_budget_after_body, evaluate_validate_endpoint,
+    format_refusal_response, is_protobuf_request, AuthorizedIngest, BudgetSignal,
+    IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter, TelemetryIngestSurface,
+    TelemetryIngestionSwitch,
+};
+use crate::correlation::{
+    extract_resource_entity_keys, CloudMonitoredResources, DatabaseCallEntityKeys,
+    MessagingEntityKeys, OpenStackTraceEntityKeys,
+};
+use crate::decompress::{
+    check_content_length_header, decompress_payload_with_limit, parse_content_encoding,
+    DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
+    MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
+};
+use crate::exception::{extract_exception_from_log, extract_exceptions_from_span};
+use crate::otlp_codec::{
+    decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
+    decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
+    log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, CodecError, OtlpResource,
+    RowMaterializeContext, TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_METRIC_V3,
+    TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
+    TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1,
+    TABLE_SPAN_V3,
+};
+use crate::pipelines::{
+    DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline, LogPipelineService,
+    LogScrubRuleService, MetricPipelineRule, MetricPipelineRuleService, ScrubRuleStore,
+    ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService, TracePipeline,
+    TracePipelineService, TraceScrubRuleService,
+};
+use crate::wal_writer::{WalBatchWriter, WalWriterError};
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use chrono::Utc;
+use http_body_util::BodyExt as _;
+use parking_lot::Mutex;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Retry-After seconds returned on `503 Service Unavailable` (fail-closed scrub or WAL full).
+pub const SERVICE_UNAVAILABLE_RETRY_AFTER_SECS: u64 = 5;
+
+/// Per-project pipeline configuration bundle loaded during ingestion.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectPipelineConfig {
+    /// Log drop filters.
+    pub log_drop_filters: Vec<DropFilterRule>,
+    /// Trace drop filters.
+    pub trace_drop_filters: Vec<DropFilterRule>,
+    /// Whether Security Events reads this project's logs (protects security lines from default OpenStack drop filters).
+    pub security_events_reads_logs: bool,
+    /// Ordered log pipelines.
+    pub log_pipelines: Vec<LogPipeline>,
+    /// Ordered trace pipelines.
+    pub trace_pipelines: Vec<TracePipeline>,
+    /// Metric pipeline rules (service-scoped + project-wide).
+    pub metric_rules: Vec<MetricPipelineRule>,
+    /// Project custom LLM model price overrides.
+    pub llm_price_overrides: Vec<LlmModelPrice>,
+    /// Retention days for ClickHouse TTL (defaults to 15 when `<= 0`).
+    pub retention_days: i64,
+}
+
+/// Provider of per-project pipeline configurations.
+pub trait PipelineConfigProvider: Send + Sync {
+    /// Returns the pipeline configuration for `project_id`.
+    fn get_project_config(&self, project_id: &str) -> ProjectPipelineConfig;
+}
+
+/// In-memory `PipelineConfigProvider` for tests and local wiring.
+#[derive(Debug, Default)]
+pub struct InMemoryPipelineConfigProvider {
+    configs: Mutex<HashMap<String, ProjectPipelineConfig>>,
+}
+
+impl InMemoryPipelineConfigProvider {
+    /// Creates an empty provider.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the pipeline configuration for `project_id`.
+    pub fn set_config(&self, project_id: impl Into<String>, config: ProjectPipelineConfig) {
+        self.configs.lock().insert(project_id.into(), config);
+    }
+}
+
+impl PipelineConfigProvider for InMemoryPipelineConfigProvider {
+    fn get_project_config(&self, project_id: &str) -> ProjectPipelineConfig {
+        self.configs
+            .lock()
+            .get(project_id)
+            .cloned()
+            .unwrap_or_else(|| ProjectPipelineConfig {
+                retention_days: 15,
+                ..ProjectPipelineConfig::default()
+            })
+    }
+}
+
+/// Processing errors raised after admission while decoding, scrubbing, or buffering telemetry.
+#[derive(Debug, Error)]
+pub enum IngestProcessError {
+    /// Malformed OTLP protobuf or JSON payload -> HTTP 400 / gRPC INVALID_ARGUMENT.
+    #[error("invalid OTLP payload: {0}")]
+    Decode(#[from] CodecError),
+    /// Fail-closed scrub rule unavailability -> HTTP 503 + Retry-After: 5 / gRPC UNAVAILABLE.
+    #[error("{0}")]
+    ScrubUnavailable(#[from] ScrubRulesUnreadableError),
+    /// Bounded WAL / memory backpressure -> HTTP 503/429 + Retry-After: 5 / gRPC UNAVAILABLE.
+    #[error("{0}")]
+    Wal(#[from] WalWriterError),
+}
+
+/// Shared OTLP ingestion service used by both `otlp_http` and `otlp_grpc`.
+pub struct OtlpIngestService {
+    /// Global ingestion disable switch.
+    pub switch: Arc<TelemetryIngestionSwitch>,
+    /// Secret-key lookup store.
+    pub key_lookup: Arc<dyn KeyLookup>,
+    /// Per-key RPM rate limiter.
+    pub rpm_limiter: Arc<dyn RpmRateLimiter>,
+    /// In-memory queue shedder.
+    pub shedder: Arc<dyn QueueShedder>,
+    /// 3-tier ingestion budget gate.
+    pub budget_gate: Arc<dyn IngestionBudgetGate>,
+    /// Fail-closed scrub rule store.
+    pub scrub_store: Arc<dyn ScrubRuleStore>,
+    /// Per-project pipeline configuration provider.
+    pub pipeline_config: Arc<dyn PipelineConfigProvider>,
+    /// Local-disk WAL batch writer.
+    pub wal_writer: Arc<WalBatchWriter>,
+    /// Installation encryption secret for keyed exception fingerprints & scrub hash tokens.
+    pub encryption_secret: String,
+    /// Wire request body cap (defaults to `MAX_OTLP_REQUEST_BYTES` = 50 MiB).
+    pub max_wire_bytes: usize,
+    /// Decompressed body cap (defaults to `MAX_DECOMPRESSED_OTLP_BODY_BYTES` = 64 MiB).
+    pub max_decompressed_bytes: usize,
+}
+
+impl std::fmt::Debug for OtlpIngestService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtlpIngestService")
+            .field("disabled", &self.switch.is_disabled())
+            .field("max_wire_bytes", &self.max_wire_bytes)
+            .field("max_decompressed_bytes", &self.max_decompressed_bytes)
+            .field("wal_writer", &self.wal_writer)
+            .finish()
+    }
+}
+
+/// Summary counts of rows persisted by one ingest call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IngestResultStats {
+    /// Rows accepted into WAL for the primary signal table.
+    pub accepted_rows: usize,
+    /// Rows dropped by drop filters or metric rules.
+    pub dropped_rows: usize,
+    /// Exception rows extracted and written.
+    pub exception_rows: usize,
+}
+
+fn resource_attr_map(
+    resource: Option<&OtlpResource>,
+    pinned_service: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Some(res) = resource {
+        for kv in &res.attributes {
+            map.insert(kv.key.clone(), kv.value.to_attr_string());
+        }
+    }
+    if let Some(pinned) = pinned_service.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("service.name".to_string(), pinned.to_string());
+    }
+    map
+}
+
+fn primary_entity_id_for_resource(
+    project_id: &str,
+    res_attrs: &BTreeMap<String, String>,
+) -> String {
+    let name = res_attrs
+        .get("service.name")
+        .or_else(|| res_attrs.get("host.name"))
+        .map(String::as_str)
+        .unwrap_or("unknown-service");
+    let mut hasher = sha2::Sha256::new();
+    use sha2::Digest;
+    hasher.update(project_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(name.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes).to_string()
+}
+
+impl OtlpIngestService {
+    /// Decodes, processes (drop -> fail-closed scrub -> pipelines -> correlation -> exceptions),
+    /// and stages rows + sidecars into `WalBatchWriter` for one OTLP signal payload.
+    pub async fn ingest_decoded_signal(
+        &self,
+        authorized: &AuthorizedIngest,
+        signal: BudgetSignal,
+        is_protobuf: bool,
+        decompressed: &[u8],
+    ) -> Result<IngestResultStats, IngestProcessError> {
+        let project_id = &authorized.policy.project_id;
+        let pinned_service = authorized.policy.pinned_service_name.as_deref();
+        let cfg = self.pipeline_config.get_project_config(project_id);
+        let retention_days = if cfg.retention_days > 0 {
+            cfg.retention_days
+        } else {
+            15
+        };
+        let now = Utc::now();
+        let mut stats = IngestResultStats::default();
+        let mut sidecars = ScrubSidecars::default();
+
+        match signal {
+            BudgetSignal::Logs => {
+                // Fail-closed: load scrub rules BEFORE accepting any log rows.
+                let scrub_rules =
+                    LogScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id)
+                        .await?;
+                let drop_filters = LogDropFilterService::compile(
+                    cfg.log_drop_filters,
+                    cfg.security_events_reads_logs,
+                );
+                let req = if is_protobuf {
+                    decode_logs_protobuf(decompressed)?
+                } else {
+                    decode_logs_json(decompressed)?
+                };
+
+                let mut log_rows = Vec::new();
+                let mut exc_rows = Vec::new();
+
+                for rl in &req.resource_logs {
+                    let res_map = resource_attr_map(rl.resource.as_ref(), pinned_service);
+                    let (entity_keys, scalar_entity_keys) =
+                        extract_resource_entity_keys(project_id, &res_map);
+                    let primary_entity_id = primary_entity_id_for_resource(project_id, &res_map);
+                    let ctx = RowMaterializeContext {
+                        project_id: project_id.clone(),
+                        primary_entity_id,
+                        primary_entity_type: "Service".to_string(),
+                        entity_keys,
+                        scalar_entity_keys,
+                        retention_days,
+                        now,
+                    };
+
+                    for sl in &rl.scope_logs {
+                        for rec in &sl.log_records {
+                            let mut row = log_record_to_row(
+                                rec,
+                                rl.resource.as_ref(),
+                                sl.scope.as_ref(),
+                                &ctx,
+                            );
+                            if LogDropFilterService::should_drop_log(
+                                &row,
+                                &drop_filters,
+                                rand::random,
+                            ) {
+                                stats.dropped_rows += 1;
+                                continue;
+                            }
+                            let pre_scrub = row.clone();
+                            LogScrubRuleService::scrub_log(
+                                &mut row,
+                                &scrub_rules,
+                                &self.encryption_secret,
+                                now,
+                                &mut sidecars,
+                            );
+                            LogPipelineService::process_log(&mut row, &cfg.log_pipelines);
+                            if let Some((exc, _fps)) = extract_exception_from_log(
+                                &pre_scrub,
+                                &row,
+                                &self.encryption_secret,
+                                now,
+                                retention_days,
+                            ) {
+                                exc_rows.push(exc);
+                            }
+                            log_rows.push(row);
+                        }
+                    }
+                }
+
+                stats.accepted_rows = log_rows.len();
+                stats.exception_rows = exc_rows.len();
+                self.wal_writer
+                    .enqueue_rows(TABLE_LOG_V3, &log_rows)
+                    .await?;
+                self.wal_writer
+                    .enqueue_rows(TABLE_EXCEPTION_V3, &exc_rows)
+                    .await?;
+            }
+            BudgetSignal::Traces => {
+                // Fail-closed: load trace scrub rules BEFORE accepting any spans.
+                let scrub_rules =
+                    TraceScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id)
+                        .await?;
+                let drop_filters = TraceDropFilterService::compile(cfg.trace_drop_filters);
+                let req = if is_protobuf {
+                    decode_traces_protobuf(decompressed)?
+                } else {
+                    decode_traces_json(decompressed)?
+                };
+
+                let mut db_keys = DatabaseCallEntityKeys::new(project_id);
+                let mut msg_keys = MessagingEntityKeys::new(project_id);
+                let mut os_keys = OpenStackTraceEntityKeys::new(project_id);
+                let mut span_rows = Vec::new();
+                let mut exc_rows = Vec::new();
+
+                for rs in &req.resource_spans {
+                    let res_map = resource_attr_map(rs.resource.as_ref(), pinned_service);
+                    let (entity_keys, scalar_entity_keys) =
+                        extract_resource_entity_keys(project_id, &res_map);
+                    let primary_entity_id = primary_entity_id_for_resource(project_id, &res_map);
+                    let ctx = RowMaterializeContext {
+                        project_id: project_id.clone(),
+                        primary_entity_id,
+                        primary_entity_type: "Service".to_string(),
+                        entity_keys,
+                        scalar_entity_keys,
+                        retention_days,
+                        now,
+                    };
+
+                    for ss in &rs.scope_spans {
+                        for sp in &ss.spans {
+                            let mut row =
+                                span_to_row(sp, rs.resource.as_ref(), ss.scope.as_ref(), &ctx);
+                            if TraceDropFilterService::should_drop_span(
+                                &row,
+                                &drop_filters,
+                                rand::random,
+                            ) {
+                                stats.dropped_rows += 1;
+                                continue;
+                            }
+                            let pre_scrub_events = row.events.clone();
+                            TraceScrubRuleService::scrub_span(
+                                &mut row,
+                                &scrub_rules,
+                                &self.encryption_secret,
+                                now,
+                                &mut sidecars,
+                            );
+                            TracePipelineService::process_span(
+                                &mut row,
+                                &cfg.trace_pipelines,
+                                &cfg.llm_price_overrides,
+                            );
+                            // Row-level correlation keys run AFTER scrub + pipeline
+                            db_keys.append_to_span(&mut row);
+                            msg_keys.append_to_span(&mut row);
+                            os_keys.append_to_span(&mut row);
+
+                            let extracted = extract_exceptions_from_span(
+                                &row,
+                                Some(&pre_scrub_events),
+                                &self.encryption_secret,
+                                now,
+                                retention_days,
+                            );
+                            exc_rows.extend(extracted);
+                            span_rows.push(row);
+                        }
+                    }
+                }
+
+                stats.accepted_rows = span_rows.len();
+                stats.exception_rows = exc_rows.len();
+                self.wal_writer
+                    .enqueue_rows(TABLE_SPAN_V3, &span_rows)
+                    .await?;
+                self.wal_writer
+                    .enqueue_rows(TABLE_EXCEPTION_V3, &exc_rows)
+                    .await?;
+            }
+            BudgetSignal::Metrics => {
+                let req = if is_protobuf {
+                    decode_metrics_protobuf(decompressed)?
+                } else {
+                    decode_metrics_json(decompressed)?
+                };
+                let mut db_keys = DatabaseCallEntityKeys::new(project_id);
+                let mut msg_keys = MessagingEntityKeys::new(project_id);
+                let mut cloud_collector = CloudMonitoredResources::new();
+                let mut metric_rows = Vec::new();
+
+                for rm in &req.resource_metrics {
+                    let res_map = resource_attr_map(rm.resource.as_ref(), pinned_service);
+                    let (entity_keys, scalar_entity_keys) =
+                        extract_resource_entity_keys(project_id, &res_map);
+                    let primary_entity_id = primary_entity_id_for_resource(project_id, &res_map);
+                    let ctx = RowMaterializeContext {
+                        project_id: project_id.clone(),
+                        primary_entity_id,
+                        primary_entity_type: "Service".to_string(),
+                        entity_keys,
+                        scalar_entity_keys,
+                        retention_days,
+                        now,
+                    };
+
+                    for sm in &rm.scope_metrics {
+                        for m in &sm.metrics {
+                            for raw_row in
+                                metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx)
+                            {
+                                let Some(mut row) = MetricPipelineRuleService::apply_rules(
+                                    raw_row,
+                                    &cfg.metric_rules,
+                                    rand::random,
+                                ) else {
+                                    stats.dropped_rows += 1;
+                                    continue;
+                                };
+                                db_keys.append_to_metric(&mut row);
+                                msg_keys.append_to_metric(&mut row);
+                                cloud_collector.observe_metric(&row);
+                                metric_rows.push(row);
+                            }
+                        }
+                    }
+                }
+
+                stats.accepted_rows = metric_rows.len();
+                self.wal_writer
+                    .enqueue_rows(TABLE_METRIC_V3, &metric_rows)
+                    .await?;
+            }
+            BudgetSignal::Profiles => {
+                let req = if is_protobuf {
+                    decode_profiles_protobuf(decompressed)?
+                } else {
+                    decode_profiles_json(decompressed)?
+                };
+                let mut profile_rows = Vec::new();
+                let mut sample_rows = Vec::new();
+                let mut stack_rows = Vec::new();
+
+                for rp in &req.resource_profiles {
+                    let res_map = resource_attr_map(rp.resource.as_ref(), pinned_service);
+                    let (entity_keys, scalar_entity_keys) =
+                        extract_resource_entity_keys(project_id, &res_map);
+                    let primary_entity_id = primary_entity_id_for_resource(project_id, &res_map);
+                    let ctx = RowMaterializeContext {
+                        project_id: project_id.clone(),
+                        primary_entity_id,
+                        primary_entity_type: "Service".to_string(),
+                        entity_keys,
+                        scalar_entity_keys,
+                        retention_days,
+                        now,
+                    };
+
+                    for sp in &rp.scope_profiles {
+                        for prof in &sp.profiles {
+                            let (p_row, s_rows, st_rows) = profile_to_rows(
+                                prof,
+                                &req.dictionary,
+                                rp.resource.as_ref(),
+                                sp.scope.as_ref(),
+                                &ctx,
+                            );
+                            profile_rows.push(p_row);
+                            sample_rows.extend(s_rows);
+                            stack_rows.extend(st_rows);
+                        }
+                    }
+                }
+
+                stats.accepted_rows = profile_rows.len();
+                self.wal_writer
+                    .enqueue_rows(TABLE_PROFILE_V3, &profile_rows)
+                    .await?;
+                self.wal_writer
+                    .enqueue_rows(TABLE_PROFILE_SAMPLE_V3, &sample_rows)
+                    .await?;
+                self.wal_writer
+                    .enqueue_rows(TABLE_PROFILE_STACK_V1, &stack_rows)
+                    .await?;
+            }
+            BudgetSignal::SecurityEvents => {}
+        }
+
+        // Persist sidecars (address vault, user vault, scrub rule value counts)
+        self.wal_writer
+            .enqueue_rows(TABLE_SECURITY_ADDRESS_VAULT_V1, &sidecars.address_vault)
+            .await?;
+        self.wal_writer
+            .enqueue_rows(TABLE_SECURITY_USER_VAULT_V1, &sidecars.user_vault)
+            .await?;
+        self.wal_writer
+            .enqueue_rows(TABLE_SCRUB_RULE_VALUE_COUNT_V1, &sidecars.value_counts)
+            .await?;
+
+        Ok(stats)
+    }
+}
+
+/// Builds the Axum OTLP/HTTP router mounting `/otlp/v1/{traces,metrics,logs,profiles,validate}`
+/// under BOTH `/` and `/telemetry` prefixes.
+pub fn build_otlp_http_router(service: Arc<OtlpIngestService>) -> Router {
+    let sub = Router::new()
+        .route("/otlp/v1/traces", post(handle_traces))
+        .route("/otlp/v1/metrics", post(handle_metrics))
+        .route("/otlp/v1/logs", post(handle_logs))
+        .route("/otlp/v1/profiles", post(handle_profiles))
+        .route("/otlp/v1/validate", get(handle_validate));
+
+    Router::new()
+        .merge(sub.clone())
+        .nest("/telemetry", sub)
+        .with_state(service)
+}
+
+async fn handle_validate(
+    State(svc): State<Arc<OtlpIngestService>>,
+    headers: HeaderMap,
+) -> Response {
+    let (status, payload) =
+        evaluate_validate_endpoint(&headers, svc.key_lookup.as_ref(), Utc::now()).await;
+    let body = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
+    build_response(status, "application/json", Vec::new(), body)
+}
+
+async fn handle_traces(
+    State(svc): State<Arc<OtlpIngestService>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    handle_otlp_post(
+        svc,
+        TelemetryIngestSurface::OtelTraces,
+        BudgetSignal::Traces,
+        headers,
+        body,
+    )
+    .await
+}
+
+async fn handle_metrics(
+    State(svc): State<Arc<OtlpIngestService>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    handle_otlp_post(
+        svc,
+        TelemetryIngestSurface::OtelMetrics,
+        BudgetSignal::Metrics,
+        headers,
+        body,
+    )
+    .await
+}
+
+async fn handle_logs(
+    State(svc): State<Arc<OtlpIngestService>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    handle_otlp_post(
+        svc,
+        TelemetryIngestSurface::OtelLogs,
+        BudgetSignal::Logs,
+        headers,
+        body,
+    )
+    .await
+}
+
+async fn handle_profiles(
+    State(svc): State<Arc<OtlpIngestService>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    handle_otlp_post(
+        svc,
+        TelemetryIngestSurface::OtelProfiles,
+        BudgetSignal::Profiles,
+        headers,
+        body,
+    )
+    .await
+}
+
+async fn handle_otlp_post(
+    svc: Arc<OtlpIngestService>,
+    surface: TelemetryIngestSurface,
+    signal: BudgetSignal,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    // 0. TelemetryIngestionDisabled short-circuit -> 200 {}
+    if svc.switch.is_disabled() {
+        return build_response(
+            StatusCode::OK,
+            "application/json",
+            Vec::new(),
+            b"{}".to_vec(),
+        );
+    }
+
+    // Steps 1..10: Auth, key policy, origin allowlist, RPM, queue shedding BEFORE reading body
+    let authorized = match authorize_before_body(
+        &headers,
+        surface,
+        svc.key_lookup.as_ref(),
+        svc.rpm_limiter.as_ref(),
+        svc.shedder.as_ref(),
+        Utc::now(),
+    )
+    .await
+    {
+        Ok(ok) => ok,
+        Err(refusal) => {
+            let formatted = format_refusal_response(&refusal, surface, &headers);
+            return build_response(
+                formatted.status,
+                formatted.content_type,
+                formatted.headers,
+                formatted.body,
+            );
+        }
+    };
+
+    // Step 11a: Reject unsupported or multiple Content-Encoding BEFORE reading body (415)
+    let encoding = match parse_content_encoding(&headers) {
+        Ok(enc) => enc,
+        Err(err) => return decompress_error_response(&err),
+    };
+
+    // Step 11b: Reject oversized declared Content-Length BEFORE reading body (413)
+    if let Err(err) = check_content_length_header(&headers, svc.max_wire_bytes) {
+        return decompress_error_response(&err);
+    }
+
+    // Step 11c: Stream body with hard wire byte ceiling
+    let wire_bytes = match read_body_bounded(body, svc.max_wire_bytes).await {
+        Ok(b) => b,
+        Err(err) => return decompress_error_response(&err),
+    };
+
+    // Step 11d: Decompress under 64 MiB output cap + zstd windowLog 24 cap
+    let decompressed = match decompress_payload_with_limit(
+        &wire_bytes,
+        encoding,
+        svc.max_decompressed_bytes,
+        MAX_ZSTD_WINDOW_BYTES,
+    ) {
+        Ok(b) => b,
+        Err(err) => return decompress_error_response(&err),
+    };
+
+    // Step 12: Ingestion budget hierarchy (project total -> project per-signal -> key per-signal)
+    if let Err(refusal) = authorize_budget_after_body(
+        &authorized,
+        signal,
+        decompressed.len() as u64,
+        svc.budget_gate.as_ref(),
+    )
+    .await
+    {
+        let formatted = format_refusal_response(&refusal, surface, &headers);
+        return build_response(
+            formatted.status,
+            formatted.content_type,
+            formatted.headers,
+            formatted.body,
+        );
+    }
+
+    let is_pb = is_protobuf_request(&headers);
+    match svc
+        .ingest_decoded_signal(&authorized, signal, is_pb, &decompressed)
+        .await
+    {
+        Ok(_) => {
+            if is_pb {
+                build_response(
+                    StatusCode::OK,
+                    "application/x-protobuf",
+                    Vec::new(),
+                    Vec::new(),
+                )
+            } else {
+                build_response(
+                    StatusCode::OK,
+                    "application/json",
+                    Vec::new(),
+                    b"{}".to_vec(),
+                )
+            }
+        }
+        Err(IngestProcessError::Decode(err)) => {
+            let payload = serde_json::json!({
+                "error": "invalid-otlp-payload",
+                "message": err.to_string(),
+            });
+            build_response(
+                StatusCode::BAD_REQUEST,
+                "application/json",
+                Vec::new(),
+                serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+        }
+        Err(IngestProcessError::ScrubUnavailable(_)) => {
+            let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
+            let payload = serde_json::json!({
+                "error": "scrub-rules-unavailable",
+                "message": "Telemetry scrub rules temporarily unavailable. Please retry.",
+            });
+            build_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "application/json",
+                retry_hdr,
+                serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+        }
+        Err(IngestProcessError::Wal(WalWriterError::Backpressure {
+            status_code,
+            message,
+        })) => {
+            let status =
+                StatusCode::from_u16(status_code).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+            let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
+            let payload = serde_json::json!({
+                "error": "telemetry-backpressure",
+                "message": message,
+            });
+            build_response(
+                status,
+                "application/json",
+                retry_hdr,
+                serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+        }
+        Err(IngestProcessError::Wal(err)) => {
+            let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from_static("5"))];
+            let payload = serde_json::json!({
+                "error": "telemetry-storage-unavailable",
+                "message": err.to_string(),
+            });
+            build_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "application/json",
+                retry_hdr,
+                serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+        }
+    }
+}
+
+async fn read_body_bounded(mut body: Body, max_bytes: usize) -> Result<Vec<u8>, DecompressError> {
+    let mut out = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|e| DecompressError::InvalidStream(e.to_string()))?;
+        if let Some(chunk) = frame.data_ref() {
+            let new_len = out.len().saturating_add(chunk.len());
+            if new_len > max_bytes {
+                return Err(DecompressError::WirePayloadTooLarge {
+                    limit: max_bytes,
+                    received: new_len,
+                });
+            }
+            out.extend_from_slice(chunk);
+        }
+    }
+    Ok(out)
+}
+
+fn decompress_error_response(err: &DecompressError) -> Response {
+    let mut extra = Vec::new();
+    if matches!(err, DecompressError::UnsupportedEncoding { .. }) {
+        extra.push((
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static(SUPPORTED_CONTENT_ENCODINGS),
+        ));
+    }
+    let body = serde_json::to_vec(&err.to_json_body()).unwrap_or_default();
+    build_response(err.status_code(), "application/json", extra, body)
+}
+
+fn build_response(
+    status: StatusCode,
+    content_type: &'static str,
+    extra_headers: Vec<(header::HeaderName, HeaderValue)>,
+    body: Vec<u8>,
+) -> Response {
+    let mut resp = (status, body).into_response();
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    for (k, v) in extra_headers {
+        resp.headers_mut().insert(k, v);
+    }
+    resp
+}
+
+/// Default `OtlpIngestService` wire cap re-export helper.
+pub const DEFAULT_HTTP_MAX_WIRE_BYTES: usize = MAX_OTLP_REQUEST_BYTES;
+/// Default `OtlpIngestService` decompressed cap re-export helper.
+pub const DEFAULT_HTTP_MAX_DECOMPRESSED_BYTES: usize = MAX_DECOMPRESSED_OTLP_BODY_BYTES;

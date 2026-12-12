@@ -1,0 +1,2309 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use ou_cache::LocalCacheBackend;
+use ou_telemetry::otlp_codec::{LogItemV3, MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_telemetry::pipelines::{
+    builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern,
+    compile_scrub_rules, evaluate_filter, is_openstack_default_drop_filter,
+    is_reserved_metric_name, matches_security_log_prefilter, parse_key_value_pairs,
+    scrub_hash_token, scrub_mask_value, should_drop_by_sampling, CategoryRule, DropFilterAction,
+    DropFilterRule, InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService,
+    LogDropFilterService, LogPipeline, LogPipelineProcessor, LogPipelineService,
+    LogScrubRuleService, MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
+    MetricPipelineRule, MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter,
+    PipelineRuleCache, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
+    ScrubSidecars, SeverityMapping, SpanKindMapping, SpanNameMapping, SpanStatusMapping,
+    TraceDropFilterService, TracePipeline, TracePipelineProcessor, TracePipelineService,
+    TraceScrubRuleService, SCRUB_REDACTED_TEXT,
+};
+use serde_json::json;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn make_log(body: &str, sev_text: &str, sev_num: i32, attrs: &[(&str, &str)]) -> LogItemV3 {
+    let map: BTreeMap<String, String> = attrs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let keys = map.keys().cloned().collect();
+    LogItemV3 {
+        id: "lg-1".to_string(),
+        created_at: "2026-01-01 00:00:00".to_string(),
+        project_id: "proj-1".to_string(),
+        primary_entity_id: "svc-1".to_string(),
+        primary_entity_type: Some("service".to_string()),
+        time: "2026-01-01 00:00:00.000000000".to_string(),
+        time_unix_nano: 1,
+        severity_text: sev_text.to_string(),
+        severity_number: sev_num,
+        attributes: map,
+        attribute_keys: keys,
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        trace_id: Some("a".repeat(32)),
+        span_id: Some("b".repeat(16)),
+        session_id: String::new(),
+        body: Some(body.to_string()),
+        observed_time_unix_nano: Some(2),
+        dropped_attributes_count: Some(0),
+        flags: Some(1),
+        retention_date: "2026-01-16 00:00:00".to_string(),
+    }
+}
+
+fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanItemV3 {
+    let map: BTreeMap<String, String> = attrs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let keys = map.keys().cloned().collect();
+    SpanItemV3 {
+        id: "sp-1".to_string(),
+        created_at: "2026-01-01 00:00:00".to_string(),
+        project_id: "proj-1".to_string(),
+        primary_entity_id: "svc-1".to_string(),
+        primary_entity_type: Some("service".to_string()),
+        start_time: "2026-01-01 00:00:00.000000000".to_string(),
+        end_time: "2026-01-01 00:00:01.000000000".to_string(),
+        start_time_unix_nano: 100,
+        duration_unix_nano: 100,
+        end_time_unix_nano: 200,
+        trace_id: "a".repeat(32),
+        span_id: "b".repeat(16),
+        session_id: String::new(),
+        parent_span_id: Some("c".repeat(16)),
+        trace_state: None,
+        attributes: map,
+        attribute_keys: keys,
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        events: Vec::new(),
+        links: Vec::new(),
+        status_code: Some(0),
+        status_message: None,
+        name: Some(name.to_string()),
+        kind: Some(kind.to_string()),
+        has_exception: false,
+        is_root_span: false,
+        is_entry_span: false,
+        is_llm_span: false,
+        llm_system: None,
+        llm_operation: None,
+        llm_request_model: None,
+        llm_response_model: None,
+        llm_agent_name: None,
+        llm_tool_name: None,
+        llm_input_tokens: 0,
+        llm_output_tokens: 0,
+        llm_total_tokens: 0,
+        llm_cost: 0.0,
+        llm_conversation_id: String::new(),
+        llm_user_id: None,
+        llm_user_email: None,
+        llm_team: None,
+        llm_call_kind: String::new(),
+        llm_issues: Vec::new(),
+        llm_user_message_preview: String::new(),
+        retention_date: "2026-01-16 00:00:00".to_string(),
+    }
+}
+
+fn make_metric(name: &str, service_id: &str, attrs: &[(&str, &str)]) -> MetricItemV3 {
+    let map: BTreeMap<String, String> = attrs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let keys = map.keys().cloned().collect();
+    MetricItemV3 {
+        id: "m-1".to_string(),
+        created_at: "2026-01-01 00:00:00".to_string(),
+        project_id: "proj-1".to_string(),
+        primary_entity_id: service_id.to_string(),
+        primary_entity_type: Some("service".to_string()),
+        name: name.to_string(),
+        aggregation_temporality: Some("Cumulative".to_string()),
+        metric_point_type: Some("Sum".to_string()),
+        time: "2026-01-01 00:00:00.000000000".to_string(),
+        start_time: None,
+        time_unix_nano: 1,
+        start_time_unix_nano: None,
+        attributes: map,
+        attribute_keys: keys,
+        monitor_step_id: String::new(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        is_monotonic: Some(true),
+        count: None,
+        sum: None,
+        value: Some(1.0),
+        min: None,
+        max: None,
+        bucket_counts: Vec::new(),
+        explicit_bounds: Vec::new(),
+        scale: None,
+        zero_count: None,
+        positive_offset: None,
+        positive_bucket_counts: Vec::new(),
+        negative_offset: None,
+        negative_bucket_counts: Vec::new(),
+        summary_quantiles: Vec::new(),
+        summary_values: Vec::new(),
+        trace_id: None,
+        span_id: None,
+        retention_date: "2026-01-16 00:00:00".to_string(),
+    }
+}
+
+#[test]
+fn linear_time_filter_evaluator_and_drop_filters_with_openstack_preservation() {
+    // Empty filter: false for drop filters, true for pipelines
+    let log = make_log(
+        "Healthcheck OK 200",
+        "Information",
+        9,
+        &[("env", "prod"), ("latency_ms", "250")],
+    );
+    assert!(!evaluate_filter(&log, &compile_filter("", false)));
+    assert!(evaluate_filter(&log, &compile_filter("", true)));
+
+    // Boolean expressions: AND, OR, NOT, parens, !=, >, >=, <, <=, IN, LIKE, CONTAINS
+    let f = compile_filter(
+        "(severityText = 'Information' AND attributes.latency_ms >= 200) AND NOT (attributes.env = 'dev')",
+        false,
+    );
+    assert!(evaluate_filter(&log, &f));
+
+    let f_in = compile_filter(
+        "attributes.env IN ('prod', 'staging') AND body LIKE '%Healthcheck%200' AND body CONTAINS 'OK'",
+        false,
+    );
+    assert!(evaluate_filter(&log, &f_in));
+
+    let f_not_in = compile_filter("attributes.env NOT IN ('dev', 'qa') AND attributes.latency_ms < 500 AND attributes.latency_ms > 100 AND attributes.latency_ms <= 250 AND attributes.env != 'local'", false);
+    assert!(evaluate_filter(&log, &f_not_in));
+
+    // Sampling helpers (fail-safe: None / <=0 / >=100 keeps all -> returns false)
+    assert!(!should_drop_by_sampling(None, 0.5));
+    assert!(!should_drop_by_sampling(Some(0.0), 0.0));
+    assert!(!should_drop_by_sampling(Some(100.0), 0.99));
+    assert!(!should_drop_by_sampling(Some(25.0), 0.10));
+    assert!(should_drop_by_sampling(Some(25.0), 0.50));
+
+    // OpenStack default drop filter preserves security-log prefilter lines!
+    let os_rule = DropFilterRule {
+        id: "os-1".to_string(),
+        name: "OpenStack: Drop debug noise".to_string(),
+        filter_query: "openstack.log.level = 'DEBUG'".to_string(),
+        action: DropFilterAction::Drop,
+        sample_percentage: None,
+        sort_order: 1,
+    };
+    assert!(is_openstack_default_drop_filter(&os_rule));
+    assert!(matches_security_log_prefilter(
+        "sshd[12]: Failed password for root"
+    ));
+    assert!(!matches_security_log_prefilter("GET /health 200 OK"));
+
+    let compiled_preserve = LogDropFilterService::compile(vec![os_rule.clone()], true);
+    let sec_log = make_log(
+        "keystone: authentication failure for user admin",
+        "Debug",
+        5,
+        &[("openstack.log.level", "DEBUG")],
+    );
+    let normal_log = make_log(
+        "routine heartbeat ping",
+        "Debug",
+        5,
+        &[("openstack.log.level", "DEBUG")],
+    );
+    // Security log preserved! Normal log dropped!
+    assert!(!LogDropFilterService::should_drop_log(
+        &sec_log,
+        &compiled_preserve,
+        || 0.5
+    ));
+    assert!(LogDropFilterService::should_drop_log(
+        &normal_log,
+        &compiled_preserve,
+        || 0.5
+    ));
+
+    // Trace drop filters (Drop + Sample + empty query matches nothing)
+    let trace_rules = TraceDropFilterService::compile(vec![
+        DropFilterRule {
+            id: "t-empty".into(),
+            name: "empty".into(),
+            filter_query: String::new(),
+            action: DropFilterAction::Drop,
+            sample_percentage: None,
+            sort_order: 0,
+        },
+        DropFilterRule {
+            id: "t-sample".into(),
+            name: "sample health".into(),
+            filter_query: "name = 'GET /health'".into(),
+            action: DropFilterAction::Sample,
+            sample_percentage: Some(10.0),
+            sort_order: 1,
+        },
+    ]);
+    let health_span = make_span("GET /health", "SPAN_KIND_SERVER", &[]);
+    assert!(!TraceDropFilterService::should_drop_span(
+        &health_span,
+        &trace_rules,
+        || 0.05
+    ));
+    assert!(TraceDropFilterService::should_drop_span(
+        &health_span,
+        &trace_rules,
+        || 0.50
+    ));
+}
+
+#[tokio::test]
+async fn fail_closed_scrubbing_all_10_patterns_3_actions_and_sidecars() -> TestResult {
+    let store = InMemoryScrubRuleStore::new();
+    let now = Utc::now();
+
+    // 1. Fail-closed when store cannot be read -> ScrubRulesUnreadableError!
+    store.set_unreadable("proj-bad", true);
+    assert!(LogScrubRuleService::load_compiled(&store, "proj-bad")
+        .await
+        .is_err());
+    assert!(TraceScrubRuleService::load_compiled(&store, "proj-bad")
+        .await
+        .is_err());
+
+    // 2. All 10 ScrubPatternTypes across all 3 ScrubActionTypes (Redact, Mask, Hash)
+    let rules = vec![
+        ScrubRule {
+            id: "r-email".into(),
+            name: "email".into(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Hash,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 1,
+        },
+        ScrubRule {
+            id: "r-card".into(),
+            name: "card".into(),
+            pattern_type: ScrubPatternType::CreditCard,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Mask,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 2,
+        },
+        ScrubRule {
+            id: "r-ssn".into(),
+            name: "ssn".into(),
+            pattern_type: ScrubPatternType::Ssn,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Mask,
+            fields_to_scrub: ScrubFieldsTarget::Body,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 3,
+        },
+        ScrubRule {
+            id: "r-phone".into(),
+            name: "phone".into(),
+            pattern_type: ScrubPatternType::PhoneNumber,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Mask,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 4,
+        },
+        ScrubRule {
+            id: "r-ip".into(),
+            name: "ip".into(),
+            pattern_type: ScrubPatternType::IpAddress,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Hash,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 5,
+        },
+        ScrubRule {
+            id: "r-postal".into(),
+            name: "postal".into(),
+            pattern_type: ScrubPatternType::PostalCode,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 6,
+        },
+        ScrubRule {
+            id: "r-coords".into(),
+            name: "coords".into(),
+            pattern_type: ScrubPatternType::Coordinates,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Mask,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 7,
+        },
+        ScrubRule {
+            id: "r-sens".into(),
+            name: "sensitive keys".into(),
+            pattern_type: ScrubPatternType::SensitiveKeys,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Attributes,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 8,
+        },
+        ScrubRule {
+            id: "r-named".into(),
+            name: "named keys".into(),
+            pattern_type: ScrubPatternType::NamedKeys,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Hash,
+            fields_to_scrub: ScrubFieldsTarget::Attributes,
+            service_id: None,
+            attribute_keys: vec!["enduser.id".into()],
+            sort_order: 9,
+        },
+        ScrubRule {
+            id: "r-custom".into(),
+            name: "custom".into(),
+            pattern_type: ScrubPatternType::Custom,
+            custom_regex: Some(r"SECRET_[A-Z0-9]+".into()),
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: Some("svc-1".into()),
+            attribute_keys: vec![],
+            sort_order: 10,
+        },
+    ];
+    store.set_log_rules("proj-1", rules.clone());
+    store.set_trace_rules("proj-1", rules);
+
+    let compiled_logs = LogScrubRuleService::load_compiled(&store, "proj-1").await?;
+    assert_eq!(compiled_logs.len(), 10);
+
+    let mut log = make_log(
+        "user alice@example.com card 4111-2222-3333-4444 ssn 123-45-6789 phone 415-555-0199 ip ::ffff:203.0.113.7 zip 94107 gps 37.7749, -122.4194 tok SECRET_XYZ99",
+        "Information",
+        9,
+        &[
+            ("http.client_ip", "::ffff:203.0.113.7"),
+            ("enduser.id", "alice@example.com"),
+            ("api_key", "super-secret-api-key"),
+            ("service.version", "2.0.0"),
+        ],
+    );
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &compiled_logs, "enc-secret", now, &mut sidecars);
+    let body = log.body.as_deref().unwrap_or("");
+    assert!(!body.contains("alice@example.com"));
+    assert!(!body.contains("4111-2222-3333-4444"));
+    assert!(!body.contains("123-45-6789"));
+    assert!(!body.contains("203.0.113.7"));
+    assert!(!body.contains("SECRET_XYZ99"));
+    assert!(body.contains("[HASHED:"));
+    assert!(body.contains(SCRUB_REDACTED_TEXT));
+    assert_eq!(
+        log.attributes.get("api_key").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    // Sidecars populated: SecurityAddressVaultV1, SecurityUserVaultV1, ScrubRuleValueCountV1
+    assert!(!sidecars.address_vault.is_empty());
+    assert_eq!(sidecars.address_vault[0].address, "203.0.113.7");
+    assert!(!sidecars.user_vault.is_empty());
+    assert!(!sidecars.value_counts.is_empty());
+
+    // Trace scrubbing covers name, status_message, attributes, events, links!
+    let compiled_traces = TraceScrubRuleService::load_compiled(&store, "proj-1").await?;
+    let mut span = make_span(
+        "GET /users/alice@example.com",
+        "SPAN_KIND_SERVER",
+        &[("user.email", "alice@example.com"), ("password", "hunter2")],
+    );
+    span.status_message = Some("failed for SECRET_ABC1".to_string());
+    span.events = vec![json!({
+        "name": "exception",
+        "attributes": { "exception.message": "card 4111-2222-3333-4444 rejected" }
+    })];
+    span.links = vec![json!({
+        "attributes": { "client.ip": "198.51.100.9" }
+    })];
+    let mut trace_sidecars = ScrubSidecars::default();
+    TraceScrubRuleService::scrub_span(
+        &mut span,
+        &compiled_traces,
+        "enc-secret",
+        now,
+        &mut trace_sidecars,
+    );
+    assert!(!span
+        .name
+        .as_deref()
+        .unwrap_or("")
+        .contains("alice@example.com"));
+    assert_eq!(
+        span.attributes.get("password").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+    assert!(!trace_sidecars.address_vault.is_empty());
+
+    // Verify canonicalize_ip, hash token non-all-digit guarantee, and mask helpers
+    assert_eq!(canonicalize_ip("::ffff:192.0.2.5"), "192.0.2.5");
+    assert_eq!(canonicalize_ip("2001:DB8::1"), "2001:db8::1");
+    let tok = scrub_hash_token("sec", "p1", "192.0.2.5");
+    assert!(tok.starts_with("[HASHED:") && tok.ends_with(']'));
+    let hex_part = &tok["[HASHED:".len()..tok.len() - 1];
+    assert_eq!(hex_part.len(), 16);
+    assert!(hex_part.chars().any(|c| matches!(c, 'a'..='f')));
+
+    assert_eq!(
+        scrub_mask_value("alice@example.com", ScrubPatternType::Email),
+        "a***@***.com"
+    );
+    assert!(
+        scrub_mask_value("4111-2222-3333-4444", ScrubPatternType::CreditCard).ends_with("4444")
+    );
+    assert!(scrub_mask_value("123-45-6789", ScrubPatternType::Ssn).ends_with("6789"));
+    assert!(scrub_mask_value("415-555-0199", ScrubPatternType::PhoneNumber).ends_with("0199"));
+    assert_eq!(
+        scrub_mask_value("203.0.113.7", ScrubPatternType::IpAddress),
+        "***.***.***.***"
+    );
+    assert_eq!(
+        scrub_mask_value("2001:db8::1", ScrubPatternType::IpAddress),
+        "****:****:****:****"
+    );
+    assert_eq!(
+        scrub_mask_value("94107", ScrubPatternType::PostalCode),
+        "9***7"
+    );
+    assert_eq!(
+        scrub_mask_value("37.77, -122.41", ScrubPatternType::Coordinates),
+        "3********1"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn sixteen_mib_single_line_log_linear_time_stress_test() {
+    // 16 MiB single-line adversarial payload designed to trigger catastrophic backtracking
+    // in backtracking regex engines (repeated digits, emails-almost, a's, quotes, key=val).
+    let unit = "aaaa@bbbb 4111-2222-3333-444x 123-45-678x key=val ";
+    let repeats = (16 * 1024 * 1024) / unit.len();
+    let mut big_line = String::with_capacity(16 * 1024 * 1024 + 64);
+    for _ in 0..repeats {
+        big_line.push_str(unit);
+    }
+    big_line.push_str("tail alice@example.com 198.51.100.42");
+    assert!(big_line.len() >= 16 * 1024 * 1024);
+
+    let mut log = make_log(&big_line, "Information", 9, &[]);
+    let drop_rules = LogDropFilterService::compile(
+        vec![DropFilterRule {
+            id: "d1".into(),
+            name: "like".into(),
+            filter_query: "body LIKE '%never-matches-anything-xyz%'".into(),
+            action: DropFilterAction::Drop,
+            sample_percentage: None,
+            sort_order: 1,
+        }],
+        false,
+    );
+    let scrub_rules = compile_scrub_rules(vec![
+        ScrubRule {
+            id: "s1".into(),
+            name: "email".into(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Body,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 1,
+        },
+        ScrubRule {
+            id: "s2".into(),
+            name: "ip".into(),
+            pattern_type: ScrubPatternType::IpAddress,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Body,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 2,
+        },
+        ScrubRule {
+            id: "s3".into(),
+            name: "custom".into(),
+            pattern_type: ScrubPatternType::Custom,
+            custom_regex: Some(r"(?:a+)+$".into()),
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Body,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 3,
+        },
+    ]);
+
+    let start = Instant::now();
+    assert!(!LogDropFilterService::should_drop_log(
+        &log,
+        &drop_rules,
+        || 0.5
+    ));
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &scrub_rules, "sec", Utc::now(), &mut sidecars);
+    let elapsed = start.elapsed();
+    let tail = &log.body.as_deref().unwrap_or("")
+        [log.body.as_deref().unwrap_or("").len().saturating_sub(64)..];
+    assert!(tail.contains(SCRUB_REDACTED_TEXT));
+    // Must complete in bounded linear time (generous 5s ceiling for debug/llvm-cov builds!)
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "16 MiB log processing took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn log_and_trace_pipelines_all_five_processors_each() -> TestResult {
+    // 1. LogPipelineService: all 5 processors in sortOrder
+    let mut log = make_log(
+        "192.0.2.10 503 env=prod region=\"us-east-1\"",
+        "Information",
+        9,
+        &[("legacy.lvl", "crit")],
+    );
+    let pipelines = vec![
+        LogPipeline {
+            id: "p2".into(),
+            name: "second".into(),
+            filter_query: String::new(),
+            sort_order: 2,
+            processors: vec![LogPipelineProcessor::CategoryProcessor {
+                target_key: "log.category".into(),
+                categories: vec![CategoryRule {
+                    name: "server_error".into(),
+                    filter_query: "attributes.http_status >= 500".into(),
+                }],
+            }],
+        },
+        LogPipeline {
+            id: "p1".into(),
+            name: "first".into(),
+            filter_query: String::new(),
+            sort_order: 1,
+            processors: vec![
+                LogPipelineProcessor::AttributeRemapper {
+                    source_key: "legacy.lvl".into(),
+                    target_key: "level".into(),
+                    preserve_source: false,
+                    override_on_conflict: true,
+                },
+                LogPipelineProcessor::SeverityRemapper {
+                    source_key: "level".into(),
+                    mappings: vec![SeverityMapping {
+                        match_value: "crit".into(),
+                        severity_text: "Fatal".into(),
+                        severity_number: 21,
+                    }],
+                },
+                LogPipelineProcessor::GrokParser {
+                    source: "body".into(),
+                    pattern: "%{IP:client_ip} %{INT:http_status}".into(),
+                    target_prefix: None,
+                },
+                LogPipelineProcessor::KeyValueParser {
+                    source: "body".into(),
+                    pair_delimiter: None,
+                    kv_delimiter: None,
+                    target_prefix: Some("kv.".into()),
+                },
+            ],
+        },
+    ];
+    LogPipelineService::process_log(&mut log, &pipelines);
+    assert!(!log.attributes.contains_key("legacy.lvl"));
+    assert_eq!(
+        log.attributes.get("level").map(String::as_str),
+        Some("crit")
+    );
+    assert_eq!(log.severity_text, "Fatal");
+    assert_eq!(log.severity_number, 21);
+    assert_eq!(
+        log.attributes.get("client_ip").map(String::as_str),
+        Some("192.0.2.10")
+    );
+    assert_eq!(
+        log.attributes.get("http_status").map(String::as_str),
+        Some("503")
+    );
+    assert_eq!(
+        log.attributes.get("kv.env").map(String::as_str),
+        Some("prod")
+    );
+    assert_eq!(
+        log.attributes.get("kv.region").map(String::as_str),
+        Some("us-east-1")
+    );
+    assert_eq!(
+        log.attributes.get("log.category").map(String::as_str),
+        Some("server_error")
+    );
+
+    // Grok & KV direct helper coverage
+    assert!(compile_grok_pattern("%{WORD:w} %{NUMBER:n} %{UUID:u}").is_some());
+    let kv: BTreeMap<String, String> =
+        parse_key_value_pairs("a=1;b='two three'", Some(";"), Some("="))
+            .into_iter()
+            .collect();
+    assert_eq!(kv.get("a").map(String::as_str), Some("1"));
+    assert_eq!(kv.get("b").map(String::as_str), Some("two three"));
+
+    // 2. TracePipelineService: all 5 processors + recompute isEntrySpan / llmIssues / llmUserMessagePreview
+    let mut span = make_span(
+        "old-op",
+        "SPAN_KIND_INTERNAL",
+        &[
+            ("custom.route", "POST /ai"),
+            ("custom.err", "rate_limit"),
+            ("custom.role", "server"),
+            ("gen_ai.system", "openai"),
+            ("gen_ai.request.model", "gpt-4o"),
+            ("gen_ai.usage.input_tokens", "1000"),
+            ("gen_ai.usage.output_tokens", "500"),
+            ("gen_ai.prompt.0.role", "user"),
+            ("gen_ai.prompt.0.content", "Hello assistant"),
+        ],
+    );
+    let trace_pipelines = vec![TracePipeline {
+        id: "tp1".into(),
+        name: "normalize".into(),
+        filter_query: String::new(),
+        sort_order: 1,
+        processors: vec![
+            TracePipelineProcessor::AttributeRemapper {
+                source_key: "custom.route".into(),
+                target_key: "http.route".into(),
+                preserve_source: true,
+                override_on_conflict: true,
+            },
+            TracePipelineProcessor::SpanNameRemapper {
+                source_key: "http.route".into(),
+                mappings: vec![SpanNameMapping {
+                    match_value: "POST /ai".into(),
+                    new_name: "AI Chat".into(),
+                }],
+            },
+            TracePipelineProcessor::StatusRemapper {
+                source_key: "custom.err".into(),
+                mappings: vec![SpanStatusMapping {
+                    match_value: "rate_limit".into(),
+                    status_code: 2,
+                    status_message: Some("429 Too Many Requests".into()),
+                }],
+            },
+            TracePipelineProcessor::SpanKindRemapper {
+                source_key: "custom.role".into(),
+                mappings: vec![SpanKindMapping {
+                    match_value: "server".into(),
+                    kind: "SPAN_KIND_SERVER".into(),
+                }],
+            },
+            TracePipelineProcessor::CategoryProcessor {
+                target_key: "span.tier".into(),
+                categories: vec![CategoryRule {
+                    name: "ai".into(),
+                    filter_query: "name = 'AI Chat'".into(),
+                }],
+            },
+        ],
+    }];
+    TracePipelineService::process_span(&mut span, &trace_pipelines, &[]);
+    assert_eq!(span.name.as_deref(), Some("AI Chat"));
+    assert_eq!(span.status_code, Some(2));
+    assert_eq!(span.kind.as_deref(), Some("SPAN_KIND_SERVER"));
+    assert!(span.is_entry_span);
+    assert!(span.is_llm_span);
+    assert_eq!(
+        span.attributes.get("span.tier").map(String::as_str),
+        Some("ai")
+    );
+    assert_eq!(span.llm_user_message_preview, "Hello assistant");
+    assert!(span.llm_issues.iter().any(|i| i == "failed"));
+
+    Ok(())
+}
+
+#[test]
+fn metric_pipeline_rules_all_8_types_service_precedence_and_reserved_prefix_guard() -> TestResult {
+    assert!(is_reserved_metric_name(
+        "oneuptime.rum.session.replay.count"
+    ));
+    assert!(is_reserved_metric_name("oneuptime.rum.product.click"));
+    assert!(is_reserved_metric_name("oneuptime.kubernetes.cost.cpu"));
+    assert!(!is_reserved_metric_name("app.requests.total"));
+
+    let rules = vec![
+        // Service-scoped rule runs BEFORE project-wide even if higher sort_order!
+        MetricPipelineRule {
+            id: "svc-add".into(),
+            service_id: Some("svc-1".into()),
+            rule_type: MetricPipelineRuleType::AddAttribute,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![MetricRuleFilter {
+                check_on: MetricFilterCheckOn::MetricName,
+                attribute_key: None,
+                condition_type: MetricFilterConditionType::Contains,
+                value: Some("http.".into()),
+            }],
+            rename_from_key: None,
+            rename_to_key: None,
+            add_attribute_key: Some("tier".into()),
+            add_attribute_value: Some("service".into()),
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 10,
+        },
+        MetricPipelineRule {
+            id: "proj-rename-attr".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::RenameAttribute,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![MetricRuleFilter {
+                check_on: MetricFilterCheckOn::Attribute,
+                attribute_key: Some("old_tag".into()),
+                condition_type: MetricFilterConditionType::IsNotEmpty,
+                value: None,
+            }],
+            rename_from_key: Some("old_tag".into()),
+            rename_to_key: Some("new_tag".into()),
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 1,
+        },
+        MetricPipelineRule {
+            id: "proj-redact".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::RedactAttribute,
+            filter_condition: MetricFilterCombinator::Any,
+            filters: vec![MetricRuleFilter {
+                check_on: MetricFilterCheckOn::Attribute,
+                attribute_key: Some("secret".into()),
+                condition_type: MetricFilterConditionType::Contains,
+                value: Some("tok".into()),
+            }],
+            rename_from_key: Some("secret".into()),
+            rename_to_key: None,
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: Some("[MASKED]".into()),
+            sample_percentage: None,
+            sort_order: 2,
+        },
+        MetricPipelineRule {
+            id: "proj-remove".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::RemoveAttribute,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![],
+            rename_from_key: Some("drop_me".into()),
+            rename_to_key: None,
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 3,
+        },
+        MetricPipelineRule {
+            id: "proj-rename-metric".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::RenameMetric,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![MetricRuleFilter {
+                check_on: MetricFilterCheckOn::MetricName,
+                attribute_key: None,
+                condition_type: MetricFilterConditionType::Equals,
+                value: Some("http.reqs".into()),
+            }],
+            rename_from_key: None,
+            rename_to_key: Some("http.requests.total".into()),
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 4,
+        },
+        MetricPipelineRule {
+            id: "proj-filter-allow".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::Filter,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![MetricRuleFilter {
+                check_on: MetricFilterCheckOn::MetricName,
+                attribute_key: None,
+                condition_type: MetricFilterConditionType::MatchesRegex,
+                value: Some(r"^http\..+".into()),
+            }],
+            rename_from_key: None,
+            rename_to_key: None,
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 5,
+        },
+        MetricPipelineRule {
+            id: "proj-sample".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::Sample,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![],
+            rename_from_key: None,
+            rename_to_key: None,
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: Some(50.0),
+            sort_order: 6,
+        },
+    ];
+
+    let row = make_metric(
+        "http.reqs",
+        "svc-1",
+        &[("old_tag", "v1"), ("secret", "tok-99"), ("drop_me", "yes")],
+    );
+    let out = MetricPipelineRuleService::apply_rules(row, &rules, || 0.25)
+        .ok_or("expected metric to survive")?;
+    assert_eq!(out.name, "http.requests.total");
+    assert_eq!(
+        out.attributes.get("tier").map(String::as_str),
+        Some("service")
+    );
+    assert_eq!(
+        out.attributes.get("new_tag").map(String::as_str),
+        Some("v1")
+    );
+    assert_eq!(
+        out.attributes.get("secret").map(String::as_str),
+        Some("[MASKED]")
+    );
+    assert!(!out.attributes.contains_key("drop_me"));
+
+    // RenameMetric into reserved OneUptime prefix is FORBIDDEN (dropped)!
+    let reserved_rename = vec![MetricPipelineRule {
+        id: "bad-ren".into(),
+        service_id: None,
+        rule_type: MetricPipelineRuleType::RenameMetric,
+        filter_condition: MetricFilterCombinator::All,
+        filters: vec![],
+        rename_from_key: None,
+        rename_to_key: Some("oneuptime.rum.product.spoof".into()),
+        add_attribute_key: None,
+        add_attribute_value: None,
+        redact_replacement: None,
+        sample_percentage: None,
+        sort_order: 1,
+    }];
+    let spoof = make_metric("custom.m", "svc-1", &[]);
+    assert!(MetricPipelineRuleService::apply_rules(spoof, &reserved_rename, || 0.0).is_none());
+
+    // Drop rule drops matching metric
+    let drop_rule = vec![MetricPipelineRule {
+        id: "dr".into(),
+        service_id: None,
+        rule_type: MetricPipelineRuleType::Drop,
+        filter_condition: MetricFilterCombinator::All,
+        filters: vec![MetricRuleFilter {
+            check_on: MetricFilterCheckOn::MetricName,
+            attribute_key: None,
+            condition_type: MetricFilterConditionType::Contains,
+            value: Some(".debug".into()),
+        }],
+        rename_from_key: None,
+        rename_to_key: None,
+        add_attribute_key: None,
+        add_attribute_value: None,
+        redact_replacement: None,
+        sample_percentage: None,
+        sort_order: 1,
+    }];
+    assert!(MetricPipelineRuleService::apply_rules(
+        make_metric("foo.debug", "svc-1", &[]),
+        &drop_rule,
+        || 0.0
+    )
+    .is_none());
+
+    Ok(())
+}
+
+#[test]
+fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
+    assert!(builtin_llm_pricing_catalog().len() >= 25);
+
+    // Normalized candidates strip routing prefixes (us.anthropic., models/, openrouter)
+    let cands =
+        LlmModelPriceService::normalized_candidates("us.anthropic.claude-sonnet-4-20250514-v1:0");
+    assert!(cands.iter().any(|c| c.starts_with("claude-sonnet-4")));
+
+    // Version boundary guard: "gpt-5" must NOT match "gpt-5.4" or "gpt-50"!
+    assert!(LlmModelPriceService::builtin_prefix_matches(
+        "gpt-5",
+        "gpt-5-2025-08-07"
+    ));
+    assert!(!LlmModelPriceService::builtin_prefix_matches(
+        "gpt-5", "gpt-5.4"
+    ));
+    assert!(!LlmModelPriceService::builtin_prefix_matches(
+        "gpt-5", "gpt-50"
+    ));
+
+    // Built-in pricing & project custom override tie-breaking
+    let p_builtin = LlmModelPriceService::find_price("gpt-4o-2024-08-06", &[])
+        .ok_or("expected gpt-4o built-in")?;
+    assert!(p_builtin.input_price_per_million > 0.0);
+
+    let custom = vec![LlmModelPrice {
+        model_prefix: "gpt-4o".into(),
+        input_price_per_million: 1.0,
+        output_price_per_million: 2.0,
+        cache_read_price_per_million: Some(0.5),
+        cache_write_price_per_million: Some(1.5),
+    }];
+    let p_ov = LlmModelPriceService::find_price("gpt-4o", &custom).ok_or("expected override")?;
+    assert!((p_ov.input_price_per_million - 1.0).abs() < 1e-9);
+
+    let cost = LlmModelPriceService::compute_cost_usd(
+        "gpt-4o", 1_000_000, 500_000, 200_000, 100_000, &custom,
+    )
+    .ok_or("expected computed cost")?;
+    // uncached = 700_000 * 1.0 + 200_000 * 0.5 + 100_000 * 1.5 + 500_000 * 2.0 = 1.95
+    assert!((cost - 1.95).abs() < 1e-6);
+
+    // Full 17-column GenAI enrichment & exclusion of downstream customer user keys
+    let mut span = make_span(
+        "chat claude-sonnet-4",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.provider.name", "anthropic"),
+            ("gen_ai.operation.name", "chat"),
+            (
+                "gen_ai.request.model",
+                "us.anthropic.claude-sonnet-4-20250514",
+            ),
+            ("gen_ai.response.model", "claude-sonnet-4-20250514"),
+            ("gen_ai.agent.name", "support-bot"),
+            ("gen_ai.tool.name", "search_kb"),
+            ("gen_ai.usage.input_tokens", "2000"),
+            ("gen_ai.usage.output_tokens", "1000"),
+            ("gen_ai.conversation.id", "conv-42"),
+            ("user.id", "staff-7"),
+            ("user.email", "staff@acme.test"),
+            ("team.name", "platform"),
+            ("gen_ai.prompt.0.role", "user"),
+            ("gen_ai.prompt.0.content", "How do I configure OTLP?"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut span, &[]);
+    assert!(span.is_llm_span);
+    assert_eq!(span.llm_system.as_deref(), Some("anthropic"));
+    assert_eq!(span.llm_operation.as_deref(), Some("chat"));
+    assert_eq!(span.llm_agent_name.as_deref(), Some("support-bot"));
+    assert_eq!(span.llm_tool_name.as_deref(), Some("search_kb"));
+    assert_eq!(span.llm_input_tokens, 2000);
+    assert_eq!(span.llm_output_tokens, 1000);
+    assert_eq!(span.llm_total_tokens, 3000);
+    assert!(span.llm_cost > 0.0);
+    assert_eq!(span.llm_conversation_id, "conv-42");
+    assert_eq!(span.llm_user_id.as_deref(), Some("staff-7"));
+    assert_eq!(span.llm_user_email.as_deref(), Some("staff@acme.test"));
+    assert_eq!(span.llm_team.as_deref(), Some("platform"));
+    assert_eq!(span.llm_user_message_preview, "How do I configure OTLP?");
+
+    // Span with only downstream `gen_ai.user` / `llm.user` / `end_user_id` must NOT populate `llm_user_id`
+    let mut span_no_staff = make_span(
+        "chat gpt-4o",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "openai"),
+            ("gen_ai.request.model", "gpt-4o"),
+            ("gen_ai.user", "customer-123"),
+            ("llm.user", "customer-456"),
+            ("end_user_id", "customer-789"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut span_no_staff, &[]);
+    assert!(span_no_staff.is_llm_span);
+    assert_eq!(span_no_staff.llm_user_id, None);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_rule_cache_with_ou_cache_pubsub_invalidation() -> TestResult {
+    let backend = Arc::new(LocalCacheBackend::new(1000));
+    let cache: Arc<PipelineRuleCache<Vec<String>>> = Arc::new(PipelineRuleCache::new(
+        "log_drop_filters",
+        Duration::from_secs(60),
+        Arc::clone(&backend) as _,
+        Arc::clone(&backend) as _,
+    ));
+
+    let loads = Arc::new(AtomicUsize::new(0));
+    let listener = cache.spawn_invalidation_listener().await?;
+
+    // 1st call invokes loader
+    let v1: Vec<String> = cache
+        .get_or_load("proj-cache", || {
+            let loads = Arc::clone(&loads);
+            async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, String>(vec!["rule-1".to_string()])
+            }
+        })
+        .await
+        .map_err(|e| format!("load failed: {e}"))?;
+    assert_eq!(v1, vec!["rule-1"]);
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+    // 2nd call hits cache (loader NOT called)
+    let v2: Vec<String> = cache
+        .get_or_load("proj-cache", || {
+            let loads = Arc::clone(&loads);
+            async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, String>(vec!["rule-2".to_string()])
+            }
+        })
+        .await
+        .map_err(|e| format!("load failed: {e}"))?;
+    assert_eq!(v2, vec!["rule-1"]);
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+    // Invalidate & broadcast over pub/sub
+    cache.invalidate_and_broadcast("proj-cache").await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // 3rd call reloads fresh value!
+    let v3: Vec<String> = cache
+        .get_or_load("proj-cache", || {
+            let loads = Arc::clone(&loads);
+            async move {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, String>(vec!["rule-2".to_string()])
+            }
+        })
+        .await
+        .map_err(|e| format!("load failed: {e}"))?;
+    assert_eq!(v3, vec!["rule-2"]);
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+
+    listener.abort();
+    Ok(())
+}
+
+#[test]
+fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResult {
+    let now = Utc::now();
+
+    // 1. Filter parser edge cases: OR, escaped quote, LIKE without wildcards, Log & Span field lookups
+    let log = make_log(
+        "user 'bob' logged in",
+        "WARN",
+        13,
+        &[("resource.service.name", "auth-svc")],
+    );
+    let f_or = compile_filter(
+        "severityNumber = 99 OR (body LIKE \"'bob'\" AND traceId != '' AND spanId != '' AND sessionId = '' AND service.name = 'auth-svc')",
+        false,
+    );
+    assert!(evaluate_filter(&log, &f_or));
+    // Malformed filter query safely compiles to AlwaysFalse
+    assert!(!evaluate_filter(&log, &compile_filter("= = =", false)));
+    // Escaped quote inside string literal
+    let f_esc = compile_filter(r"body CONTAINS '\'bob\''", false);
+    assert!(evaluate_filter(&log, &f_esc));
+
+    let span = make_span(
+        "GET /items",
+        "SPAN_KIND_CLIENT",
+        &[("resource.env", "prod")],
+    );
+    let f_sp = compile_filter(
+        "kind = 'SPAN_KIND_CLIENT' AND statusCode = 0 AND statusMessage = '' AND traceId != '' AND spanId != '' AND parentSpanId != '' AND durationUnixNano = 100 AND env = 'prod'",
+        false,
+    );
+    assert!(evaluate_filter(&span, &f_sp));
+
+    // 2. Drop filters: Sample on logs, Drop on traces
+    let log_sample = LogDropFilterService::compile(
+        vec![DropFilterRule {
+            id: "ls".into(),
+            name: "sample".into(),
+            filter_query: "severityText = 'WARN'".into(),
+            action: DropFilterAction::Sample,
+            sample_percentage: Some(20.0),
+            sort_order: 1,
+        }],
+        false,
+    );
+    assert!(!LogDropFilterService::should_drop_log(
+        &log,
+        &log_sample,
+        || 0.1
+    ));
+    assert!(LogDropFilterService::should_drop_log(
+        &log,
+        &log_sample,
+        || 0.9
+    ));
+
+    let trace_drop = TraceDropFilterService::compile(vec![DropFilterRule {
+        id: "td".into(),
+        name: "drop".into(),
+        filter_query: "name = 'GET /items'".into(),
+        action: DropFilterAction::Drop,
+        sample_percentage: None,
+        sort_order: 1,
+    }]);
+    assert!(TraceDropFilterService::should_drop_span(
+        &span,
+        &trace_drop,
+        || 0.0
+    ));
+
+    // 3. Scrubbing edge cases: empty/invalid/empty-matching custom regex skipped, empty NamedKeys skipped,
+    //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email
+    let edge_scrub = compile_scrub_rules(vec![
+        ScrubRule {
+            id: "empty-custom".into(),
+            name: "empty".into(),
+            pattern_type: ScrubPatternType::Custom,
+            custom_regex: Some("   ".into()),
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 1,
+        },
+        ScrubRule {
+            id: "empty-match-custom".into(),
+            name: "matches empty".into(),
+            pattern_type: ScrubPatternType::Custom,
+            custom_regex: Some("a*".into()),
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 2,
+        },
+        ScrubRule {
+            id: "empty-named".into(),
+            name: "empty named".into(),
+            pattern_type: ScrubPatternType::NamedKeys,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Attributes,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 3,
+        },
+        ScrubRule {
+            id: "other-svc".into(),
+            name: "other svc".into(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: Some("svc-other".into()),
+            attribute_keys: vec![],
+            sort_order: 4,
+        },
+        ScrubRule {
+            id: "named-mask".into(),
+            name: "named mask".into(),
+            pattern_type: ScrubPatternType::NamedKeys,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Mask,
+            fields_to_scrub: ScrubFieldsTarget::Attributes,
+            service_id: None,
+            attribute_keys: vec!["token_key".into()],
+            sort_order: 5,
+        },
+    ]);
+    assert_eq!(edge_scrub.len(), 2);
+    let mut l_edge = make_log("alice@example.com", "INFO", 9, &[("token_key", "abcdef")]);
+    let mut sc_edge = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut l_edge, &edge_scrub, "sec", now, &mut sc_edge);
+    // other-svc rule did NOT touch email
+    assert_eq!(l_edge.body.as_deref(), Some("alice@example.com"));
+    // named-mask masked token_key
+    assert_eq!(
+        l_edge.attributes.get("token_key").map(String::as_str),
+        Some("a****f")
+    );
+
+    assert_eq!(scrub_mask_value("ab", ScrubPatternType::Custom), "***");
+    assert_eq!(
+        scrub_mask_value("no-at-sign", ScrubPatternType::Email),
+        "***@***"
+    );
+    assert_eq!(canonicalize_ip("not-an-ip"), "not-an-ip");
+
+    // 4. Grok macros + attribute source + target_prefix + non-matching line + KV from attribute
+    let mut log_grok = make_log(
+        "unmatched-body",
+        "INFO",
+        9,
+        &[
+            ("raw.line", "WARN /api/v1 2026-01-01T00:00:00Z 550e8400-e29b-41d4-a716-446655440000 3.14 rest here"),
+            ("raw.kv", "x:10|y:20"),
+            ("existing", "keep-me"),
+            ("src.dup", "new-val"),
+        ],
+    );
+    let lp = vec![
+        LogPipeline {
+            id: "skip".into(),
+            name: "non-matching".into(),
+            filter_query: "severityText = 'FATAL'".into(),
+            sort_order: 0,
+            processors: vec![],
+        },
+        LogPipeline {
+            id: "run".into(),
+            name: "all-opts".into(),
+            filter_query: String::new(),
+            sort_order: 1,
+            processors: vec![
+                LogPipelineProcessor::AttributeRemapper {
+                    source_key: "src.dup".into(),
+                    target_key: "existing".into(),
+                    preserve_source: true,
+                    override_on_conflict: false,
+                },
+                LogPipelineProcessor::GrokParser {
+                    source: "attributes.raw.line".into(),
+                    pattern: "%{LOGLEVEL:lvl} %{URIPATH:path} %{TIMESTAMP_ISO8601:ts} %{UUID:id} %{NUMBER:num} %{GREEDYDATA:tail}".into(),
+                    target_prefix: Some("g.".into()),
+                },
+                LogPipelineProcessor::GrokParser {
+                    source: "body".into(),
+                    pattern: "%{IP:ip}".into(),
+                    target_prefix: None,
+                },
+                LogPipelineProcessor::KeyValueParser {
+                    source: "attributes.raw.kv".into(),
+                    pair_delimiter: Some("|".into()),
+                    kv_delimiter: Some(":".into()),
+                    target_prefix: None,
+                },
+            ],
+        },
+    ];
+    LogPipelineService::process_log(&mut log_grok, &lp);
+    assert_eq!(
+        log_grok.attributes.get("existing").map(String::as_str),
+        Some("keep-me")
+    );
+    assert_eq!(
+        log_grok.attributes.get("g.lvl").map(String::as_str),
+        Some("WARN")
+    );
+    assert_eq!(
+        log_grok.attributes.get("g.path").map(String::as_str),
+        Some("/api/v1")
+    );
+    assert_eq!(log_grok.attributes.get("x").map(String::as_str), Some("10"));
+    assert_eq!(log_grok.attributes.get("y").map(String::as_str), Some("20"));
+
+    // 5. TracePipelineService edge cases: filter skip, preserve_source=false, override=false,
+    //    SpanNameRemapper from "name", SpanKindRemapper from "kind", StatusRemapper without message
+    let mut sp_edge = make_span(
+        "raw-span",
+        "SPAN_KIND_CLIENT",
+        &[("src", "v1"), ("dst", "existing"), ("st", "ok")],
+    );
+    let tp = vec![
+        TracePipeline {
+            id: "skip".into(),
+            name: "skip".into(),
+            filter_query: "name = 'other'".into(),
+            sort_order: 0,
+            processors: vec![],
+        },
+        TracePipeline {
+            id: "run".into(),
+            name: "run".into(),
+            filter_query: String::new(),
+            sort_order: 1,
+            processors: vec![
+                TracePipelineProcessor::AttributeRemapper {
+                    source_key: "src".into(),
+                    target_key: "dst".into(),
+                    preserve_source: false,
+                    override_on_conflict: false,
+                },
+                TracePipelineProcessor::SpanNameRemapper {
+                    source_key: "name".into(),
+                    mappings: vec![SpanNameMapping {
+                        match_value: "raw-span".into(),
+                        new_name: "renamed-span".into(),
+                    }],
+                },
+                TracePipelineProcessor::SpanKindRemapper {
+                    source_key: "kind".into(),
+                    mappings: vec![SpanKindMapping {
+                        match_value: "SPAN_KIND_CLIENT".into(),
+                        kind: "SPAN_KIND_PRODUCER".into(),
+                    }],
+                },
+                TracePipelineProcessor::StatusRemapper {
+                    source_key: "st".into(),
+                    mappings: vec![SpanStatusMapping {
+                        match_value: "ok".into(),
+                        status_code: 1,
+                        status_message: None,
+                    }],
+                },
+            ],
+        },
+    ];
+    TracePipelineService::process_span(&mut sp_edge, &tp, &[]);
+    assert_eq!(sp_edge.name.as_deref(), Some("renamed-span"));
+    assert_eq!(sp_edge.kind.as_deref(), Some("SPAN_KIND_PRODUCER"));
+    assert_eq!(sp_edge.status_code, Some(1));
+    assert_eq!(
+        sp_edge.attributes.get("dst").map(String::as_str),
+        Some("existing")
+    );
+
+    // 6. MetricPipelineRuleService: every MetricFilterConditionType + Filter drop + Sample drop + Redact default
+    let m_conds = vec![MetricPipelineRule {
+        id: "c1".into(),
+        service_id: None,
+        rule_type: MetricPipelineRuleType::RedactAttribute,
+        filter_condition: MetricFilterCombinator::All,
+        filters: vec![
+            MetricRuleFilter {
+                check_on: MetricFilterCheckOn::MetricName,
+                attribute_key: None,
+                condition_type: MetricFilterConditionType::NotEquals,
+                value: Some("other".into()),
+            },
+            MetricRuleFilter {
+                check_on: MetricFilterCheckOn::MetricName,
+                attribute_key: None,
+                condition_type: MetricFilterConditionType::DoesNotMatchRegex,
+                value: Some("^bad".into()),
+            },
+            MetricRuleFilter {
+                check_on: MetricFilterCheckOn::Attribute,
+                attribute_key: Some("present".into()),
+                condition_type: MetricFilterConditionType::IsPresent,
+                value: None,
+            },
+            MetricRuleFilter {
+                check_on: MetricFilterCheckOn::Attribute,
+                attribute_key: Some("missing".into()),
+                condition_type: MetricFilterConditionType::IsNotPresent,
+                value: None,
+            },
+            MetricRuleFilter {
+                check_on: MetricFilterCheckOn::Attribute,
+                attribute_key: Some("empty".into()),
+                condition_type: MetricFilterConditionType::IsEmpty,
+                value: None,
+            },
+        ],
+        rename_from_key: None,
+        rename_to_key: None,
+        add_attribute_key: Some("present".into()),
+        add_attribute_value: None,
+        redact_replacement: None, // defaults to [REDACTED]
+        sample_percentage: None,
+        sort_order: 1,
+    }];
+    let m_in = make_metric("good.m", "svc-1", &[("present", "secret"), ("empty", "")]);
+    let m_out = MetricPipelineRuleService::apply_rules(m_in, &m_conds, || 0.0)
+        .ok_or("expected metric to pass")?;
+    assert_eq!(
+        m_out.attributes.get("present").map(String::as_str),
+        Some(SCRUB_REDACTED_TEXT)
+    );
+
+    // Filter rejects non-matching; Sample drops when random_unit >= pct
+    let m_filt = vec![MetricPipelineRule {
+        id: "f".into(),
+        service_id: None,
+        rule_type: MetricPipelineRuleType::Filter,
+        filter_condition: MetricFilterCombinator::All,
+        filters: vec![MetricRuleFilter {
+            check_on: MetricFilterCheckOn::MetricName,
+            attribute_key: None,
+            condition_type: MetricFilterConditionType::Equals,
+            value: Some("only.this".into()),
+        }],
+        rename_from_key: None,
+        rename_to_key: None,
+        add_attribute_key: None,
+        add_attribute_value: None,
+        redact_replacement: None,
+        sample_percentage: None,
+        sort_order: 1,
+    }];
+    assert!(MetricPipelineRuleService::apply_rules(
+        make_metric("other.m", "svc-1", &[]),
+        &m_filt,
+        || 0.0
+    )
+    .is_none());
+    let m_samp = vec![MetricPipelineRule {
+        id: "s".into(),
+        service_id: None,
+        rule_type: MetricPipelineRuleType::Sample,
+        filter_condition: MetricFilterCombinator::All,
+        filters: vec![],
+        rename_from_key: None,
+        rename_to_key: None,
+        add_attribute_key: None,
+        add_attribute_value: None,
+        redact_replacement: None,
+        sample_percentage: Some(10.0),
+        sort_order: 1,
+    }];
+    assert!(MetricPipelineRuleService::apply_rules(
+        make_metric("m", "svc-1", &[]),
+        &m_samp,
+        || 0.9
+    )
+    .is_none());
+
+    // 7. LLM normalization, provider mapping, call kinds, JSON input messages, truncation & 0-token cost
+    assert!(LlmModelPriceService::normalized_candidates("").is_empty());
+    let c_or = LlmModelPriceService::normalized_candidates("openrouter/openai/gpt-4o:latest");
+    assert!(c_or.iter().any(|c| c.starts_with("gpt-4o")));
+    let c_cl = LlmModelPriceService::normalized_candidates("anthropic/claude-sonnet-4.5");
+    assert!(c_cl.iter().any(|c| c == "claude-sonnet-4-5"));
+    let c_v =
+        LlmModelPriceService::normalized_candidates("publishers/google/models/gemini-2.5-pro@2025");
+    assert!(c_v.iter().any(|c| c.starts_with("gemini-2.5-pro")));
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("gpt-4o", 0, 0, 0, 0, &[]),
+        None
+    );
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("unknown-model-zzz", 10, 10, 0, 0, &[]),
+        None
+    );
+
+    // Azure endpoint detection, embeddings call kind, truncated finish reason, JSON input.messages >300 chars
+    let long_prompt = "z".repeat(400);
+    let input_msgs = json!([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": long_prompt}
+    ])
+    .to_string();
+    let mut az_llm = make_span(
+        "embed",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "azure_openai"),
+            ("server.address", "myres.openai.azure.com"),
+            ("gen_ai.operation.name", "embeddings"),
+            ("gen_ai.request.model", "text-embedding-3-large"),
+            ("gen_ai.usage.input_tokens", "100"),
+            ("gen_ai.response.finish_reasons", "[\"length\"]"),
+            ("gen_ai.input.messages", &input_msgs),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut az_llm, &[]);
+    assert_eq!(az_llm.llm_system.as_deref(), Some("azure.ai.openai"));
+    assert_eq!(az_llm.llm_call_kind, "embedding");
+    assert!(az_llm.llm_issues.iter().any(|i| i == "truncated"));
+    assert_eq!(az_llm.llm_user_message_preview.len(), 300);
+
+    // Bedrock / Vertex provider aliases & tool/agent call kinds
+    for (prov, op, expected_prov) in [
+        ("bedrock", "execute_tool", "aws.bedrock"),
+        ("vertex_ai", "invoke_agent", "gcp.vertex_ai"),
+    ] {
+        let mut s = make_span(
+            "ai",
+            "SPAN_KIND_CLIENT",
+            &[
+                ("gen_ai.system", prov),
+                ("gen_ai.operation.name", op),
+                ("gen_ai.request.model", "claude-sonnet-4"),
+            ],
+        );
+        LlmModelPriceService::enrich_span(&mut s, &[]);
+        assert_eq!(s.llm_system.as_deref(), Some(expected_prov));
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipelines_cache_debug_error_and_remaining_processor_branches() -> TestResult {
+    let now = Utc::now();
+
+    // 1. PipelineRuleCache Debug + invalidation_channel + loader error + corrupt cached JSON recovery
+    let backend = Arc::new(LocalCacheBackend::new(100));
+    let cache: PipelineRuleCache<Vec<String>> = PipelineRuleCache::new(
+        "test-kind",
+        Duration::from_secs(60),
+        Arc::clone(&backend) as _,
+        Arc::clone(&backend) as _,
+    );
+    assert!(format!("{cache:?}").contains("PipelineRuleCache"));
+    assert!(cache.invalidation_channel().ends_with("test-kind"));
+
+    // Loader error propagates cleanly
+    let err: Result<Vec<String>, &str> = cache
+        .get_or_load("proj-err", || async { Err("db down") })
+        .await;
+    assert_eq!(err, Err("db down"));
+
+    // Corrupt cached JSON falls through to fresh loader
+    use ou_cache::CacheBackend;
+    backend
+        .set(
+            "telemetry:rules:test-kind:proj-corrupt",
+            "{not-json".to_string(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    let fresh: Vec<String> = cache
+        .get_or_load("proj-corrupt", || async {
+            Ok::<_, String>(vec!["recovered".to_string()])
+        })
+        .await
+        .map_err(|e| format!("unexpected err: {e}"))?;
+    assert_eq!(fresh, vec!["recovered"]);
+
+    // 2. Scrubbing remaining branches: Body-only skips attributes, Attributes-only skips body,
+    //    empty attribute value returns 0, key_set restricts regex rule to named attribute,
+    //    span with no body / non-matching service_id skipped
+    let scoped = compile_scrub_rules(vec![
+        ScrubRule {
+            id: "body-only".into(),
+            name: "body only".into(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Body,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 1,
+        },
+        ScrubRule {
+            id: "attr-keyset".into(),
+            name: "keyset email".into(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Attributes,
+            service_id: None,
+            attribute_keys: vec!["contact".into()],
+            sort_order: 2,
+        },
+    ]);
+    let mut log = make_log(
+        "body alice@example.com",
+        "INFO",
+        9,
+        &[
+            ("contact", "bob@example.com"),
+            ("other", "carol@example.com"),
+            ("empty_v", ""),
+        ],
+    );
+    let mut sc = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &scoped, "sec", now, &mut sc);
+    assert_eq!(log.body.as_deref(), Some("body [REDACTED]"));
+    assert_eq!(
+        log.attributes.get("contact").map(String::as_str),
+        Some("[REDACTED]")
+    );
+    assert_eq!(
+        log.attributes.get("other").map(String::as_str),
+        Some("carol@example.com")
+    );
+
+    // Span with different service_id skips service-scoped rule
+    let svc_only = compile_scrub_rules(vec![ScrubRule {
+        id: "sp-svc".into(),
+        name: "svc".into(),
+        pattern_type: ScrubPatternType::Email,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: Some("other-svc".into()),
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    let mut sp_skip = make_span("alice@example.com", "SPAN_KIND_INTERNAL", &[]);
+    TraceScrubRuleService::scrub_span(&mut sp_skip, &svc_only, "sec", now, &mut sc);
+    assert_eq!(sp_skip.name.as_deref(), Some("alice@example.com"));
+
+    // 3. LogPipelineProcessor & TracePipelineProcessor missing-source / empty-source / invalid-grok branches
+    let mut l_empty = make_log("", "INFO", 9, &[]);
+    let lp_empty = vec![LogPipeline {
+        id: "e".into(),
+        name: "e".into(),
+        filter_query: String::new(),
+        sort_order: 1,
+        processors: vec![
+            LogPipelineProcessor::AttributeRemapper {
+                source_key: "absent".into(),
+                target_key: "dst".into(),
+                preserve_source: false,
+                override_on_conflict: true,
+            },
+            LogPipelineProcessor::GrokParser {
+                source: String::new(), // defaults to body (which is empty!)
+                pattern: "%{NOTSPACE:ns} %{DATA:d} %{HTTPMETHOD:m} %{IP}".into(),
+                target_prefix: None,
+            },
+            LogPipelineProcessor::GrokParser {
+                source: "body".into(),
+                pattern: "%{UNKNOWN_MACRO:x}".into(),
+                target_prefix: None,
+            },
+            LogPipelineProcessor::KeyValueParser {
+                source: String::new(), // empty body
+                pair_delimiter: None,
+                kv_delimiter: None,
+                target_prefix: None,
+            },
+        ],
+    }];
+    LogPipelineService::process_log(&mut l_empty, &lp_empty);
+    assert!(compile_grok_pattern("%{HTTPMETHOD:m} %{NOTSPACE:ns} %{DATA:d} %{IP}").is_some());
+    assert!(compile_grok_pattern("%{NO_SUCH_MACRO:x}").is_none());
+
+    let mut sp_abs = make_span("n", "SPAN_KIND_INTERNAL", &[]);
+    let tp_abs = vec![TracePipeline {
+        id: "t".into(),
+        name: "t".into(),
+        filter_query: String::new(),
+        sort_order: 1,
+        processors: vec![
+            TracePipelineProcessor::AttributeRemapper {
+                source_key: "absent".into(),
+                target_key: "dst".into(),
+                preserve_source: true,
+                override_on_conflict: true,
+            },
+            TracePipelineProcessor::CategoryProcessor {
+                target_key: "cat".into(),
+                categories: vec![CategoryRule {
+                    name: "none".into(),
+                    filter_query: "name = 'never'".into(),
+                }],
+            },
+        ],
+    }];
+    TracePipelineService::process_span(&mut sp_abs, &tp_abs, &[]);
+    assert!(!sp_abs.attributes.contains_key("cat"));
+
+    // 4. MetricPipelineRuleService: missing attribute_key on Attribute filter, invalid regex, non-matching rule
+    let m_bad = vec![MetricPipelineRule {
+        id: "bad-attr".into(),
+        service_id: None,
+        rule_type: MetricPipelineRuleType::Drop,
+        filter_condition: MetricFilterCombinator::Any,
+        filters: vec![
+            MetricRuleFilter {
+                check_on: MetricFilterCheckOn::Attribute,
+                attribute_key: None,
+                condition_type: MetricFilterConditionType::IsPresent,
+                value: None,
+            },
+            MetricRuleFilter {
+                check_on: MetricFilterCheckOn::MetricName,
+                attribute_key: None,
+                condition_type: MetricFilterConditionType::MatchesRegex,
+                value: Some("[unclosed".into()),
+            },
+        ],
+        rename_from_key: None,
+        rename_to_key: None,
+        add_attribute_key: None,
+        add_attribute_value: None,
+        redact_replacement: None,
+        sample_percentage: None,
+        sort_order: 1,
+    }];
+    assert!(MetricPipelineRuleService::apply_rules(
+        make_metric("ok.m", "svc-1", &[]),
+        &m_bad,
+        || 0.0
+    )
+    .is_some());
+
+    // 5. LLM remaining branches: dash-version guard `gpt-5` != `gpt-5-2`, explicit `gen_ai.usage.cost`,
+    //    `retrieval` & `other` call kinds, `azure_openai` without endpoint URL, invalid override ignored
+    assert!(!LlmModelPriceService::builtin_prefix_matches(
+        "gpt-5", "gpt-5-2"
+    ));
+    assert!(LlmModelPriceService::builtin_prefix_matches(
+        "gpt-5", "gpt-5-01"
+    ));
+    assert!(!LlmModelPriceService::builtin_prefix_matches("", "gpt-5"));
+
+    let bad_overrides = vec![LlmModelPrice {
+        model_prefix: "gpt-4o".into(),
+        input_price_per_million: -5.0,
+        output_price_per_million: 1.0,
+        cache_read_price_per_million: None,
+        cache_write_price_per_million: None,
+    }];
+    // Negative override ignored -> falls back to built-in!
+    assert!(LlmModelPriceService::find_price("gpt-4o", &bad_overrides).is_some());
+
+    let mut sp_ret = make_span(
+        "rag",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "azure_openai"),
+            ("gen_ai.operation.name", "retrieve_documents"),
+            ("gen_ai.usage.cost", "0.42"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut sp_ret, &[]);
+    assert_eq!(sp_ret.llm_system.as_deref(), Some("azure.ai.openai"));
+    assert_eq!(sp_ret.llm_call_kind, "retrieval");
+    assert!((sp_ret.llm_cost - 0.42).abs() < 1e-9);
+
+    let mut sp_other = make_span(
+        "misc",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "custom-ai"),
+            ("gen_ai.operation.name", "ping"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut sp_other, &[]);
+    assert_eq!(sp_other.llm_call_kind, "other");
+
+    Ok(())
+}
+
+#[test]
+fn pipelines_final_branch_coverage_polish() -> TestResult {
+    // 1. Filter parser: IN without parens, trailing comma/invalid tokens, Log/Span fallback attrs
+    let log = make_log("body", "INFO", 9, &[("a", "1"), ("b", "2")]);
+    assert!(evaluate_filter(
+        &log,
+        &compile_filter("a IN ('1', '2')", false)
+    ));
+    assert!(!evaluate_filter(
+        &log,
+        &compile_filter("a NOT IN ('1')", false)
+    ));
+    assert!(!evaluate_filter(
+        &log,
+        &compile_filter("a > 'not-a-number'", false)
+    ));
+    assert!(!evaluate_filter(&log, &compile_filter("a ==", false)));
+    assert!(!evaluate_filter(&log, &compile_filter("()", false)));
+
+    // 2. Scrubbing: trace scrub on empty attribute, named key on span event & link, SensitiveKeys on event
+    let rules = compile_scrub_rules(vec![
+        ScrubRule {
+            id: "r-named-ev".into(),
+            name: "named".into(),
+            pattern_type: ScrubPatternType::NamedKeys,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec!["custom_pii_field".into()],
+            sort_order: 1,
+        },
+        ScrubRule {
+            id: "r-sens-ev".into(),
+            name: "sens".into(),
+            pattern_type: ScrubPatternType::SensitiveKeys,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Hash,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 2,
+        },
+        ScrubRule {
+            id: "r-email-body".into(),
+            name: "email".into(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Mask,
+            fields_to_scrub: ScrubFieldsTarget::Body,
+            service_id: None,
+            attribute_keys: vec![],
+            sort_order: 3,
+        },
+    ]);
+    let mut span = make_span(
+        "call alice@example.com",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("empty_attr", ""),
+            ("custom_pii_field", "val"),
+            ("other", "ok"),
+        ],
+    );
+    span.events = vec![json!({
+        "name": "exception",
+        "attributes": { "custom_pii_field": "ev-pii", "api_key": "k1", "empty": "", "num": 42 }
+    })];
+    span.links = vec![json!({
+        "attributes": { "custom_pii_field": "lk-pii", "empty": "", "num": 1 }
+    })];
+    let mut sidecars = ScrubSidecars::default();
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.attributes.get("custom_pii_field").map(String::as_str),
+        Some("[REDACTED]")
+    );
+    assert_eq!(
+        span.events[0]["attributes"]["custom_pii_field"],
+        "[REDACTED]"
+    );
+    assert_eq!(
+        span.links[0]["attributes"]["custom_pii_field"],
+        "[REDACTED]"
+    );
+
+    // 3. Scrub mask edge cases: short digits (<4) for Card/SSN/Phone, IPv6 mapped IPv4
+    assert!(scrub_mask_value("12", ScrubPatternType::CreditCard).contains("****"));
+    assert!(scrub_mask_value("12", ScrubPatternType::Ssn).contains("***"));
+    assert!(scrub_mask_value("12", ScrubPatternType::PhoneNumber).contains("***"));
+
+    // 4. KeyValueParser: quoted values with spaces, escaped chars, unquoted pairs
+    let pairs = parse_key_value_pairs("a=\"hello world\" b='foo bar' bare c=3", None, None);
+    assert_eq!(pairs.len(), 3);
+
+    // 5. MetricPipelineRuleService: service-scoped rule skips non-matching service,
+    //    RenameAttribute missing source, RemoveAttribute missing key, RenameMetric empty target
+    let noop_rules = vec![
+        MetricPipelineRule {
+            id: "other-svc".into(),
+            service_id: Some("other-svc".into()),
+            rule_type: MetricPipelineRuleType::Drop,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![],
+            rename_from_key: None,
+            rename_to_key: None,
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 1,
+        },
+        MetricPipelineRule {
+            id: "ren-miss".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::RenameAttribute,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![],
+            rename_from_key: Some("absent".into()),
+            rename_to_key: Some("dst".into()),
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 2,
+        },
+        MetricPipelineRule {
+            id: "rem-miss".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::RemoveAttribute,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![],
+            rename_from_key: None,
+            rename_to_key: None,
+            add_attribute_key: Some("absent".into()),
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 3,
+        },
+        MetricPipelineRule {
+            id: "ren-m-empty".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::RenameMetric,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![],
+            rename_from_key: None,
+            rename_to_key: Some(String::new()),
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 4,
+        },
+        MetricPipelineRule {
+            id: "red-miss".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::RedactAttribute,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![],
+            rename_from_key: None,
+            rename_to_key: None,
+            add_attribute_key: Some("absent".into()),
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 5,
+        },
+    ];
+    assert!(MetricPipelineRuleService::apply_rules(
+        make_metric("keep.m", "svc-1", &[]),
+        &noop_rules,
+        || 0.5
+    )
+    .is_some());
+
+    // 6. LLM: override with longer prefix beats shorter override, and equal prefix beats built-in
+    let two_ovs = vec![
+        LlmModelPrice {
+            model_prefix: "gpt-4".into(),
+            input_price_per_million: 10.0,
+            output_price_per_million: 20.0,
+            cache_read_price_per_million: None,
+            cache_write_price_per_million: None,
+        },
+        LlmModelPrice {
+            model_prefix: "gpt-4o-mini".into(),
+            input_price_per_million: 0.1,
+            output_price_per_million: 0.2,
+            cache_read_price_per_million: None,
+            cache_write_price_per_million: None,
+        },
+    ];
+    let p = LlmModelPriceService::find_price("gpt-4o-mini-2024", &two_ovs)
+        .ok_or("expected longest override")?;
+    assert_eq!(p.model_prefix, "gpt-4o-mini");
+
+    // Non-LLM span untouched
+    let mut plain_span = make_span("GET /ok", "SPAN_KIND_SERVER", &[("http.method", "GET")]);
+    LlmModelPriceService::enrich_span(&mut plain_span, &[]);
+    assert!(!plain_span.is_llm_span);
+
+    Ok(())
+}
+
+#[test]
+fn pipelines_complete_operator_processor_and_scrub_polish() -> TestResult {
+    // 1. Filter parser & evaluator remaining branches (NOT, IN with non-ident stop, missing value, Log fields)
+    let log = make_log("alpha beta", "INFO", 9, &[("k", "10"), ("x", "v")]);
+    assert!(evaluate_filter(
+        &log,
+        &compile_filter("NOT (k = '99')", false)
+    ));
+    assert!(!evaluate_filter(&log, &compile_filter("k IN ( = )", false)));
+    assert!(!evaluate_filter(&log, &compile_filter("k LIKE", false)));
+    assert!(!evaluate_filter(&log, &compile_filter("k < 'abc'", false)));
+    assert!(!evaluate_filter(&log, &compile_filter("k <= 'abc'", false)));
+    assert!(!evaluate_filter(&log, &compile_filter("k >= 'abc'", false)));
+
+    // 2. scrub_hash_token empty project_id returns [REDACTED]
+    assert_eq!(scrub_hash_token("sec", "   ", "val"), SCRUB_REDACTED_TEXT);
+    // scrub_mask_value Email with trailing dot (`a@b.`) -> "***@***"
+    assert_eq!(scrub_mask_value("a@b.", ScrubPatternType::Email), "***@***");
+
+    // 3. LogPipelineProcessor: remove source_key when preserve_source=false & target_key != source_key,
+    //    SeverityRemapper non-matching mapping, CategoryProcessor non-matching, GrokParser invalid pattern,
+    //    KeyValueParser non-empty body with bare non-kv token
+    let mut l2 = make_log("just-a-word", "INFO", 9, &[("s", "v")]);
+    let lp2 = vec![LogPipeline {
+        id: "p".into(),
+        name: "p".into(),
+        filter_query: String::new(),
+        sort_order: 1,
+        processors: vec![
+            LogPipelineProcessor::AttributeRemapper {
+                source_key: "s".into(),
+                target_key: "t".into(),
+                preserve_source: false,
+                override_on_conflict: true,
+            },
+            LogPipelineProcessor::SeverityRemapper {
+                source_key: "severityText".into(),
+                mappings: vec![SeverityMapping {
+                    match_value: "NO_MATCH".into(),
+                    severity_text: "ERROR".into(),
+                    severity_number: 17,
+                }],
+            },
+            LogPipelineProcessor::CategoryProcessor {
+                target_key: "cat".into(),
+                categories: vec![CategoryRule {
+                    name: "c".into(),
+                    filter_query: "severityText = 'FATAL'".into(),
+                }],
+            },
+            LogPipelineProcessor::GrokParser {
+                source: "body".into(),
+                pattern: "%{NO_SUCH:x}".into(),
+                target_prefix: None,
+            },
+            LogPipelineProcessor::KeyValueParser {
+                source: "body".into(),
+                pair_delimiter: None,
+                kv_delimiter: None,
+                target_prefix: None,
+            },
+        ],
+    }];
+    LogPipelineService::process_log(&mut l2, &lp2);
+    assert!(!l2.attributes.contains_key("s"));
+    assert_eq!(l2.attributes.get("t").map(String::as_str), Some("v"));
+
+    // 4. TracePipelineProcessor: AttributeRemapper preserve_source=false actually deletes source_key,
+    //    SpanNameRemapper/StatusRemapper/SpanKindRemapper non-matching & missing source
+    let mut sp2 = make_span("op", "SPAN_KIND_INTERNAL", &[("s", "v"), ("st", "nope")]);
+    let tp2 = vec![TracePipeline {
+        id: "t".into(),
+        name: "t".into(),
+        filter_query: String::new(),
+        sort_order: 1,
+        processors: vec![
+            TracePipelineProcessor::AttributeRemapper {
+                source_key: "s".into(),
+                target_key: "t".into(),
+                preserve_source: false,
+                override_on_conflict: true,
+            },
+            TracePipelineProcessor::SpanNameRemapper {
+                source_key: "name".into(),
+                mappings: vec![SpanNameMapping {
+                    match_value: "NO_MATCH".into(),
+                    new_name: "x".into(),
+                }],
+            },
+            TracePipelineProcessor::StatusRemapper {
+                source_key: "missing_st".into(),
+                mappings: vec![],
+            },
+            TracePipelineProcessor::StatusRemapper {
+                source_key: "st".into(),
+                mappings: vec![SpanStatusMapping {
+                    match_value: "NO_MATCH".into(),
+                    status_code: 2,
+                    status_message: None,
+                }],
+            },
+            TracePipelineProcessor::SpanKindRemapper {
+                source_key: "kind".into(),
+                mappings: vec![SpanKindMapping {
+                    match_value: "NO_MATCH".into(),
+                    kind: "SPAN_KIND_SERVER".into(),
+                }],
+            },
+        ],
+    }];
+    TracePipelineService::process_span(&mut sp2, &tp2, &[]);
+    assert!(!sp2.attributes.contains_key("s"));
+    assert_eq!(sp2.attributes.get("t").map(String::as_str), Some("v"));
+
+    // 5. MetricPipelineRuleService: Filter rule passing + RenameMetric non-matching filter
+    let m_pass = vec![
+        MetricPipelineRule {
+            id: "f-pass".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::Filter,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![],
+            rename_from_key: None,
+            rename_to_key: None,
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 1,
+        },
+        MetricPipelineRule {
+            id: "nomatch".into(),
+            service_id: None,
+            rule_type: MetricPipelineRuleType::Drop,
+            filter_condition: MetricFilterCombinator::All,
+            filters: vec![MetricRuleFilter {
+                check_on: MetricFilterCheckOn::MetricName,
+                attribute_key: None,
+                condition_type: MetricFilterConditionType::Equals,
+                value: Some("other".into()),
+            }],
+            rename_from_key: None,
+            rename_to_key: None,
+            add_attribute_key: None,
+            add_attribute_value: None,
+            redact_replacement: None,
+            sample_percentage: None,
+            sort_order: 2,
+        },
+    ];
+    assert!(MetricPipelineRuleService::apply_rules(
+        make_metric("m1", "svc-1", &[]),
+        &m_pass,
+        || 0.0
+    )
+    .is_some());
+
+    // 6. LLM: non-numeric token/cost strings safely ignored
+    let mut sp_nan = make_span(
+        "chat",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "openai"),
+            ("gen_ai.request.model", "gpt-4o"),
+            ("gen_ai.usage.input_tokens", "not-a-number"),
+            ("gen_ai.usage.cost", "NaN"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut sp_nan, &[]);
+    assert_eq!(sp_nan.llm_input_tokens, 0);
+    assert_eq!(sp_nan.llm_cost, 0.0);
+
+    Ok(())
+}
+
+#[test]
+fn pipelines_final_98_percent_polish() -> TestResult {
+    // 1. KeyValueParser trailing whitespace + empty key skipped
+    let kvs = parse_key_value_pairs("  a=1   =bad  b=2  ", None, None);
+    assert_eq!(kvs.len(), 2);
+
+    // 2. Scrubbing log with body = None & span with name = None, status_message = None
+    let email_rule = compile_scrub_rules(vec![ScrubRule {
+        id: "e".into(),
+        name: "e".into(),
+        pattern_type: ScrubPatternType::Email,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: None,
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    let mut l_none = make_log("", "INFO", 9, &[]);
+    l_none.body = None;
+    let mut sc = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut l_none, &email_rule, "sec", Utc::now(), &mut sc);
+    assert!(l_none.body.is_none());
+
+    let mut sp_none = make_span("", "SPAN_KIND_INTERNAL", &[]);
+    sp_none.name = None;
+    sp_none.status_message = None;
+    TraceScrubRuleService::scrub_span(&mut sp_none, &email_rule, "sec", Utc::now(), &mut sc);
+    assert!(sp_none.name.is_none());
+
+    // 3. LLM: shorter custom override loses to longer built-in catalog entry (`gpt-4o-mini` vs custom `gpt-4`)
+    let short_ov = vec![LlmModelPrice {
+        model_prefix: "gpt-4".into(),
+        input_price_per_million: 99.0,
+        output_price_per_million: 99.0,
+        cache_read_price_per_million: None,
+        cache_write_price_per_million: None,
+    }];
+    let chosen = LlmModelPriceService::find_price("gpt-4o-mini", &short_ov)
+        .ok_or("expected longer builtin")?;
+    assert_eq!(chosen.model_prefix, "gpt-4o-mini");
+
+    // 4. Filter: Log with body = None, Span with name = None / kind = None / status_code = None
+    assert!(!evaluate_filter(
+        &l_none,
+        &compile_filter("body = 'x'", false)
+    ));
+    sp_none.kind = None;
+    sp_none.status_code = None;
+    assert!(!evaluate_filter(
+        &sp_none,
+        &compile_filter("name = 'x' OR kind = 'y' OR statusCode = '2'", false)
+    ));
+
+    // 5. LLM response_model fallback when request_model absent + cache token attrs + total_tokens
+    let mut sp_resp_only = make_span(
+        "chat",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "anthropic"),
+            ("gen_ai.response.model", "claude-3-5-sonnet-20241022"),
+            ("gen_ai.usage.input_tokens", "500"),
+            ("gen_ai.usage.output_tokens", "100"),
+            ("gen_ai.usage.cache_read_input_tokens", "200"),
+            ("gen_ai.usage.cache_creation_input_tokens", "50"),
+            ("gen_ai.usage.total_tokens", "600"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut sp_resp_only, &[]);
+    assert_eq!(
+        sp_resp_only.llm_request_model.as_deref(),
+        Some("claude-3-5-sonnet-20241022")
+    );
+    assert!(sp_resp_only.llm_cost > 0.0);
+
+    // 6. Trace scrub non-object events/links skipped cleanly & attribute key_set filter
+    let mut sp_weird = make_span(
+        "op",
+        "SPAN_KIND_CLIENT",
+        &[("email_a", "a@b.com"), ("email_b", "c@d.com")],
+    );
+    sp_weird.events = vec![json!(42), json!({"name": "e", "attributes": {"k": 123}})];
+    sp_weird.links = vec![json!(99), json!({"attributes": {"k": true}})];
+    let keyset_rule = compile_scrub_rules(vec![ScrubRule {
+        id: "ks".into(),
+        name: "ks".into(),
+        pattern_type: ScrubPatternType::Email,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Attributes,
+        service_id: None,
+        attribute_keys: vec!["email_a".into()],
+        sort_order: 1,
+    }]);
+    TraceScrubRuleService::scrub_span(&mut sp_weird, &keyset_rule, "sec", Utc::now(), &mut sc);
+    assert_eq!(
+        sp_weird.attributes.get("email_a").map(String::as_str),
+        Some("[REDACTED]")
+    );
+    assert_eq!(
+        sp_weird.attributes.get("email_b").map(String::as_str),
+        Some("c@d.com")
+    );
+
+    // 7. InMemoryScrubRuleStore default & empty project returns Ok(empty)
+    let st = InMemoryScrubRuleStore::default();
+    let rt = tokio::runtime::Builder::new_current_thread().build()?;
+    assert!(rt
+        .block_on(LogScrubRuleService::load_compiled(&st, "none"))?
+        .is_empty());
+
+    // 8. Grok pattern with non-capturing macro `%{IP}` and escaped literal chars
+    assert!(compile_grok_pattern("%{IP} [literal] (paren)").is_some());
+
+    Ok(())
+}

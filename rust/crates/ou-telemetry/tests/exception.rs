@@ -1,0 +1,608 @@
+use std::collections::{BTreeMap, HashSet};
+
+use chrono::Utc;
+use ou_telemetry::exception::{
+    collapse_long_digit_runs, compute_occurrence_fingerprints, derive_project_fingerprint_key,
+    extract_exception_from_log, extract_exceptions_from_span, fold_separated_numbers_v3,
+    fold_separated_numbers_v4, grouping_key_v2, grouping_key_v3, grouping_key_v4, grouping_text,
+    grouping_text_v1, is_changed_only_where_folded, keyed_fingerprint_of_text,
+    keyed_fingerprint_v1, normalize_exception_text, normalize_frame_function,
+    normalize_frame_module, parse_stack_trace, resolve_group_fingerprint, sha256_hex,
+    ExceptionContent, ExceptionGroupingBasis,
+};
+use ou_telemetry::otlp_codec::{LogItemV3, ScalarEntityKeys, SpanItemV3};
+use serde_json::json;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn sanitizer_and_v3_v4_folding_normalize_dynamic_values() {
+    assert_eq!(normalize_exception_text(""), "");
+    assert_eq!(fold_separated_numbers_v3(""), "");
+    assert_eq!(fold_separated_numbers_v4(""), "");
+
+    let msg = "User alice@example.com from 192.168.1.42 (::1) failed on 550e8400-e29b-41d4-a716-446655440000 at 2026-04-01T12:34:56Z with PID: 1234 TID: 5678 id=99999999 /users/deadbeef1234 0x7fff1234";
+    let norm = normalize_exception_text(msg);
+    assert!(norm.contains("<EMAIL>"));
+    assert!(norm.contains("<IP>"));
+    assert!(norm.contains("<IPV6>"));
+    assert!(norm.contains("<UUID>"));
+    assert!(norm.contains("<TIMESTAMP>"));
+    assert!(norm.contains("<PID>"));
+    assert!(norm.contains("<TID>"));
+    assert!(norm.contains("<ID>"));
+    assert!(norm.contains("<MEMORY_ADDR>"));
+
+    // v3 folds 16-digit card, SSN, North American phone
+    let v3 = fold_separated_numbers_v3(&normalize_exception_text(
+        "card 4111-2222-3333-4444 ssn 123-45-6789 tel +1 (415) 555-0199",
+    ));
+    assert!(v3.contains("<CARD>"));
+    assert!(v3.contains("<SSN>"));
+    assert!(v3.contains("<PHONE>"));
+
+    // v4 folds Amex 15-digit, 19-digit card, and E.164 international phone
+    let v4 = fold_separated_numbers_v4(&fold_separated_numbers_v3(&normalize_exception_text(
+        "amex 3782-822463-10005 card19 4111-2222-3333-4444-555 intl +44 20 7946 0958",
+    )));
+    assert_eq!(v4.matches("<CARD>").count(), 2);
+    assert!(v4.contains("<PHONE>"));
+}
+
+#[test]
+fn frame_normalization_stack_parsers_recursion_and_cap() {
+    assert_eq!(collapse_long_digit_runs("chunk123456_v2"), "chunk<n>_v2");
+    assert_eq!(
+        normalize_frame_module("/app/src/orders/checkout/handler.abc123def.js?v=1#hash"),
+        "orders/checkout/handler.js"
+    );
+    assert_eq!(normalize_frame_module("file:///a/b/c/d.ts"), "b/c/d.ts");
+    assert_eq!(normalize_frame_module(""), "");
+
+    assert_eq!(
+        normalize_frame_function("async Object.processOrder [as run]"),
+        "Object.processOrder [as run]"
+    );
+    assert_eq!(normalize_frame_function("anonymous"), "<anonymous>");
+    assert_eq!(normalize_frame_function("<anonymous>"), "<anonymous>");
+
+    // JS/TS stack trace (with library frame + in-app frames + recursion dedup)
+    let js_stack = "\
+TypeError: cannot read property
+    at processOrder (/app/src/orders/checkout.ts:42:11)
+    at processOrder (/app/src/orders/checkout.ts:45:11)
+    at runMiddleware (/app/node_modules/express/lib/router.js:12:5)
+    at /app/src/server/index.ts:99:3";
+    let frames = parse_stack_trace(js_stack);
+    assert_eq!(frames.len(), 4);
+    assert!(frames[0].in_app);
+    assert!(!frames[2].in_app);
+
+    let key = grouping_key_v2(&ExceptionContent {
+        exception_type: "TypeError".to_string(),
+        message: "boom".to_string(),
+        stack_trace: js_stack.to_string(),
+    });
+    assert_eq!(key.basis, ExceptionGroupingBasis::InAppFrames);
+    assert_eq!(key.basis.as_str(), "in-app-frames");
+    // Recursion dedup collapses consecutive identical processOrder frames
+    assert_eq!(key.parts.len(), 2);
+
+    // Python stack trace
+    let py_stack = "\
+Traceback (most recent call last):
+  File \"/srv/app/billing/charge.py\", line 88, in create_charge
+    raise ValueError('bad')
+  File \"/usr/lib/python3/site-packages/urllib3/pool.py\", line 10, in urlopen";
+    let py_frames = parse_stack_trace(py_stack);
+    assert_eq!(py_frames.len(), 2);
+    assert!(py_frames[0].in_app);
+    assert!(!py_frames[1].in_app);
+
+    // Java stack trace
+    let java_stack = "\
+java.lang.NullPointerException: missing
+\tat com.acme.orders.OrderService.placeOrder(OrderService.java:104)
+\tat java.lang.Thread.run(Thread.java:833)";
+    let java_frames = parse_stack_trace(java_stack);
+    assert_eq!(java_frames.len(), 2);
+    assert!(java_frames[0].in_app);
+    assert!(!java_frames[1].in_app);
+
+    // Go/Rust stack trace
+    let go_stack = "\
+main.handleRequest(0x1)
+\t/workspace/cmd/api/handler.go:77 +0x42";
+    let go_frames = parse_stack_trace(go_stack);
+    assert_eq!(go_frames.len(), 1);
+    assert!(go_frames[0].in_app);
+
+    // All-library stack trace falls back to AllFrames
+    let lib_only = "\tat /app/node_modules/pkg/index.js:10:2";
+    let lib_key = grouping_key_v2(&ExceptionContent {
+        exception_type: "Err".to_string(),
+        message: "m".to_string(),
+        stack_trace: lib_only.to_string(),
+    });
+    assert_eq!(lib_key.basis, ExceptionGroupingBasis::AllFrames);
+
+    // No frames -> Message basis; empty message -> TypeOnly basis
+    let msg_key = grouping_key_v2(&ExceptionContent {
+        exception_type: "RuntimeError".to_string(),
+        message: "Payment failed for card 4111-2222-3333-4444".to_string(),
+        stack_trace: String::new(),
+    });
+    assert_eq!(msg_key.basis, ExceptionGroupingBasis::Message);
+    let k3 = grouping_key_v3(&msg_key);
+    let k4 = grouping_key_v4(&k3);
+    assert!(k3.parts[0].contains("<CARD>"));
+    assert_eq!(k4.version, 4);
+
+    let type_only = grouping_key_v2(&ExceptionContent {
+        exception_type: "Panic".to_string(),
+        message: String::new(),
+        stack_trace: String::new(),
+    });
+    assert_eq!(type_only.basis, ExceptionGroupingBasis::Message);
+
+    // 50-frame cap
+    let many_frames: String = (0..80)
+        .map(|i| format!("    at fn_{i} (/app/src/mod_{i}/file.ts:{i}:1)\n"))
+        .collect();
+    let capped = grouping_key_v2(&ExceptionContent {
+        exception_type: "Err".to_string(),
+        message: String::new(),
+        stack_trace: many_frames,
+    });
+    assert_eq!(capped.parts.len(), 50);
+}
+
+#[test]
+fn hmac_keyed_fingerprints_eight_candidates_and_rekey_resolution() {
+    let secret = "super-secret-encryption-key";
+    let project_id = "Proj-ABC";
+    assert_eq!(
+        derive_project_fingerprint_key(secret, project_id),
+        derive_project_fingerprint_key(secret, "proj-abc")
+    );
+
+    let arrived = ExceptionContent {
+        exception_type: "PaymentError".to_string(),
+        message: "Declined card 4111-2222-3333-4444 for secret-token-value".to_string(),
+        stack_trace: String::new(),
+    };
+    let stored_scrubbed = ExceptionContent {
+        exception_type: "PaymentError".to_string(),
+        message: "Declined card [REDACTED] for [REDACTED]".to_string(),
+        stack_trace: String::new(),
+    };
+
+    // Scrubbing hid text outside folded slots -> HMAC-keyed primary!
+    let arrived_norm = normalize_exception_text(&arrived.message);
+    assert!(!is_changed_only_where_folded(
+        &arrived_norm,
+        &stored_scrubbed.message
+    ));
+
+    let fp = compute_occurrence_fingerprints(
+        project_id,
+        "svc-1",
+        &arrived,
+        Some(&stored_scrubbed),
+        secret,
+    );
+    assert_eq!(fp.candidates.len(), 8);
+    assert_eq!(fp.primary_fingerprint, fp.hashes.kv4);
+    assert_eq!(fp.fingerprint_v1, fp.hashes.kv4);
+    assert_ne!(fp.hashes.v4, fp.hashes.kv4);
+
+    // Verify helper parity with sha256_hex & keyed helpers
+    let v1_txt = grouping_text_v1(project_id, "svc-1", &arrived);
+    assert_eq!(fp.hashes.v1, sha256_hex(&v1_txt));
+    assert_eq!(
+        fp.hashes.kv1,
+        keyed_fingerprint_v1(secret, project_id, &v1_txt)
+    );
+    let v4_key = grouping_key_v4(&grouping_key_v3(&grouping_key_v2(&arrived)));
+    assert_eq!(
+        fp.hashes.kv4,
+        keyed_fingerprint_of_text(
+            secret,
+            project_id,
+            &grouping_text(project_id, "svc-1", &v4_key)
+        )
+    );
+
+    // When scrubbing ONLY hid a folded email slot -> unkeyed v4 is safe!
+    let arrived_fold = ExceptionContent {
+        exception_type: "AuthError".to_string(),
+        message: "Login failed for alice@example.com".to_string(),
+        stack_trace: String::new(),
+    };
+    let stored_fold = ExceptionContent {
+        exception_type: "AuthError".to_string(),
+        message: "Login failed for [REDACTED]".to_string(),
+        stack_trace: String::new(),
+    };
+    let arrived_fold_norm = normalize_exception_text(&arrived_fold.message);
+    assert!(is_changed_only_where_folded(
+        &arrived_fold_norm,
+        &stored_fold.message
+    ));
+    let fp_unkeyed = compute_occurrence_fingerprints(
+        project_id,
+        "svc-1",
+        &arrived_fold,
+        Some(&stored_fold),
+        secret,
+    );
+    assert_eq!(fp_unkeyed.primary_fingerprint, fp_unkeyed.hashes.v4);
+    assert_eq!(fp_unkeyed.candidates.len(), 8);
+
+    // Rekey resolution: existing group stored under legacy unkeyed v3 gets migrated to kv3!
+    let mut existing = HashSet::new();
+    existing.insert(fp.hashes.v3.clone());
+    let resolved = resolve_group_fingerprint(&fp, |c| existing.contains(c));
+    assert_eq!(resolved.fingerprint, fp.hashes.kv3);
+    assert_eq!(
+        resolved.rekey_migration,
+        Some((fp.hashes.v3.clone(), fp.hashes.kv3.clone()))
+    );
+
+    // Brand-new group uses primary_fingerprint with no migration
+    let resolved_new = resolve_group_fingerprint(&fp, |_| false);
+    assert_eq!(resolved_new.fingerprint, fp.primary_fingerprint);
+    assert_eq!(resolved_new.rekey_migration, None);
+}
+
+#[test]
+fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResult {
+    // 1. Span extraction: only "exception" events extracted; "fault" ignored!
+    let span = SpanItemV3 {
+        id: "sp-1".to_string(),
+        created_at: "2026-01-01 00:00:00".to_string(),
+        project_id: "proj-1".to_string(),
+        primary_entity_id: "svc-1".to_string(),
+        primary_entity_type: Some("service".to_string()),
+        start_time: "2026-01-01 00:00:00.000000000".to_string(),
+        start_time_unix_nano: 100,
+        end_time: "2026-01-01 00:00:01.000000000".to_string(),
+        end_time_unix_nano: 200,
+        duration_unix_nano: 100,
+        trace_id: "a".repeat(32),
+        span_id: "b".repeat(16),
+        session_id: String::new(),
+        parent_span_id: None,
+        trace_state: None,
+        name: Some("GET /checkout".to_string()),
+        kind: Some("SPAN_KIND_SERVER".to_string()),
+        is_root_span: true,
+        is_entry_span: true,
+        status_code: Some(2),
+        status_message: Some("err".to_string()),
+        has_exception: true,
+        attributes: BTreeMap::from([
+            ("service.version".to_string(), "1.2.3".to_string()),
+            (
+                "deployment.environment.name".to_string(),
+                "prod".to_string(),
+            ),
+        ]),
+        attribute_keys: Vec::new(),
+        entity_keys: vec!["ek1".to_string()],
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        events: vec![
+            json!({
+                "name": "fault",
+                "time": "2026-01-01 00:00:00.100000000",
+                "timeUnixNano": 110,
+                "attributes": { "exception.type": "Ignored" }
+            }),
+            json!({
+                "name": "exception",
+                "time": "2026-01-01 00:00:00.200000000",
+                "timeUnixNano": 120,
+                "attributes": {
+                    "exception.type": "DatabaseError",
+                    "exception.message": "Connection refused",
+                    "exception.stacktrace": "    at connect (/app/src/db/pool.ts:55:9)",
+                    "exception.escaped": "true"
+                }
+            }),
+        ],
+        links: Vec::new(),
+        retention_date: "2026-01-16 00:00:00".to_string(),
+        is_llm_span: false,
+        llm_system: None,
+        llm_operation: None,
+        llm_request_model: None,
+        llm_response_model: None,
+        llm_agent_name: None,
+        llm_tool_name: None,
+        llm_input_tokens: 0,
+        llm_output_tokens: 0,
+        llm_total_tokens: 0,
+        llm_cost: 0.0,
+        llm_conversation_id: String::new(),
+        llm_user_id: None,
+        llm_user_email: None,
+        llm_team: None,
+        llm_call_kind: String::new(),
+        llm_issues: Vec::new(),
+        llm_user_message_preview: String::new(),
+    };
+
+    let now = Utc::now();
+    let extracted = extract_exceptions_from_span(&span, None, "secret", now, 15);
+    assert_eq!(extracted.len(), 1);
+    assert_eq!(
+        extracted[0].exception_type.as_deref(),
+        Some("DatabaseError")
+    );
+    assert_eq!(extracted[0].escaped, Some(true));
+    assert_eq!(extracted[0].release.as_deref(), Some("1.2.3"));
+    assert_eq!(extracted[0].environment.as_deref(), Some("prod"));
+
+    // 2. Log exception extraction: fingerprinted PRE-SCRUB, stored POST-SCRUB!
+    let mut arrived_log = LogItemV3 {
+        id: "lg-1".to_string(),
+        created_at: "2026-01-01 00:00:00".to_string(),
+        project_id: "proj-1".to_string(),
+        primary_entity_id: "svc-1".to_string(),
+        primary_entity_type: Some("service".to_string()),
+        time: "2026-01-01 00:00:00.000000000".to_string(),
+        time_unix_nano: 500,
+        observed_time_unix_nano: Some(501),
+        severity_text: "ERROR".to_string(),
+        severity_number: 17,
+        body: Some(
+            "ValueError: secret-token-xyz failed\n    at pay (/app/src/pay.ts:10:2)".to_string(),
+        ),
+        trace_id: Some("a".repeat(32)),
+        span_id: Some("b".repeat(16)),
+        session_id: String::new(),
+        flags: Some(1),
+        attributes: BTreeMap::from([
+            ("exception.type".to_string(), "ValueError".to_string()),
+            (
+                "exception.message".to_string(),
+                "secret-token-xyz failed".to_string(),
+            ),
+            (
+                "exception.stacktrace".to_string(),
+                "    at pay (/app/src/pay.ts:10:2)".to_string(),
+            ),
+        ]),
+        attribute_keys: Vec::new(),
+        entity_keys: Vec::new(),
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        retention_date: "2026-01-16 00:00:00".to_string(),
+        dropped_attributes_count: Some(0),
+    };
+    let mut stored_log = arrived_log.clone();
+    stored_log.attributes.insert(
+        "exception.message".to_string(),
+        "[REDACTED] failed".to_string(),
+    );
+    stored_log.body = Some("ValueError: [REDACTED] failed".to_string());
+
+    let (log_exc, log_fps) =
+        extract_exception_from_log(&arrived_log, &stored_log, "secret", now, 15)
+            .ok_or("expected log exception")?;
+    // Stored message is POST-SCRUB; stack-based v2/v3/v4 deduplicate to 4 unique hashes ([v1, kv1, v2..v4, kv2..kv4])
+    assert_eq!(log_exc.message.as_deref(), Some("[REDACTED] failed"));
+    assert_eq!(log_exc.exception_type.as_deref(), Some("ValueError"));
+    assert_eq!(log_exc.fingerprint.len(), 64);
+    assert_eq!(log_fps.candidates.len(), 4);
+
+    // Non-exception info log returns None
+    arrived_log.severity_number = 9;
+    arrived_log.attributes.clear();
+    arrived_log.body = Some("Request served ok".to_string());
+    assert!(extract_exception_from_log(&arrived_log, &arrived_log, "secret", now, 15).is_none());
+
+    Ok(())
+}
+
+#[test]
+fn exception_edge_cases_ports_unicode_truncation_rust_frames_and_folding() {
+    // 1. All ExceptionGroupingBasis::as_str variants
+    assert_eq!(
+        ExceptionGroupingBasis::InAppFrames.as_str(),
+        "in-app-frames"
+    );
+    assert_eq!(ExceptionGroupingBasis::AllFrames.as_str(), "all-frames");
+    assert_eq!(ExceptionGroupingBasis::Message.as_str(), "message");
+
+    // 2. Port normalization (with trailing slash/space vs non-port `:1234abc`), URL hex ID non-delimiter
+    let norm = normalize_exception_text(
+        "connect http://svc:8080/api/deadbeef1234/item and :9090x /users/abcdef01xyz at line.ts:42:10",
+    );
+    assert!(norm.contains(":<PORT>/"));
+    assert!(norm.contains(":9090x"));
+    assert!(norm.contains("/<ID>/"));
+
+    // 3. v3 phone boundary rejections (preceded by word/plus or followed by alnum)
+    let v3_skip = fold_separated_numbers_v3("ref415-555-0199 and 415-555-0199x");
+    assert!(!v3_skip.contains("<PHONE>"));
+
+    // 4. v4 intl phone boundary rejections & too-short digit count (<8 digits)
+    let v4_skip = fold_separated_numbers_v4("x+44 20 7946 0958 and +44 20 7946 0958a and +1 23 45");
+    assert!(!v4_skip.contains("<PHONE>"));
+
+    // 5. Long digit runs at end of string + Unicode truncation safety (>MAX_FRAME_TEXT_LEN)
+    assert_eq!(collapse_long_digit_runs("err_987654"), "err_<n>");
+    let huge_path = format!("/app/{}/handler.ts", "é".repeat(500));
+    assert!(!normalize_frame_module(&huge_path).is_empty());
+    assert_eq!(normalize_frame_module("   "), "");
+
+    // 6. Rust / C# / bare JS / Go stack frames + non-frame lines
+    let mixed_stack = "\
+Error: boom
+    at /app/src/bare.js:10:2
+    at MyNs.MyClass.Run(String x) in /src/MyClass.cs:line 42
+   0: my_crate::service::handle
+             at ./src/service.rs:123:5
+   1: std::sys::backtrace::__rust_begin_short_backtrace
+             at /rustc/std/src/sys.rs:10:1
+random non frame text line";
+    let frames = parse_stack_trace(mixed_stack);
+    assert!(frames.len() >= 3);
+
+    // 7. is_changed_only_where_folded edge cases:
+    //    - identical strings -> true
+    //    - >256 placeholders -> false
+    //    - 0 placeholders and different -> false
+    //    - multi-placeholder matching vs mismatching middle literal
+    assert!(is_changed_only_where_folded("same", "same"));
+    assert!(!is_changed_only_where_folded("plain a", "plain b"));
+    let many_ph = "<EMAIL> ".repeat(260);
+    assert!(!is_changed_only_where_folded(&many_ph, "x"));
+    assert!(is_changed_only_where_folded(
+        "user <EMAIL> from <IP> failed",
+        "user [REDACTED] from [HASHED:abc] failed"
+    ));
+    assert!(!is_changed_only_where_folded(
+        "user <EMAIL> from <IP> failed",
+        "user [REDACTED] via [HASHED:abc] failed"
+    ));
+
+    // 8. resolve_group_fingerprint hitting existing group WITHOUT rekey migration (already keyed/unhidden)
+    let content = ExceptionContent {
+        exception_type: "IoError".into(),
+        message: "disk full".into(),
+        stack_trace: String::new(),
+    };
+    let fps = compute_occurrence_fingerprints("p1", "s1", &content, None, "sec");
+    let res = resolve_group_fingerprint(&fps, |c| c == fps.hashes.v2);
+    assert_eq!(res.fingerprint, fps.hashes.v2);
+    assert_eq!(res.rekey_migration, None);
+
+    // 9. Empty/blank secret still derives key cleanly
+    assert_eq!(derive_project_fingerprint_key("", "p1").len(), 32);
+}
+
+#[test]
+fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
+    // Frame with empty module & anonymous function skipped in build_frame_parts
+    let anon_frames = "    at (   )\n    at realFn (/app/src/a.ts:10:1)";
+    let k = grouping_key_v2(&ExceptionContent {
+        exception_type: "Err".into(),
+        message: "m".into(),
+        stack_trace: anon_frames.into(),
+    });
+    assert_eq!(k.parts.len(), 1);
+
+    // JS frame with Windows path separator & bare .ts filename
+    let win_stack = "    at C:\\app\\src\\mod.ts:10:2\n    at mod.js:5:1";
+    let wf = parse_stack_trace(win_stack);
+    assert_eq!(wf.len(), 2);
+
+    // Multi-byte UTF-8 message truncated safely at >64 KiB boundary
+    let huge_msg = "é".repeat(40_000);
+    let mk = grouping_key_v2(&ExceptionContent {
+        exception_type: "Huge".into(),
+        message: huge_msg,
+        stack_trace: String::new(),
+    });
+    assert!(!mk.parts.is_empty());
+
+    // Empty span events + non-object event JSON safely skipped
+    let mut sp = SpanItemV3 {
+        id: "sp-e".into(),
+        created_at: "2026-01-01 00:00:00".into(),
+        project_id: "p1".into(),
+        primary_entity_id: "s1".into(),
+        primary_entity_type: None,
+        start_time: "2026-01-01 00:00:00.000000000".into(),
+        end_time: "2026-01-01 00:00:01.000000000".into(),
+        start_time_unix_nano: 1,
+        duration_unix_nano: 1,
+        end_time_unix_nano: 2,
+        trace_id: "a".repeat(32),
+        span_id: "b".repeat(16),
+        session_id: String::new(),
+        parent_span_id: None,
+        trace_state: None,
+        attributes: BTreeMap::new(),
+        attribute_keys: vec![],
+        entity_keys: vec![],
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        events: vec![
+            json!(123),
+            json!({"name": "exception", "attributes": {"exception.escaped": false}}),
+        ],
+        links: vec![],
+        status_code: None,
+        status_message: None,
+        name: None,
+        kind: None,
+        has_exception: true,
+        is_root_span: true,
+        is_entry_span: true,
+        is_llm_span: false,
+        llm_system: None,
+        llm_operation: None,
+        llm_request_model: None,
+        llm_response_model: None,
+        llm_agent_name: None,
+        llm_tool_name: None,
+        llm_input_tokens: 0,
+        llm_output_tokens: 0,
+        llm_total_tokens: 0,
+        llm_cost: 0.0,
+        llm_conversation_id: String::new(),
+        llm_user_id: None,
+        llm_user_email: None,
+        llm_team: None,
+        llm_call_kind: String::new(),
+        llm_issues: vec![],
+        llm_user_message_preview: String::new(),
+        retention_date: "2026-01-16 00:00:00".into(),
+    };
+    let exs = extract_exceptions_from_span(&sp, None, "sec", Utc::now(), 15);
+    assert_eq!(exs.len(), 1);
+    assert_eq!(exs[0].escaped, Some(false));
+    sp.events.clear();
+    assert!(extract_exceptions_from_span(&sp, None, "sec", Utc::now(), 15).is_empty());
+
+    // Log exception with `exception.escaped = "true"`, `exception.message` absent (falls back to body!),
+    // plus `parse_stack_trace` frame without line number and `at fn (file.js` (missing closing paren)
+    let log_fb = LogItemV3 {
+        id: "lg-fb".into(),
+        created_at: "2026-01-01 00:00:00".into(),
+        project_id: "p1".into(),
+        primary_entity_id: "s1".into(),
+        primary_entity_type: None,
+        time: "2026-01-01 00:00:00.000000000".into(),
+        time_unix_nano: 1,
+        severity_text: "ERROR".into(),
+        severity_number: 17,
+        attributes: BTreeMap::from([
+            ("exception.type".into(), "Err".into()),
+            ("exception.escaped".into(), "true".into()),
+        ]),
+        attribute_keys: vec![],
+        entity_keys: vec![],
+        scalar_entity_keys: ScalarEntityKeys::default(),
+        trace_id: None,
+        span_id: None,
+        session_id: String::new(),
+        body: Some("fallback body msg".into()),
+        observed_time_unix_nano: None,
+        dropped_attributes_count: None,
+        flags: None,
+        retention_date: "2026-01-16 00:00:00".into(),
+    };
+    let extracted_log = extract_exception_from_log(&log_fb, &log_fb, "sec", Utc::now(), 15);
+    assert!(extracted_log.is_some());
+    if let Some((row, _)) = extracted_log {
+        assert_eq!(row.escaped, Some(true));
+        assert_eq!(row.message.as_deref(), Some("fallback body msg"));
+    }
+
+    let edge_frames = parse_stack_trace(
+        "    at bareFn (native)\n    at broken (unclosed\n    at C:\\win\\file.ts:12\n    at /x.ts:1:2",
+    );
+    assert!(edge_frames.len() >= 2);
+}

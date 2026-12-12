@@ -1,0 +1,96 @@
+//! Native OTLP HTTP & gRPC Ingest Server, Bounded Local-Disk WAL ClickHouse
+//! Writer, Telemetry Ingestion Pipelines, Fail-Closed Scrubbing, LLM Pricing,
+//! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
+
+pub mod auth;
+pub mod correlation;
+pub mod decompress;
+pub mod exception;
+pub mod otlp_codec;
+pub mod otlp_grpc;
+pub mod otlp_http;
+pub mod pipelines;
+pub mod wal_writer;
+
+pub use auth::{
+    authorize_before_body, authorize_budget_after_body, encode_google_rpc_status,
+    encode_retry_info, evaluate_validate_endpoint, extract_ingestion_token,
+    format_refusal_response, is_protobuf_request, resolve_telemetry_client_origin, AuthRefusal,
+    AuthorizedIngest, BudgetLimits, BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal,
+    FormattedRefusalResponse, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
+    InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, KeyLookupOutcome, OriginAllowList,
+    QueueShedder, RpmDecision, RpmRateLimiter, TelemetryIngestSurface, TelemetryIngestionKeyPolicy,
+    TelemetryIngestionKeyType, TelemetryIngestionSwitch, ValidateTokenResponse,
+};
+pub use correlation::{
+    canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
+    key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
+    resolve_cloud_monitored_resource, CloudMonitoredResource, CloudMonitoredResources,
+    CloudMonitoringSource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
+    OpenStackTraceEntityKeys,
+};
+pub use decompress::{
+    build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
+    decompress_payload_with_limit, is_zlib_wrapped, parse_content_encoding, parse_single_encoding,
+    validate_zstd_window, ContentEncoding, DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+    MAX_OTLP_REQUEST_BYTES, MAX_ZSTD_WINDOW_BYTES, MAX_ZSTD_WINDOW_LOG,
+    SUPPORTED_CONTENT_ENCODINGS,
+};
+pub use exception::{
+    collapse_long_digit_runs, compute_occurrence_fingerprints, derive_project_fingerprint_key,
+    extract_exception_from_log, extract_exceptions_from_span, fold_separated_numbers_v3,
+    fold_separated_numbers_v4, grouping_key_v2, grouping_key_v3, grouping_key_v4, grouping_text,
+    grouping_text_v1, is_changed_only_where_folded, keyed_fingerprint_of_text,
+    keyed_fingerprint_v1, normalize_exception_text, normalize_frame_function,
+    normalize_frame_module, parse_stack_trace, resolve_group_fingerprint, sha256_hex,
+    AllVersionFingerprints, ExceptionContent, ExceptionGroupingBasis, ExceptionGroupingKey,
+    OccurrenceFingerprints, ResolvedExceptionGroup, StackFrame,
+};
+pub use otlp_codec::{
+    compute_is_entry_span, decode_logs_json, decode_logs_protobuf, decode_metrics_json,
+    decode_metrics_protobuf, decode_profiles_json, decode_profiles_protobuf, decode_traces_json,
+    decode_traces_protobuf, encode_logs_protobuf, encode_metrics_protobuf,
+    encode_profiles_protobuf, encode_traces_protobuf, log_record_to_row, metric_to_rows,
+    profile_to_rows, span_to_row, AnyValue, CodecError, ExceptionItemV3, ExponentialBuckets,
+    ExponentialHistogramDataPoint, HistogramDataPoint, InstrumentationScope, KeyValue, LogItemV3,
+    MetricItemV3, NumberDataPoint, NumberValue, OtlpExemplar, OtlpLogRecord, OtlpLogsRequest,
+    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfileSample,
+    OtlpProfilesRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpSpanLink, OtlpTracesRequest,
+    ProfileFunction, ProfileItemV3, ProfileKeyValueAndUnit, ProfileLine, ProfileLink,
+    ProfileLocation, ProfileMapping, ProfileSampleItemV3, ProfileStack, ProfileStackV1,
+    ProfileValueType, ProfilesDictionary, QuantileValue, ResourceLogs, ResourceMetrics,
+    ResourceProfiles, ResourceSpans, RowMaterializeContext, ScalarEntityKeys, ScopeLogs,
+    ScopeMetrics, ScopeProfiles, ScopeSpans, ScrubRuleValueCountV1, SecurityAddressVaultV1,
+    SecurityUserVaultV1, SpanItemV3, SummaryDataPoint, FLAG_NO_RECORDED_VALUE, TABLE_EXCEPTION_V3,
+    TABLE_LOG_V3, TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1,
+    TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1,
+    TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
+};
+pub use otlp_grpc::{
+    decode_grpc_frame, encode_grpc_frame, handle_grpc_request, map_auth_refusal_to_grpc,
+    signal_for_grpc_path, spawn_otlp_grpc_server, OtlpGrpcServerHandle, DEFAULT_OTLP_GRPC_PORT,
+    GRPC_PATH_LOGS, GRPC_PATH_METRICS, GRPC_PATH_PROFILES, GRPC_PATH_TRACES,
+    GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
+    GRPC_STATUS_RESOURCE_EXHAUSTED, GRPC_STATUS_UNAUTHENTICATED, GRPC_STATUS_UNAVAILABLE,
+    GRPC_STATUS_UNIMPLEMENTED, MAX_GRPC_MESSAGE_BYTES,
+};
+pub use otlp_http::{
+    build_otlp_http_router, InMemoryPipelineConfigProvider, IngestProcessError, IngestResultStats,
+    OtlpIngestService, PipelineConfigProvider, ProjectPipelineConfig,
+};
+pub use pipelines::{
+    builtin_llm_pricing_catalog, canonicalize_ip, compile_filter, compile_grok_pattern,
+    compile_scrub_rules, evaluate_filter, is_openstack_default_drop_filter,
+    is_reserved_metric_name, matches_security_log_prefilter, parse_key_value_pairs,
+    scrub_hash_token, scrub_mask_value, should_drop_by_sampling, CategoryRule, CompiledDropFilter,
+    CompiledFilter, CompiledGrok, CompiledScrubRule, DropFilterAction, DropFilterRule,
+    InMemoryScrubRuleStore, LlmModelPrice, LlmModelPriceService, LogDropFilterService, LogPipeline,
+    LogPipelineProcessor, LogPipelineService, LogScrubRuleService, MetricFilterCheckOn,
+    MetricFilterCombinator, MetricFilterConditionType, MetricPipelineRule,
+    MetricPipelineRuleService, MetricPipelineRuleType, MetricRuleFilter, PipelineRuleCache,
+    RowFieldLookup, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
+    ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, SeverityMapping, SpanKindMapping,
+    SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
+    TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
+};
+pub use wal_writer::{WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalWriterError};

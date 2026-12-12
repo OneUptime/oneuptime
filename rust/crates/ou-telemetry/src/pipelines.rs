@@ -1,0 +1,3307 @@
+//! Linear-Time Telemetry Pipelines, Drop Filters, Fail-Closed Scrub Rules,
+//! Metric Pipeline Rules, LLM Pricing Catalog & GenAI Extractor, and
+//! `ou-cache` + Pub/Sub Rule Caching (`pipelines.rs`).
+//!
+//! All regex evaluation uses `regex_automata::meta::Regex`, guaranteeing linear
+//! `O(n)` runtime immune to catastrophic backtracking even on 16 MiB single-line
+//! log payloads.
+
+use crate::otlp_codec::{
+    compute_is_entry_span, format_ch_datetime, normalize_severity_text, LogItemV3, MetricItemV3,
+    ScrubRuleValueCountV1, SecurityAddressVaultV1, SecurityUserVaultV1, SpanItemV3,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Timelike, Utc};
+use hmac::{Hmac, Mac};
+use ou_cache::{CacheBackend, PubSubBackend};
+use regex_automata::meta::Regex;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::Sha256;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use thiserror::Error;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Reserved OneUptime internal metric prefixes that `RenameMetric` rules MUST NOT target.
+pub const RESERVED_METRIC_PREFIXES: &[&str] = &[
+    "oneuptime.rum.session.replay.",
+    "oneuptime.rum.product.",
+    "oneuptime.kubernetes.cost.",
+];
+
+/// Default redaction replacement string.
+pub const SCRUB_REDACTED_TEXT: &str = "[REDACTED]";
+/// Maximum stored length for `llmUserMessagePreview`.
+pub const LLM_USER_MESSAGE_PREVIEW_LEN: usize = 300;
+/// Key derivation label for scrub Hash tokens (`ScrubHashToken.ts`).
+pub const SCRUB_HASH_DERIVATION_LABEL: &str = "oneuptime-telemetry-scrub-hash";
+/// Pub/sub channel prefix for telemetry config invalidation.
+pub const CONFIG_INVALIDATE_CHANNEL_PREFIX: &str = "telemetry:config:invalidate:";
+
+/// Fail-closed error raised whenever a project's scrub rules cannot be loaded.
+/// Callers MUST return HTTP `503` / gRPC `UNAVAILABLE` and NEVER persist unscrubbed data.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error("scrub rules unreadable for project {project_id} ({signal}): {reason}")]
+pub struct ScrubRulesUnreadableError {
+    /// Owning project ID.
+    pub project_id: String,
+    /// Signal (`"logs"` or `"traces"`).
+    pub signal: String,
+    /// Underlying store failure reason.
+    pub reason: String,
+}
+
+// ============================================================================
+// 1. Linear-Time Filter Query Compiler & Evaluator
+// ============================================================================
+
+/// Compiled boolean filter AST (`=`, `!=`, `LIKE`, `IN`, `AND`, `OR`, `NOT`, `()`).
+#[derive(Debug)]
+pub enum CompiledFilter {
+    /// Always matches (used for pipeline with empty filter query).
+    AlwaysTrue,
+    /// Never matches (used for drop filter with empty filter query!).
+    AlwaysFalse,
+    /// Leaf comparison expression.
+    Comparison(FilterComparison),
+    /// Logical AND.
+    And(Box<CompiledFilter>, Box<CompiledFilter>),
+    /// Logical OR.
+    Or(Box<CompiledFilter>, Box<CompiledFilter>),
+    /// Logical NOT.
+    Not(Box<CompiledFilter>),
+}
+
+/// Leaf comparison predicate.
+#[derive(Debug)]
+pub struct FilterComparison {
+    /// Field name (`body`, `severityText`, `name`, `attributes.foo`, or bare attribute key).
+    pub field: String,
+    /// Operator.
+    pub op: FilterOp,
+}
+
+/// Filter comparison operator.
+#[derive(Debug)]
+pub enum FilterOp {
+    /// Exact equality (`=`).
+    Eq(String),
+    /// Inequality (`!=`).
+    Ne(String),
+    /// Numeric greater-than (`>`).
+    Gt(f64),
+    /// Numeric greater-than-or-equal (`>=`).
+    Gte(f64),
+    /// Numeric less-than (`<`).
+    Lt(f64),
+    /// Numeric less-than-or-equal (`<=`).
+    Lte(f64),
+    /// Case-insensitive substring (`LIKE` without `%` or `_`, or `CONTAINS`).
+    LikeSubstring(String),
+    /// Linear-time `regex-automata` wildcard regex (`LIKE` with `%` / `_`).
+    LikeRegex(Regex),
+    /// O(1) membership (`IN (...)`).
+    In(HashSet<String>),
+    /// O(1) negated membership (`NOT IN (...)`).
+    NotIn(HashSet<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Tok {
+    Ident(String),
+    Str(String),
+    Eq,
+    Ne,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    LParen,
+    RParen,
+    Comma,
+    And,
+    Or,
+    Not,
+    Like,
+    Contains,
+    In,
+}
+
+fn tokenize_filter(query: &str) -> Vec<Tok> {
+    let mut toks = Vec::new();
+    let bytes = query.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => {
+                toks.push(Tok::LParen);
+                i += 1;
+            }
+            b')' => {
+                toks.push(Tok::RParen);
+                i += 1;
+            }
+            b',' => {
+                toks.push(Tok::Comma);
+                i += 1;
+            }
+            b'=' => {
+                toks.push(Tok::Eq);
+                i += 1;
+            }
+            b'!' if bytes.get(i + 1) == Some(&b'=') => {
+                toks.push(Tok::Ne);
+                i += 2;
+            }
+            b'>' if bytes.get(i + 1) == Some(&b'=') => {
+                toks.push(Tok::Gte);
+                i += 2;
+            }
+            b'>' => {
+                toks.push(Tok::Gt);
+                i += 1;
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'=') => {
+                toks.push(Tok::Lte);
+                i += 2;
+            }
+            b'<' => {
+                toks.push(Tok::Lt);
+                i += 1;
+            }
+            b'\'' | b'"' => {
+                let quote = b;
+                i += 1;
+                let mut val = String::new();
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        val.push(bytes[i + 1] as char);
+                        i += 2;
+                    } else if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    } else {
+                        let ch_start = i;
+                        i += 1;
+                        while i < bytes.len() && !query.is_char_boundary(i) {
+                            i += 1;
+                        }
+                        val.push_str(&query[ch_start..i]);
+                    }
+                }
+                toks.push(Tok::Str(val));
+            }
+            _ => {
+                let start = i;
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && !matches!(bytes[i], b'(' | b')' | b',' | b'=' | b'!' | b'>' | b'<')
+                {
+                    i += 1;
+                }
+                let word = &query[start..i];
+                match word.to_ascii_uppercase().as_str() {
+                    "AND" => toks.push(Tok::And),
+                    "OR" => toks.push(Tok::Or),
+                    "NOT" => toks.push(Tok::Not),
+                    "LIKE" => toks.push(Tok::Like),
+                    "CONTAINS" => toks.push(Tok::Contains),
+                    "IN" => toks.push(Tok::In),
+                    _ => toks.push(Tok::Ident(word.to_string())),
+                }
+            }
+        }
+    }
+    toks
+}
+
+struct FilterParser {
+    toks: Vec<Tok>,
+    pos: usize,
+}
+
+impl FilterParser {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn bump(&mut self) -> Option<Tok> {
+        if self.pos < self.toks.len() {
+            let t = self.toks[self.pos].clone();
+            self.pos += 1;
+            Some(t)
+        } else {
+            None
+        }
+    }
+
+    fn parse_or(&mut self) -> Option<CompiledFilter> {
+        let mut left = self.parse_and()?;
+        while self.peek() == Some(&Tok::Or) {
+            self.bump();
+            let right = self.parse_and()?;
+            left = CompiledFilter::Or(Box::new(left), Box::new(right));
+        }
+        Some(left)
+    }
+
+    fn parse_and(&mut self) -> Option<CompiledFilter> {
+        let mut left = self.parse_not()?;
+        while self.peek() == Some(&Tok::And) {
+            self.bump();
+            let right = self.parse_not()?;
+            left = CompiledFilter::And(Box::new(left), Box::new(right));
+        }
+        Some(left)
+    }
+
+    fn parse_not(&mut self) -> Option<CompiledFilter> {
+        if self.peek() == Some(&Tok::Not) {
+            self.bump();
+            let inner = self.parse_not()?;
+            return Some(CompiledFilter::Not(Box::new(inner)));
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Option<CompiledFilter> {
+        if self.peek() == Some(&Tok::LParen) {
+            self.bump();
+            let inner = self.parse_or()?;
+            if self.peek() == Some(&Tok::RParen) {
+                self.bump();
+            }
+            return Some(inner);
+        }
+        let field = match self.bump()? {
+            Tok::Ident(s) | Tok::Str(s) => s,
+            _ => return None,
+        };
+        let op = match self.bump()? {
+            Tok::Eq => FilterOp::Eq(self.read_value()?),
+            Tok::Ne => FilterOp::Ne(self.read_value()?),
+            Tok::Gt => FilterOp::Gt(self.read_value()?.parse::<f64>().ok()?),
+            Tok::Gte => FilterOp::Gte(self.read_value()?.parse::<f64>().ok()?),
+            Tok::Lt => FilterOp::Lt(self.read_value()?.parse::<f64>().ok()?),
+            Tok::Lte => FilterOp::Lte(self.read_value()?.parse::<f64>().ok()?),
+            Tok::Contains => FilterOp::LikeSubstring(self.read_value()?.to_ascii_lowercase()),
+            Tok::Like => {
+                let raw = self.read_value()?;
+                if !raw.contains('%') && !raw.contains('_') {
+                    FilterOp::LikeSubstring(raw.to_ascii_lowercase())
+                } else {
+                    let mut pat = String::from("(?is)^");
+                    for ch in raw.chars() {
+                        match ch {
+                            '%' => pat.push_str(".*"),
+                            '_' => pat.push('.'),
+                            c => push_regex_escaped(&mut pat, c),
+                        }
+                    }
+                    pat.push('$');
+                    let re = Regex::new(&pat).ok()?;
+                    FilterOp::LikeRegex(re)
+                }
+            }
+            Tok::Not if self.peek() == Some(&Tok::In) => {
+                self.bump();
+                FilterOp::NotIn(self.read_in_set())
+            }
+            Tok::In => FilterOp::In(self.read_in_set()),
+            _ => return None,
+        };
+        Some(CompiledFilter::Comparison(FilterComparison { field, op }))
+    }
+
+    fn read_in_set(&mut self) -> HashSet<String> {
+        if self.peek() == Some(&Tok::LParen) {
+            self.bump();
+        }
+        let mut set = HashSet::new();
+        while let Some(t) = self.peek() {
+            if t == &Tok::RParen {
+                self.bump();
+                break;
+            }
+            if t == &Tok::Comma {
+                self.bump();
+                continue;
+            }
+            if let Some(v) = self.read_value() {
+                set.insert(v);
+            } else {
+                break;
+            }
+        }
+        set
+    }
+
+    fn read_value(&mut self) -> Option<String> {
+        match self.bump()? {
+            Tok::Str(s) | Tok::Ident(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+fn push_regex_escaped(out: &mut String, ch: char) {
+    if matches!(
+        ch,
+        '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+    ) {
+        out.push('\\');
+    }
+    out.push(ch);
+}
+
+/// Compiles a OneUptime telemetry filter query.
+/// Set `empty_query_matches = false` for drop filters (so an empty filter NEVER drops everything!).
+pub fn compile_filter(query: &str, empty_query_matches: bool) -> CompiledFilter {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return if empty_query_matches {
+            CompiledFilter::AlwaysTrue
+        } else {
+            CompiledFilter::AlwaysFalse
+        };
+    }
+    let toks = tokenize_filter(trimmed);
+    let mut parser = FilterParser { toks, pos: 0 };
+    parser.parse_or().unwrap_or(CompiledFilter::AlwaysFalse)
+}
+
+/// Field accessor abstraction shared across `LogItemV3` and `SpanItemV3`.
+pub trait RowFieldLookup {
+    /// Resolves `field` (`body`, `severityText`, `name`, `attributes.<k>`, or bare attribute key).
+    fn get_field(&self, field: &str) -> String;
+}
+
+fn lookup_attr_with_resource_fallback(attrs: &BTreeMap<String, String>, key: &str) -> String {
+    if let Some(v) = attrs.get(key) {
+        return v.clone();
+    }
+    if let Some(v) = attrs.get(&format!("resource.{key}")) {
+        return v.clone();
+    }
+    String::new()
+}
+
+impl RowFieldLookup for LogItemV3 {
+    fn get_field(&self, field: &str) -> String {
+        if let Some(attr_key) = field.strip_prefix("attributes.") {
+            return lookup_attr_with_resource_fallback(&self.attributes, attr_key);
+        }
+        match field {
+            "body" => self.body.clone().unwrap_or_default(),
+            "severityText" => self.severity_text.clone(),
+            "severityNumber" => self.severity_number.to_string(),
+            "traceId" => self.trace_id.clone().unwrap_or_default(),
+            "spanId" => self.span_id.clone().unwrap_or_default(),
+            "sessionId" => self.session_id.clone(),
+            other => lookup_attr_with_resource_fallback(&self.attributes, other),
+        }
+    }
+}
+
+impl RowFieldLookup for SpanItemV3 {
+    fn get_field(&self, field: &str) -> String {
+        if let Some(attr_key) = field.strip_prefix("attributes.") {
+            return lookup_attr_with_resource_fallback(&self.attributes, attr_key);
+        }
+        match field {
+            "name" => self.name.clone().unwrap_or_default(),
+            "kind" => self.kind.clone().unwrap_or_default(),
+            "statusCode" => self.status_code.map(|c| c.to_string()).unwrap_or_default(),
+            "statusMessage" => self.status_message.clone().unwrap_or_default(),
+            "traceId" => self.trace_id.clone(),
+            "spanId" => self.span_id.clone(),
+            "parentSpanId" => self.parent_span_id.clone().unwrap_or_default(),
+            "durationUnixNano" => self.duration_unix_nano.to_string(),
+            other => lookup_attr_with_resource_fallback(&self.attributes, other),
+        }
+    }
+}
+
+/// Evaluates a pre-compiled filter AST against a log or span row.
+pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> bool {
+    match filter {
+        CompiledFilter::AlwaysTrue => true,
+        CompiledFilter::AlwaysFalse => false,
+        CompiledFilter::And(l, r) => evaluate_filter(row, l) && evaluate_filter(row, r),
+        CompiledFilter::Or(l, r) => evaluate_filter(row, l) || evaluate_filter(row, r),
+        CompiledFilter::Not(inner) => !evaluate_filter(row, inner),
+        CompiledFilter::Comparison(cmp) => {
+            let val = row.get_field(&cmp.field);
+            match &cmp.op {
+                FilterOp::Eq(target) => &val == target,
+                FilterOp::Ne(target) => &val != target,
+                FilterOp::Gt(n) => val.trim().parse::<f64>().is_ok_and(|v| v > *n),
+                FilterOp::Gte(n) => val.trim().parse::<f64>().is_ok_and(|v| v >= *n),
+                FilterOp::Lt(n) => val.trim().parse::<f64>().is_ok_and(|v| v < *n),
+                FilterOp::Lte(n) => val.trim().parse::<f64>().is_ok_and(|v| v <= *n),
+                FilterOp::LikeSubstring(sub) => val.to_ascii_lowercase().contains(sub.as_str()),
+                FilterOp::LikeRegex(re) => re.is_match(&val),
+                FilterOp::In(set) => set.contains(&val),
+                FilterOp::NotIn(set) => !set.contains(&val),
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 2. Drop Filters (`LogDropFilterService` & `TraceDropFilterService`)
+// ============================================================================
+
+/// Drop filter action (`Drop` or `Sample`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DropFilterAction {
+    /// Drop 100% of matching records.
+    Drop,
+    /// Keep `sample_percentage`% of matching records and drop the rest.
+    Sample,
+}
+
+/// Configured log or trace drop filter rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropFilterRule {
+    /// Filter rule ID.
+    pub id: String,
+    /// Human-readable filter name.
+    pub name: String,
+    /// Filter query string (empty matches NOTHING!).
+    pub filter_query: String,
+    /// Action (`Drop` or `Sample`).
+    pub action: DropFilterAction,
+    /// Percentage to KEEP (`1..=99`); `None` / `<=0` / `>=100` fails safe to keep-all.
+    pub sample_percentage: Option<f64>,
+    /// Evaluation order ascending.
+    pub sort_order: i32,
+}
+
+/// Pre-compiled drop filter.
+#[derive(Debug)]
+pub struct CompiledDropFilter {
+    /// Underlying filter rule.
+    pub rule: DropFilterRule,
+    /// Pre-compiled filter AST (`empty_query_matches: false`).
+    pub compiled: CompiledFilter,
+    /// True when this is one of OneUptime's default OpenStack drop filters in a
+    /// project where Security Events reads logs (so security-prefilter lines are kept).
+    pub keeps_security_events_lines: bool,
+}
+
+const OPENSTACK_DEFAULT_QUERIES: &[&str] = &[
+    "openstack.log.level = 'DEBUG'",
+    "openstack.log.noise = 'health_check'",
+    "openstack.event.importance = 'routine'",
+];
+
+/// Returns `true` when `rule` matches one of OneUptime's default OpenStack drop filters.
+pub fn is_openstack_default_drop_filter(rule: &DropFilterRule) -> bool {
+    let q = rule.filter_query.trim();
+    rule.name.starts_with("OpenStack: ") && OPENSTACK_DEFAULT_QUERIES.contains(&q)
+}
+
+/// Fast security-log prefilter detector preserving security-relevant log lines
+/// (SSH/sudo/audit/WAF/CloudTrail/K8s audit/OpenStack audit/SQLi/traversal)
+/// against default OpenStack drop filters.
+pub fn matches_security_log_prefilter(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "failed password",
+        "accepted publickey",
+        "authentication failure",
+        "sudo:",
+        "cef:0|",
+        "leef:",
+        "audit.k8s.io/v1",
+        "cloudtrail",
+        "cadf:",
+        "keystone.auth",
+        "union select",
+        "../etc/passwd",
+        "access denied",
+        "unauthorized",
+    ];
+    MARKERS.iter().any(|m| lower.contains(m))
+}
+
+/// Shared fail-safe sampling decision (`DropFilterSampling.ts`):
+/// returns `true` when the record should be DROPPED.
+/// Any `sample_percentage` that is `None`, non-finite, `<= 0.0`, or `>= 100.0`
+/// resolves to keep-all (returns `false`).
+pub fn should_drop_by_sampling(sample_percentage: Option<f64>, random_unit: f64) -> bool {
+    let Some(pct) = sample_percentage else {
+        return false;
+    };
+    if !pct.is_finite() || pct <= 0.0 || pct >= 100.0 {
+        return false;
+    }
+    random_unit * 100.0 >= pct
+}
+
+/// Log drop filter evaluator.
+#[derive(Debug, Default)]
+pub struct LogDropFilterService;
+
+impl LogDropFilterService {
+    /// Compiles and sorts drop filters by `sort_order` ascending.
+    pub fn compile(
+        mut rules: Vec<DropFilterRule>,
+        security_events_reads_logs: bool,
+    ) -> Vec<CompiledDropFilter> {
+        rules.sort_by_key(|r| r.sort_order);
+        rules
+            .into_iter()
+            .map(|rule| {
+                let keeps_security =
+                    security_events_reads_logs && is_openstack_default_drop_filter(&rule);
+                let compiled = compile_filter(&rule.filter_query, false);
+                CompiledDropFilter {
+                    rule,
+                    compiled,
+                    keeps_security_events_lines: keeps_security,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns `true` if `log` should be dropped, using an injectable `random_unit_fn` in `[0.0, 1.0)`.
+    pub fn should_drop_log<F: FnMut() -> f64>(
+        log: &LogItemV3,
+        filters: &[CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> bool {
+        for f in filters {
+            if !evaluate_filter(log, &f.compiled) {
+                continue;
+            }
+            if f.keeps_security_events_lines
+                && matches_security_log_prefilter(log.body.as_deref().unwrap_or(""))
+            {
+                continue;
+            }
+            match f.rule.action {
+                DropFilterAction::Drop => return true,
+                DropFilterAction::Sample => {
+                    if should_drop_by_sampling(f.rule.sample_percentage, random_unit_fn()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Trace drop filter evaluator.
+#[derive(Debug, Default)]
+pub struct TraceDropFilterService;
+
+impl TraceDropFilterService {
+    /// Compiles and sorts trace drop filters by `sort_order` ascending.
+    pub fn compile(mut rules: Vec<DropFilterRule>) -> Vec<CompiledDropFilter> {
+        rules.sort_by_key(|r| r.sort_order);
+        rules
+            .into_iter()
+            .map(|rule| {
+                let compiled = compile_filter(&rule.filter_query, false);
+                CompiledDropFilter {
+                    rule,
+                    compiled,
+                    keeps_security_events_lines: false,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns `true` if `span` should be dropped.
+    pub fn should_drop_span<F: FnMut() -> f64>(
+        span: &SpanItemV3,
+        filters: &[CompiledDropFilter],
+        mut random_unit_fn: F,
+    ) -> bool {
+        for f in filters {
+            if !evaluate_filter(span, &f.compiled) {
+                continue;
+            }
+            match f.rule.action {
+                DropFilterAction::Drop => return true,
+                DropFilterAction::Sample => {
+                    if should_drop_by_sampling(f.rule.sample_percentage, random_unit_fn()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+// ============================================================================
+// 3. Fail-Closed Scrubbing (`LogScrubRuleService` & `TraceScrubRuleService`)
+// ============================================================================
+
+/// All 10 scrub pattern types (`LogScrubPatternType` / `TraceScrubPatternType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScrubPatternType {
+    /// Email addresses.
+    Email,
+    /// Credit card numbers (16-digit / Amex 15-digit).
+    CreditCard,
+    /// US Social Security numbers (`NNN-NN-NNNN`).
+    Ssn,
+    /// Phone numbers.
+    PhoneNumber,
+    /// IPv4 and IPv6 addresses.
+    IpAddress,
+    /// US/UK/CA postal codes.
+    PostalCode,
+    /// Geographic latitude/longitude coordinates.
+    Coordinates,
+    /// Attributes whose keys match the sensitive-key denylist.
+    SensitiveKeys,
+    /// Explicitly named attribute keys (`attribute_keys`).
+    NamedKeys,
+    /// User-authored linear-time custom regular expression.
+    Custom,
+}
+
+/// Scrub replacement action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScrubActionType {
+    /// Replace with `[REDACTED]`.
+    Redact,
+    /// Replace with type-specific masked hint (`***`).
+    Mask,
+    /// Replace with project-keyed HMAC token `[HASHED:<16-lower-hex>]`.
+    Hash,
+}
+
+/// Which fields of a log or span a rule inspects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScrubFieldsTarget {
+    /// Both body/name/events and attributes.
+    #[default]
+    Both,
+    /// Body / span name / events only.
+    Body,
+    /// Attributes only.
+    Attributes,
+}
+
+/// Configured log or trace scrub rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubRule {
+    /// Rule ID.
+    pub id: String,
+    /// Rule display name.
+    pub name: String,
+    /// Pattern type.
+    pub pattern_type: ScrubPatternType,
+    /// Custom regex pattern (for `ScrubPatternType::Custom`).
+    pub custom_regex: Option<String>,
+    /// Action (`Redact`, `Mask`, `Hash`).
+    pub scrub_action: ScrubActionType,
+    /// Target fields (`Both`, `Body`, `Attributes`).
+    pub fields_to_scrub: ScrubFieldsTarget,
+    /// Optional service ID scope (only scrubs records belonging to this service).
+    pub service_id: Option<String>,
+    /// Explicit attribute key names (required for `NamedKeys`; optional narrowing for pattern rules).
+    pub attribute_keys: Vec<String>,
+    /// Evaluation sort order ascending.
+    pub sort_order: i32,
+}
+
+/// Fail-closed rule loader trait: returning `Err` aborts ingestion with HTTP `503`.
+#[async_trait]
+pub trait ScrubRuleStore: Send + Sync {
+    /// Loads enabled log scrub rules for `project_id`.
+    async fn load_log_scrub_rules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ScrubRule>, ScrubRulesUnreadableError>;
+
+    /// Loads enabled trace scrub rules for `project_id`.
+    async fn load_trace_scrub_rules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ScrubRule>, ScrubRulesUnreadableError>;
+}
+
+/// In-memory `ScrubRuleStore` supporting simulated store failures for fail-closed tests.
+#[derive(Debug, Default)]
+pub struct InMemoryScrubRuleStore {
+    log_rules: parking_lot::Mutex<HashMap<String, Vec<ScrubRule>>>,
+    trace_rules: parking_lot::Mutex<HashMap<String, Vec<ScrubRule>>>,
+    fail_projects: parking_lot::Mutex<HashSet<String>>,
+}
+
+impl InMemoryScrubRuleStore {
+    /// Creates an empty store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets log scrub rules for `project_id`.
+    pub fn set_log_rules(&self, project_id: impl Into<String>, rules: Vec<ScrubRule>) {
+        self.log_rules.lock().insert(project_id.into(), rules);
+    }
+
+    /// Sets trace scrub rules for `project_id`.
+    pub fn set_trace_rules(&self, project_id: impl Into<String>, rules: Vec<ScrubRule>) {
+        self.trace_rules.lock().insert(project_id.into(), rules);
+    }
+
+    /// Simulates a database outage for `project_id` to verify fail-closed `503` behavior.
+    pub fn set_unreadable(&self, project_id: impl Into<String>, unreadable: bool) {
+        let id = project_id.into();
+        if unreadable {
+            self.fail_projects.lock().insert(id);
+        } else {
+            self.fail_projects.lock().remove(&id);
+        }
+    }
+}
+
+#[async_trait]
+impl ScrubRuleStore for InMemoryScrubRuleStore {
+    async fn load_log_scrub_rules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ScrubRule>, ScrubRulesUnreadableError> {
+        if self.fail_projects.lock().contains(project_id) {
+            return Err(ScrubRulesUnreadableError {
+                project_id: project_id.to_string(),
+                signal: "logs".to_string(),
+                reason: "scrub rule store unreachable".to_string(),
+            });
+        }
+        Ok(self
+            .log_rules
+            .lock()
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn load_trace_scrub_rules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<ScrubRule>, ScrubRulesUnreadableError> {
+        if self.fail_projects.lock().contains(project_id) {
+            return Err(ScrubRulesUnreadableError {
+                project_id: project_id.to_string(),
+                signal: "traces".to_string(),
+                reason: "scrub rule store unreachable".to_string(),
+            });
+        }
+        Ok(self
+            .trace_rules
+            .lock()
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+/// Sidecar records accumulated during scrubbing of a batch.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ScrubSidecars {
+    /// Hashed IP addresses for `SecurityAddressVaultV1`.
+    pub address_vault: Vec<SecurityAddressVaultV1>,
+    /// Hashed user values for `SecurityUserVaultV1`.
+    pub user_vault: Vec<SecurityUserVaultV1>,
+    /// Per-rule value change counts for `ScrubRuleValueCountV1`.
+    pub value_counts: Vec<ScrubRuleValueCountV1>,
+}
+
+/// Pre-compiled scrub rule ready for linear-time execution.
+#[derive(Debug)]
+pub struct CompiledScrubRule {
+    /// Original rule config.
+    pub rule: ScrubRule,
+    /// Linear-time `regex-automata` matcher (`None` for `NamedKeys`).
+    pub regex: Option<Regex>,
+    /// Lowercased named attribute key set.
+    pub key_set: HashSet<String>,
+}
+
+struct BuiltInScrubRegexes {
+    email: Option<Regex>,
+    credit_card: Option<Regex>,
+    ssn: Option<Regex>,
+    phone: Option<Regex>,
+    ip: Option<Regex>,
+    postal_code: Option<Regex>,
+    coordinates: Option<Regex>,
+    sensitive_keys: Option<Regex>,
+}
+
+fn compile_static_regex(pat: &str) -> Option<Regex> {
+    Regex::new(pat).ok()
+}
+
+fn builtin_scrub_regexes() -> &'static BuiltInScrubRegexes {
+    static RE: OnceLock<BuiltInScrubRegexes> = OnceLock::new();
+    RE.get_or_init(|| BuiltInScrubRegexes {
+        email: compile_static_regex(r"[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,253}\.[a-zA-Z]{2,63}"),
+        credit_card: compile_static_regex(r"\b(?:(?:\d{4}[-\s]?){3}\d{4}|\d{4}[-\s]?\d{6}[-\s]?\d{5})\b"),
+        ssn: compile_static_regex(r"\b\d{3}-\d{2}-\d{4}\b"),
+        phone: compile_static_regex(r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}"),
+        ip: compile_static_regex(
+            r"\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}|::ffff:\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}",
+        ),
+        postal_code: compile_static_regex(
+            r"\b(?:\d{5}(?:-\d{4})?|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}|[A-Z]\d[A-Z]\s?\d[A-Z]\d)\b",
+        ),
+        coordinates: compile_static_regex(
+            r"-?(?:[1-8]?\d(?:\.\d{3,})|90(?:\.0{3,})),\s*-?(?:1[0-7]\d(?:\.\d{3,})|[1-9]?\d(?:\.\d{3,})|180(?:\.0{3,}))",
+        ),
+        sensitive_keys: compile_static_regex(
+            r"(?i)(password|passwd|pwd|secret|token|api[._-]?key|access[._-]?key|private[._-]?key|client[._-]?secret|authorization|auth[._-]?header|cookie|session[._-]?id|credit[._-]?card|card[._-]?number|ssn|csrf|xsrf)",
+        ),
+    })
+}
+
+/// Compiles a list of `ScrubRule`s into linear-time `CompiledScrubRule`s sorted by `sort_order`.
+pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> {
+    rules.sort_by_key(|r| r.sort_order);
+    let builtins = builtin_scrub_regexes();
+    let mut out = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let key_set: HashSet<String> = rule
+            .attribute_keys
+            .iter()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+
+        if rule.pattern_type == ScrubPatternType::NamedKeys {
+            if !key_set.is_empty() {
+                out.push(CompiledScrubRule {
+                    rule,
+                    regex: None,
+                    key_set,
+                });
+            }
+            continue;
+        }
+
+        let regex = match rule.pattern_type {
+            ScrubPatternType::Email => builtins.email.clone(),
+            ScrubPatternType::CreditCard => builtins.credit_card.clone(),
+            ScrubPatternType::Ssn => builtins.ssn.clone(),
+            ScrubPatternType::PhoneNumber => builtins.phone.clone(),
+            ScrubPatternType::IpAddress => builtins.ip.clone(),
+            ScrubPatternType::PostalCode => builtins.postal_code.clone(),
+            ScrubPatternType::Coordinates => builtins.coordinates.clone(),
+            ScrubPatternType::SensitiveKeys => builtins.sensitive_keys.clone(),
+            ScrubPatternType::NamedKeys => None,
+            ScrubPatternType::Custom => {
+                let pat = rule.custom_regex.as_deref().unwrap_or("").trim();
+                if pat.is_empty() {
+                    continue;
+                }
+                match Regex::new(pat) {
+                    Ok(re) if !re.is_match("") => Some(re),
+                    _ => continue,
+                }
+            }
+        };
+
+        out.push(CompiledScrubRule {
+            rule,
+            regex,
+            key_set,
+        });
+    }
+    out
+}
+
+/// Canonicalizes an IP address string (`::ffff:203.0.113.7` -> `203.0.113.7`, IPv6 lowercased).
+pub fn canonicalize_ip(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        match ip {
+            IpAddr::V4(v4) => return v4.to_string(),
+            IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    return mapped.to_string();
+                }
+                return v6.to_string();
+            }
+        }
+    }
+    trimmed.to_ascii_lowercase()
+}
+
+/// Computes project-keyed HMAC scrub hash token (`[HASHED:<16-lower-hex>]`, never all digits).
+pub fn scrub_hash_token(secret: &str, project_id: &str, value: &str) -> String {
+    let pid = project_id.trim().to_lowercase();
+    if pid.is_empty() {
+        return SCRUB_REDACTED_TEXT.to_string();
+    }
+    let Ok(mut key_mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
+        return SCRUB_REDACTED_TEXT.to_string();
+    };
+    key_mac.update(format!("{SCRUB_HASH_DERIVATION_LABEL}:{pid}").as_bytes());
+    let project_key = key_mac.finalize().into_bytes();
+
+    let Ok(mut val_mac) = HmacSha256::new_from_slice(&project_key) else {
+        return SCRUB_REDACTED_TEXT.to_string();
+    };
+    val_mac.update(value.as_bytes());
+    let digest_hex = hex::encode(val_mac.finalize().into_bytes());
+
+    // Select first 16-hex chunk that contains at least one hex letter (a-f) so it never looks like a 16-digit card.
+    let mut chosen = None;
+    for chunk_start in (0..=digest_hex.len().saturating_sub(16)).step_by(16) {
+        let slice = &digest_hex[chunk_start..chunk_start + 16];
+        if !slice.bytes().all(|b| b.is_ascii_digit()) {
+            chosen = Some(slice.to_string());
+            break;
+        }
+    }
+    let hex_part = chosen.unwrap_or_else(|| format!("f{}", &digest_hex[1..16]));
+    format!("[HASHED:{hex_part}]")
+}
+
+/// Masks a matched value according to its `ScrubPatternType`.
+pub fn scrub_mask_value(value: &str, pattern_type: ScrubPatternType) -> String {
+    match pattern_type {
+        ScrubPatternType::Email => {
+            if let Some(at) = value.find('@') {
+                let local = &value[..at];
+                let domain = &value[at + 1..];
+                let first = local.chars().next().unwrap_or('*');
+                let tld = domain.rsplit('.').next().unwrap_or("");
+                if !tld.is_empty() {
+                    return format!("{first}***@***.{tld}");
+                }
+            }
+            "***@***".to_string()
+        }
+        ScrubPatternType::CreditCard => {
+            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+            let last4 = digits
+                .get(digits.len().saturating_sub(4)..)
+                .unwrap_or("****");
+            format!("****-****-****-{last4}")
+        }
+        ScrubPatternType::Ssn => {
+            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+            let last4 = digits
+                .get(digits.len().saturating_sub(4)..)
+                .unwrap_or("****");
+            format!("***-**-{last4}")
+        }
+        ScrubPatternType::PhoneNumber => {
+            let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+            let last4 = digits
+                .get(digits.len().saturating_sub(4)..)
+                .unwrap_or("****");
+            format!("***-***-{last4}")
+        }
+        ScrubPatternType::IpAddress => {
+            if value.contains(':') && !canonicalize_ip(value).contains('.') {
+                "****:****:****:****".to_string()
+            } else {
+                "***.***.***.***".to_string()
+            }
+        }
+        _ => {
+            let chars: Vec<char> = value.chars().collect();
+            if chars.len() <= 2 {
+                "***".to_string()
+            } else {
+                let first = chars[0];
+                let last = chars[chars.len() - 1];
+                let stars = "*".repeat((chars.len() - 2).clamp(3, 8));
+                format!("{first}{stars}{last}")
+            }
+        }
+    }
+}
+
+fn apply_scrub_action(
+    matched: &str,
+    rule: &ScrubRule,
+    project_id: &str,
+    secret: &str,
+    now_str: &str,
+    sidecars: &mut ScrubSidecars,
+) -> String {
+    match rule.scrub_action {
+        ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
+        ScrubActionType::Mask => scrub_mask_value(matched, rule.pattern_type),
+        ScrubActionType::Hash => {
+            if rule.pattern_type == ScrubPatternType::IpAddress {
+                let canonical = canonicalize_ip(matched);
+                let token = scrub_hash_token(secret, project_id, &canonical);
+                sidecars.address_vault.push(SecurityAddressVaultV1 {
+                    project_id: project_id.to_string(),
+                    token: token.clone(),
+                    address: canonical,
+                    first_seen_at: now_str.to_string(),
+                    last_seen_at: now_str.to_string(),
+                });
+                token
+            } else {
+                scrub_hash_token(secret, project_id, matched)
+            }
+        }
+    }
+}
+
+fn scrub_string_with_rule(
+    input: &str,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+    now_str: &str,
+    sidecars: &mut ScrubSidecars,
+) -> (String, u64) {
+    let Some(re) = &compiled.regex else {
+        return (input.to_string(), 0);
+    };
+    let mut out = String::with_capacity(input.len());
+    let mut last = 0usize;
+    let mut count = 0u64;
+    for m in re.find_iter(input) {
+        if m.end() <= m.start() {
+            continue;
+        }
+        out.push_str(&input[last..m.start()]);
+        let rep = apply_scrub_action(
+            &input[m.start()..m.end()],
+            &compiled.rule,
+            project_id,
+            secret,
+            now_str,
+            sidecars,
+        );
+        out.push_str(&rep);
+        last = m.end();
+        count += 1;
+    }
+    if count == 0 {
+        return (input.to_string(), 0);
+    }
+    out.push_str(&input[last..]);
+    (out, count)
+}
+
+fn is_user_vault_attr(key: &str) -> bool {
+    matches!(
+        key,
+        "user.id"
+            | "enduser.id"
+            | "user.email"
+            | "user.name"
+            | "resource.user.id"
+            | "resource.user.email"
+    )
+}
+
+fn truncate_hour_str(dt: DateTime<Utc>) -> String {
+    let floored = dt
+        .with_minute(0)
+        .and_then(|d| d.with_second(0))
+        .and_then(|d| d.with_nanosecond(0))
+        .unwrap_or(dt);
+    format_ch_datetime(floored)
+}
+
+fn record_value_count(counts: &mut HashMap<String, u64>, rule_id: &str, delta: u64) {
+    if delta > 0 {
+        *counts.entry(rule_id.to_string()).or_insert(0) += delta;
+    }
+}
+
+fn flush_value_counts(
+    counts: HashMap<String, u64>,
+    project_id: &str,
+    signal: &str,
+    service_id: &str,
+    service_version: &str,
+    now: DateTime<Utc>,
+    sidecars: &mut ScrubSidecars,
+) {
+    let hour = truncate_hour_str(now);
+    let now_str = format_ch_datetime(now);
+    for (rule_id, value_count) in counts {
+        sidecars.value_counts.push(ScrubRuleValueCountV1 {
+            project_id: project_id.to_string(),
+            scrub_rule_id: rule_id,
+            signal: signal.to_string(),
+            service_id: service_id.to_string(),
+            service_version: service_version.to_string(),
+            hour: hour.clone(),
+            value_count,
+            last_changed_at: now_str.clone(),
+        });
+    }
+}
+
+/// Fail-closed log scrubbing service.
+#[derive(Debug, Default)]
+pub struct LogScrubRuleService;
+
+impl LogScrubRuleService {
+    /// Loads and compiles log scrub rules fail-closed from `store`.
+    pub async fn load_compiled(
+        store: &dyn ScrubRuleStore,
+        project_id: &str,
+    ) -> Result<Vec<CompiledScrubRule>, ScrubRulesUnreadableError> {
+        let rules = store.load_log_scrub_rules(project_id).await?;
+        Ok(compile_scrub_rules(rules))
+    }
+
+    /// Scrubs a `LogItemV3` in place and records vault & value-count sidecars.
+    pub fn scrub_log(
+        log: &mut LogItemV3,
+        rules: &[CompiledScrubRule],
+        encryption_secret: &str,
+        now: DateTime<Utc>,
+        sidecars: &mut ScrubSidecars,
+    ) {
+        if rules.is_empty() {
+            return;
+        }
+        let now_str = format_ch_datetime(now);
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        let service_version = log
+            .attributes
+            .get("resource.service.version")
+            .cloned()
+            .unwrap_or_default();
+
+        for compiled in rules {
+            if let Some(svc_scope) = &compiled.rule.service_id {
+                if !svc_scope.is_empty() && svc_scope != &log.primary_entity_id {
+                    continue;
+                }
+            }
+
+            let is_key_targeted = matches!(
+                compiled.rule.pattern_type,
+                ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
+            );
+
+            // 1. Body scrubbing (non-key-targeted rules)
+            if !is_key_targeted
+                && matches!(
+                    compiled.rule.fields_to_scrub,
+                    ScrubFieldsTarget::Both | ScrubFieldsTarget::Body
+                )
+            {
+                if let Some(body) = log.body.as_mut() {
+                    let (scrubbed, n) = scrub_string_with_rule(
+                        body,
+                        compiled,
+                        &log.project_id,
+                        encryption_secret,
+                        &now_str,
+                        sidecars,
+                    );
+                    if n > 0 {
+                        *body = scrubbed;
+                        record_value_count(&mut counts, &compiled.rule.id, n);
+                    }
+                }
+            }
+
+            // 2. Attributes scrubbing
+            if is_key_targeted
+                || matches!(
+                    compiled.rule.fields_to_scrub,
+                    ScrubFieldsTarget::Both | ScrubFieldsTarget::Attributes
+                )
+            {
+                for (k, v) in &mut log.attributes {
+                    let before = v.clone();
+                    let changed_n: u64 = if compiled.rule.pattern_type
+                        == ScrubPatternType::NamedKeys
+                    {
+                        if compiled.key_set.contains(&k.to_ascii_lowercase()) && !v.is_empty() {
+                            *v = apply_scrub_action(
+                                v,
+                                &compiled.rule,
+                                &log.project_id,
+                                encryption_secret,
+                                &now_str,
+                                sidecars,
+                            );
+                            1
+                        } else {
+                            0
+                        }
+                    } else if compiled.rule.pattern_type == ScrubPatternType::SensitiveKeys {
+                        if compiled.regex.as_ref().is_some_and(|re| re.is_match(k)) && !v.is_empty()
+                        {
+                            *v = apply_scrub_action(
+                                v,
+                                &compiled.rule,
+                                &log.project_id,
+                                encryption_secret,
+                                &now_str,
+                                sidecars,
+                            );
+                            1
+                        } else {
+                            0
+                        }
+                    } else {
+                        if !compiled.key_set.is_empty()
+                            && !compiled.key_set.contains(&k.to_ascii_lowercase())
+                        {
+                            continue;
+                        }
+                        let (scrubbed, n) = scrub_string_with_rule(
+                            v,
+                            compiled,
+                            &log.project_id,
+                            encryption_secret,
+                            &now_str,
+                            sidecars,
+                        );
+                        if n > 0 {
+                            *v = scrubbed;
+                        }
+                        n
+                    };
+
+                    if changed_n > 0 {
+                        record_value_count(&mut counts, &compiled.rule.id, changed_n);
+                        if is_user_vault_attr(k)
+                            && compiled.rule.scrub_action == ScrubActionType::Hash
+                            && v.starts_with("[HASHED:")
+                        {
+                            sidecars.user_vault.push(SecurityUserVaultV1 {
+                                project_id: log.project_id.clone(),
+                                token: v.clone(),
+                                user_value: before,
+                                first_seen_at: now_str.clone(),
+                                last_seen_at: now_str.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        flush_value_counts(
+            counts,
+            &log.project_id,
+            "logs",
+            &log.primary_entity_id,
+            &service_version,
+            now,
+            sidecars,
+        );
+    }
+}
+
+/// Fail-closed trace scrubbing service.
+#[derive(Debug, Default)]
+pub struct TraceScrubRuleService;
+
+impl TraceScrubRuleService {
+    /// Loads and compiles trace scrub rules fail-closed from `store`.
+    pub async fn load_compiled(
+        store: &dyn ScrubRuleStore,
+        project_id: &str,
+    ) -> Result<Vec<CompiledScrubRule>, ScrubRulesUnreadableError> {
+        let rules = store.load_trace_scrub_rules(project_id).await?;
+        Ok(compile_scrub_rules(rules))
+    }
+
+    /// Scrubs a `SpanItemV3` (name, attributes, event attributes, link attributes) in place.
+    pub fn scrub_span(
+        span: &mut SpanItemV3,
+        rules: &[CompiledScrubRule],
+        encryption_secret: &str,
+        now: DateTime<Utc>,
+        sidecars: &mut ScrubSidecars,
+    ) {
+        if rules.is_empty() {
+            return;
+        }
+        let now_str = format_ch_datetime(now);
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        let service_version = span
+            .attributes
+            .get("resource.service.version")
+            .cloned()
+            .unwrap_or_default();
+
+        for compiled in rules {
+            if let Some(svc_scope) = &compiled.rule.service_id {
+                if !svc_scope.is_empty() && svc_scope != &span.primary_entity_id {
+                    continue;
+                }
+            }
+            let is_key_targeted = matches!(
+                compiled.rule.pattern_type,
+                ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
+            );
+
+            // Span name
+            if !is_key_targeted
+                && matches!(
+                    compiled.rule.fields_to_scrub,
+                    ScrubFieldsTarget::Both | ScrubFieldsTarget::Body
+                )
+            {
+                if let Some(name) = span.name.as_mut() {
+                    let (scrubbed, n) = scrub_string_with_rule(
+                        name,
+                        compiled,
+                        &span.project_id,
+                        encryption_secret,
+                        &now_str,
+                        sidecars,
+                    );
+                    if n > 0 {
+                        *name = scrubbed;
+                        record_value_count(&mut counts, &compiled.rule.id, n);
+                    }
+                }
+            }
+
+            // Span attributes
+            if is_key_targeted
+                || matches!(
+                    compiled.rule.fields_to_scrub,
+                    ScrubFieldsTarget::Both | ScrubFieldsTarget::Attributes
+                )
+            {
+                for (k, v) in &mut span.attributes {
+                    let before = v.clone();
+                    let n = scrub_kv_value(
+                        k,
+                        v,
+                        compiled,
+                        &span.project_id,
+                        encryption_secret,
+                        &now_str,
+                        sidecars,
+                    );
+                    if n > 0 {
+                        record_value_count(&mut counts, &compiled.rule.id, n);
+                        if is_user_vault_attr(k)
+                            && compiled.rule.scrub_action == ScrubActionType::Hash
+                            && v.starts_with("[HASHED:")
+                        {
+                            sidecars.user_vault.push(SecurityUserVaultV1 {
+                                project_id: span.project_id.clone(),
+                                token: v.clone(),
+                                user_value: before,
+                                first_seen_at: now_str.clone(),
+                                last_seen_at: now_str.clone(),
+                            });
+                        }
+                    }
+                }
+
+                // Event attributes (e.g. exception.message / exception.stacktrace)
+                for ev in &mut span.events {
+                    if let Some(attrs_obj) = ev
+                        .get_mut("attributes")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        for (k, val) in attrs_obj.iter_mut() {
+                            if let Some(s) = val.as_str() {
+                                let mut owned = s.to_string();
+                                let n = scrub_kv_value(
+                                    k,
+                                    &mut owned,
+                                    compiled,
+                                    &span.project_id,
+                                    encryption_secret,
+                                    &now_str,
+                                    sidecars,
+                                );
+                                if n > 0 {
+                                    *val = serde_json::Value::String(owned);
+                                    record_value_count(&mut counts, &compiled.rule.id, n);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Link attributes
+                for link in &mut span.links {
+                    if let Some(attrs_obj) = link
+                        .get_mut("attributes")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        for (k, val) in attrs_obj.iter_mut() {
+                            if let Some(s) = val.as_str() {
+                                let mut owned = s.to_string();
+                                let n = scrub_kv_value(
+                                    k,
+                                    &mut owned,
+                                    compiled,
+                                    &span.project_id,
+                                    encryption_secret,
+                                    &now_str,
+                                    sidecars,
+                                );
+                                if n > 0 {
+                                    *val = serde_json::Value::String(owned);
+                                    record_value_count(&mut counts, &compiled.rule.id, n);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        flush_value_counts(
+            counts,
+            &span.project_id,
+            "traces",
+            &span.primary_entity_id,
+            &service_version,
+            now,
+            sidecars,
+        );
+    }
+}
+
+fn scrub_kv_value(
+    k: &str,
+    v: &mut String,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+    now_str: &str,
+    sidecars: &mut ScrubSidecars,
+) -> u64 {
+    if v.is_empty() {
+        return 0;
+    }
+    match compiled.rule.pattern_type {
+        ScrubPatternType::NamedKeys => {
+            if compiled.key_set.contains(&k.to_ascii_lowercase()) {
+                *v = apply_scrub_action(v, &compiled.rule, project_id, secret, now_str, sidecars);
+                1
+            } else {
+                0
+            }
+        }
+        ScrubPatternType::SensitiveKeys => {
+            if compiled.regex.as_ref().is_some_and(|re| re.is_match(k)) {
+                *v = apply_scrub_action(v, &compiled.rule, project_id, secret, now_str, sidecars);
+                1
+            } else {
+                0
+            }
+        }
+        _ => {
+            if !compiled.key_set.is_empty() && !compiled.key_set.contains(&k.to_ascii_lowercase()) {
+                return 0;
+            }
+            let (scrubbed, n) =
+                scrub_string_with_rule(v, compiled, project_id, secret, now_str, sidecars);
+            if n > 0 {
+                *v = scrubbed;
+            }
+            n
+        }
+    }
+}
+
+// ============================================================================
+// 4. LogPipelineService (5 Processors)
+// ============================================================================
+
+/// Category rule for `CategoryProcessor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryRule {
+    /// Category label written to `target_key`.
+    pub name: String,
+    /// Filter query selecting this category.
+    pub filter_query: String,
+}
+
+/// Severity mapping entry for `SeverityRemapper`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeverityMapping {
+    /// Source attribute value to match.
+    pub match_value: String,
+    /// Target severity text (`"INFO"`, `"WARN"`, `"ERROR"`, ...).
+    pub severity_text: String,
+    /// Target OTel severity number (`0..=24`).
+    pub severity_number: i32,
+}
+
+/// All 5 `LogPipelineProcessor` variants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "processorType", rename_all = "camelCase")]
+pub enum LogPipelineProcessor {
+    /// Copies or moves an attribute key to a new key.
+    AttributeRemapper {
+        /// Source attribute key.
+        source_key: String,
+        /// Target attribute key.
+        target_key: String,
+        /// Keep source key if true.
+        preserve_source: bool,
+        /// Overwrite existing target key if true.
+        override_on_conflict: bool,
+    },
+    /// Remaps `severityText` and `severityNumber` from a source attribute.
+    SeverityRemapper {
+        /// Source attribute key (or `"severityText"`).
+        source_key: String,
+        /// Value-to-severity mappings.
+        mappings: Vec<SeverityMapping>,
+    },
+    /// Assigns the first matching category label to `target_key`.
+    CategoryProcessor {
+        /// Target attribute key.
+        target_key: String,
+        /// Ordered category rules.
+        categories: Vec<CategoryRule>,
+    },
+    /// Extracts structured fields from a line using Grok macros (`%{IP:client_ip} %{INT:status}`).
+    GrokParser {
+        /// Source field (`"body"`, `"attributes.foo"`, or bare key).
+        source: String,
+        /// Grok pattern containing `%{MACRO:name}` placeholders.
+        pattern: String,
+        /// Optional prefix prepended to extracted attribute keys.
+        target_prefix: Option<String>,
+    },
+    /// Parses `key=value` pairs from a field into attributes.
+    KeyValueParser {
+        /// Source field (defaults to `"body"`).
+        source: String,
+        /// Pair delimiter (defaults to whitespace).
+        pair_delimiter: Option<String>,
+        /// Key-value separator (defaults to `"="`).
+        kv_delimiter: Option<String>,
+        /// Optional prefix prepended to parsed keys.
+        target_prefix: Option<String>,
+    },
+}
+
+/// Ordered log pipeline definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPipeline {
+    /// Pipeline ID.
+    pub id: String,
+    /// Pipeline name.
+    pub name: String,
+    /// Filter query (empty matches ALL logs).
+    pub filter_query: String,
+    /// Execution order ascending.
+    pub sort_order: i32,
+    /// Ordered processors.
+    pub processors: Vec<LogPipelineProcessor>,
+}
+
+/// Pre-compiled Grok pattern using linear-time `regex-automata`.
+#[derive(Debug)]
+pub struct CompiledGrok {
+    regex: Regex,
+    group_names: Vec<String>,
+}
+
+/// Expands standard Grok macros (`%{TYPE:name}`) into a linear-time `regex-automata` pattern.
+pub fn compile_grok_pattern(pattern: &str) -> Option<CompiledGrok> {
+    let mut expanded = String::with_capacity(pattern.len() * 2);
+    let mut group_names = Vec::new();
+    let bytes = pattern.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'%' && bytes.get(i + 1) == Some(&b'{') {
+            if let Some(rel_end) = pattern[i + 2..].find('}') {
+                let token = &pattern[i + 2..i + 2 + rel_end];
+                let mut parts = token.split(':');
+                let macro_name = parts.next().unwrap_or("").trim();
+                let field_name = parts.next().map(str::trim).filter(|s| !s.is_empty());
+                let sub_pat = grok_macro_pattern(macro_name)?;
+                if let Some(name) = field_name {
+                    expanded.push_str(&format!("(?P<{name}>{sub_pat})"));
+                    group_names.push(name.to_string());
+                } else {
+                    expanded.push_str(&format!("(?:{sub_pat})"));
+                }
+                i = i + 2 + rel_end + 1;
+                continue;
+            }
+        }
+        let ch_start = i;
+        i += 1;
+        while i < bytes.len() && !pattern.is_char_boundary(i) {
+            i += 1;
+        }
+        expanded.push_str(&pattern[ch_start..i]);
+    }
+
+    let regex = Regex::new(&expanded).ok()?;
+    Some(CompiledGrok { regex, group_names })
+}
+
+fn grok_macro_pattern(name: &str) -> Option<&'static str> {
+    match name {
+        "IP" | "IPV4" => Some(r"(?:\d{1,3}\.){3}\d{1,3}"),
+        "INT" => Some(r"[+-]?\d+"),
+        "NUMBER" => Some(r"[+-]?\d+(?:\.\d+)?"),
+        "WORD" => Some(r"[A-Za-z0-9_]+"),
+        "NOTSPACE" => Some(r"\S+"),
+        "DATA" => Some(r".*?"),
+        "GREEDYDATA" => Some(r".*"),
+        "LOGLEVEL" => Some(r"(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|ERR|FATAL|CRITICAL)"),
+        "UUID" => {
+            Some(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+        }
+        "TIMESTAMP_ISO8601" => {
+            Some(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
+        }
+        "URIPATHPARAM" | "URIPATH" => Some(r"/[^\s]*"),
+        "HTTPMETHOD" => Some(r"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"),
+        _ => None,
+    }
+}
+
+/// Parses `key=value` pairs (handling quoted values) from `text`.
+pub fn parse_key_value_pairs(
+    text: &str,
+    pair_delimiter: Option<&str>,
+    kv_delimiter: Option<&str>,
+) -> Vec<(String, String)> {
+    let kv_sep = kv_delimiter.filter(|s| !s.is_empty()).unwrap_or("=");
+    let mut pairs = Vec::new();
+
+    let tokens: Vec<String> = if let Some(delim) = pair_delimiter.filter(|s| !s.is_empty()) {
+        text.split(delim).map(ToString::to_string).collect()
+    } else {
+        split_kv_whitespace_respecting_quotes(text)
+    };
+
+    for tok in tokens {
+        let trimmed = tok.trim();
+        if let Some(idx) = trimmed.find(kv_sep) {
+            let k = trimmed[..idx].trim();
+            let raw_v = trimmed[idx + kv_sep.len()..].trim();
+            let v = raw_v
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| raw_v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(raw_v);
+            if !k.is_empty() {
+                pairs.push((k.to_string(), v.to_string()));
+            }
+        }
+    }
+    pairs
+}
+
+fn split_kv_whitespace_respecting_quotes(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in text.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+                cur.push(ch);
+            }
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                cur.push(ch);
+            }
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Log pipeline execution engine.
+#[derive(Debug, Default)]
+pub struct LogPipelineService;
+
+impl LogPipelineService {
+    /// Processes `log` through all enabled pipelines sorted by `sort_order` ascending.
+    pub fn process_log(log: &mut LogItemV3, pipelines: &[LogPipeline]) {
+        let mut ordered: Vec<&LogPipeline> = pipelines.iter().collect();
+        ordered.sort_by_key(|p| p.sort_order);
+
+        for pipeline in ordered {
+            let filter = compile_filter(&pipeline.filter_query, true);
+            if !evaluate_filter(log, &filter) {
+                continue;
+            }
+            for proc in &pipeline.processors {
+                Self::apply_processor(log, proc);
+            }
+        }
+        log.attribute_keys = log.attributes.keys().cloned().collect();
+    }
+
+    fn apply_processor(log: &mut LogItemV3, proc: &LogPipelineProcessor) {
+        match proc {
+            LogPipelineProcessor::AttributeRemapper {
+                source_key,
+                target_key,
+                preserve_source,
+                override_on_conflict,
+            } => {
+                let Some(val) = log.attributes.get(source_key).cloned() else {
+                    return;
+                };
+                if !override_on_conflict && log.attributes.contains_key(target_key) {
+                    return;
+                }
+                log.attributes.insert(target_key.clone(), val);
+                if !preserve_source && source_key != target_key {
+                    log.attributes.remove(source_key);
+                }
+            }
+            LogPipelineProcessor::SeverityRemapper {
+                source_key,
+                mappings,
+            } => {
+                let src = log.get_field(source_key);
+                for m in mappings {
+                    if m.match_value == src {
+                        let (sev_text, sev_num) =
+                            normalize_severity_text(&m.severity_text, m.severity_number);
+                        log.severity_text = sev_text;
+                        log.severity_number = sev_num;
+                        break;
+                    }
+                }
+            }
+            LogPipelineProcessor::CategoryProcessor {
+                target_key,
+                categories,
+            } => {
+                for cat in categories {
+                    let f = compile_filter(&cat.filter_query, true);
+                    if evaluate_filter(log, &f) {
+                        log.attributes.insert(target_key.clone(), cat.name.clone());
+                        break;
+                    }
+                }
+            }
+            LogPipelineProcessor::GrokParser {
+                source,
+                pattern,
+                target_prefix,
+            } => {
+                let src_field = if source.trim().is_empty() {
+                    "body"
+                } else {
+                    source.trim()
+                };
+                let src_val = log.get_field(src_field);
+                if src_val.is_empty() {
+                    return;
+                }
+                let Some(compiled) = compile_grok_pattern(pattern) else {
+                    return;
+                };
+                let mut caps = compiled.regex.create_captures();
+                compiled.regex.captures(&src_val, &mut caps);
+                if !caps.is_match() {
+                    return;
+                }
+                let prefix = target_prefix.as_deref().unwrap_or("");
+                for name in &compiled.group_names {
+                    if let Some(span) = caps.get_group_by_name(name) {
+                        let key = if prefix.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{prefix}{name}")
+                        };
+                        log.attributes
+                            .insert(key, src_val[span.start..span.end].to_string());
+                    }
+                }
+            }
+            LogPipelineProcessor::KeyValueParser {
+                source,
+                pair_delimiter,
+                kv_delimiter,
+                target_prefix,
+            } => {
+                let src_field = if source.trim().is_empty() {
+                    "body"
+                } else {
+                    source.trim()
+                };
+                let src_val = log.get_field(src_field);
+                if src_val.is_empty() {
+                    return;
+                }
+                let prefix = target_prefix.as_deref().unwrap_or("");
+                for (k, v) in parse_key_value_pairs(
+                    &src_val,
+                    pair_delimiter.as_deref(),
+                    kv_delimiter.as_deref(),
+                ) {
+                    let key = if prefix.is_empty() {
+                        k
+                    } else {
+                        format!("{prefix}{k}")
+                    };
+                    log.attributes.insert(key, v);
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 5. TracePipelineService (5 Processors + EntrySpan/LLM Recompute)
+// ============================================================================
+
+/// Span name mapping entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanNameMapping {
+    /// Exact source value to match.
+    pub match_value: String,
+    /// New span name.
+    pub new_name: String,
+}
+
+/// Span status mapping entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanStatusMapping {
+    /// Exact source attribute value to match.
+    pub match_value: String,
+    /// Target OTel status code (`0`, `1`, `2`).
+    pub status_code: i32,
+    /// Optional target status message.
+    pub status_message: Option<String>,
+}
+
+/// Span kind mapping entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanKindMapping {
+    /// Exact source value to match.
+    pub match_value: String,
+    /// Target SpanKind string (`"SPAN_KIND_SERVER"`, `"SPAN_KIND_CONSUMER"`, ...).
+    pub kind: String,
+}
+
+/// All 5 `TracePipelineProcessor` variants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "processorType", rename_all = "camelCase")]
+pub enum TracePipelineProcessor {
+    /// Copies or moves an attribute key.
+    AttributeRemapper {
+        /// Source key.
+        source_key: String,
+        /// Target key.
+        target_key: String,
+        /// Preserve source key.
+        preserve_source: bool,
+        /// Overwrite target if present.
+        override_on_conflict: bool,
+    },
+    /// Remaps span `name`.
+    SpanNameRemapper {
+        /// Source attribute key or `"name"`.
+        source_key: String,
+        /// Exact match mappings.
+        mappings: Vec<SpanNameMapping>,
+    },
+    /// Remaps span `statusCode` / `statusMessage`.
+    StatusRemapper {
+        /// Source attribute key.
+        source_key: String,
+        /// Exact match mappings.
+        mappings: Vec<SpanStatusMapping>,
+    },
+    /// Remaps span `kind`.
+    SpanKindRemapper {
+        /// Source attribute key or `"kind"`.
+        source_key: String,
+        /// Exact match mappings.
+        mappings: Vec<SpanKindMapping>,
+    },
+    /// Assigns category label to `target_key`.
+    CategoryProcessor {
+        /// Target attribute key.
+        target_key: String,
+        /// Ordered category rules.
+        categories: Vec<CategoryRule>,
+    },
+}
+
+/// Ordered trace pipeline definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TracePipeline {
+    /// Pipeline ID.
+    pub id: String,
+    /// Pipeline name.
+    pub name: String,
+    /// Filter query (empty matches ALL spans).
+    pub filter_query: String,
+    /// Execution order ascending.
+    pub sort_order: i32,
+    /// Ordered processors.
+    pub processors: Vec<TracePipelineProcessor>,
+}
+
+/// Trace pipeline execution engine.
+#[derive(Debug, Default)]
+pub struct TracePipelineService;
+
+impl TracePipelineService {
+    /// Processes `span` through all trace pipelines sorted by `sort_order` ascending,
+    /// then recomputes `isEntrySpan`, `llmIssues`, and post-scrub `llmUserMessagePreview`.
+    pub fn process_span(
+        span: &mut SpanItemV3,
+        pipelines: &[TracePipeline],
+        price_overrides: &[LlmModelPrice],
+    ) {
+        let mut ordered: Vec<&TracePipeline> = pipelines.iter().collect();
+        ordered.sort_by_key(|p| p.sort_order);
+
+        for pipeline in ordered {
+            let filter = compile_filter(&pipeline.filter_query, true);
+            if !evaluate_filter(span, &filter) {
+                continue;
+            }
+            for proc in &pipeline.processors {
+                Self::apply_processor(span, proc);
+            }
+        }
+        span.attribute_keys = span.attributes.keys().cloned().collect();
+        // Recompute entry span after any SpanKindRemapper change.
+        span.is_entry_span = compute_is_entry_span(span.is_root_span, span.kind.as_deref());
+        // Extract/recompute all 17 LLM columns (including final statusCode -> llmIssues & post-scrub preview).
+        LlmModelPriceService::enrich_span(span, price_overrides);
+    }
+
+    fn apply_processor(span: &mut SpanItemV3, proc: &TracePipelineProcessor) {
+        match proc {
+            TracePipelineProcessor::AttributeRemapper {
+                source_key,
+                target_key,
+                preserve_source,
+                override_on_conflict,
+            } => {
+                let Some(val) = span.attributes.get(source_key).cloned() else {
+                    return;
+                };
+                if !override_on_conflict && span.attributes.contains_key(target_key) {
+                    return;
+                }
+                span.attributes.insert(target_key.clone(), val);
+                if !preserve_source && source_key != target_key {
+                    span.attributes.remove(source_key);
+                }
+            }
+            TracePipelineProcessor::SpanNameRemapper {
+                source_key,
+                mappings,
+            } => {
+                let src = if source_key == "name" {
+                    span.name.clone().unwrap_or_default()
+                } else {
+                    span.attributes.get(source_key).cloned().unwrap_or_default()
+                };
+                for m in mappings {
+                    if m.match_value == src {
+                        span.name = Some(m.new_name.clone());
+                        break;
+                    }
+                }
+            }
+            TracePipelineProcessor::StatusRemapper {
+                source_key,
+                mappings,
+            } => {
+                let Some(src) = span.attributes.get(source_key).cloned() else {
+                    return;
+                };
+                for m in mappings {
+                    if m.match_value == src {
+                        span.status_code = Some(m.status_code);
+                        if let Some(msg) = &m.status_message {
+                            span.status_message = Some(msg.clone());
+                        }
+                        break;
+                    }
+                }
+            }
+            TracePipelineProcessor::SpanKindRemapper {
+                source_key,
+                mappings,
+            } => {
+                let src = if source_key == "kind" {
+                    span.kind.clone().unwrap_or_default()
+                } else {
+                    span.attributes.get(source_key).cloned().unwrap_or_default()
+                };
+                for m in mappings {
+                    if m.match_value == src {
+                        span.kind = Some(m.kind.clone());
+                        break;
+                    }
+                }
+            }
+            TracePipelineProcessor::CategoryProcessor {
+                target_key,
+                categories,
+            } => {
+                for cat in categories {
+                    let f = compile_filter(&cat.filter_query, true);
+                    if evaluate_filter(span, &f) {
+                        span.attributes.insert(target_key.clone(), cat.name.clone());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 6. MetricPipelineRuleService (Service-Scoped Before Project-Wide, All 8 Types)
+// ============================================================================
+
+/// All 8 `MetricPipelineRuleType` variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetricPipelineRuleType {
+    /// Keep only matching rows; drop non-matching rows.
+    Filter,
+    /// Drop matching rows.
+    Drop,
+    /// Keep `sample_percentage`% of matching rows.
+    Sample,
+    /// Rename metric name (forbids reserved OneUptime prefixes!).
+    RenameMetric,
+    /// Rename attribute key (`rename_from_key` -> `rename_to_key`).
+    RenameAttribute,
+    /// Add or overwrite attribute (`add_attribute_key` = `add_attribute_value`).
+    AddAttribute,
+    /// Remove attribute (`add_attribute_key`).
+    RemoveAttribute,
+    /// Redact attribute (`add_attribute_key` = `redact_replacement`).
+    RedactAttribute,
+}
+
+/// Filter combinator (`All` = AND, `Any` = OR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MetricFilterCombinator {
+    /// All conditions must match.
+    #[default]
+    All,
+    /// Any condition may match.
+    Any,
+}
+
+/// Target field of a metric pipeline filter condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetricFilterCheckOn {
+    /// Metric name (`row.name`).
+    MetricName,
+    /// Specific attribute value (`row.attributes[attribute_key]`).
+    Attribute,
+}
+
+/// Condition operator for a metric pipeline filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetricFilterConditionType {
+    /// Exact equality.
+    Equals,
+    /// Inequality.
+    NotEquals,
+    /// Substring match.
+    Contains,
+    /// Linear-time `regex-automata` match.
+    MatchesRegex,
+    /// Negated linear-time regex match.
+    DoesNotMatchRegex,
+    /// Attribute key exists.
+    IsPresent,
+    /// Attribute key absent.
+    IsNotPresent,
+    /// Attribute value is empty or absent.
+    IsEmpty,
+    /// Attribute value is present and non-empty.
+    IsNotEmpty,
+}
+
+/// Single filter predicate on a `MetricPipelineRule`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricRuleFilter {
+    /// Check metric name or an attribute.
+    pub check_on: MetricFilterCheckOn,
+    /// Attribute key (when `check_on == Attribute`).
+    pub attribute_key: Option<String>,
+    /// Condition type.
+    pub condition_type: MetricFilterConditionType,
+    /// Comparison value or regex pattern.
+    pub value: Option<String>,
+}
+
+/// Configured metric pipeline rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricPipelineRule {
+    /// Rule ID.
+    pub id: String,
+    /// Optional service ID scope (`Some` = service-scoped, runs BEFORE project-wide rules).
+    pub service_id: Option<String>,
+    /// Rule type.
+    pub rule_type: MetricPipelineRuleType,
+    /// Filter combinator (`All` or `Any`).
+    pub filter_condition: MetricFilterCombinator,
+    /// Filter predicates (empty matches all rows).
+    pub filters: Vec<MetricRuleFilter>,
+    /// Source key for `RenameAttribute`.
+    pub rename_from_key: Option<String>,
+    /// Target name/key for `RenameMetric` or `RenameAttribute`.
+    pub rename_to_key: Option<String>,
+    /// Attribute key for `AddAttribute`, `RemoveAttribute`, `RedactAttribute`.
+    pub add_attribute_key: Option<String>,
+    /// Attribute value for `AddAttribute`.
+    pub add_attribute_value: Option<String>,
+    /// Replacement string for `RedactAttribute` (defaults to `[REDACTED]`).
+    pub redact_replacement: Option<String>,
+    /// Percentage to keep for `Sample` (defaults to 100).
+    pub sample_percentage: Option<f64>,
+    /// Evaluation order ascending within tier.
+    pub sort_order: i32,
+}
+
+/// Returns `true` if `metric_name` begins with a reserved OneUptime internal prefix.
+pub fn is_reserved_metric_name(metric_name: &str) -> bool {
+    let lower = metric_name.trim().to_ascii_lowercase();
+    RESERVED_METRIC_PREFIXES
+        .iter()
+        .any(|p| lower.starts_with(p))
+}
+
+/// Metric pipeline rule engine (service-scoped rules before project-wide rules).
+#[derive(Debug, Default)]
+pub struct MetricPipelineRuleService;
+
+impl MetricPipelineRuleService {
+    /// Applies all applicable rules to `row`. Returns `Some(row)` if surviving,
+    /// or `None` if dropped (including when a `RenameMetric` attempts to rename into
+    /// a reserved OneUptime prefix).
+    pub fn apply_rules<F: FnMut() -> f64>(
+        mut row: MetricItemV3,
+        all_rules: &[MetricPipelineRule],
+        mut random_unit_fn: F,
+    ) -> Option<MetricItemV3> {
+        let original_name = row.name.clone();
+
+        let mut service_rules: Vec<&MetricPipelineRule> = all_rules
+            .iter()
+            .filter(|r| r.service_id.as_deref() == Some(row.primary_entity_id.as_str()))
+            .collect();
+        service_rules.sort_by_key(|r| r.sort_order);
+
+        let mut project_rules: Vec<&MetricPipelineRule> = all_rules
+            .iter()
+            .filter(|r| r.service_id.as_deref().is_none_or(str::is_empty))
+            .collect();
+        project_rules.sort_by_key(|r| r.sort_order);
+
+        let mut dirty_keys = false;
+        for rule in service_rules.into_iter().chain(project_rules) {
+            row = Self::apply_one(row, rule, &mut dirty_keys, &mut random_unit_fn)?;
+        }
+
+        if row.name != original_name && is_reserved_metric_name(&row.name) {
+            return None;
+        }
+
+        if dirty_keys {
+            row.attribute_keys = row.attributes.keys().cloned().collect();
+        }
+        Some(row)
+    }
+
+    fn apply_one<F: FnMut() -> f64>(
+        mut row: MetricItemV3,
+        rule: &MetricPipelineRule,
+        dirty_keys: &mut bool,
+        random_unit_fn: &mut F,
+    ) -> Option<MetricItemV3> {
+        let matched = Self::matches_rule(&row, rule);
+        if rule.rule_type == MetricPipelineRuleType::Filter {
+            return if matched { Some(row) } else { None };
+        }
+        if !matched {
+            return Some(row);
+        }
+
+        match rule.rule_type {
+            MetricPipelineRuleType::Filter => Some(row),
+            MetricPipelineRuleType::Drop => None,
+            MetricPipelineRuleType::Sample => {
+                let pct = rule.sample_percentage.unwrap_or(100.0);
+                if random_unit_fn() * 100.0 >= pct {
+                    None
+                } else {
+                    Some(row)
+                }
+            }
+            MetricPipelineRuleType::RenameMetric => {
+                if let Some(to) = rule.rename_to_key.as_deref().filter(|s| !s.is_empty()) {
+                    if is_reserved_metric_name(to) {
+                        return None;
+                    }
+                    row.name = to.to_string();
+                }
+                Some(row)
+            }
+            MetricPipelineRuleType::RenameAttribute => {
+                if let (Some(from), Some(to)) = (
+                    rule.rename_from_key.as_deref().filter(|s| !s.is_empty()),
+                    rule.rename_to_key.as_deref().filter(|s| !s.is_empty()),
+                ) {
+                    if let Some(val) = row.attributes.remove(from) {
+                        row.attributes.insert(to.to_string(), val);
+                        *dirty_keys = true;
+                    }
+                }
+                Some(row)
+            }
+            MetricPipelineRuleType::AddAttribute => {
+                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
+                    row.attributes.insert(
+                        key.to_string(),
+                        rule.add_attribute_value.clone().unwrap_or_default(),
+                    );
+                    *dirty_keys = true;
+                }
+                Some(row)
+            }
+            MetricPipelineRuleType::RemoveAttribute => {
+                if let Some(key) = rule
+                    .add_attribute_key
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| rule.rename_from_key.as_deref().filter(|s| !s.is_empty()))
+                {
+                    if row.attributes.remove(key).is_some() {
+                        *dirty_keys = true;
+                    }
+                }
+                Some(row)
+            }
+            MetricPipelineRuleType::RedactAttribute => {
+                if let Some(key) = rule
+                    .add_attribute_key
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| rule.rename_from_key.as_deref().filter(|s| !s.is_empty()))
+                {
+                    if let Some(slot) = row.attributes.get_mut(key) {
+                        *slot = rule
+                            .redact_replacement
+                            .clone()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| SCRUB_REDACTED_TEXT.to_string());
+                    }
+                }
+                Some(row)
+            }
+        }
+    }
+
+    fn matches_rule(row: &MetricItemV3, rule: &MetricPipelineRule) -> bool {
+        if rule.filters.is_empty() {
+            return true;
+        }
+        match rule.filter_condition {
+            MetricFilterCombinator::All => {
+                rule.filters.iter().all(|f| Self::eval_condition(row, f))
+            }
+            MetricFilterCombinator::Any => {
+                rule.filters.iter().any(|f| Self::eval_condition(row, f))
+            }
+        }
+    }
+
+    fn eval_condition(row: &MetricItemV3, filter: &MetricRuleFilter) -> bool {
+        let (present, val) = match filter.check_on {
+            MetricFilterCheckOn::MetricName => (true, row.name.as_str()),
+            MetricFilterCheckOn::Attribute => {
+                let Some(key) = filter
+                    .attribute_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return false;
+                };
+                match row.attributes.get(key) {
+                    Some(v) => (true, v.as_str()),
+                    None => (false, ""),
+                }
+            }
+        };
+
+        let target = filter.value.as_deref().unwrap_or("");
+        match filter.condition_type {
+            MetricFilterConditionType::IsPresent => present,
+            MetricFilterConditionType::IsNotPresent => !present,
+            MetricFilterConditionType::IsEmpty => !present || val.is_empty(),
+            MetricFilterConditionType::IsNotEmpty => present && !val.is_empty(),
+            MetricFilterConditionType::Equals => present && val == target,
+            MetricFilterConditionType::NotEquals => present && val != target,
+            MetricFilterConditionType::Contains => present && val.contains(target),
+            MetricFilterConditionType::MatchesRegex => {
+                present && Regex::new(target).is_ok_and(|re| re.is_match(val))
+            }
+            MetricFilterConditionType::DoesNotMatchRegex => {
+                present && Regex::new(target).is_ok_and(|re| !re.is_match(val))
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 7. LlmModelPriceService & 17-Column OTel GenAI Span Extraction
+// ============================================================================
+
+/// Model pricing entry (USD per 1,000,000 tokens).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmModelPrice {
+    /// Lowercase normalized model prefix (e.g. `"gpt-4o-mini"`, `"claude-sonnet-4-5"`).
+    pub model_prefix: String,
+    /// Input price USD / 1M tokens.
+    pub input_price_per_million: f64,
+    /// Output price USD / 1M tokens.
+    pub output_price_per_million: f64,
+    /// Optional prompt-cache read price USD / 1M tokens.
+    pub cache_read_price_per_million: Option<f64>,
+    /// Optional prompt-cache write price USD / 1M tokens.
+    pub cache_write_price_per_million: Option<f64>,
+}
+
+const ROUTING_PREFIX_TOKENS: &[&str] = &[
+    "us",
+    "eu",
+    "apac",
+    "jp",
+    "au",
+    "global",
+    "anthropic",
+    "openai",
+    "google",
+    "meta",
+    "amazon",
+    "mistral",
+    "mistralai",
+    "cohere",
+    "deepseek",
+    "xai",
+    "azure",
+    "models",
+];
+
+/// Built-in LLM list-price catalog matching `LlmCostCatalog.ts`.
+pub fn builtin_llm_pricing_catalog() -> &'static [LlmModelPrice] {
+    static CATALOG: OnceLock<Vec<LlmModelPrice>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        vec![
+            // OpenAI
+            LlmModelPrice {
+                model_prefix: "gpt-5.4-pro".into(),
+                input_price_per_million: 30.0,
+                output_price_per_million: 180.0,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-5.4-mini".into(),
+                input_price_per_million: 0.75,
+                output_price_per_million: 4.5,
+                cache_read_price_per_million: Some(0.075),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-5.4-nano".into(),
+                input_price_per_million: 0.2,
+                output_price_per_million: 1.25,
+                cache_read_price_per_million: Some(0.02),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-5.4".into(),
+                input_price_per_million: 2.5,
+                output_price_per_million: 15.0,
+                cache_read_price_per_million: Some(0.25),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-5-mini".into(),
+                input_price_per_million: 0.25,
+                output_price_per_million: 2.0,
+                cache_read_price_per_million: Some(0.025),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-5-nano".into(),
+                input_price_per_million: 0.05,
+                output_price_per_million: 0.4,
+                cache_read_price_per_million: Some(0.005),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-5".into(),
+                input_price_per_million: 1.25,
+                output_price_per_million: 10.0,
+                cache_read_price_per_million: Some(0.125),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-4.1-mini".into(),
+                input_price_per_million: 0.4,
+                output_price_per_million: 1.6,
+                cache_read_price_per_million: Some(0.1),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-4.1-nano".into(),
+                input_price_per_million: 0.1,
+                output_price_per_million: 0.4,
+                cache_read_price_per_million: Some(0.025),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-4.1".into(),
+                input_price_per_million: 2.0,
+                output_price_per_million: 8.0,
+                cache_read_price_per_million: Some(0.5),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-4o-mini".into(),
+                input_price_per_million: 0.15,
+                output_price_per_million: 0.6,
+                cache_read_price_per_million: Some(0.075),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-4o-2024-05-13".into(),
+                input_price_per_million: 5.0,
+                output_price_per_million: 15.0,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-4o".into(),
+                input_price_per_million: 2.5,
+                output_price_per_million: 10.0,
+                cache_read_price_per_million: Some(1.25),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-4-turbo".into(),
+                input_price_per_million: 10.0,
+                output_price_per_million: 30.0,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-4".into(),
+                input_price_per_million: 30.0,
+                output_price_per_million: 60.0,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gpt-3.5-turbo".into(),
+                input_price_per_million: 0.5,
+                output_price_per_million: 1.5,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "o3-mini".into(),
+                input_price_per_million: 1.1,
+                output_price_per_million: 4.4,
+                cache_read_price_per_million: Some(0.55),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "o3".into(),
+                input_price_per_million: 2.0,
+                output_price_per_million: 8.0,
+                cache_read_price_per_million: Some(0.5),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "o4-mini".into(),
+                input_price_per_million: 1.1,
+                output_price_per_million: 4.4,
+                cache_read_price_per_million: Some(0.275),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "text-embedding-3-small".into(),
+                input_price_per_million: 0.02,
+                output_price_per_million: 0.0,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "text-embedding-3-large".into(),
+                input_price_per_million: 0.13,
+                output_price_per_million: 0.0,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+            // Anthropic
+            LlmModelPrice {
+                model_prefix: "claude-opus-4-5".into(),
+                input_price_per_million: 5.0,
+                output_price_per_million: 25.0,
+                cache_read_price_per_million: Some(0.5),
+                cache_write_price_per_million: Some(6.25),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-opus-4".into(),
+                input_price_per_million: 15.0,
+                output_price_per_million: 75.0,
+                cache_read_price_per_million: Some(1.5),
+                cache_write_price_per_million: Some(18.75),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-sonnet-4-5".into(),
+                input_price_per_million: 3.0,
+                output_price_per_million: 15.0,
+                cache_read_price_per_million: Some(0.3),
+                cache_write_price_per_million: Some(3.75),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-sonnet-4".into(),
+                input_price_per_million: 3.0,
+                output_price_per_million: 15.0,
+                cache_read_price_per_million: Some(0.3),
+                cache_write_price_per_million: Some(3.75),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-haiku-4-5".into(),
+                input_price_per_million: 1.0,
+                output_price_per_million: 5.0,
+                cache_read_price_per_million: Some(0.1),
+                cache_write_price_per_million: Some(1.25),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-3-7-sonnet".into(),
+                input_price_per_million: 3.0,
+                output_price_per_million: 15.0,
+                cache_read_price_per_million: Some(0.3),
+                cache_write_price_per_million: Some(3.75),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-3-5-sonnet".into(),
+                input_price_per_million: 3.0,
+                output_price_per_million: 15.0,
+                cache_read_price_per_million: Some(0.3),
+                cache_write_price_per_million: Some(3.75),
+            },
+            LlmModelPrice {
+                model_prefix: "claude-3-5-haiku".into(),
+                input_price_per_million: 0.8,
+                output_price_per_million: 4.0,
+                cache_read_price_per_million: Some(0.08),
+                cache_write_price_per_million: Some(1.0),
+            },
+            // Google Gemini
+            LlmModelPrice {
+                model_prefix: "gemini-2.5-pro".into(),
+                input_price_per_million: 1.25,
+                output_price_per_million: 10.0,
+                cache_read_price_per_million: Some(0.125),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gemini-2.5-flash".into(),
+                input_price_per_million: 0.3,
+                output_price_per_million: 2.5,
+                cache_read_price_per_million: Some(0.03),
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "gemini-2.0-flash".into(),
+                input_price_per_million: 0.1,
+                output_price_per_million: 0.4,
+                cache_read_price_per_million: Some(0.025),
+                cache_write_price_per_million: None,
+            },
+            // Meta Llama
+            LlmModelPrice {
+                model_prefix: "llama-3.3-70b".into(),
+                input_price_per_million: 0.72,
+                output_price_per_million: 0.72,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+            LlmModelPrice {
+                model_prefix: "llama-3.1-8b".into(),
+                input_price_per_million: 0.22,
+                output_price_per_million: 0.22,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            },
+        ]
+    })
+}
+
+/// LLM model pricing lookup and 17-column GenAI span extractor.
+#[derive(Debug, Default)]
+pub struct LlmModelPriceService;
+
+impl LlmModelPriceService {
+    /// Expands a decorated model ID (`us.anthropic.claude-3-5-sonnet-20241022-v2:0`,
+    /// `models/gemini-2.5-pro`, `anthropic/claude-sonnet-4.5`) into normalized candidates.
+    pub fn normalized_candidates(model: &str) -> Vec<String> {
+        let norm = model.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return Vec::new();
+        }
+        let mut cands = vec![norm.clone()];
+        if let Some(last_seg) = norm.rsplit('/').next() {
+            if !last_seg.is_empty() && !cands.contains(&last_seg.to_string()) {
+                cands.push(last_seg.to_string());
+            }
+        }
+        let bases = cands.clone();
+        for base in bases {
+            let mut rem = base.as_str();
+            while let Some(dot) = rem.find('.') {
+                let lead = &rem[..dot];
+                if !ROUTING_PREFIX_TOKENS.contains(&lead) {
+                    break;
+                }
+                rem = &rem[dot + 1..];
+                if !rem.is_empty() && !cands.contains(&rem.to_string()) {
+                    cands.push(rem.to_string());
+                }
+            }
+        }
+        // Normalize dotted Claude 4.x minor version (e.g. `claude-sonnet-4.5` -> `claude-sonnet-4-5`)
+        let snap = cands.clone();
+        for c in snap {
+            if c.starts_with("claude-") && c.contains('.') {
+                let dashed = c.replace('.', "-");
+                if !cands.contains(&dashed) {
+                    cands.push(dashed);
+                }
+            }
+        }
+        cands
+    }
+
+    /// Word-boundary & later-version guard for built-in catalog entries:
+    /// `"gpt-5"` matches `"gpt-5"` / `"gpt-5-20250807"` but NEVER `"gpt-5.4"` or `"gpt-5-mini"`.
+    pub fn builtin_prefix_matches(prefix: &str, candidate: &str) -> bool {
+        if prefix.is_empty() || !candidate.starts_with(prefix) {
+            return false;
+        }
+        let rest = &candidate[prefix.len()..];
+        if rest.is_empty() {
+            return true;
+        }
+        // Continues the same word? (e.g. "gpt-4" vs "gpt-4o")
+        if rest
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        {
+            return false;
+        }
+        // Prefix ends in a digit and rest starts with a minor version `.N` or `-1..99` (not date/0-prefixed)?
+        let ends_digit = prefix.as_bytes().last().is_some_and(u8::is_ascii_digit);
+        if ends_digit {
+            if rest.starts_with('.') && rest.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+                return false;
+            }
+            if let Some(after_dash) = rest.strip_prefix('-') {
+                let digits_len = after_dash.bytes().take_while(u8::is_ascii_digit).count();
+                if (1..=2).contains(&digits_len)
+                    && !after_dash.starts_with('0')
+                    && after_dash
+                        .as_bytes()
+                        .get(digits_len)
+                        .is_none_or(|b| !b.is_ascii_alphanumeric())
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Finds the best price entry across project custom overrides and the built-in catalog.
+    /// Longest prefix wins; on equal prefix length, project override beats built-in.
+    pub fn find_price(model: &str, overrides: &[LlmModelPrice]) -> Option<LlmModelPrice> {
+        let cands = Self::normalized_candidates(model);
+        let mut best: Option<(LlmModelPrice, bool)> = None;
+
+        for cand in &cands {
+            for ov in overrides {
+                let prefix = ov.model_prefix.trim().to_ascii_lowercase();
+                if prefix.is_empty()
+                    || !ov.input_price_per_million.is_finite()
+                    || ov.input_price_per_million < 0.0
+                    || !ov.output_price_per_million.is_finite()
+                    || ov.output_price_per_million < 0.0
+                {
+                    continue;
+                }
+                if cand.starts_with(&prefix) {
+                    let take = match &best {
+                        None => true,
+                        Some((b, is_ov)) => {
+                            prefix.len() > b.model_prefix.len()
+                                || (prefix.len() == b.model_prefix.len() && !is_ov)
+                        }
+                    };
+                    if take {
+                        best = Some((
+                            LlmModelPrice {
+                                model_prefix: prefix,
+                                input_price_per_million: ov.input_price_per_million,
+                                output_price_per_million: ov.output_price_per_million,
+                                cache_read_price_per_million: ov
+                                    .cache_read_price_per_million
+                                    .filter(|v| v.is_finite() && *v >= 0.0),
+                                cache_write_price_per_million: ov
+                                    .cache_write_price_per_million
+                                    .filter(|v| v.is_finite() && *v >= 0.0),
+                            },
+                            true,
+                        ));
+                    }
+                }
+            }
+
+            for entry in builtin_llm_pricing_catalog() {
+                if !Self::builtin_prefix_matches(&entry.model_prefix, cand) {
+                    continue;
+                }
+                let take = match &best {
+                    None => true,
+                    Some((b, _)) => entry.model_prefix.len() > b.model_prefix.len(),
+                };
+                if take {
+                    best = Some((entry.clone(), false));
+                }
+            }
+        }
+
+        best.map(|(p, _)| p)
+    }
+
+    /// Computes estimated USD cost rounded to 8 decimal places, or `None` if model unknown/0 tokens.
+    pub fn compute_cost_usd(
+        model: &str,
+        input_tokens: i32,
+        output_tokens: i32,
+        cache_read_tokens: i32,
+        cache_write_tokens: i32,
+        overrides: &[LlmModelPrice],
+    ) -> Option<f64> {
+        let cr = cache_read_tokens.max(0) as f64;
+        let cw = cache_write_tokens.max(0) as f64;
+        let out = output_tokens.max(0) as f64;
+        let prompt = (input_tokens.max(0) as f64).max(cr + cw);
+        if prompt == 0.0 && out == 0.0 {
+            return None;
+        }
+        let price = Self::find_price(model, overrides)?;
+        let uncached = (prompt - cr - cw).max(0.0);
+        let cr_rate = price
+            .cache_read_price_per_million
+            .unwrap_or(price.input_price_per_million);
+        let cw_rate = price
+            .cache_write_price_per_million
+            .unwrap_or(price.input_price_per_million);
+        let cost = (uncached * price.input_price_per_million
+            + cr * cr_rate
+            + cw * cw_rate
+            + out * price.output_price_per_million)
+            / 1_000_000.0;
+        Some((cost * 1e8).round() / 1e8)
+    }
+
+    /// Extracts and populates all 17 OTel GenAI LLM columns on `span`.
+    pub fn enrich_span(span: &mut SpanItemV3, overrides: &[LlmModelPrice]) {
+        let attrs = &span.attributes;
+
+        let raw_system = first_attr(
+            attrs,
+            &[
+                "gen_ai.system",
+                "gen_ai.provider.name",
+                "llm.system",
+                "llm.provider",
+            ],
+        );
+        let operation = first_attr(
+            attrs,
+            &[
+                "gen_ai.operation.name",
+                "llm.request.type",
+                "openinference.span.kind",
+            ],
+        );
+        let mut req_model = first_attr(
+            attrs,
+            &[
+                "gen_ai.request.model",
+                "llm.model_name",
+                "llm.request.model",
+            ],
+        );
+        let resp_model = first_attr(attrs, &["gen_ai.response.model", "llm.response.model"]);
+        if req_model.is_empty() && !resp_model.is_empty() {
+            req_model = resp_model.clone();
+        }
+        let agent_name = first_attr(attrs, &["gen_ai.agent.name", "agent.name"]);
+        let tool_name = first_attr(attrs, &["gen_ai.tool.name", "tool.name"]);
+
+        let has_llm_namespace = attrs.keys().any(|k| {
+            k.starts_with("gen_ai.")
+                || k.starts_with("llm.")
+                || k.starts_with("traceloop.")
+                || k.starts_with("openinference.")
+        });
+        let is_llm = has_llm_namespace
+            || !raw_system.is_empty()
+            || !req_model.is_empty()
+            || !operation.is_empty()
+            || !agent_name.is_empty()
+            || !tool_name.is_empty();
+
+        if !is_llm {
+            span.is_llm_span = false;
+            return;
+        }
+
+        let system = normalize_llm_provider(
+            &raw_system,
+            &[
+                attrs
+                    .get("server.address")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+                attrs
+                    .get("gen_ai.openai.api_base")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            ],
+        );
+
+        let cache_read = first_i32(
+            attrs,
+            &[
+                "gen_ai.usage.cache_read.input_tokens",
+                "gen_ai.usage.cache_read_input_tokens",
+                "llm.token_count.prompt_details.cache_read",
+            ],
+        )
+        .unwrap_or(0)
+        .max(0);
+        let cache_write = first_i32(
+            attrs,
+            &[
+                "gen_ai.usage.cache_write.input_tokens",
+                "gen_ai.usage.cache_creation.input_tokens",
+                "gen_ai.usage.cache_creation_input_tokens",
+                "llm.token_count.prompt_details.cache_write",
+            ],
+        )
+        .unwrap_or(0)
+        .max(0);
+        let input_tokens = first_i32(
+            attrs,
+            &[
+                "gen_ai.usage.input_tokens",
+                "gen_ai.usage.prompt_tokens",
+                "llm.token_count.prompt",
+                "llm.usage.prompt_tokens",
+            ],
+        )
+        .unwrap_or(0)
+        .max(0);
+        let output_tokens = first_i32(
+            attrs,
+            &[
+                "gen_ai.usage.output_tokens",
+                "gen_ai.usage.completion_tokens",
+                "llm.token_count.completion",
+                "llm.usage.completion_tokens",
+            ],
+        )
+        .unwrap_or(0)
+        .max(0);
+        let total_tokens = first_i32(
+            attrs,
+            &[
+                "gen_ai.usage.total_tokens",
+                "llm.token_count.total",
+                "llm.usage.total_tokens",
+            ],
+        )
+        .unwrap_or_else(|| input_tokens.saturating_add(output_tokens))
+        .max(0);
+
+        let reported_cost = first_f64(
+            attrs,
+            &[
+                "gen_ai.usage.cost",
+                "gen_ai.usage.cost_usd",
+                "gen_ai.usage.total_cost",
+                "llm.usage.total_cost",
+                "gen_ai.cost.total_cost",
+                "litellm.cost.total",
+            ],
+        );
+
+        let model_for_pricing = if !resp_model.is_empty() {
+            resp_model.as_str()
+        } else {
+            req_model.as_str()
+        };
+        let cost = match reported_cost {
+            Some(c) if c.is_finite() && c >= 0.0 => c,
+            _ => Self::compute_cost_usd(
+                model_for_pricing,
+                input_tokens,
+                output_tokens,
+                cache_read,
+                cache_write,
+                overrides,
+            )
+            .unwrap_or(0.0),
+        };
+
+        let conversation_id = first_attr(
+            attrs,
+            &[
+                "gen_ai.conversation.id",
+                "session.id",
+                "langfuse.session.id",
+                "traceloop.association.properties.session_id",
+                "ai.telemetry.metadata.sessionId",
+            ],
+        );
+        // Employee identity ONLY (never gen_ai.user / llm.user / end_user_id!)
+        let user_id = first_attr(
+            attrs,
+            &[
+                "user.id",
+                "enduser.id",
+                "litellm.metadata.user_api_key_user_id",
+                "metadata.user_api_key_user_id",
+                "traceloop.association.properties.user_id",
+                "langfuse.user.id",
+                "resource.user.id",
+                "resource.enduser.id",
+            ],
+        );
+        let user_email = first_attr(
+            attrs,
+            &[
+                "user.email",
+                "litellm.metadata.user_api_key_user_email",
+                "metadata.user_api_key_user_email",
+                "resource.user.email",
+            ],
+        );
+        let team = first_attr(
+            attrs,
+            &[
+                "team.id",
+                "team.name",
+                "cost_center",
+                "litellm.metadata.user_api_key_team_alias",
+                "metadata.user_api_key_team_alias",
+                "resource.team.id",
+                "resource.team.name",
+                "resource.cost_center",
+            ],
+        );
+
+        let call_kind =
+            classify_llm_call_kind(&operation, model_for_pricing, &tool_name, &agent_name);
+
+        let mut issues = Vec::new();
+        let failed = span.status_code == Some(2)
+            || attrs.contains_key("error.type")
+            || attrs
+                .get("gen_ai.response.finish_reasons")
+                .is_some_and(|r| r.to_ascii_lowercase().contains("error"));
+        if failed {
+            issues.push("failed".to_string());
+        }
+        if attrs
+            .get("gen_ai.response.finish_reasons")
+            .is_some_and(|r| r.to_ascii_lowercase().contains("length"))
+        {
+            issues.push("truncated".to_string());
+        }
+
+        let user_preview = extract_user_message_preview(attrs);
+
+        span.is_llm_span = true;
+        span.llm_system = (!system.is_empty()).then_some(system);
+        span.llm_operation = (!operation.is_empty()).then_some(operation);
+        span.llm_request_model = (!req_model.is_empty()).then_some(req_model);
+        span.llm_response_model = (!resp_model.is_empty()).then_some(resp_model);
+        span.llm_agent_name = (!agent_name.is_empty()).then_some(agent_name);
+        span.llm_tool_name = (!tool_name.is_empty()).then_some(tool_name);
+        span.llm_input_tokens = input_tokens;
+        span.llm_output_tokens = output_tokens;
+        span.llm_total_tokens = total_tokens;
+        span.llm_cost = cost;
+        span.llm_conversation_id = conversation_id;
+        span.llm_user_id = (!user_id.is_empty()).then_some(user_id);
+        span.llm_user_email = (!user_email.is_empty()).then_some(user_email);
+        span.llm_team = (!team.is_empty()).then_some(team);
+        span.llm_call_kind = call_kind.to_string();
+        span.llm_issues = issues;
+        span.llm_user_message_preview = user_preview;
+    }
+}
+
+fn first_attr(attrs: &BTreeMap<String, String>, keys: &[&str]) -> String {
+    for &k in keys {
+        if let Some(v) = attrs.get(k) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn first_i32(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Option<i32> {
+    for &k in keys {
+        if let Some(v) = attrs.get(k) {
+            if let Ok(n) = v.trim().parse::<f64>() {
+                if n.is_finite() {
+                    return Some(n.clamp(0.0, f64::from(i32::MAX)) as i32);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn first_f64(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Option<f64> {
+    for &k in keys {
+        if let Some(v) = attrs.get(k) {
+            if let Ok(n) = v.trim().parse::<f64>() {
+                if n.is_finite() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn normalize_llm_provider(reported: &str, addresses: &[&str]) -> String {
+    let lower = reported.trim().to_ascii_lowercase();
+    for addr in addresses {
+        let a = addr.to_ascii_lowercase();
+        if a.contains(".openai.azure.com") || a.contains(".services.ai.azure.com") {
+            return "azure.ai.openai".to_string();
+        }
+    }
+    match lower.as_str() {
+        "az.ai.openai" | "azure_openai" => "azure.ai.openai".to_string(),
+        "bedrock" | "aws_bedrock" => "aws.bedrock".to_string(),
+        "vertex" | "vertex_ai" | "google_vertex" => "gcp.vertex_ai".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn classify_llm_call_kind(
+    operation: &str,
+    model: &str,
+    tool_name: &str,
+    agent_name: &str,
+) -> &'static str {
+    let op = operation.trim().to_ascii_lowercase();
+    if !tool_name.is_empty() || op.contains("tool") {
+        "tool"
+    } else if op.contains("embed") || model.to_ascii_lowercase().contains("embedding") {
+        "embedding"
+    } else if op.contains("retriev") {
+        "retrieval"
+    } else if !agent_name.is_empty() || op.contains("agent") {
+        "agent"
+    } else if matches!(
+        op.as_str(),
+        "chat" | "text_completion" | "generate_content" | "completion" | "llm"
+    ) || !model.is_empty()
+    {
+        "answer"
+    } else {
+        "other"
+    }
+}
+
+fn extract_user_message_preview(attrs: &BTreeMap<String, String>) -> String {
+    let raw = first_attr(
+        attrs,
+        &[
+            "gen_ai.prompt.0.content",
+            "gen_ai.input.messages",
+            "llm.prompts.0.content",
+        ],
+    );
+    if raw.is_empty() {
+        return String::new();
+    }
+    let clean: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    clean.chars().take(LLM_USER_MESSAGE_PREVIEW_LEN).collect()
+}
+
+// ============================================================================
+// 8. `ou-cache` + Pub/Sub Rule Set Cache with Invalidation Hooks
+// ============================================================================
+
+/// Generic project-keyed rule cache backed by `ou_cache::{CacheBackend, PubSubBackend}`
+/// with pub/sub invalidation hooks (`telemetry:config:invalidate:<kind>`).
+pub struct PipelineRuleCache<T> {
+    kind: String,
+    ttl: Duration,
+    cache: Arc<dyn CacheBackend>,
+    pubsub: Arc<dyn PubSubBackend>,
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<T> std::fmt::Debug for PipelineRuleCache<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PipelineRuleCache")
+            .field("kind", &self.kind)
+            .field("ttl", &self.ttl)
+            .finish()
+    }
+}
+
+impl<T> PipelineRuleCache<T>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static,
+{
+    /// Creates a rule cache for `kind` (e.g. `"log-drop-filters"`, `"log-scrub-rules"`).
+    pub fn new(
+        kind: impl Into<String>,
+        ttl: Duration,
+        cache: Arc<dyn CacheBackend>,
+        pubsub: Arc<dyn PubSubBackend>,
+    ) -> Self {
+        Self {
+            kind: kind.into(),
+            ttl,
+            cache,
+            pubsub,
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    fn cache_key(&self, project_id: &str) -> String {
+        format!("telemetry:rules:{}:{}", self.kind, project_id)
+    }
+
+    /// Pub/sub invalidation channel name.
+    pub fn invalidation_channel(&self) -> String {
+        format!("{CONFIG_INVALIDATE_CHANNEL_PREFIX}{}", self.kind)
+    }
+
+    /// Reads cached rules for `project_id`, or invokes `loader` and populates cache on miss.
+    pub async fn get_or_load<E, F, Fut>(&self, project_id: &str, loader: F) -> Result<T, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<T, E>>,
+    {
+        let key = self.cache_key(project_id);
+        if let Ok(Some(json)) = self.cache.get(&key).await {
+            if let Ok(parsed) = serde_json::from_str::<T>(&json) {
+                return Ok(parsed);
+            }
+        }
+        let fresh = loader().await?;
+        if let Ok(serialized) = serde_json::to_string(&fresh) {
+            let _ = self.cache.set(&key, serialized, self.ttl).await;
+        }
+        Ok(fresh)
+    }
+
+    /// Invalidates `project_id` locally and publishes an invalidation event on pub/sub.
+    pub async fn invalidate_and_broadcast(&self, project_id: &str) {
+        let key = self.cache_key(project_id);
+        let _ = self.cache.delete(&key).await;
+        let _ = self
+            .pubsub
+            .publish(&self.invalidation_channel(), project_id.to_string())
+            .await;
+    }
+
+    /// Spawns a background pub/sub listener that evicts cached rule sets whenever
+    /// an invalidation message arrives for a project.
+    pub async fn spawn_invalidation_listener(
+        &self,
+    ) -> Result<tokio::task::JoinHandle<()>, ou_cache::CacheError> {
+        let mut rx = self.pubsub.subscribe(&self.invalidation_channel()).await?;
+        let cache = Arc::clone(&self.cache);
+        let kind = self.kind.clone();
+        Ok(tokio::spawn(async move {
+            while let Some(project_id) = rx.recv().await {
+                let key = format!("telemetry:rules:{kind}:{project_id}");
+                let _ = cache.delete(&key).await;
+            }
+        }))
+    }
+}
