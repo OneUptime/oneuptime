@@ -466,3 +466,22 @@ fn tokens_are_normalised_as_node_normalises_them() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn the_unlicensed_trial_is_not_an_evaluation_license() -> TestResult {
+    let s = signer()?;
+    let now = Utc::now();
+    let trial = classify_license(
+        &LicenseInputs {
+            enterprise_edition_first_seen_at: Some(now - ChronoDuration::days(3)),
+            ..Default::default()
+        },
+        &s.ring,
+        now,
+    );
+    assert_eq!(trial.status, LicenseStatus::Trial);
+    assert!(trial.features.contains(&EnterpriseFeature::All));
+    assert!(!trial.is_evaluation);
+    assert_eq!(trial.company_name, None);
+    Ok(())
+}

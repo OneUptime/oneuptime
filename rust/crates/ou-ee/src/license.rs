@@ -1098,7 +1098,8 @@ fn classify_trial_or_missing(
                 reason,
                 company_name: None,
                 user_limit: None,
-                is_evaluation: true,
+                // A trial is no license at all, let alone an evaluation one.
+                is_evaluation: false,
                 features,
                 // The trial has no expiry, only its end (Node's `graceEndsAt`).
                 expires_at: None,
