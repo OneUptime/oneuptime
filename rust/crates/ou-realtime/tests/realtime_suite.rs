@@ -532,7 +532,7 @@ fn rooms_builders_parsers_and_postmortem_validation() {
         None
     );
 
-    // Postmortem base64 & size bounds
+    // Postmortem base64 & size bounds: too large is not a request of its kind
     let big_b64 = STANDARD.encode(vec![1u8; MAX_POSTMORTEM_AWARENESS_BYTES + 1]);
     assert_eq!(
         PostmortemDocumentAwarenessRequest {
@@ -541,7 +541,7 @@ fn rooms_builders_parsers_and_postmortem_validation() {
             update: big_b64,
         }
         .validate(),
-        Err(PostmortemDocumentRefusal::TooLarge)
+        Err(PostmortemDocumentRefusal::InvalidRequest)
     );
     assert_eq!(
         PostmortemDocumentUpdateRequest {
@@ -3545,4 +3545,116 @@ async fn a_socket_io_packet_is_read_as_socket_io_parser_reads_it(
     );
     handle.abort();
     Ok(())
+}
+
+#[test]
+fn a_realtime_request_is_read_as_node_reads_it() {
+    // ObjectID.isValidUUID: the hyphenated form, in any case, as sent: no other form, no spaces.
+    let listen = ListenToModelEventPayload {
+        model_name: "Incident".to_string(),
+        model_type: DatabaseType::Postgres,
+        event_type: ModelEventType::Create,
+        tenant_id: TENANT_1.to_string(),
+        model_id: None,
+    };
+    let other_forms = [
+        TENANT_1.replace('-', ""),
+        format!("{{{TENANT_1}}}"),
+        format!("urn:uuid:{TENANT_1}"),
+        format!(" {TENANT_1}"),
+        format!("{TENANT_1} "),
+    ];
+    for other in &other_forms {
+        let tenant = ListenToModelEventPayload {
+            tenant_id: other.clone(),
+            ..listen.clone()
+        };
+        assert_eq!(tenant.target_room_id(), None, "{other}");
+        let record = ListenToModelEventPayload {
+            model_id: Some(other.clone()),
+            ..listen.clone()
+        };
+        assert_eq!(record.target_room_id(), None, "{other}");
+        let usage = ListenToProjectUsagePayload {
+            tenant_id: other.clone(),
+        };
+        assert_eq!(usage.target_room_id(), None, "{other}");
+        let leave = PostmortemDocumentLeaveRequest {
+            tenant_id: other.clone(),
+            incident_id: INCIDENT_1.to_string(),
+        };
+        assert_eq!(leave.target_room_id(), None, "{other}");
+        let join = PostmortemDocumentJoinRequest {
+            tenant_id: TENANT_1.to_string(),
+            incident_id: other.clone(),
+            state_vector: String::new(),
+        };
+        assert_eq!(
+            join.validate(),
+            Err(PostmortemDocumentRefusal::InvalidRequest),
+            "{other}"
+        );
+    }
+    // The model's room is named as asked (getRoomId), the record's with its id in lower case.
+    let upper = TENANT_1.to_ascii_uppercase();
+    let shouted = ListenToModelEventPayload {
+        tenant_id: upper.clone(),
+        model_id: Some(INCIDENT_1.to_ascii_uppercase()),
+        ..listen.clone()
+    };
+    assert_eq!(
+        shouted.target_room_id(),
+        Some(format!("{upper}-Incident-Create-{INCIDENT_1}"))
+    );
+    // A model's name is the provider's to judge (hasPermissionsByModelName), as sent.
+    let unnamed = ListenToModelEventPayload {
+        model_name: String::new(),
+        ..listen.clone()
+    };
+    assert_eq!(
+        unnamed.target_room_id(),
+        Some(format!("{TENANT_1}--Create"))
+    );
+    let spaced = ListenToModelEventPayload {
+        model_name: " Incident".to_string(),
+        ..listen
+    };
+    assert_eq!(
+        spaced.target_room_id(),
+        Some(format!("{TENANT_1}- Incident-Create"))
+    );
+
+    // isBase64 and getBase64DecodedLength: padded standard base64 of at most the size, else
+    // the request is not one (InvalidRequest); the last character's unused bits may be set.
+    let awareness = |update: String| {
+        PostmortemDocumentAwarenessRequest {
+            tenant_id: TENANT_1.to_string(),
+            incident_id: INCIDENT_1.to_string(),
+            update,
+        }
+        .validate()
+    };
+    assert_eq!(
+        awareness("AB==".to_string()).map(|(_, _, bytes)| bytes),
+        Ok(vec![0])
+    );
+    for refused in [
+        STANDARD.encode(vec![1u8; MAX_POSTMORTEM_AWARENESS_BYTES + 1]),
+        "A".repeat(4 * (MAX_POSTMORTEM_AWARENESS_BYTES / 3 + 2)),
+        "AB".to_string(),
+        "A===".to_string(),
+        "AB=A".to_string(),
+    ] {
+        assert_eq!(
+            awareness(refused.clone()).map(|(_, _, bytes)| bytes.len()),
+            Err(PostmortemDocumentRefusal::InvalidRequest),
+            "{}",
+            refused.len()
+        );
+    }
+    assert_eq!(
+        awareness(STANDARD.encode(vec![1u8; MAX_POSTMORTEM_AWARENESS_BYTES]))
+            .map(|(_, _, bytes)| bytes.len()),
+        Ok(MAX_POSTMORTEM_AWARENESS_BYTES)
+    );
 }

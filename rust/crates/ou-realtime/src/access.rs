@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::Semaphore;
-use uuid::Uuid;
 
 /// Reader cache TTL (`30 seconds`, matching `RealtimeReaders.ENTRY_TTL_IN_MS`).
 pub const READER_CACHE_TTL_MS: u64 = 30_000;
@@ -1314,8 +1313,7 @@ impl AccessChange {
     /// Validates that required UUID fields are present and well-formed
     /// (`RealtimeAccessChanges.validate` parity).
     pub fn is_valid(&self) -> bool {
-        // ObjectID.isValidUUID: the hyphenated form only, in any case.
-        let is_uuid = |s: &str| s.len() == 36 && Uuid::try_parse(s).is_ok();
+        let is_uuid = crate::rooms::is_object_id;
         let opt_uuid = |opt: &Option<String>| opt.as_deref().is_none_or(is_uuid);
 
         match self {
