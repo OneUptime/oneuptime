@@ -866,18 +866,20 @@ pub fn extract_client_ip(
         return peer;
     }
 
-    let mut entries: Vec<&str> = Vec::new();
-    for val in headers.get_all("x-forwarded-for") {
-        let Ok(raw) = val.to_str() else {
-            // Preserve positional alignment on non-ASCII/unparseable header values.
-            entries.push("");
-            continue;
-        };
-        if raw.trim().is_empty() {
-            continue;
-        }
-        entries.extend(raw.split(','));
-    }
+    // Repeated lines join with ", " in wire order, as Node joins them for `ClientIp.ts`, blank
+    // ones included; a line that is not visible ASCII keeps its place as an entry that is
+    // never an address.
+    let raw = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|line| line.to_str().unwrap_or("unreadable"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let entries: Vec<&str> = if raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        raw.split(',').collect()
+    };
 
     if entries.len() >= trusted_proxy_hops {
         let trusted_entry = entries[entries.len() - trusted_proxy_hops];
@@ -2670,6 +2672,40 @@ mod tests {
                 "{path}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn forwarded_lines_join_in_order_and_a_blank_trusted_entry_fails_closed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let peer: IpAddr = "192.0.2.55".parse()?;
+        let forwarded = |lines: &[&[u8]]| -> Result<HeaderMap, Box<dyn std::error::Error>> {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-for", HeaderValue::from_bytes(line)?);
+            }
+            Ok(headers)
+        };
+
+        // Node joins repeated lines with ", ": the trusted (last) entry here is blank.
+        let blank_last = forwarded(&[b"198.51.100.7", b""])?;
+        assert_eq!(extract_client_ip(&blank_last, Some(peer), 1), None);
+        // A line that is not text keeps its place and is never an address.
+        let unreadable_last = forwarded(&[b"198.51.100.7", b"caf\xc3\xa9"])?;
+        assert_eq!(extract_client_ip(&unreadable_last, Some(peer), 1), None);
+        let unreadable_first = forwarded(&[b"caf\xc3\xa9", b"198.51.100.7"])?;
+        assert_eq!(
+            extract_client_ip(&unreadable_first, Some(peer), 1).as_deref(),
+            Some("198.51.100.7")
+        );
+        // One blank line is no forwarded entry at all, so the peer answers; two join to ", ".
+        let one_blank = forwarded(&[b""])?;
+        assert_eq!(
+            extract_client_ip(&one_blank, Some(peer), 1).as_deref(),
+            Some("192.0.2.55")
+        );
+        let two_blank = forwarded(&[b"", b""])?;
+        assert_eq!(extract_client_ip(&two_blank, Some(peer), 1), None);
         Ok(())
     }
 }
