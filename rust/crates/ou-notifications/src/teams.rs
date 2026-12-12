@@ -394,6 +394,12 @@ pub struct BotFrameworkTokenVerifier {
     pub openid_metadata_url: String,
     /// Whether `serviceurl` claim (when present) must satisfy [`MicrosoftTeamsServiceUrl::is_trusted`].
     pub enforce_trusted_service_url: bool,
+    /// How long fetched signing keys are used before the JWKS is fetched again
+    /// (default [`JWKS_CACHE_TTL`]).
+    pub jwks_cache_ttl: Duration,
+    /// Minimum interval between JWKS fetches for a `kid` the cached keys lack
+    /// (default [`JWKS_UNKNOWN_KID_REFRESH_COOLDOWN`]).
+    pub unknown_kid_refresh_cooldown: Duration,
     client: Client,
     cache: Arc<Mutex<Option<CachedJwks>>>,
     last_unknown_refresh: Arc<Mutex<Option<Instant>>>,
@@ -411,13 +417,15 @@ impl BotFrameworkTokenVerifier {
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_default();
         Self {
             cloud,
             expected_app_id: expected_app_id.into(),
             openid_metadata_url: openid_metadata_url
                 .unwrap_or_else(|| cloud.hosts().bot_openid_metadata_url.to_owned()),
             enforce_trusted_service_url: true,
+            jwks_cache_ttl: JWKS_CACHE_TTL,
+            unknown_kid_refresh_cooldown: JWKS_UNKNOWN_KID_REFRESH_COOLDOWN,
             client,
             cache: Arc::new(Mutex::new(None)),
             last_unknown_refresh: Arc::new(Mutex::new(None)),
@@ -498,7 +506,7 @@ impl BotFrameworkTokenVerifier {
         {
             let guard = self.cache.lock();
             if let Some(cached) = guard.as_ref() {
-                if now.duration_since(cached.fetched_at) < JWKS_CACHE_TTL {
+                if now.duration_since(cached.fetched_at) < self.jwks_cache_ttl {
                     if let Some(key) = cached.keys.get(kid) {
                         return Ok(key.clone());
                     }
@@ -512,7 +520,7 @@ impl BotFrameworkTokenVerifier {
         let needs_initial_or_expired = {
             let guard = self.cache.lock();
             match guard.as_ref() {
-                Some(cached) if now2.duration_since(cached.fetched_at) < JWKS_CACHE_TTL => {
+                Some(cached) if now2.duration_since(cached.fetched_at) < self.jwks_cache_ttl => {
                     if let Some(key) = cached.keys.get(kid) {
                         return Ok(key.clone());
                     }
@@ -525,7 +533,7 @@ impl BotFrameworkTokenVerifier {
         if !needs_initial_or_expired {
             let cooldown_active = {
                 let last = self.last_unknown_refresh.lock();
-                last.is_some_and(|t| now2.duration_since(t) < JWKS_UNKNOWN_KID_REFRESH_COOLDOWN)
+                last.is_some_and(|t| now2.duration_since(t) < self.unknown_kid_refresh_cooldown)
             };
             if cooldown_active {
                 return Err(TeamsError::InvalidBotToken(format!(
@@ -645,7 +653,9 @@ impl BotFrameworkTokenVerifier {
             .get("exp")
             .and_then(Value::as_i64)
             .ok_or_else(|| TeamsError::InvalidBotToken("JWT missing exp".to_owned()))?;
-        if now_secs > exp + BOT_JWT_CLOCK_TOLERANCE_SECS {
+        // Expired from `exp + 300s` on, as `jsonwebtoken` (the Bot Framework SDK's
+        // check) has it: `now >= exp + clockTolerance`.
+        if now_secs >= exp + BOT_JWT_CLOCK_TOLERANCE_SECS {
             return Err(TeamsError::InvalidBotToken("JWT has expired".to_owned()));
         }
         if let Some(nbf) = claims.get("nbf").and_then(Value::as_i64) {
