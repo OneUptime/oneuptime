@@ -1218,3 +1218,42 @@ async fn a_verified_telegram_row_is_not_given_a_new_token() -> TestResult {
     assert_eq!(kept.verification_token, "first-token");
     Ok(())
 }
+
+/// Rotating a Telegram token waits the same sixty seconds a resend does
+/// (Node's TelegramVerificationToken.getResendRetryAfterSeconds); a token
+/// issued in the future counts as expired and may be replaced at once.
+#[tokio::test]
+async fn a_telegram_token_is_rotated_at_most_once_a_minute() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_telegram_channel(telegram(ROW, OWNER));
+    let rotate = || {
+        fx.post("/api/user-telegram/resend-verification-code")
+            .as_owner()
+            .json(json!({ "itemId": ROW }))
+            .send()
+    };
+    rotate().await?.assert_ok();
+    let token = fx
+        .store
+        .get_telegram_channel(ROW)
+        .await?
+        .ok_or("gone")?
+        .verification_token;
+
+    fx.advance_ms(45_000);
+    rotate().await?.assert_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Please wait 15 seconds before rotating the Telegram verification code.",
+    );
+    let kept = fx.store.get_telegram_channel(ROW).await?.ok_or("gone")?;
+    assert_eq!(kept.verification_token, token);
+
+    fx.advance_ms(15_000);
+    rotate().await?.assert_ok();
+
+    let mut skewed = telegram(ROW, OWNER);
+    skewed.sent_at_ms = Some(fx.now_ms() + 10_000);
+    fx.store.insert_telegram_channel(skewed);
+    rotate().await?.assert_ok();
+    Ok(())
+}

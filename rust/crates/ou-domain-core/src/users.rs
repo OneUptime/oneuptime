@@ -1744,6 +1744,19 @@ async fn telegram_resend_verification_code(
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
     }
+    // The cooldown runs from the current token's issue; a token issued in the
+    // future has expired in Node's reading and may be replaced at once.
+    let now_ms = state.now_ms();
+    let retry_after = resend_retry_after_seconds(
+        rec.sent_at_ms.filter(|sent| *sent <= now_ms),
+        now_ms,
+        state.config.verification_resend_cooldown_seconds,
+    );
+    if retry_after > 0 {
+        return Err(DomainError::TooManyRequests(format!(
+            "Please wait {retry_after} seconds before rotating the Telegram verification code."
+        )));
+    }
     rec.verification_token = generate_random_secret_uuid();
     rec.sent_at_ms = Some(state.now_ms());
     state.store.upsert_telegram_channel(rec.clone()).await?;
