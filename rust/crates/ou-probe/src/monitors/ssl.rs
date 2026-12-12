@@ -5,6 +5,9 @@
 //! - Live `tokio-rustls` TLS handshake capturing peer certificate chain even on
 //!   verification failure, alongside strict WebPKI chain & hostname verification.
 
+use crate::monitors::network::{
+    connect_host, describe_attempts, HostConnectError, HostResolver, SystemResolver,
+};
 use crate::wire::SslMonitorResponse;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use parking_lot::Mutex;
@@ -21,7 +24,6 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 /// Errors returned by ASN.1 DER / X.509 parsing.
@@ -529,6 +531,34 @@ pub async fn check_ssl(
     timeout: Duration,
     extra_roots: &[CertificateDer<'static>],
 ) -> Result<SslMonitorResponse, String> {
+    check_ssl_with(&SystemResolver, host, port, timeout, extra_roots).await
+}
+
+/// The failure cause for connecting to `host:port` failing with `error`.
+fn connect_failure(host: &str, port: u16, error: HostConnectError) -> String {
+    let why = match error {
+        HostConnectError::LookupTimedOut | HostConnectError::TimedOut { .. } => {
+            return format!("TCP connect to {host}:{port} timed out");
+        }
+        HostConnectError::Lookup(e) => e.to_string(),
+        HostConnectError::NoAddresses => "could not resolve to any address".to_string(),
+        HostConnectError::Refused(errors) => match errors.as_slice() {
+            [only] => only.error.to_string(),
+            _ => describe_attempts(&errors),
+        },
+    };
+    format!("TCP connect to {host}:{port} failed: {why}")
+}
+
+/// [`check_ssl`] resolving `host` through `resolver`. The connect tries the host's addresses as
+/// Node's `net.connect` does, as the TS probe's `https.request` did.
+async fn check_ssl_with(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    extra_roots: &[CertificateDer<'static>],
+) -> Result<SslMonitorResponse, String> {
     let start = Instant::now();
     let provider = Arc::new(aws_lc_rs::default_provider());
     let mut root_store = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -565,10 +595,11 @@ pub async fn check_ssl(
             .map_err(|e| format!("invalid TLS server name '{host}': {e}"))?
     };
 
-    let tcp = tokio::time::timeout(timeout, TcpStream::connect((host, port)))
+    let deadline = tokio::time::Instant::now() + timeout;
+    let tcp = connect_host(resolver, host, port, deadline)
         .await
-        .map_err(|_| format!("TCP connect to {host}:{port} timed out"))?
-        .map_err(|e| format!("TCP connect to {host}:{port} failed: {e}"))?;
+        .map_err(|error| connect_failure(host, port, error))?
+        .stream;
 
     let connector = TlsConnector::from(Arc::new(tls_config));
     let tls_stream = tokio::time::timeout(timeout, connector.connect(server_name, tcp))
@@ -633,12 +664,13 @@ pub async fn check_ssl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{joined, FakeResolver};
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::ServerConfig;
     use std::error::Error;
-    use std::net::SocketAddr;
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     use tokio::io::AsyncWriteExt;
-    use tokio::net::{TcpListener, TcpSocket};
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
     use tokio::task::JoinHandle;
     use tokio_rustls::server::TlsStream;
     use tokio_rustls::TlsAcceptor;
@@ -1324,9 +1356,18 @@ mod tests {
     /// Starts a one-handshake TLS server on 127.0.0.1, returning its port.
     async fn start_tls_server(
         versions: &'static [&'static rustls::SupportedProtocolVersion],
+        leaf: (Vec<u8>, PrivateKeyDer<'static>),
+    ) -> std::io::Result<(u16, TlsServer)> {
+        start_tls_server_on(SocketAddr::from(([127, 0, 0, 1], 0)), versions, leaf).await
+    }
+
+    /// Starts a one-handshake TLS server on `addr`, returning its port.
+    async fn start_tls_server_on(
+        addr: SocketAddr,
+        versions: &'static [&'static rustls::SupportedProtocolVersion],
         (cert, key): (Vec<u8>, PrivateKeyDer<'static>),
     ) -> std::io::Result<(u16, TlsServer)> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let listener = TcpListener::bind(addr).await?;
         let port = listener.local_addr()?.port();
         Ok((
             port,
@@ -1342,7 +1383,7 @@ mod tests {
 
         let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await?;
 
-        server.await??;
+        joined(server).await??;
         assert_eq!(res.is_valid_certificate, Some(false));
         assert_eq!(
             res.certificate_validation_error_code.as_deref(),
@@ -1380,7 +1421,7 @@ mod tests {
         )
         .await?;
 
-        server.await??;
+        joined(server).await??;
         assert_eq!(res.is_valid_certificate, Some(true));
         assert_eq!(res.certificate_validation_error, None);
         assert_eq!(res.certificate_validation_error_code, None);
@@ -1392,7 +1433,8 @@ mod tests {
         let ca = TestCa::new()?;
         let (port, server) = start_tls_server(TLS12_ONLY, localhost_leaf(&ca)?).await?;
 
-        let res = check_ssl(
+        let res = check_ssl_with(
+            &FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::LOCALHOST)]),
             "localhost",
             port,
             Duration::from_secs(5),
@@ -1400,7 +1442,7 @@ mod tests {
         )
         .await?;
 
-        server.await??;
+        joined(server).await??;
         assert_eq!(res.tls_protocol.as_deref(), Some("TLSv1.2"));
         assert!(res
             .tls_cipher
@@ -1423,7 +1465,7 @@ mod tests {
         )
         .await?;
 
-        server.await??;
+        joined(server).await??;
         assert_eq!(res.is_valid_certificate, Some(false));
         assert_eq!(
             res.certificate_validation_error_code.as_deref(),
@@ -1449,7 +1491,7 @@ mod tests {
         )
         .await?;
 
-        server.await??;
+        joined(server).await??;
         assert_eq!(res.is_valid_certificate, Some(false));
         // Regression: real expiry errors used to be reported as UNABLE_TO_VERIFY_LEAF_SIGNATURE.
         assert_eq!(
@@ -1477,7 +1519,7 @@ mod tests {
         )
         .await?;
 
-        server.await??;
+        joined(server).await??;
         assert_eq!(res.is_valid_certificate, Some(false));
         assert_eq!(
             res.certificate_validation_error_code.as_deref(),
@@ -1501,7 +1543,7 @@ mod tests {
         // Regression: parsing this certificate panicked (aborting release builds).
         let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await?;
 
-        server.await??;
+        joined(server).await??;
         assert_eq!(res.created_at, None);
         assert!(res.expires_at.is_some());
         assert_eq!(res.common_name.as_deref(), Some("localhost"));
@@ -1520,7 +1562,7 @@ mod tests {
 
         let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await;
 
-        server.await??;
+        joined(server).await??;
         assert_eq!(
             res.err().as_deref(),
             Some("malformed ASN.1 DER structure: DER element extends past buffer")
@@ -1536,6 +1578,104 @@ mod tests {
                 .is_err_and(|e| e.starts_with("invalid TLS server name 'bad host name!'")),
             "{res:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_dual_stack_host_whose_ipv6_refuses_is_checked_over_ipv4() -> TestResult {
+        let ca = TestCa::new()?;
+        let (port, server) =
+            start_tls_server(rustls::DEFAULT_VERSIONS, localhost_leaf(&ca)?).await?;
+
+        let res = check_ssl_with(
+            &FakeResolver::answering(&[
+                IpAddr::V6(Ipv6Addr::LOCALHOST),
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ]),
+            "localhost",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_address_that_does_not_answer_is_left_for_the_next() -> TestResult {
+        // With a backlog of 0 and one connection already queued, Linux drops further SYNs.
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let silent = socket.listen(0)?;
+        let port = silent.local_addr()?.port();
+        let _queued = TcpStream::connect(silent.local_addr()?).await?;
+        let ca = TestCa::new()?;
+        let (_, server) = start_tls_server_on(
+            SocketAddr::from(([127, 0, 0, 2], port)),
+            rustls::DEFAULT_VERSIONS,
+            localhost_leaf(&ca)?,
+        )
+        .await?;
+
+        let res = check_ssl_with(
+            &FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::LOCALHOST), "127.0.0.2".parse()?]),
+            "localhost",
+            port,
+            Duration::from_secs(5),
+            std::slice::from_ref(&ca.cert),
+        )
+        .await?;
+
+        joined(server).await??;
+        assert_eq!(res.is_valid_certificate, Some(true));
+        // Half a second on the silent address, then the handshake with the next one.
+        assert!(res
+            .response_time_in_ms
+            .is_some_and(|ms| (500.0..5000.0).contains(&ms)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn connect_failures_name_the_host_and_say_why() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+        let both_closed =
+            FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::LOCALHOST), "127.0.0.2".parse()?]);
+        for (resolver, timeout, cause) in [
+            (
+                FakeResolver::failing("Name or service not known"),
+                Duration::from_secs(5),
+                format!("TCP connect to tls.example:{port} failed: Name or service not known"),
+            ),
+            (
+                FakeResolver::answering(&[]),
+                Duration::from_secs(5),
+                format!(
+                    "TCP connect to tls.example:{port} failed: could not resolve to any address"
+                ),
+            ),
+            (
+                FakeResolver::hanging(),
+                Duration::from_millis(50),
+                format!("TCP connect to tls.example:{port} timed out"),
+            ),
+            (
+                both_closed,
+                Duration::from_secs(5),
+                format!(
+                    "TCP connect to tls.example:{port} failed: \
+                     127.0.0.1:{port}: Connection refused (os error 111); \
+                     127.0.0.2:{port}: Connection refused (os error 111)"
+                ),
+            ),
+        ] {
+            let res = check_ssl_with(&resolver, "tls.example", port, timeout, &[]).await;
+            assert_eq!(res.err(), Some(cause));
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -1596,7 +1736,7 @@ mod tests {
 
         let res = check_ssl("127.0.0.1", port, Duration::from_secs(5), &[]).await;
 
-        server.await??;
+        joined(server).await??;
         let prefix = format!("TLS handshake with 127.0.0.1:{port} failed: ");
         assert!(
             res.as_ref().is_err_and(|e| e.starts_with(&prefix)),

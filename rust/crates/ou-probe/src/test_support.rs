@@ -3,6 +3,15 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+/// Waits up to 10 s for a spawned test task (a fake server, say) to finish: a check that
+/// went somewhere else fails its test instead of hanging it.
+pub(crate) async fn joined<T>(task: tokio::task::JoinHandle<T>) -> std::io::Result<T> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), task)
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(std::io::Error::other)
+}
+
 /// Items recorded by a fake ingest endpoint.
 pub(crate) type Collected = Arc<Mutex<Vec<serde_json::Value>>>;
 
