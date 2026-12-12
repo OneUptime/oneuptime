@@ -3,6 +3,7 @@
 //! RFC 8291 + RFC 8188 `aes128gcm` encryption/decryption, and DNS-pinned
 //! Outgoing Signed Webhooks.
 
+use crate::rules::is_js_truthy;
 use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 use aws_lc_rs::agreement::{
     agree, agree_ephemeral, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey, ECDH_P256,
@@ -658,7 +659,7 @@ pub enum ExpoRelayOutcome {
 }
 
 /// Expo's code for a push token that is gone (Node `EXPO_DEVICE_NOT_REGISTERED`).
-const EXPO_DEVICE_NOT_REGISTERED: &str = "DeviceNotRegistered";
+pub(crate) const EXPO_DEVICE_NOT_REGISTERED: &str = "DeviceNotRegistered";
 
 /// Whether a relay's `410` says Expo refused the token as gone (Node
 /// `PushNotificationService.isRelayDeviceNotRegisteredAnswer`): its body names
@@ -695,7 +696,7 @@ pub struct ExpoPushReceipt {
 
 /// What a push token is replaced with where people read about a send (Node
 /// `PushNotificationService.withoutPushToken`).
-const PUSH_TOKEN_MARKER: &str = "[push token]";
+pub(crate) const PUSH_TOKEN_MARKER: &str = "[push token]";
 
 /// Where the `ExponentPushToken[...]` or `ExpoPushToken[...]` (any case) starting at
 /// `start` ends, if one does. What is inside the brackets stops at an opening bracket as
@@ -778,7 +779,7 @@ const CRITICAL_ALERT_SOUNDS: [(&str, &str, &str); 6] = [
 
 /// Whether a push's data value is an address it opens, which is never cut (Node
 /// `PushNotificationService.ts` `isAddress`): `http(s)://`, `//` or `/`.
-fn is_push_address(value: &str) -> bool {
+pub(crate) fn is_push_address(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://") || value.starts_with('/')
 }
@@ -982,6 +983,113 @@ impl ExpoPushClient {
             }
         }
         Ok(results)
+    }
+
+    /// Whether pushes are sent with an Expo access token (Node
+    /// `PushNotificationService.hasExpoAccessToken`): what the push relay sends with.
+    pub fn has_access_token(&self) -> bool {
+        self.access_token
+            .as_deref()
+            .is_some_and(|token| !token.is_empty())
+    }
+
+    /// A request to Expo as `expo-server-sdk`'s `requestAsync` makes it: the access
+    /// token as bearer, and Expo's `data` answered when Expo answers `200` with JSON
+    /// naming no `errors`. Any other answer fails, with every push token in it scrubbed.
+    async fn expo_api_request(
+        &self,
+        url: &str,
+        provider: &str,
+        body: &Value,
+    ) -> Result<Value, MessagingError> {
+        // The relay sends only with a token (`has_access_token`).
+        let token = self.access_token.as_deref().unwrap_or_default();
+        let response = self
+            .client
+            .post(url)
+            .header(http::header::ACCEPT, "application/json")
+            .bearer_auth(token)
+            .json(body)
+            .send()
+            .await
+            .map_err(expo_transport_error)?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(expo_transport_error)?;
+        let refused = |message: String| MessagingError::Provider {
+            provider: provider.to_owned(),
+            status_code: status,
+            message: scrub_expo_push_tokens(&message),
+        };
+        if status != 200 {
+            return Err(refused(text));
+        }
+        let answer: Value = serde_json::from_str(&text).map_err(|_| refused(text.clone()))?;
+        if answer.get("errors").is_some_and(is_js_truthy) {
+            return Err(refused(answer["errors"].to_string()));
+        }
+        Ok(answer.get("data").cloned().unwrap_or(Value::Null))
+    }
+
+    /// Sends one push, as Node's push relay hands it to Expo
+    /// (`PushNotificationService.sendRelayPushNotification`, `expo-server-sdk`'s
+    /// `sendPushNotificationsAsync`), and answers Expo's ticket for it. Expo's `429` is
+    /// asked again after each of `rate_limit_waits` in turn, as the SDK's
+    /// `promise-retry` does (a second, then two); any answer but one ticket fails.
+    pub async fn send_relay_push(
+        &self,
+        message: &Value,
+        rate_limit_waits: &[Duration],
+    ) -> Result<Value, MessagingError> {
+        let payload = Value::Array(vec![message.clone()]);
+        let mut retries = 0;
+        let data = loop {
+            let answer = self
+                .expo_api_request(&self.send_url, "ExpoPush", &payload)
+                .await;
+            let wait = match &answer {
+                Err(MessagingError::Provider {
+                    status_code: 429, ..
+                }) => rate_limit_waits.get(retries),
+                _ => None,
+            };
+            let Some(wait) = wait else {
+                break answer?;
+            };
+            retries += 1;
+            tokio::time::sleep(*wait).await;
+        };
+        match data {
+            Value::Array(mut tickets) if tickets.len() == 1 => Ok(tickets.remove(0)),
+            other => Err(MessagingError::Provider {
+                provider: "ExpoPush".to_owned(),
+                status_code: 200,
+                message: format!("Expected Expo to respond with 1 ticket but got {other}"),
+            }),
+        }
+    }
+
+    /// The receipts Expo holds for `receipt_ids`, by id, as `expo-server-sdk`'s
+    /// `getPushNotificationReceiptsAsync` reads them: a receipt not ready yet is not
+    /// among them, and an answer that is no map of them fails.
+    pub async fn fetch_receipts(
+        &self,
+        receipt_ids: &[String],
+    ) -> Result<Map<String, Value>, MessagingError> {
+        match self
+            .expo_api_request(
+                &self.receipts_url,
+                "ExpoReceipts",
+                &json!({ "ids": receipt_ids }),
+            )
+            .await?
+        {
+            Value::Object(receipts) => Ok(receipts),
+            other => Err(MessagingError::Provider {
+                provider: "ExpoReceipts".to_owned(),
+                status_code: 200,
+                message: format!("Expected Expo to respond with a map from receipt IDs to receipts but received {other}"),
+            }),
+        }
     }
 }
 

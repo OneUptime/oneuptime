@@ -113,8 +113,6 @@ async fn router_unconfigured_503_and_error_paths() -> TestResult {
         ),
         ("/telegram/send", json!({ "chat_id": "123", "text": "hi" })),
         ("/whatsapp/send", json!({ "to": "+1555", "body": "hi" })),
-        ("/push-relay/send", json!({ "messages": [] })),
-        ("/push-relay/receipts", json!({ "receipt_ids": ["r1"] })),
         (
             "/server-test/send",
             json!({ "to": "a@b.c", "from_email": "f@b.c", "subject": "s", "html": "<p>h</p>" }),

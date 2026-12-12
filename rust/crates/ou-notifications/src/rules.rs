@@ -1576,6 +1576,18 @@ pub struct PlannedWorkspaceAction {
     pub matched_rule_ids: Vec<String>,
 }
 
+/// Whether JavaScript reads a JSON value as true: anything but `false`, `0`, `""` and
+/// `null`.
+pub(crate) fn is_js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
 /// A text as Node's `Number(text)` reads it, `None` where that is `NaN`, so that the two
 /// compare as numbers exactly where `doesConditionMatch` does: a blank text is 0,
 /// `Infinity` is a number, and so are `0x`, `0o` and `0b` integers.

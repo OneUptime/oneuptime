@@ -1311,8 +1311,9 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         expo_client: Some(Arc::new(ExpoPushClient::new(
             format!("{base}/expo/send"),
             format!("{base}/expo/receipts"),
-            None,
+            Some("expo-tok".to_owned()),
         ))),
+        push_relay_server_enabled: true,
         slack_client: Some(Arc::new(SlackClient::new(&base, false))),
         slack_signing_secret: Some("slack-sec".to_owned()),
         teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
@@ -1601,28 +1602,22 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         assert_eq!(st, StatusCode::OK);
 
         // Push relay send & receipts
-        let (st, _) = send_json(
+        let (st, v) = send_json(
             &app,
             &format!("{prefix}/push-relay/send"),
-            json!({
-                "targets": [{
-                    "to": "ExponentPushToken[a]",
-                    "title": "T",
-                    "body": "B",
-                    "level": "critical",
-                    "url": null
-                }]
-            }),
+            json!({ "to": "ExponentPushToken[a]", "title": "T", "body": "B" }),
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
-        let (st, _) = send_json(
+        assert_eq!(v, json!({ "success": true, "receiptId": "t1" }));
+        let (st, v) = send_json(
             &app,
             &format!("{prefix}/push-relay/receipts"),
-            json!({ "ticket_ids": ["t1"] }),
+            json!({ "ids": ["t1"] }),
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
+        assert_eq!(v, json!({ "receipts": { "t1": { "status": "ok" } } }));
 
         // Server test send (email & sms)
         let (st, _) = send_json(

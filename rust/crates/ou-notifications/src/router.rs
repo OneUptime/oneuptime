@@ -5,9 +5,8 @@ use crate::email::{
 };
 use crate::messaging_push::{
     can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
-    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget,
-    ExpoRelayOutcome, TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus,
-    WhatsAppSendsOnTheirWay,
+    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, TelegramClient,
+    WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSendsOnTheirWay,
 };
 use crate::rules::js_number;
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
@@ -27,7 +26,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use ou_http_kit::{verify_slack_signature, SsrfPolicy};
+use ou_security::ClientIpResolver;
 use parking_lot::Mutex;
+use push_relay::push_relay_routes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -35,6 +36,15 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
+
+mod answers;
+mod push_relay;
+
+pub use push_relay::{
+    read_push_relay_server_enabled, PushRelayRateLimits, RelayRateLimiter, RelayRouteRateLimit,
+    MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST, PUSH_RELAY_NOT_SERVED_MESSAGE,
+    RELAY_RATE_LIMITER_MAX_ENTRIES, RELAY_RATE_LIMIT_PER_ADDRESS,
+};
 
 /// Provider secrets used by `POST /email/events/{provider}`.
 #[derive(Debug, Clone, Default)]
@@ -69,6 +79,21 @@ pub struct NotificationRouterState {
     /// The `/whatsapp/send` requests Meta has not answered yet.
     pub whatsapp_sends: WhatsAppSendsOnTheirWay,
     pub expo_client: Option<Arc<ExpoPushClient>>,
+    /// Whether this server relays pushes for servers without Expo credentials of their
+    /// own (Node `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED`); everywhere else the relay's
+    /// routes answer `404`. It sends with `expo_client`, which holds `EXPO_ACCESS_TOKEN`.
+    pub push_relay_server_enabled: bool,
+    /// Each relay route's requests a minute, per client address and per IPv6 `/64`.
+    pub push_relay_rate_limits: PushRelayRateLimits,
+    /// Where a request comes from, behind the proxies this server trusts
+    /// (`TRUSTED_PROXY_HOPS`); the relay's rate limits count by it.
+    pub client_ip_resolver: ClientIpResolver,
+    /// How long the relay waits for Expo to take a push (`EXPO_PUSH_SEND_TIMEOUT_MS`).
+    pub expo_send_timeout: Duration,
+    /// How long the relay waits for Expo's receipts (`EXPO_PUSH_RECEIPTS_REQUEST_TIMEOUT_MS`).
+    pub expo_receipts_timeout: Duration,
+    /// The waits before asking Expo again after its `429`, as `expo-server-sdk` waits.
+    pub expo_rate_limit_waits: [Duration; 2],
     pub slack_client: Option<Arc<SlackClient>>,
     pub slack_signing_secret: Option<String>,
     pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
@@ -87,6 +112,7 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_telegram_client", &self.telegram_client.is_some())
             .field("has_whatsapp_client", &self.whatsapp_client.is_some())
             .field("has_expo_client", &self.expo_client.is_some())
+            .field("push_relay_server_enabled", &self.push_relay_server_enabled)
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
@@ -115,6 +141,12 @@ impl Default for NotificationRouterState {
             whatsapp_statuses: Mutex::new(HashMap::new()),
             whatsapp_sends: WhatsAppSendsOnTheirWay::default(),
             expo_client: None,
+            push_relay_server_enabled: false,
+            push_relay_rate_limits: PushRelayRateLimits::default(),
+            client_ip_resolver: ClientIpResolver::default(),
+            expo_send_timeout: Duration::from_secs(30),
+            expo_receipts_timeout: Duration::from_secs(30),
+            expo_rate_limit_waits: [Duration::from_secs(1), Duration::from_secs(2)],
             slack_client: None,
             slack_signing_secret: None,
             teams_client: None,
@@ -182,7 +214,7 @@ fn twilio_webhook_urls(public_base_url: &str, headers: &HeaderMap, uri: &Uri) ->
 /// Build the complete notification Axum router mounted at BOTH `/*` and `/api/notification/*`,
 /// plus workspace endpoints `/api/slack/*`, `/api/microsoft-bot/*`, and `/api/microsoft-teams/*`.
 pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
-    let core = core_notification_routes();
+    let core = core_notification_routes(&state);
     Router::new()
         .merge(core.clone())
         .nest("/api/notification", core)
@@ -190,7 +222,9 @@ pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
         .with_state(state)
 }
 
-fn core_notification_routes() -> Router<Arc<NotificationRouterState>> {
+fn core_notification_routes(
+    state: &Arc<NotificationRouterState>,
+) -> Router<Arc<NotificationRouterState>> {
     Router::new()
         .route("/email/send", post(handle_email_send))
         .route("/email/events/{provider}", post(handle_email_events))
@@ -236,8 +270,7 @@ fn core_notification_routes() -> Router<Arc<NotificationRouterState>> {
             get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
         )
         .route("/webhook/send", post(handle_outgoing_webhook_send))
-        .route("/push-relay/send", post(handle_push_relay_send))
-        .route("/push-relay/receipts", post(handle_push_relay_receipts))
+        .nest_service("/push-relay", push_relay_routes(Arc::clone(state)))
         .route("/server-test/send", post(handle_server_test_send))
 }
 
@@ -1155,89 +1188,6 @@ async fn handle_outgoing_webhook_send(
     {
         Ok(delivery) => (StatusCode::OK, Json(delivery)).into_response(),
         Err(e) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
-    }
-}
-
-/// The words Node's relay answers a gone device's push with
-/// (`PushNotificationService.getRelayDeviceNotRegisteredAnswer`). A sender stops
-/// pushing to the token only on a `410` whose `details.error` says
-/// `DeviceNotRegistered` (`isRelayDeviceNotRegisteredAnswer`).
-const EXPO_DEVICE_NOT_REGISTERED_EXPLANATION: &str = "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.";
-
-/// Expo's refusal of a push as Node's relay answers it
-/// (`PushNotificationService.getRelayExpoRefusalAnswer`): Expo's message, and its code
-/// in `details.error` when it names one.
-fn expo_refusal_answer(refusal: &str) -> Value {
-    let refusal_json: Value = serde_json::from_str(refusal).unwrap_or(Value::Null);
-    let details = refusal_json
-        .pointer("/details/error")
-        .and_then(Value::as_str)
-        .map_or_else(|| json!({}), |code| json!({ "error": code }));
-    json!({
-        "message": refusal_json.get("message").and_then(Value::as_str).unwrap_or(refusal),
-        "details": details,
-    })
-}
-
-#[derive(Debug, Deserialize)]
-struct PushRelaySendRequest {
-    targets: Vec<ExpoPushTarget>,
-}
-
-async fn handle_push_relay_send(
-    State(state): State<Arc<NotificationRouterState>>,
-    Json(req): Json<PushRelaySendRequest>,
-) -> Response {
-    let Some(client) = &state.expo_client else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "expo push client not configured",
-        );
-    };
-    // Answered as Node's relay (`API/PushRelay.ts`) answers: `410` when Expo says the
-    // device's token is gone, so the sender stops pushing to it, and `422` when Expo
-    // refused the push itself.
-    match client.send_batch(&req.targets).await {
-        Ok(ExpoRelayOutcome::Tickets(tickets)) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "tickets": tickets })),
-        )
-            .into_response(),
-        Ok(ExpoRelayOutcome::GoneDeactivate(_)) => (
-            StatusCode::GONE,
-            Json(json!({
-                "message": EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
-                "details": { "error": "DeviceNotRegistered" },
-            })),
-        )
-            .into_response(),
-        Ok(ExpoRelayOutcome::InvalidPayload(refusal)) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(expo_refusal_answer(&refusal)),
-        )
-            .into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct PushRelayReceiptsRequest {
-    ticket_ids: Vec<String>,
-}
-
-async fn handle_push_relay_receipts(
-    State(state): State<Arc<NotificationRouterState>>,
-    Json(req): Json<PushRelayReceiptsRequest>,
-) -> Response {
-    let Some(client) = &state.expo_client else {
-        return json_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "expo push client not configured",
-        );
-    };
-    match client.poll_receipts(&req.ticket_ids).await {
-        Ok(receipts) => (StatusCode::OK, Json(receipts)).into_response(),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
     }
 }
 

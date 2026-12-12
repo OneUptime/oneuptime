@@ -2567,6 +2567,8 @@ dependencies = [
  "ou-cache",
  "ou-http-kit",
  "ou-markdown",
+ "ou-security",
+ "ou-wire",
  "parking_lot",
  "percent-encoding",
  "reqwest",
