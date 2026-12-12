@@ -485,19 +485,13 @@ async fn ingress_fallback_handler(State(ctx): State<Arc<RouterContext>>, req: Re
         );
     }
 
-    let mut resp = ctx
+    // X-Forwarded-Proto is what nginx tells the App (`proxy_set_header`), never the client.
+    let response = ctx
         .state
         .spa
         .handle_request(&headers, &uri, client_ip)
         .await;
-    if let Ok(val) = HeaderValue::from_str(&req_id) {
-        resp.headers_mut().insert(HEADER_X_REQUEST_ID.clone(), val);
-    }
-    resp.headers_mut().insert(
-        HEADER_X_FORWARDED_PROTO.clone(),
-        HeaderValue::from_static(forwarded_proto),
-    );
-    resp
+    with_request_id(response, &req_id)
 }
 
 /// Top-level TLS + HTTP/HTTPS ingress server hosting `rustls` (with PQC + SNI),

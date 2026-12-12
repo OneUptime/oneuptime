@@ -845,3 +845,25 @@ async fn acme_challenges_are_answered_as_the_app_answers_them() -> TestResult {
     );
     Ok(())
 }
+
+/// nginx sends X-Forwarded-Proto to the App (`proxy_set_header`), never to the client.
+#[tokio::test]
+async fn answers_do_not_say_x_forwarded_proto() -> TestResult {
+    let (_, app) = ingress(&[])?;
+    for headers in [
+        &[("host", "localhost")][..],
+        &[("host", "localhost"), ("x-forwarded-proto", "https")][..],
+    ] {
+        let response = answer(
+            &app,
+            get_from("127.0.0.1:50000".parse()?, "/dashboard", headers)?,
+        )
+        .await?;
+        assert_eq!(
+            header_of(&response, "x-forwarded-proto"),
+            None,
+            "{headers:?}"
+        );
+    }
+    Ok(())
+}
