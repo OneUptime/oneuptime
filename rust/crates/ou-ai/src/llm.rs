@@ -2146,16 +2146,20 @@ fn parse_openai_response(
         Some(Value::String(s)) => raw_content.push_str(s),
         Some(Value::Array(parts)) => {
             for part in parts {
-                if let Some(obj) = part.as_object() {
-                    let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
-                    if ty == "thinking" || ty == "reasoning" {
-                        let r = read_part_text(obj);
-                        if !r.is_empty() {
-                            external_reasoning.push(r);
+                match part {
+                    Value::String(text) => raw_content.push_str(text),
+                    Value::Object(obj) => {
+                        let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                        if ty == "thinking" || ty == "reasoning" {
+                            let r = read_part_text(obj);
+                            if !r.is_empty() {
+                                external_reasoning.push(r);
+                            }
+                        } else if let Some(t) = obj.get("text").and_then(Value::as_str) {
+                            raw_content.push_str(t);
                         }
-                    } else if let Some(t) = obj.get("text").and_then(Value::as_str) {
-                        raw_content.push_str(t);
                     }
+                    _ => {}
                 }
             }
         }
@@ -2166,7 +2170,7 @@ fn parse_openai_response(
         if let Some(r) = message
             .get(key)
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim_matches(is_js_white_space).is_empty())
         {
             external_reasoning.push(r.to_string());
         }
@@ -2188,16 +2192,13 @@ fn parse_openai_response(
     };
 
     let tool_calls = parse_openai_tool_calls(message.get("tool_calls"));
-    let finish_reason = choice
-        .get("finish_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let stop_reason = match finish_reason {
-        "length" => Some(StopReason::Length),
-        "tool_calls" | "function_call" => Some(StopReason::ToolUse),
-        "stop" => Some(StopReason::Stop),
-        _ if tool_calls.as_ref().is_some_and(|c| !c.is_empty()) => Some(StopReason::ToolUse),
-        _ => Some(StopReason::Stop),
+    // Node: cut off is "length"; otherwise any tool call makes it tool use.
+    let stop_reason = if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
+        StopReason::Length
+    } else if tool_calls.is_some() {
+        StopReason::ToolUse
+    } else {
+        StopReason::Stop
     };
 
     let usage = root.get("usage").and_then(Value::as_object).map(|u| {
@@ -2210,16 +2211,9 @@ fn parse_openai_response(
             .get("total_tokens")
             .and_then(Value::as_u64)
             .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
-        let cached_input_tokens = u
-            .get("prompt_tokens_details")
-            .and_then(Value::as_object)
-            .and_then(|d| d.get("cached_tokens"))
-            .and_then(Value::as_u64);
-        let cache_creation_tokens = u
-            .get("prompt_tokens_details")
-            .and_then(Value::as_object)
-            .and_then(|d| d.get("cache_creation_tokens"))
-            .and_then(Value::as_u64);
+        let details = u.get("prompt_tokens_details");
+        let cached_input_tokens = token_count(details.and_then(|d| d.get("cached_tokens")));
+        let cache_creation_tokens = token_count(details.and_then(|d| d.get("cache_write_tokens")));
         LLMUsage {
             prompt_tokens,
             completion_tokens,
@@ -2232,75 +2226,70 @@ fn parse_openai_response(
     Ok(LLMCompletionResponse {
         content: reading.answer,
         tool_calls,
-        stop_reason,
+        stop_reason: Some(stop_reason),
         usage,
         model_name: Some(model_name),
         reasoning,
     })
 }
 
-fn parse_openai_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMToolCall>> {
-    let arr = raw?.as_array()?;
-    let mut out = Vec::new();
-    for (idx, item) in arr.iter().enumerate() {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let id = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("call_{idx}"));
-        let Some(func) = obj.get("function").and_then(Value::as_object) else {
-            continue;
-        };
-        let name = func
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let (arguments, arguments_parse_error) = parse_tool_arguments(func.get("arguments"));
-        out.push(LLMToolCall {
-            id,
-            name,
-            arguments,
-            arguments_parse_error,
-        });
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+/// Node's `readTokenCount`: a count above 0, rounded down; anything else is none.
+fn token_count(value: Option<&Value>) -> Option<u64> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|count| *count > 0.0)
+        .map(|count| count.floor() as u64)
 }
 
-/// Parses tool call arguments while preserving parse errors instead of throwing.
+/// Node's `parseOpenAIToolCalls`: every call kept, in order, one without an
+/// id named by its place (`tool_call_<index>`).
+fn parse_openai_tool_calls(raw: Option<&Value>) -> Option<Vec<LLMToolCall>> {
+    let calls: Vec<LLMToolCall> = raw?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let function = item.get("function");
+            let (arguments, arguments_parse_error) =
+                parse_tool_arguments(function.and_then(|f| f.get("arguments")));
+            LLMToolCall {
+                id: item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map_or_else(|| format!("tool_call_{index}"), ToString::to_string),
+                name: function
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                arguments,
+                arguments_parse_error,
+            }
+        })
+        .collect();
+    (!calls.is_empty()).then_some(calls)
+}
+
+/// Node's `parseToolCallArguments`: missing or empty arguments are an empty
+/// object, a parse error is kept instead of thrown. Arguments sent as an
+/// object are read as they are (as Node's Ollama branch reads them); a JSON
+/// value that is no object is refused, where Node passes it through.
 pub fn parse_tool_arguments(raw: Option<&Value>) -> (Map<String, Value>, Option<String>) {
-    match raw {
-        None | Some(Value::Null) => (Map::new(), None),
-        Some(Value::Object(map)) => (map.clone(), None),
-        Some(Value::String(s)) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return (Map::new(), None);
-            }
-            match serde_json::from_str::<Value>(trimmed) {
-                Ok(Value::Object(map)) => (map, None),
-                Ok(_) => (
-                    Map::new(),
-                    Some("Tool arguments JSON must be an object".to_string()),
-                ),
-                Err(e) => (
-                    Map::new(),
-                    Some(format!("Invalid tool arguments JSON: {e}")),
-                ),
-            }
-        }
-        Some(_) => (
-            Map::new(),
-            Some("Tool arguments must be a JSON object or JSON string".to_string()),
-        ),
+    const MALFORMED: &str = "Tool arguments were malformed JSON and could not be parsed.";
+    const NOT_AN_OBJECT: &str = "Tool arguments were not a JSON object.";
+    let parsed = match raw {
+        None | Some(Value::Null) => return (Map::new(), None),
+        Some(Value::String(text)) if text.is_empty() => return (Map::new(), None),
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(value) => value,
+            Err(_) => return (Map::new(), Some(MALFORMED.to_string())),
+        },
+        Some(other) => other.clone(),
+    };
+    match parsed {
+        Value::Object(map) => (map, None),
+        _ => (Map::new(), Some(NOT_AN_OBJECT.to_string())),
     }
 }
 

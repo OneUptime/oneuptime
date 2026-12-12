@@ -77,7 +77,7 @@ async fn start_mock_llm_server(
                         "prompt_tokens": 120,
                         "completion_tokens": 30,
                         "total_tokens": 150,
-                        "prompt_tokens_details": { "cached_tokens": 40, "cache_creation_tokens": 10 }
+                        "prompt_tokens_details": { "cached_tokens": 40, "cache_write_tokens": 10 }
                     }
                 }))
                 .into_response()

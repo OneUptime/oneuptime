@@ -1,0 +1,117 @@
+//! A provider's answer, read as Node's LLMService reads it
+//! (parseOpenAIResponse, parseAnthropicResponse, the Ollama branch and
+//! toAnswer in packages/Common/Server/Utils/LLM/LLMService.ts).
+
+use ou_ai::*;
+use serde_json::{json, Map, Value};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn read(llm_type: LlmType, body: &Value) -> Result<LLMCompletionResponse, LlmError> {
+    parse_provider_response(llm_type, "requested-model", body.to_string().as_bytes())
+}
+
+fn call(id: &str, name: &str, arguments: Value, error: Option<&str>) -> LLMToolCall {
+    LLMToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments: match arguments {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        },
+        arguments_parse_error: error.map(ToString::to_string),
+    }
+}
+
+const MALFORMED: &str = "Tool arguments were malformed JSON and could not be parsed.";
+const NOT_AN_OBJECT: &str = "Tool arguments were not a JSON object.";
+
+#[test]
+fn an_openai_wire_answer_is_read_as_node_reads_it() -> TestResult {
+    // Tool calls make it tool use whatever the finish reason, unless the
+    // answer was cut off; "tool_calls" without any is a stop.
+    let with_calls = |finish: &str| {
+        json!({"choices": [{"finish_reason": finish, "message": {"content": "x", "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "search_logs", "arguments": "{}"}}
+        ]}}]})
+    };
+    assert_eq!(
+        read(LlmType::OpenAI, &with_calls("stop"))?.stop_reason,
+        Some(StopReason::ToolUse)
+    );
+    assert_eq!(
+        read(LlmType::OpenAI, &with_calls("length"))?.stop_reason,
+        Some(StopReason::Length)
+    );
+    let no_calls =
+        json!({"choices": [{"finish_reason": "tool_calls", "message": {"content": "done"}}]});
+    assert_eq!(
+        read(LlmType::OpenAI, &no_calls)?.stop_reason,
+        Some(StopReason::Stop)
+    );
+
+    // Every call is kept; one without an id is named by its place. Arguments
+    // that are no JSON object are refused (Node passes a JSON array or number
+    // through as the "object"; the port cannot), arguments sent as an object
+    // are read as they are (Node's OpenAI branch would call them malformed;
+    // its Ollama branch reads them), and missing ones are an empty object.
+    let answer = read(
+        LlmType::Groq,
+        &json!({"choices": [{"message": {"content": "", "tool_calls": [
+            {"function": {"name": "query_metrics", "arguments": "{\"metric\":\"cpu\"}"}},
+            "not a call",
+            {"id": "c"},
+            {"id": "", "function": {"name": "bad", "arguments": "{oops"}},
+            {"id": "e", "function": {"name": "list", "arguments": "[1]"}},
+            {"id": "f", "function": {"name": "num", "arguments": 5}},
+            {"id": "g", "function": {"name": "obj", "arguments": {"a": 1}}},
+            {"id": "h", "function": {"name": "blank", "arguments": "  "}}
+        ]}}]}),
+    )?;
+    assert_eq!(
+        answer.tool_calls,
+        Some(vec![
+            call(
+                "tool_call_0",
+                "query_metrics",
+                json!({"metric": "cpu"}),
+                None
+            ),
+            call("tool_call_1", "", json!({}), None),
+            call("c", "", json!({}), None),
+            call("tool_call_3", "bad", json!({}), Some(MALFORMED)),
+            call("e", "list", json!({}), Some(NOT_AN_OBJECT)),
+            call("f", "num", json!({}), Some(NOT_AN_OBJECT)),
+            call("g", "obj", json!({"a": 1}), None),
+            call("h", "blank", json!({}), Some(MALFORMED)),
+        ])
+    );
+    assert_eq!(answer.stop_reason, Some(StopReason::ToolUse));
+
+    // Cached and cache-write tokens from prompt_tokens_details, a count of 0
+    // being none.
+    let answer = read(
+        LlmType::OpenAI,
+        &json!({"choices": [{"message": {"content": "ok"}}], "usage": {
+            "prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
+            "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 3}
+        }}),
+    )?;
+    let usage = answer.usage.ok_or("no usage")?;
+    assert_eq!(usage.cached_input_tokens, None);
+    assert_eq!(usage.cache_creation_tokens, Some(3));
+    assert_eq!(usage.total_tokens, 12);
+
+    // A content part that is a string is text; reasoning parts are not.
+    let answer = read(
+        LlmType::Mistral,
+        &json!({"choices": [{"message": {"content": [
+            "The deploy",
+            {"type": "thinking", "thinking": "plan"},
+            {"type": "text", "text": " is the cause."},
+            7
+        ]}}]}),
+    )?;
+    assert_eq!(answer.content, "The deploy is the cause.");
+    Ok(())
+}
