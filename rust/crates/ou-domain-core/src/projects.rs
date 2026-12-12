@@ -5,9 +5,9 @@
 use crate::state::{CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
-    assert_master_admin, assert_permitted_in_project, assert_tenant_scoped, authenticate,
-    no_store_json, parse_json_object, parse_uuid, DomainError,
+    assert_authenticated_user, assert_credential_can_write, assert_master_admin,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, no_store_json,
+    parse_json_object, parse_uuid, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -1227,7 +1227,9 @@ async fn invitation_emails_not_sent_in_projects(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_credentials_present(&props)?;
+    // The Admin Dashboard's question, across every project: master
+    // administrators only (Node's TeamMemberAPI: MasterAdminAuthorization).
+    assert_master_admin(&props)?;
 
     let requested: HashSet<String> = payload
         .get("projectIds")
@@ -1248,9 +1250,6 @@ async fn invitation_emails_not_sent_in_projects(
         }
         let pid = m.project_id.to_ascii_lowercase();
         if !requested.is_empty() && !requested.contains(&pid) {
-            continue;
-        }
-        if !(props.is_root || props.is_master_admin || props.tenant_access(&pid).is_some()) {
             continue;
         }
         unsent.push(json!({

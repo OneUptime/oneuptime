@@ -1198,7 +1198,7 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
 }
 
 #[tokio::test]
-async fn pending_invitations_across_projects_are_those_the_caller_can_see() -> TestResult {
+async fn pending_invitations_across_projects_are_for_master_administrators() -> TestResult {
     let fx = Fixture::new()?;
     seed_support_team(&fx);
     let mut elsewhere = membership(ELSEWHERE_MEMBERSHIP, SUPPORT_TEAM, OUTSIDER, "x@other.test");
@@ -1235,8 +1235,13 @@ async fn pending_invitations_across_projects_are_those_the_caller_can_see() -> T
             "count": 1,
         })
     );
-    let owner = fx.post(uri).as_owner().send().await?;
-    assert_eq!(ids(&owner), [PENDING_MEMBERSHIP]);
+    // Every project's invitations are the Admin Dashboard's to read: not
+    // even an owner sees them through this route, their own project's either.
+    for call in [fx.post(uri).as_owner(), fx.post(uri).as_api_key()] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
     fx.post(uri)
         .send()
         .await?
