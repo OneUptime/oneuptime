@@ -1,0 +1,725 @@
+//! Complete typed OneUptime worker job catalog (351 Core + 21 Enterprise jobs)
+//! and trait-based domain executor adapter registry.
+//!
+//! Covers every Wave A & Wave B domain across `packages/App/FeatureSet/Workers/Jobs/**`
+//! and `ee/Server/**`:
+//! - All **351** core jobs (20 `WorkerCritical`, 19 `WorkerNotifications`, 65 owner-dispatched
+//!   + 1 `OwnerNotifications:Dispatch`, 1 `BasicCron` `ServerAlerts:Standby`, plus all other
+//!     scheduled crons and one-off `JobDictionary` handlers; **0** `allowOverlap = true`).
+//! - All **21** Enterprise jobs (the 19 scheduled `ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES` +
+//!   2 EE billing one-offs) cleanly gated behind `ee_enabled: bool`. When `ee_enabled == false`,
+//!   Community Edition registers no-op placeholder handlers for the 19 scheduled EE job names
+//!   (`EnterpriseLoader.registerMissingJobPlaceholders` parity) so legacy schedules never fail.
+
+use crate::cron::{
+    cron_time, CronOptions, CronRegistrationOutcome, HandlerError, JobDictionary, WorkerJobContext,
+    WorkerJobHandler,
+};
+use crate::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
+use crate::queues::{QueueName, WorkerQueuesSetting};
+use async_trait::async_trait;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+#[path = "catalog_data.rs"]
+mod catalog_data;
+
+/// Exact count of core OneUptime worker jobs.
+pub const CORE_JOB_COUNT: usize = 351;
+
+/// Exact count of scheduled Enterprise-owned job names (`ENTERPRISE_OWNED_JOB_NAMES`).
+pub const ENTERPRISE_SCHEDULED_JOB_COUNT: usize = 19;
+
+/// Exact count of total Enterprise worker jobs (19 scheduled + 2 billing one-offs).
+pub const ENTERPRISE_TOTAL_JOB_COUNT: usize = 21;
+
+/// Exact 19 scheduled Enterprise-owned job names (`App/Utils/EnterpriseLoader.ts`).
+pub const ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES: [&str; 19] = [
+    "AuditLog:EndSessionsThatRanOut",
+    "AuditLogExport:ExportAuditLogs",
+    "Backup:RunBackups",
+    "EnterpriseLicense:ReconcileInstanceUsage",
+    "EnterpriseLicense:ReportUserCount",
+    "EnterpriseLicense:SendCustomerLicenseEmails",
+    "EnterpriseLicense:SendLicenseNotificationEmails",
+    "EnterpriseMarketplace:ReportUsage",
+    "InstanceHealth:EvaluatePostgresHealth",
+    "InstanceHealth:EvaluateRedisHealth",
+    "Marketplace:ReportUsage",
+    "Marketplace:SyncPurchases",
+    "Marketplace:VercelBilling",
+    "MeteredPlan:ReportTelemetryMeteredPlan",
+    "OnCallDutyPolicy:AddCustomChannelToEveryonesRules",
+    "PaymentProvider:CheckSubscriptionStatus",
+    "PaymentProvider:PopulatePlanNameInProject",
+    "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
+    "PaymentProvider:UpdateTeamMembersIfNull",
+];
+
+/// Functional domain owning a worker job across Wave A, Wave B, and Enterprise Edition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum JobDomain {
+    /// AI & AI Agent autonomy/PR/token lifecycle.
+    Ai,
+    /// AI Chat investigations & daily limit recovery.
+    AiChat,
+    /// Preventive AI Insights telemetry scan.
+    AiInsight,
+    /// Auto-remediation suggestion settlement & verification.
+    AutoRemediation,
+    /// Alert retention & cleanup.
+    Alert,
+    /// Alert episode auto-resolve & inactivity resolution.
+    AlertEpisode,
+    /// Alert-to-incident declaration rules.
+    AlertIncidentRule,
+    /// Incident lifecycle, subscriber notifications, retention.
+    Incident,
+    /// Incident episode lifecycle & subscriber notifications.
+    IncidentEpisode,
+    /// Incident SLA breach & reminder checks.
+    IncidentSla,
+    /// Collaborative postmortem document settlement & mentions.
+    Postmortem,
+    /// On-call duty policies, schedules, reminders, shift handoffs.
+    OnCallDuty,
+    /// User on-call notification log execution & settlement.
+    UserOnCallLog,
+    /// Monitors, heartbeats, incoming requests/email, templates, stored checks.
+    Monitor,
+    /// Probe connectivity, version lag, and probe status monitors.
+    Probe,
+    /// Telemetry monitor evaluation scheduler.
+    TelemetryMonitor,
+    /// Status pages, reports, and stuck subscriber notifications.
+    StatusPage,
+    /// Status page announcement subscriber fan-outs.
+    Announcement,
+    /// Scheduled maintenance state transitions, calendars, and subscriber notifications.
+    ScheduledMaintenance,
+    /// Core SSL, custom domain verification, ACME orders, and renewals.
+    Certificates,
+    /// Cloud connections, streams, FinOps budgets/commitments/cost groups/savings.
+    Cloud,
+    /// Infrastructure inventory sweepers (Ceph, DB, Docker, Swarm, Host, IoT, K8s, MQ, Podman, Serverless, StorageArray).
+    Infrastructure,
+    /// Virtualization platforms (OpenStack, Proxmox, VMware, XCP-ng).
+    Virtualization,
+    /// Network controllers, discovery, alert policies, device monitors, site rollups.
+    Network,
+    /// Packet capture lifecycle & expiration.
+    PacketCapture,
+    /// Device management fleet sync (Esper).
+    DeviceManagement,
+    /// Logs/Metrics/Traces recording rules, entities, exceptions, usage, budgets.
+    Telemetry,
+    /// Service Level Objective evaluations.
+    Slo,
+    /// LLM observability cost budgets and provider connection pulls.
+    LlmObservability,
+    /// RUM & Session Replay finalization, pinning, erasure, retention, budgets.
+    Rum,
+    /// Data Observability store collection, lineage, pipelines, products, BI dashboards.
+    DataObservability,
+    /// Data Security discovery, scanning, classification, compliance records.
+    DataSecurity,
+    /// Security SIEM event polling, log/telemetry scanning, forwarding, risk, hunts, watchlists, erasure.
+    SecuritySiem,
+    /// Real-time and scheduled SIEM detection rules.
+    SecurityDetection,
+    /// Security blocklists & automatic response sweeps.
+    SecurityBlocklist,
+    /// Security cases, response targets/steps, AI triage & digests.
+    SecurityCases,
+    /// Security playbook execution & run recovery.
+    SecurityPlaybooks,
+    /// Threat intelligence feed polling & indicator matching.
+    ThreatIntel,
+    /// Workflow zombie/timeout sweeper.
+    Workflow,
+    /// Runbook scheduled runs, lost-run requeue, and timeout sweeps.
+    Runbook,
+    /// Runner live connectivity status updates.
+    Runner,
+    /// Messaging, video call, email rollup, push receipt, and tool import integrations.
+    Integrations,
+    /// Platform security hygiene (credentials/keys at rest, shown images, sign-in emails, updates, check-in).
+    Platform,
+    /// OneUptime Health capacity, certificate, findings, heartbeat, weekly digest.
+    InstanceHealth,
+    /// Master admin self-health alerts & local standby failover.
+    ServerAlerts,
+    /// Database hard-delete & retention maintenance.
+    Maintenance,
+    /// Single-SQL `OwnerNotifications:Dispatch` and all 65 dispatched owner notification jobs.
+    OwnerNotifications,
+    /// EE audit log session timeout & export.
+    EnterpriseAudit,
+    /// EE scheduled backup runner.
+    EnterpriseBackup,
+    /// EE billing subscriptions, metered plans, seat sync, active monitor usage.
+    EnterpriseBilling,
+    /// EE cloud & self-hosted marketplace usage reporting and sync.
+    EnterpriseMarketplace,
+    /// EE license reporting, usage reconciliation, and customer license emails.
+    EnterpriseLicense,
+    /// EE Postgres & Redis instance health evaluations.
+    EnterpriseHealth,
+    /// EE custom notification channel fan-out rules.
+    EnterpriseNotifications,
+}
+
+impl JobDomain {
+    /// Canonical human-readable domain name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ai => "AI",
+            Self::AiChat => "AIChat",
+            Self::AiInsight => "AIInsight",
+            Self::AutoRemediation => "AutoRemediation",
+            Self::Alert => "Alert",
+            Self::AlertEpisode => "AlertEpisode",
+            Self::AlertIncidentRule => "AlertIncidentRule",
+            Self::Incident => "Incident",
+            Self::IncidentEpisode => "IncidentEpisode",
+            Self::IncidentSla => "IncidentSla",
+            Self::Postmortem => "Postmortem",
+            Self::OnCallDuty => "OnCallDuty",
+            Self::UserOnCallLog => "UserOnCallLog",
+            Self::Monitor => "Monitor",
+            Self::Probe => "Probe",
+            Self::TelemetryMonitor => "TelemetryMonitor",
+            Self::StatusPage => "StatusPage",
+            Self::Announcement => "Announcement",
+            Self::ScheduledMaintenance => "ScheduledMaintenance",
+            Self::Certificates => "Certificates",
+            Self::Cloud => "Cloud",
+            Self::Infrastructure => "Infrastructure",
+            Self::Virtualization => "Virtualization",
+            Self::Network => "Network",
+            Self::PacketCapture => "PacketCapture",
+            Self::DeviceManagement => "DeviceManagement",
+            Self::Telemetry => "Telemetry",
+            Self::Slo => "Slo",
+            Self::LlmObservability => "LlmObservability",
+            Self::Rum => "Rum",
+            Self::DataObservability => "DataObservability",
+            Self::DataSecurity => "DataSecurity",
+            Self::SecuritySiem => "SecuritySiem",
+            Self::SecurityDetection => "SecurityDetection",
+            Self::SecurityBlocklist => "SecurityBlocklist",
+            Self::SecurityCases => "SecurityCases",
+            Self::SecurityPlaybooks => "SecurityPlaybooks",
+            Self::ThreatIntel => "ThreatIntel",
+            Self::Workflow => "Workflow",
+            Self::Runbook => "Runbook",
+            Self::Runner => "Runner",
+            Self::Integrations => "Integrations",
+            Self::Platform => "Platform",
+            Self::InstanceHealth => "InstanceHealth",
+            Self::ServerAlerts => "ServerAlerts",
+            Self::Maintenance => "Maintenance",
+            Self::OwnerNotifications => "OwnerNotifications",
+            Self::EnterpriseAudit => "EnterpriseAudit",
+            Self::EnterpriseBackup => "EnterpriseBackup",
+            Self::EnterpriseBilling => "EnterpriseBilling",
+            Self::EnterpriseMarketplace => "EnterpriseMarketplace",
+            Self::EnterpriseLicense => "EnterpriseLicense",
+            Self::EnterpriseHealth => "EnterpriseHealth",
+            Self::EnterpriseNotifications => "EnterpriseNotifications",
+        }
+    }
+}
+
+impl fmt::Display for JobDomain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Execution trigger mode for a catalog job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum JobKind {
+    /// Standard recurring cron scheduled on its target queue.
+    ScheduledCron {
+        /// Production cron schedule expression.
+        schedule: &'static str,
+        /// Optional faster development schedule expression.
+        dev_schedule: Option<&'static str>,
+        /// Whether to trigger a rollout-deduplicated run at startup.
+        run_on_startup: bool,
+    },
+    /// Owner notification job dispatched on demand by `OwnerNotifications:Dispatch` (no own cron).
+    OwnerDispatched,
+    /// On-demand one-off job registered in `JobDictionary` (no cron schedule).
+    OneOff,
+    /// Local non-overlapping in-process `BasicCron` job (`ServerAlerts:Standby`).
+    BasicLocalCron {
+        /// Cron expression evaluated locally per process.
+        schedule: &'static str,
+        /// Whether to run immediately on boot.
+        run_on_startup: bool,
+    },
+}
+
+/// Static typed descriptor for one OneUptime worker job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct JobSpec {
+    /// Exact canonical job name matching TypeScript `RunCron` / `JobDictionary`.
+    pub name: &'static str,
+    /// Owning functional domain.
+    pub domain: JobDomain,
+    /// Trigger & scheduling mode.
+    pub kind: JobKind,
+    /// Target queue (`Worker`, `WorkerCritical`, or `WorkerNotifications`).
+    pub queue: QueueName,
+    /// Timeout limit in milliseconds (default 5m = 300,000ms).
+    pub timeout_ms: u64,
+    /// Overlap policy (`false` for every job in OneUptime).
+    pub allow_overlap: bool,
+    /// `true` when this job belongs to OneUptime Enterprise Edition (`ee/`).
+    pub is_enterprise: bool,
+}
+
+impl JobSpec {
+    /// Returns the raw schedule expression for this job (choosing `dev_schedule` when
+    /// `is_development` is `true`), or `None` for one-off jobs.
+    pub const fn schedule_for(&self, is_development: bool) -> Option<&'static str> {
+        match self.kind {
+            JobKind::ScheduledCron {
+                schedule,
+                dev_schedule,
+                ..
+            } => {
+                if is_development {
+                    match dev_schedule {
+                        Some(dev) => Some(dev),
+                        None => Some(schedule),
+                    }
+                } else {
+                    Some(schedule)
+                }
+            }
+            JobKind::OwnerDispatched => Some(cron_time::EVERY_MINUTE),
+            JobKind::BasicLocalCron { schedule, .. } => Some(schedule),
+            JobKind::OneOff => None,
+        }
+    }
+}
+
+/// Returns all **351** core OneUptime worker job descriptors.
+pub fn core_job_catalog() -> &'static [JobSpec] {
+    &catalog_data::CORE_JOBS
+}
+
+/// Returns all **21** Enterprise Edition worker job descriptors (19 scheduled + 2 billing one-offs).
+pub fn enterprise_job_catalog() -> &'static [JobSpec] {
+    &catalog_data::ENTERPRISE_JOBS
+}
+
+/// Returns all jobs active for the selected edition (`351` core when `!ee_enabled`,
+/// `351 + 21 = 372` when `ee_enabled`).
+pub fn all_jobs(ee_enabled: bool) -> Vec<&'static JobSpec> {
+    let mut jobs: Vec<&'static JobSpec> = core_job_catalog().iter().collect();
+    if ee_enabled {
+        jobs.extend(enterprise_job_catalog().iter());
+    }
+    jobs
+}
+
+/// Looks up a job specification by exact name.
+pub fn find_job_spec(name: &str, ee_enabled: bool) -> Option<&'static JobSpec> {
+    core_job_catalog()
+        .iter()
+        .find(|s| s.name == name)
+        .or_else(|| {
+            if ee_enabled {
+                enterprise_job_catalog().iter().find(|s| s.name == name)
+            } else {
+                None
+            }
+        })
+}
+
+/// Returns all jobs belonging to `domain` for the active edition.
+pub fn jobs_in_domain(domain: JobDomain, ee_enabled: bool) -> Vec<&'static JobSpec> {
+    all_jobs(ee_enabled)
+        .into_iter()
+        .filter(|s| s.domain == domain)
+        .collect()
+}
+
+// ============================================================================
+// Domain Executor Adapter Architecture
+// ============================================================================
+
+/// Outcome returned by a [`DomainJobExecutor`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobExecutionResult {
+    /// Number of records/items processed during this run.
+    pub records_processed: u64,
+    /// Brief human-readable completion note.
+    pub summary: String,
+}
+
+/// Trait-based domain execution adapter allowing domain crates (`ou-workflow`,
+/// `ou-runbook`, `ou-ai`, `ou-telemetry`, etc.) to plug real handlers into the
+/// unified worker catalog cleanly.
+#[async_trait]
+pub trait DomainJobExecutor: Send + Sync + fmt::Debug {
+    /// Executes the job described by `spec` under `ctx`.
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError>;
+}
+
+/// Recorded execution entry captured by [`InMemoryDomainExecutor`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionLogEntry {
+    /// Job name executed.
+    pub job_name: String,
+    /// Owning domain.
+    pub domain: JobDomain,
+    /// Queue processed on.
+    pub queue: QueueName,
+    /// Attempt number (1-indexed).
+    pub attempt: i32,
+    /// JSON payload received.
+    pub payload: Value,
+}
+
+/// Working in-memory [`DomainJobExecutor`] that records invocations, respects
+/// cooperative `deadline.has_passed()`, and supports injectable errors for testing.
+#[derive(Debug, Default)]
+pub struct InMemoryDomainExecutor {
+    log: Mutex<Vec<ExecutionLogEntry>>,
+    failing_jobs: Mutex<HashMap<String, String>>,
+    partial_error_jobs: Mutex<HashMap<String, (String, u64, u64, String)>>,
+}
+
+impl InMemoryDomainExecutor {
+    /// Creates a fresh in-memory domain executor.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Configures `job_name` to return `HandlerError::Failed(msg)`.
+    pub fn fail_job(&self, job_name: impl Into<String>, msg: impl Into<String>) {
+        self.failing_jobs.lock().insert(job_name.into(), msg.into());
+    }
+
+    /// Configures `job_name` to record a partial failure in `ctx.report` while returning `Ok`.
+    pub fn record_partial_failure_for(
+        &self,
+        job_name: impl Into<String>,
+        what: impl Into<String>,
+        failed: u64,
+        done: u64,
+        err: impl Into<String>,
+    ) {
+        self.partial_error_jobs
+            .lock()
+            .insert(job_name.into(), (what.into(), failed, done, err.into()));
+    }
+
+    /// Returns all executed job log entries in order.
+    pub fn executed_jobs(&self) -> Vec<ExecutionLogEntry> {
+        self.log.lock().clone()
+    }
+
+    /// Returns how many times `job_name` was executed.
+    pub fn execution_count(&self, job_name: &str) -> usize {
+        self.log
+            .lock()
+            .iter()
+            .filter(|e| e.job_name == job_name)
+            .count()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for InMemoryDomainExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        self.log.lock().push(ExecutionLogEntry {
+            job_name: spec.name.to_string(),
+            domain: spec.domain,
+            queue: ctx.queue,
+            attempt: ctx.attempt,
+            payload: ctx.payload.clone(),
+        });
+
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{}: stopped cooperatively at deadline", spec.name),
+            });
+        }
+
+        if let Some((what, failed, done, err)) =
+            self.partial_error_jobs.lock().get(spec.name).cloned()
+        {
+            ctx.report.partial(what, failed, done, Some(err));
+        }
+
+        if let Some(err) = self.failing_jobs.lock().get(spec.name).cloned() {
+            return Err(HandlerError::Failed(err));
+        }
+
+        Ok(JobExecutionResult {
+            records_processed: 1,
+            summary: format!("executed {} ({})", spec.name, spec.domain),
+        })
+    }
+}
+
+/// Routes job execution to per-job overrides, per-domain executors, or the default fallback.
+pub struct DomainExecutorRegistry {
+    default_executor: Arc<dyn DomainJobExecutor>,
+    by_domain: HashMap<JobDomain, Arc<dyn DomainJobExecutor>>,
+    by_job: HashMap<String, Arc<dyn DomainJobExecutor>>,
+}
+
+impl fmt::Debug for DomainExecutorRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DomainExecutorRegistry")
+            .field("domain_overrides", &self.by_domain.len())
+            .field("job_overrides", &self.by_job.len())
+            .finish()
+    }
+}
+
+impl DomainExecutorRegistry {
+    /// Creates a registry backed by `default_executor`.
+    pub fn new(default_executor: Arc<dyn DomainJobExecutor>) -> Self {
+        Self {
+            default_executor,
+            by_domain: HashMap::new(),
+            by_job: HashMap::new(),
+        }
+    }
+
+    /// Registers an executor override for all jobs in `domain`.
+    pub fn register_domain(&mut self, domain: JobDomain, executor: Arc<dyn DomainJobExecutor>) {
+        self.by_domain.insert(domain, executor);
+    }
+
+    /// Registers an executor override for one specific `job_name`.
+    pub fn register_job(
+        &mut self,
+        job_name: impl Into<String>,
+        executor: Arc<dyn DomainJobExecutor>,
+    ) {
+        self.by_job.insert(job_name.into(), executor);
+    }
+
+    /// Resolves the executor for `spec` (job override -> domain override -> default).
+    pub fn resolve(&self, spec: &JobSpec) -> Arc<dyn DomainJobExecutor> {
+        if let Some(exec) = self.by_job.get(spec.name) {
+            return Arc::clone(exec);
+        }
+        if let Some(exec) = self.by_domain.get(&spec.domain) {
+            return Arc::clone(exec);
+        }
+        Arc::clone(&self.default_executor)
+    }
+}
+
+struct CatalogJobHandler {
+    spec: &'static JobSpec,
+    registry: Arc<DomainExecutorRegistry>,
+}
+
+impl fmt::Debug for CatalogJobHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CatalogJobHandler")
+            .field("job", &self.spec.name)
+            .field("domain", &self.spec.domain)
+            .finish()
+    }
+}
+
+#[async_trait]
+impl WorkerJobHandler for CatalogJobHandler {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let executor = self.registry.resolve(self.spec);
+        let _ = executor.execute(self.spec, &ctx).await?;
+        Ok(())
+    }
+}
+
+/// No-op handler registered in Community Edition (`ee_enabled = false`) for the 19
+/// `ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES` so legacy Enterprise schedules never fail.
+#[derive(Debug)]
+struct CommunityEnterprisePlaceholderHandler {
+    job_name: &'static str,
+}
+
+#[async_trait]
+impl WorkerJobHandler for CommunityEnterprisePlaceholderHandler {
+    async fn run(&self, _ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        tracing::debug!(
+            job = self.job_name,
+            "Skipped Enterprise-owned job in Community Edition"
+        );
+        Ok(())
+    }
+}
+
+/// Summary returned by [`register_catalog`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogRegistrationSummary {
+    /// Total catalog specs registered (`351` core or `351 + 21 = 372` with EE).
+    pub catalog_jobs_registered: usize,
+    /// Number of recurring cron jobs actively scheduled on this process.
+    pub scheduled_active: usize,
+    /// Number of owner notification jobs delegated to `OwnerNotifications:Dispatch`.
+    pub dispatched_owner_jobs: usize,
+    /// Number of one-off `JobDictionary` handlers registered.
+    pub one_off_jobs: usize,
+    /// Number of local `BasicCron` jobs (`ServerAlerts:Standby`).
+    pub basic_local_jobs: usize,
+    /// Number of scheduled jobs registered metadata-only (`DISABLE_QUEUE_WORKERS` or excluded queue).
+    pub metadata_only_jobs: usize,
+    /// Number of Community no-op placeholders registered for Enterprise-owned job names.
+    pub enterprise_placeholders: usize,
+    /// Scheduled jobs requesting `runOnStartup`: `(job_name, queue, raw_schedule)`.
+    pub startup_candidates: Vec<(String, QueueName, String)>,
+}
+
+/// Registers the full OneUptime worker job catalog (351 core + 21 EE when `ee_enabled`,
+/// or 19 Community placeholders when `!ee_enabled`) into `dictionary`.
+#[allow(clippy::too_many_arguments)]
+pub fn register_catalog(
+    dictionary: &JobDictionary,
+    executors: Arc<DomainExecutorRegistry>,
+    ee_enabled: bool,
+    is_development: bool,
+    disable_queue_workers: bool,
+    worker_queues: &WorkerQueuesSetting,
+    stagger_enabled: bool,
+) -> CatalogRegistrationSummary {
+    let mut summary = CatalogRegistrationSummary {
+        catalog_jobs_registered: 0,
+        scheduled_active: 0,
+        dispatched_owner_jobs: 0,
+        one_off_jobs: 0,
+        basic_local_jobs: 0,
+        metadata_only_jobs: 0,
+        enterprise_placeholders: 0,
+        startup_candidates: Vec::new(),
+    };
+
+    for spec in all_jobs(ee_enabled) {
+        summary.catalog_jobs_registered += 1;
+        let handler: Arc<dyn WorkerJobHandler> = Arc::new(CatalogJobHandler {
+            spec,
+            registry: Arc::clone(&executors),
+        });
+
+        match spec.kind {
+            JobKind::OneOff => {
+                dictionary.register_handler(spec.name, Some(spec.timeout_ms), handler);
+                summary.one_off_jobs += 1;
+            }
+            JobKind::BasicLocalCron { .. } => {
+                // Registered in JobDictionary so health/tests can inspect & invoke it;
+                // scheduled locally via BasicCronRegistry outside the queue subsystem.
+                dictionary.register_handler(spec.name, Some(spec.timeout_ms), handler);
+                summary.basic_local_jobs += 1;
+            }
+            JobKind::OwnerDispatched => {
+                let mut opts = CronOptions::new(cron_time::EVERY_MINUTE);
+                opts.timeout_ms = Some(spec.timeout_ms);
+                opts.queue_name = Some(spec.queue);
+                opts.allow_overlap = spec.allow_overlap;
+                opts.dispatched_by = Some(OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME.to_string());
+                opts.domain = spec.domain.as_str().to_string();
+                opts.is_enterprise = spec.is_enterprise;
+
+                let outcome = dictionary.register_cron(
+                    spec.name,
+                    opts,
+                    handler,
+                    disable_queue_workers,
+                    worker_queues,
+                    stagger_enabled,
+                );
+                if matches!(outcome, CronRegistrationOutcome::DispatchedBy { .. }) {
+                    summary.dispatched_owner_jobs += 1;
+                }
+            }
+            JobKind::ScheduledCron { run_on_startup, .. } => {
+                let raw_sched = spec
+                    .schedule_for(is_development)
+                    .unwrap_or(cron_time::EVERY_MINUTE);
+                let mut opts = CronOptions::new(raw_sched);
+                opts.run_on_startup = run_on_startup;
+                opts.timeout_ms = Some(spec.timeout_ms);
+                opts.queue_name = Some(spec.queue);
+                opts.allow_overlap = spec.allow_overlap;
+                opts.domain = spec.domain.as_str().to_string();
+                opts.is_enterprise = spec.is_enterprise;
+
+                match dictionary.register_cron(
+                    spec.name,
+                    opts,
+                    handler,
+                    disable_queue_workers,
+                    worker_queues,
+                    stagger_enabled,
+                ) {
+                    CronRegistrationOutcome::Scheduled {
+                        queue,
+                        run_on_startup: true,
+                        ..
+                    } => {
+                        summary.scheduled_active += 1;
+                        summary.startup_candidates.push((
+                            spec.name.to_string(),
+                            queue,
+                            raw_sched.to_string(),
+                        ));
+                    }
+                    CronRegistrationOutcome::Scheduled {
+                        run_on_startup: false,
+                        ..
+                    } => {
+                        summary.scheduled_active += 1;
+                    }
+                    CronRegistrationOutcome::MetadataOnlyDisabledWorkers
+                    | CronRegistrationOutcome::MetadataOnlyExcludedQueue { .. } => {
+                        summary.metadata_only_jobs += 1;
+                    }
+                    CronRegistrationOutcome::DispatchedBy { .. } => {
+                        summary.dispatched_owner_jobs += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    if !ee_enabled {
+        for &ee_name in &ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES {
+            if !dictionary.has(ee_name) {
+                dictionary.register_handler(
+                    ee_name,
+                    None,
+                    Arc::new(CommunityEnterprisePlaceholderHandler { job_name: ee_name }),
+                );
+                summary.enterprise_placeholders += 1;
+            }
+        }
+    }
+
+    summary
+}

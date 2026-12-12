@@ -2295,6 +2295,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-workers"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "http",
+ "http-body-util",
+ "ou-cache",
+ "ou-config",
+ "ou-jobs",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
