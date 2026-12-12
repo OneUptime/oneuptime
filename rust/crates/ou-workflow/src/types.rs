@@ -376,7 +376,7 @@ pub struct UnhandledStepFailure {
     pub node_id: String,
     /// Component ID of the step.
     pub component_id: String,
-    /// The step's title, or its component ID when it has none.
+    /// The title of the step's component ("Text to JSON"), as Node names it.
     pub title: String,
 }
 

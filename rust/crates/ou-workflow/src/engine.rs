@@ -1137,11 +1137,7 @@ impl WorkflowEngine {
                         unhandled_step_failures.push(UnhandledStepFailure {
                             node_id: node.id.clone(),
                             component_id: node.component_id.clone(),
-                            title: node
-                                .title
-                                .as_deref()
-                                .unwrap_or(&node.component_id)
-                                .to_string(),
+                            title: desc.title.clone(),
                         });
                     } else {
                         queue_steps(&mut pending_stack, targets);

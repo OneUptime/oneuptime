@@ -433,11 +433,12 @@ async fn steps_failing_with_nothing_on_their_error_output_fail_the_run() -> Test
         [
             (
                 WorkflowStatus::Error,
-                Some("The run failed: step one (Read the payload) failed, and nothing is connected to its Error output. Its entry in Steps says why.")
+                // Named by its component, whatever the step is called.
+                Some("The run failed: step one (Text to JSON) failed, and nothing is connected to its Error output. Its entry in Steps says why.")
             ),
             (
                 WorkflowStatus::Error,
-                Some("The run failed: steps one (text-to-json), two (text-to-json) failed, and nothing is connected to their Error outputs. Their entries in Steps say why.")
+                Some("The run failed: steps one (Text to JSON), two (Text to JSON) failed, and nothing is connected to their Error outputs. Their entries in Steps say why.")
             ),
         ]
     );
