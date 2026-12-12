@@ -1557,3 +1557,43 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_page_route_names_its_record_exactly() -> TestResult {
+    let w = world().await?;
+    let unknown =
+        "Unknown record type. Use one of: incident, alert, incident-episode, alert-episode.";
+    for kind in ["Incident", "incidentepisode", "test-page", " alert"] {
+        for (method, route) in [
+            (Method::GET, "pass-on"),
+            (Method::POST, "pass-on"),
+            (Method::POST, "acknowledge"),
+            (Method::GET, "seen"),
+            (Method::POST, "seen"),
+        ] {
+            let uri = format!(
+                "/on-call-page/{route}/{}/{INCIDENT}",
+                kind.replace(' ', "%20")
+            );
+            let (status, body) = w.send(method.clone(), &uri, Who::Member, None).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(message_of(&body), unknown, "{uri}");
+        }
+    }
+    let (status, body) = w
+        .get("/on-call-page/seen/alert-episode/not-an-id", Who::Member)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "The record id is not a valid id.");
+    for kind in ["incident", "alert", "incident-episode", "alert-episode"] {
+        let (status, body) = w
+            .get(
+                &format!("/on-call-page/pass-on/{kind}/{INCIDENT}"),
+                Who::Member,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{kind}");
+        assert_eq!(body, json!({ "pages": [] }));
+    }
+    Ok(())
+}

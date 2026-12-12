@@ -631,9 +631,9 @@ async fn runs_paging_caller(
     Ok(run_ids)
 }
 
-/// The record a pass-on route names, read as `OnCallPagePassOnAPI.readRecord` reads it, and
-/// the signed-in member asking.
-async fn pass_on_caller(
+/// The signed-in member asking about their pages, and the record the route names, read as
+/// `OnCallPagePassOnAPI.readRecord` reads it.
+async fn page_caller(
     state: &IncidentsDomainState,
     headers: &HeaderMap,
     record_type: &str,
@@ -642,7 +642,7 @@ async fn pass_on_caller(
     let props = resolve_auth(state, headers).await?;
     let (project_id, user_id) = assert_authenticated_project_member(&props)?;
     let kind = TriggeredRecordKind::from_route_slug(record_type)?;
-    let rid = parse_uuid(record_id, "Invalid record ID.")?;
+    let rid = parse_uuid(record_id, "The record id is not a valid id.")?;
     Ok((project_id, user_id, kind, rid))
 }
 
@@ -655,7 +655,7 @@ async fn get_pass_on_options(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
-        pass_on_caller(&state, &headers, &record_type, &record_id).await?;
+        page_caller(&state, &headers, &record_type, &record_id).await?;
     let mut pages = Vec::new();
     for run_id in runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await? {
         if let Some(preview) = state
@@ -679,7 +679,7 @@ async fn post_pass_on(
     body: Option<Json<PassOnRequest>>,
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
-        pass_on_caller(&state, &headers, &record_type, &record_id).await?;
+        page_caller(&state, &headers, &record_type, &record_id).await?;
     let req = body.map(|b| b.0).unwrap_or_default();
     let mut run_ids = runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await?;
     if let Some(raw) = req.execution_log_id.as_deref() {
@@ -729,7 +729,7 @@ async fn post_acknowledge_page(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
-        pass_on_caller(&state, &headers, &record_type, &record_id).await?;
+        page_caller(&state, &headers, &record_type, &record_id).await?;
     let open_pages: Vec<UserOnCallLogRecord> = state
         .oncall_store
         .list_user_on_call_logs(&project_id)
@@ -761,10 +761,8 @@ async fn get_seen_status(
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
+    let (project_id, user_id, kind, rid) =
+        page_caller(&state, &headers, &record_type, &record_id).await?;
 
     let logs = state
         .oncall_store
@@ -795,10 +793,8 @@ async fn post_mark_seen(
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
+    let (project_id, user_id, kind, rid) =
+        page_caller(&state, &headers, &record_type, &record_id).await?;
 
     let outcome = state
         .escalation_engine

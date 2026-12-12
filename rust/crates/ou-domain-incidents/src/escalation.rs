@@ -48,17 +48,18 @@ pub enum TriggeredRecordKind {
 }
 
 impl TriggeredRecordKind {
-    /// Parses wire route slug (`"incident"`, `"alert"`, `"incident-episode"`, `"alert-episode"`).
+    /// Parses the record type a page route names, exactly as `OnCallPageRecordType` spells it
+    /// (`isOnCallPageRecordType`): a test page is no record a page route names.
     pub fn from_route_slug(raw: &str) -> Result<Self, DomainError> {
-        match raw.trim().to_ascii_lowercase().as_str() {
+        match raw {
             "incident" => Ok(Self::Incident),
             "alert" => Ok(Self::Alert),
-            "incident-episode" | "incidentepisode" => Ok(Self::IncidentEpisode),
-            "alert-episode" | "alertepisode" => Ok(Self::AlertEpisode),
-            "test-page" | "testpage" => Ok(Self::TestPage),
-            other => Err(DomainError::BadData(format!(
-                "Unsupported on-call record type: {other}"
-            ))),
+            "incident-episode" => Ok(Self::IncidentEpisode),
+            "alert-episode" => Ok(Self::AlertEpisode),
+            _ => Err(DomainError::BadData(
+                "Unknown record type. Use one of: incident, alert, incident-episode, alert-episode."
+                    .to_string(),
+            )),
         }
     }
 
