@@ -32,7 +32,7 @@ use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
 
-use crate::caller::{with_callers, Caller, EeAuth};
+use crate::caller::{thrown, with_callers, Caller, EeAuth};
 
 /// Hard upper bound on a compact Ed25519 license token (bytes).
 pub const LICENSE_TOKEN_MAX_LENGTH: usize = 4096;
@@ -73,6 +73,11 @@ pub const LICENSE_SNAPSHOT_REUSE_MS: i64 = 1_000;
 
 /// Maximum distinct instances allowed per license key on the license server.
 pub const MAX_INSTANCES_PER_LICENSE: usize = 100;
+
+/// What the license server answers an instance past [`MAX_INSTANCES_PER_LICENSE`]
+/// (`upsertLicenseInstance`).
+const TOO_MANY_INSTANCES: &str =
+    "Too many instances are registered for this license. Please contact support@oneuptime.com.";
 
 /// Installations a license page link may issue offline tokens for on its own
 /// (`MAX_SELF_SERVED_OFFLINE_INSTALLATIONS`); another one takes a word with sales.
@@ -2059,14 +2064,18 @@ async fn set_global_config_license(
         .license_token
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
-    if has_key == has_tok {
-        return (
+    // `LicenseClientAPI`'s words for each.
+    if has_key && has_tok {
+        return thrown(
             StatusCode::BAD_REQUEST,
-            Json(
-                serde_json::json!({"error": "Provide either licenseKey or licenseToken, not both"}),
-            ),
-        )
-            .into_response();
+            "Send either a license key (online activation) or a license token (offline activation), not both.",
+        );
+    }
+    if !has_key && !has_tok {
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "License key is required. To activate an installation that cannot reach oneuptime.com, paste a signed license token instead.",
+        );
     }
     if has_key {
         *state.client_stored_key.write() = body.license_key;
@@ -2147,6 +2156,7 @@ async fn get_license_active_usage(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ValidateLicenseBody {
+    #[serde(default)]
     license_key: String,
     instance_id: String,
 }
@@ -2173,16 +2183,15 @@ async fn validate_license_key(
         return refusal;
     }
 
+    if body.license_key.is_empty() {
+        return thrown(StatusCode::BAD_REQUEST, "License key is required");
+    }
     let mut guard = state.licenses.write();
     let Some(rec) = guard
         .values_mut()
         .find(|r| r.license_key == body.license_key)
     else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "License not found"})),
-        )
-            .into_response();
+        return thrown(StatusCode::BAD_REQUEST, "License key is invalid");
     };
     // An expired license registers no instance and is handed no token.
     if !is_license_live(rec.expires_at, now) {
@@ -2195,11 +2204,7 @@ async fn validate_license_key(
     if !rec.instances.contains_key(&body.instance_id)
         && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Maximum instances per license reached"})),
-        )
-            .into_response();
+        return thrown(StatusCode::BAD_REQUEST, TOO_MANY_INSTANCES);
     }
     rec.instances
         .entry(body.instance_id.clone())
@@ -2237,6 +2242,7 @@ async fn validate_license_key(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportUserCountBody {
+    #[serde(default)]
     license_key: String,
     instance_id: String,
     user_count: u64,
@@ -2266,23 +2272,21 @@ async fn report_license_user_count(
         return refusal;
     }
 
+    // A report's key is read trimmed (`report-user-count`).
+    let license_key = body.license_key.trim();
+    if license_key.is_empty() {
+        return thrown(StatusCode::BAD_REQUEST, "License key is required");
+    }
     let mut guard = state.licenses.write();
-    let Some(rec) = guard
-        .values_mut()
-        .find(|r| r.license_key == body.license_key)
-    else {
-        return StatusCode::NOT_FOUND.into_response();
+    let Some(rec) = guard.values_mut().find(|r| r.license_key == license_key) else {
+        return thrown(StatusCode::BAD_REQUEST, "License key is invalid");
     };
     // A report registers its instance as validation does, under the same cap
     // (`upsertLicenseInstance` serves both routes).
     if !rec.instances.contains_key(&body.instance_id)
         && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Maximum instances per license reached"})),
-        )
-            .into_response();
+        return thrown(StatusCode::BAD_REQUEST, TOO_MANY_INSTANCES);
     }
     let entry = rec
         .instances

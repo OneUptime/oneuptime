@@ -129,7 +129,7 @@ async fn a_forged_forwarded_for_buys_no_fresh_budget() -> TestResult {
             validate("K"),
         )
         .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
     let (status, _) = post(
         &router,
@@ -148,7 +148,7 @@ async fn a_forged_forwarded_for_buys_no_fresh_budget() -> TestResult {
         validate("K"),
     )
     .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // A license key is counted trimmed: padding it is the same key.
     for i in 0..30 {
@@ -160,7 +160,7 @@ async fn a_forged_forwarded_for_buys_no_fresh_budget() -> TestResult {
             validate(key),
         )
         .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
     let (status, _) = post(
         &router,
@@ -207,7 +207,10 @@ async fn a_usage_report_registers_no_instance_past_the_cap() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "Maximum instances per license reached");
+    assert_eq!(
+        body["error"],
+        "Too many instances are registered for this license. Please contact support@oneuptime.com."
+    );
     let count = |state: &LicenseApiState| {
         state
             .licenses
@@ -430,7 +433,10 @@ async fn validation_registers_no_instance_past_the_cap() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "Maximum instances per license reached");
+    assert_eq!(
+        body["error"],
+        "Too many instances are registered for this license. Please contact support@oneuptime.com."
+    );
     let (status, body) = post(
         &router,
         "/enterprise-license/validate",
@@ -463,7 +469,7 @@ async fn usage_reports_name_a_license_and_earn_no_token_once_it_expired() -> Tes
     assert_eq!(body["aggregatedUserCount"], 2);
     assert_eq!(body["licenseToken"], Value::Null);
 
-    // An unknown key is not found, 150 times per key and address.
+    // An unknown key is invalid, 150 times per key and address.
     for _ in 0..150 {
         let (status, _) = post(
             &router,
@@ -472,7 +478,7 @@ async fn usage_reports_name_a_license_and_earn_no_token_once_it_expired() -> Tes
             report("NOPE"),
         )
         .await?;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
     let (status, _) = post(
         &router,
@@ -679,6 +685,79 @@ async fn the_license_client_is_self_hosted_and_for_master_admins() -> TestResult
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["license"]["status"], "missing");
     assert_eq!(state.client_stored_token.read().as_deref(), Some("a.b.c"));
+    Ok(())
+}
+
+/// What the license server and the license client refuse, in Node's words
+/// (`EnterpriseLicenseAPI`, `LicenseClientAPI`): a thrown `BadDataException`,
+/// `400 {"error"}`.
+#[tokio::test]
+async fn license_refusals_read_as_nodes() -> TestResult {
+    let (_, router) = server(vec![record("K", 0)]);
+    for (path, body, message) in [
+        (
+            "/enterprise-license/validate",
+            json!({"instanceId": INSTANCE}),
+            "License key is required",
+        ),
+        (
+            "/enterprise-license/validate",
+            json!({"licenseKey": "NOPE", "instanceId": INSTANCE}),
+            "License key is invalid",
+        ),
+        (
+            "/enterprise-license/report-user-count",
+            json!({"licenseKey": "  ", "instanceId": INSTANCE, "userCount": 1}),
+            "License key is required",
+        ),
+        (
+            "/enterprise-license/report-user-count",
+            json!({"licenseKey": "NOPE", "instanceId": INSTANCE, "userCount": 1}),
+            "License key is invalid",
+        ),
+    ] {
+        let (status, answer) = post(&router, path, &["198.51.100.90"], body).await?;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, json!({ "error": message })),
+            "{path}"
+        );
+    }
+    // A report's key is read trimmed.
+    let (status, _) = post(
+        &router,
+        "/enterprise-license/report-user-count",
+        &["198.51.100.91"],
+        json!({"licenseKey": " K ", "instanceId": INSTANCE, "userCount": 1}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let (state, _) = server_with(Vec::new(), false, None);
+    let client = build_license_client_router(state, Identities::new().auth());
+    for (body, message) in [
+        (
+            json!({"licenseKey": "K", "licenseToken": "a.b.c"}),
+            "Send either a license key (online activation) or a license token (offline activation), not both.",
+        ),
+        (
+            json!({"licenseKey": " "}),
+            "License key is required. To activate an installation that cannot reach oneuptime.com, paste a signed license token instead.",
+        ),
+    ] {
+        let (status, answer) = send(
+            &client,
+            Method::POST,
+            "/global-config/license",
+            &[*ADMIN],
+            Some(body),
+        )
+        .await?;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, json!({ "error": message }))
+        );
+    }
     Ok(())
 }
 
