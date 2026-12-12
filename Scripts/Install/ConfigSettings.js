@@ -214,9 +214,20 @@ const settingsComposeReads = (composeText) => {
 };
 
 /*
+ * Compose files every checkout holds that no install runs with config.env,
+ * so their names are no install's settings. docker-compose.rust.yml is the
+ * Rust preview's own stack (#13706), started only as `docker compose -f
+ * docker-compose.rust.yml up`: its ${PORT} is the port that stack publishes,
+ * and counting it made PORT=4000 in config.env look like a setting OneUptime
+ * reads, when it does nothing (#2195). A file COMPOSE_FILE names counts all
+ * the same.
+ */
+const NOT_AN_INSTALLS_COMPOSE_FILES = ["docker-compose.rust.yml"];
+
+/*
  * The compose files whose names count: every docker-compose*.yml and
- * compose*.yml in the folder, the operator's override file among them, and
- * any file COMPOSE_FILE names.
+ * compose*.yml in the folder, the operator's override file among them, but
+ * for NOT_AN_INSTALLS_COMPOSE_FILES, and any file COMPOSE_FILE names.
  */
 const composeFilesIn = (cwd, settings) => {
   const files = [];
@@ -229,7 +240,10 @@ const composeFilesIn = (cwd, settings) => {
   }
 
   for (const entry of entries.slice().sort()) {
-    if (/^(docker-)?compose[\w.-]*\.ya?ml$/.test(entry)) {
+    if (
+      /^(docker-)?compose[\w.-]*\.ya?ml$/.test(entry) &&
+      NOT_AN_INSTALLS_COMPOSE_FILES.indexOf(entry) === -1
+    ) {
       files.push(path.join(cwd, entry));
     }
   }
