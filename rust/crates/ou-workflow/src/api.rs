@@ -609,22 +609,27 @@ async fn handle_update_workflow(
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers, raw_query.as_deref()) {
-        return resp;
-    }
+    answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers).await)
+}
 
-    let workflow = match state.store.get_workflow(&workflow_id).await {
-        Ok(wf) => wf,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-
+/// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first, then the
+/// answer says what was found: no workflow, no trigger, a trigger that is no component,
+/// or `Updated`.
+async fn update_workflow(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    verify_cluster_key(state, headers, raw_query)?;
+    let workflow = state
+        .store
+        .get_workflow(workflow_id)
+        .await
+        .map_err(error_answer)?;
     let Some(wf) = workflow else {
-        state.schedule_reconciler.lock().remove(&workflow_id);
-        return (
-            StatusCode::OK,
-            Json(json!({ "status": "Workflow not found" })),
-        )
-            .into_response();
+        state.schedule_reconciler.lock().remove(workflow_id);
+        return Ok(update_status("Workflow not found"));
     };
 
     // Reconcile `schedule` trigger cron (removes stale schedule if workflow is off/archived/changed).
@@ -641,17 +646,20 @@ async fn handle_update_workflow(
     state
         .schedule_reconciler
         .lock()
-        .insert(wf.id.clone(), active_cron.clone());
+        .insert(wf.id.clone(), active_cron);
 
-    (
-        StatusCode::OK,
-        Json(json!({
-            "status": "Updated",
-            "workflowId": wf.id,
-            "schedule": active_cron
-        })),
-    )
-        .into_response()
+    let Some(trigger_id) = wf.trigger_id.as_deref().filter(|id| !id.is_empty()) else {
+        return Ok(update_status("Trigger not found in workflow"));
+    };
+    if state.engine.registry.get(trigger_id).is_none() {
+        return Ok(update_status("Component not found"));
+    }
+    Ok(update_status("Updated"))
+}
+
+/// `{ "status": <status> }`, as the update route answers.
+fn update_status(status: &str) -> Response {
+    (StatusCode::OK, Json(json!({ "status": status }))).into_response()
 }
 
 // ============================================================================

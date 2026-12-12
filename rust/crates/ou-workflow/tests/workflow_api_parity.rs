@@ -1546,3 +1546,42 @@ async fn step_samples_and_run_records_read_their_input_as_node_does() -> TestRes
     assert_eq!(wanted.status, StatusCode::OK);
     Ok(())
 }
+
+// App/FeatureSet/Workflow/API/Workflow.ts updateWorkflow: what the update route
+// answers, and nothing more.
+#[tokio::test]
+async fn update_answers_as_node_does() -> TestResult {
+    let f = fixture();
+    f.store.upsert_workflow(make_wf("wf", "manual"));
+    let mut no_trigger = make_wf("no-trigger", "manual");
+    no_trigger.trigger_id = None;
+    f.store.upsert_workflow(no_trigger);
+    let mut blank_trigger = make_wf("blank-trigger", "manual");
+    blank_trigger.trigger_id = Some(String::new());
+    f.store.upsert_workflow(blank_trigger);
+    f.store
+        .upsert_workflow(make_wf("unknown", "no-such-component"));
+    let key = cluster_key()?;
+    for (id, status) in [
+        ("wf", "Updated"),
+        ("no-trigger", "Trigger not found in workflow"),
+        ("blank-trigger", "Trigger not found in workflow"),
+        ("unknown", "Component not found"),
+        ("missing", "Workflow not found"),
+    ] {
+        let answer = send(
+            &f.app,
+            post(&format!("/workflow/update/{id}"))
+                .header(CLUSTER_KEY_HEADER, key.as_str())
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::OK, "{id}");
+        assert_eq!(
+            answer.json()?,
+            serde_json::json!({ "status": status }),
+            "{id}"
+        );
+    }
+    Ok(())
+}
