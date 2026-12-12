@@ -951,30 +951,30 @@ impl KubectlArgvGuard {
 
     fn check_short_cluster(token: &str, next: &str, verb: Option<&str>) -> Option<String> {
         let body = token.strip_prefix('-').unwrap_or(token);
-        let chars: Vec<(usize, char)> = body.char_indices().collect();
-
-        for (pos, (byte_idx, ch)) in chars.iter().enumerate() {
-            if *ch == '=' {
+        for (byte_idx, ch) in body.char_indices() {
+            if ch == '=' {
                 break;
             }
-            if DENIED_SHORT_FLAGS.contains(ch) {
+            if DENIED_SHORT_FLAGS.contains(&ch) {
                 return Some(format!(
                     "the -{ch} flag is not allowed on this Runner (host file/credential/verbosity protection)"
                 ));
             }
-            if *ch == 'p' && verb == Some("patch") {
+            if ch == 'p' && verb == Some("patch") {
                 break;
             }
-            if VALUE_TAKING_SHORT_FLAGS.contains(ch) {
+            if VALUE_TAKING_SHORT_FLAGS.contains(&ch) {
                 let tail_start = byte_idx + ch.len_utf8();
                 let mut value = &body[tail_start..];
                 if let Some(after_eq) = value.strip_prefix('=') {
                     value = after_eq;
                 }
-                if value.is_empty() && pos == chars.len() - 1 {
+                // Node reads the next token whenever the flag holds no
+                // value itself, `-o=` as much as a trailing `-o`.
+                if value.is_empty() {
                     value = next;
                 }
-                if *ch == 'o' && is_file_backed_output_format(value) {
+                if ch == 'o' && is_file_backed_output_format(value) {
                     return Some(format!(
                         "the output format \"{value}\" reads a template file from the Runner's host; only inline output formats are allowed"
                     ));
@@ -1083,25 +1083,32 @@ pub fn evaluate_kubectl_argv(
                     "kubectl writes are disabled (KUBECTL_ALLOW_WRITES=false)".to_string(),
                 ));
             }
-            let target_ns =
-                extract_kubectl_namespace(args).unwrap_or_else(|| "default".to_string());
-            if let Some(own_ns) = posture
+            // Node's KubectlWriteScope: namespaces compare trimmed and
+            // lower-case, and a write with no -n lands where kubectl puts it
+            // in-cluster, the Runner pod's own namespace.
+            let own_ns = posture
                 .runner_pod_namespace
                 .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if target_ns.eq_ignore_ascii_case(own_ns) {
-                    return Err(GovernanceError::KubectlRefused(format!(
-                        "writes to the Runner's own namespace `{own_ns}` (RUNNER_POD_NAMESPACE) are forbidden"
-                    )));
-                }
+                .map(normalize_kubectl_namespace)
+                .unwrap_or_default();
+            let names_none = matches!(args.last().map(String::as_str), Some("-n" | "--namespace"));
+            let target_ns = extract_kubectl_namespace(args)
+                .map_or_else(|| own_ns.clone(), |ns| normalize_kubectl_namespace(&ns));
+            if names_none || target_ns.is_empty() {
+                return Err(GovernanceError::KubectlRefused(
+                    "the command names no namespace and this Runner cannot tell which one it would change; name the namespace with -n <namespace>".to_string(),
+                ));
+            }
+            if target_ns == own_ns {
+                return Err(GovernanceError::KubectlRefused(format!(
+                    "writes to the Runner's own namespace `{own_ns}` (RUNNER_POD_NAMESPACE) are forbidden"
+                )));
             }
             if !posture.write_namespaces.is_empty()
                 && !posture
                     .write_namespaces
                     .iter()
-                    .any(|allowed| allowed.eq_ignore_ascii_case(&target_ns))
+                    .any(|allowed| normalize_kubectl_namespace(allowed) == target_ns)
             {
                 return Err(GovernanceError::KubectlRefused(format!(
                     "namespace `{target_ns}` is not in KUBECTL_WRITE_NAMESPACES"
@@ -1110,6 +1117,11 @@ pub fn evaluate_kubectl_argv(
             Ok(tier)
         }
     }
+}
+
+/// Node's `normalizeNamespace`: trimmed and lower-case.
+fn normalize_kubectl_namespace(namespace: &str) -> String {
+    namespace.trim().to_lowercase()
 }
 
 fn classify_kubectl_tier(
