@@ -282,6 +282,67 @@ fn build_webauthn_auth_data(
     out
 }
 
+/// `{"fmt": "none", "attStmt": {}, "authData": auth_data}` in CBOR: the
+/// attestation object a browser answers options that ask for `none` with.
+fn none_attestation_object(auth_data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xa3, 0x63];
+    out.extend_from_slice(b"fmt");
+    out.push(0x64);
+    out.extend_from_slice(b"none");
+    out.push(0x67);
+    out.extend_from_slice(b"attStmt");
+    out.push(0xa0);
+    out.push(0x68);
+    out.extend_from_slice(b"authData");
+    out.push(0x59);
+    out.extend_from_slice(&(auth_data.len() as u16).to_be_bytes());
+    out.extend_from_slice(auth_data);
+    out
+}
+
+/// `WebAuthn.register`'s answer, as the browser posts it.
+fn browser_registration(
+    cred_id: &[u8],
+    client_data: &[u8],
+    auth_data: &[u8],
+    transports: &[&str],
+) -> Value {
+    let id = URL_SAFE_NO_PAD.encode(cred_id);
+    json!({
+        "id": id,
+        "rawId": id,
+        "type": "public-key",
+        "clientExtensionResults": {},
+        "response": {
+            "attestationObject": URL_SAFE_NO_PAD.encode(none_attestation_object(auth_data)),
+            "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+            "transports": transports,
+        },
+    })
+}
+
+/// `WebAuthn.authenticate`'s answer, as the browser posts it.
+fn browser_assertion(
+    cred_id_b64: &str,
+    client_data: &[u8],
+    auth_data: &[u8],
+    signature: &[u8],
+    user_handle: Option<&[u8]>,
+) -> Value {
+    json!({
+        "id": cred_id_b64,
+        "rawId": cred_id_b64,
+        "type": "public-key",
+        "clientExtensionResults": {},
+        "response": {
+            "authenticatorData": URL_SAFE_NO_PAD.encode(auth_data),
+            "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+            "signature": URL_SAFE_NO_PAD.encode(signature),
+            "userHandle": user_handle.map(|handle| URL_SAFE_NO_PAD.encode(handle)),
+        },
+    })
+}
+
 fn sign_saml_assertion_xml(
     idp_kp: &RsaKeyPair,
     idp_cert_pem: &str,
@@ -756,12 +817,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
             "/api/user-webauthn/verify-registration",
             json!({
                 "name": "iPhone Passkey",
-                "credential": {
-                    "id": cred_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg_ad),
-                    "transports": ["internal"]
-                }
+                "credential": browser_registration(cred_raw, &reg_cd, &reg_ad, &["internal"]),
             }),
             &[("authorization", &auth)],
         )
@@ -791,12 +847,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
             json!({
                 "email":"pk@example.com",
                 "password":"Password123!",
-                "credential": {
-                    "id": cred_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&sk_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&sk_ad),
-                    "signatureB64": URL_SAFE_NO_PAD.encode(sk_sig.as_ref()),
-                }
+                "credential": browser_assertion(&cred_b64, &sk_cd, &sk_ad, sk_sig.as_ref(), None),
             }),
             &[],
         )
@@ -847,13 +898,13 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         .post_json(
             "/api/identity/passkey-login",
             json!({
-                "credential": {
-                    "id": cred_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&pk_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&pk_ad),
-                    "signatureB64": URL_SAFE_NO_PAD.encode(pk_sig.as_ref()),
-                    "userHandleB64": URL_SAFE_NO_PAD.encode(user_id.as_bytes()),
-                }
+                "credential": browser_assertion(
+                    &cred_b64,
+                    &pk_cd,
+                    &pk_ad,
+                    pk_sig.as_ref(),
+                    Some(user_id.as_bytes()),
+                ),
             }),
             &[("origin", origin), ("cookie", &pk_cookie)],
         )
@@ -906,12 +957,7 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
                 "email":"pk@example.com",
                 "password":"Password123!",
                 "name":"Second Passkey",
-                "credential": {
-                    "id": URL_SAFE_NO_PAD.encode(cred2),
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg2_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg2_ad),
-                    "transports": ["hybrid"]
-                }
+                "credential": browser_registration(cred2, &reg2_cd, &reg2_ad, &["hybrid"]),
             }),
             &[],
         )
@@ -2699,7 +2745,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let (st, _, _) = app
         .post_json(
             "/api/identity/verify-webauthn-auth",
-            json!({"email":"root@example.com","password":"Password1!","credential":{"id":"c","clientDataJsonB64":"a","authenticatorDataB64":"a","signatureB64":"a"}}),
+            json!({"email":"root@example.com","password":"Password1!","credential":{"id":"c","rawId":"c","type":"public-key","response":{"clientDataJSON":"a","authenticatorData":"a","signature":"a"}}}),
             &[],
         )
         .await?;
@@ -2856,12 +2902,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .post_json(
             "/api/user-webauthn/verify-registration",
             json!({
-                "credential": {
-                    "id": cred_id_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&reg_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&reg_ad),
-                    "transports": ["internal"]
-                }
+                "credential": browser_registration(cred_id_raw, &reg_cd, &reg_ad, &["internal"]),
             }),
             &[("authorization", &auth_hdr)],
         )
@@ -2892,13 +2933,13 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .post_json(
             "/api/identity/passkey-login",
             json!({
-                "credential": {
-                    "id": cred_id_b64,
-                    "clientDataJsonB64": URL_SAFE_NO_PAD.encode(&pk_cd),
-                    "authenticatorDataB64": URL_SAFE_NO_PAD.encode(&pk_ad),
-                    "signatureB64": URL_SAFE_NO_PAD.encode(pk_sig.as_ref()),
-                    "userHandleB64": URL_SAFE_NO_PAD.encode(root_u.id.as_bytes()),
-                }
+                "credential": browser_assertion(
+                    &cred_id_b64,
+                    &pk_cd,
+                    &pk_ad,
+                    pk_sig.as_ref(),
+                    Some(root_u.id.as_bytes()),
+                ),
             }),
             &[origin, ("cookie", &pk_cookie)],
         )

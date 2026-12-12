@@ -1644,9 +1644,8 @@ async fn handle_verify_webauthn_auth(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
-    let assertion: AuthenticationAssertionPayload =
-        serde_json::from_value(data.get("credential").cloned().unwrap_or(Value::Null))
-            .map_err(|_| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
+    let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
+        .ok_or_else(|| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
     let expected_challenge = state
         .challenges
         .take(&challenge_keys::security_key_login(&user.id))
@@ -1754,9 +1753,8 @@ async fn handle_verify_security_key_enrolment(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data).await?;
-    let payload: RegistrationResponsePayload =
-        serde_json::from_value(data.get("credential").cloned().unwrap_or(Value::Null))
-            .map_err(|_| AuthError::BadData("Invalid registration credential.".to_string()))?;
+    let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
+        .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
     let (cred_id, cose_bytes, counter, is_passkey) =
         verify_registration_response(state.challenges.as_ref(), &state.rp, &user.id, &payload)
             .await?;
@@ -1855,9 +1853,8 @@ async fn handle_passkey_login(
         .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
 
     let data = payload_data(&body);
-    let assertion: AuthenticationAssertionPayload =
-        serde_json::from_value(data.get("credential").cloned().unwrap_or(Value::Null))
-            .map_err(|_| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
+    let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
+        .ok_or_else(|| AuthError::BadData(crate::passkeys::PASSKEY_LOGIN_ERROR.to_string()))?;
 
     let mut cred = state
         .store
@@ -4911,9 +4908,8 @@ async fn handle_webauthn_verify_reg(
         ));
     }
     let data = payload_data(&body);
-    let payload: RegistrationResponsePayload =
-        serde_json::from_value(data.get("credential").cloned().unwrap_or(Value::Null))
-            .map_err(|_| AuthError::BadData("Invalid registration payload.".to_string()))?;
+    let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
+        .ok_or_else(|| AuthError::BadData("Invalid registration payload.".to_string()))?;
     let (cred_id, cose_bytes, counter, is_passkey) =
         verify_registration_response(state.challenges.as_ref(), &state.rp, &user.id, &payload)
             .await?;

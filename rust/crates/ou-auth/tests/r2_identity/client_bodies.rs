@@ -9,8 +9,12 @@
 //! `Email` and the password as a `HashedString`. A public dashboard's or a
 //! form's sign-in page sends plain text, and its routes read text alone.
 
-use crate::common::{user, App, TestResult, SECRET};
+use crate::common::{user, App, TestResult, HOST, SECRET};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use axum::http::StatusCode;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use chrono::Utc;
 use ou_auth::account_mail::AccountMailKind;
 use ou_auth::crypto_tokens::{
@@ -20,6 +24,7 @@ use ou_auth::router::{
     IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const ADA: &str = "ada@example.com";
 const STATUS_PAGE: &str = "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
@@ -426,5 +431,153 @@ async fn an_enrolment_reads_its_code_by_the_name_the_clients_send() -> TestResul
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(app.account(ADA).await?.totp_secret, Some(secret));
+    Ok(())
+}
+
+/// A security key, as the browser hands what it answers to the page.
+struct SecurityKey {
+    key: EcdsaKeyPair,
+    id: Vec<u8>,
+}
+
+impl SecurityKey {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let alg = &ECDSA_P256_SHA256_ASN1_SIGNING;
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &SystemRandom::new()).map_err(|_| "key")?;
+        let key = EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).map_err(|_| "key")?;
+        Ok(Self {
+            key,
+            id: b"client-bodies-key".to_vec(),
+        })
+    }
+
+    /// Authenticator data for OneUptime's host: `flags`, `counter`, and the
+    /// key itself when `attested`.
+    fn auth_data(&self, flags: u8, counter: u32, attested: bool) -> Vec<u8> {
+        let mut data = Sha256::digest(HOST.as_bytes()).to_vec();
+        data.push(flags);
+        data.extend(counter.to_be_bytes());
+        if attested {
+            let point = self.key.public_key().as_ref();
+            data.extend([0u8; 16]);
+            data.extend(
+                u16::try_from(self.id.len())
+                    .unwrap_or_default()
+                    .to_be_bytes(),
+            );
+            data.extend(&self.id);
+            data.extend([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]);
+            data.extend(point.iter().skip(1).take(32));
+            data.extend([0x22, 0x58, 0x20]);
+            data.extend(point.iter().skip(33));
+        }
+        data
+    }
+
+    /// `WebAuthn.register`'s answer to options holding `challenge`, as the
+    /// browser posts it: a `none` attestation, as the options ask for.
+    fn register(&self, challenge: &str) -> Value {
+        let id = URL_SAFE_NO_PAD.encode(&self.id);
+        let client_data = json!({
+            "type": "webauthn.create",
+            "challenge": challenge,
+            "origin": format!("https://{HOST}"),
+        });
+        let auth_data = self.auth_data(0x41, 0, true);
+        let mut object = vec![0xa3, 0x63];
+        object.extend(b"fmt");
+        object.push(0x64);
+        object.extend(b"none");
+        object.push(0x67);
+        object.extend(b"attStmt");
+        object.push(0xa0);
+        object.push(0x68);
+        object.extend(b"authData");
+        object.extend([0x58, u8::try_from(auth_data.len()).unwrap_or_default()]);
+        object.extend(auth_data);
+        json!({
+            "id": id,
+            "rawId": id,
+            "type": "public-key",
+            "authenticatorAttachment": "cross-platform",
+            "clientExtensionResults": {},
+            "response": {
+                "attestationObject": URL_SAFE_NO_PAD.encode(object),
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data.to_string()),
+                "transports": ["usb"],
+            },
+        })
+    }
+
+    /// `WebAuthn.authenticate`'s answer to options holding `challenge`, as
+    /// the browser posts it.
+    fn authenticate(&self, challenge: &str) -> Result<Value, Box<dyn std::error::Error>> {
+        let id = URL_SAFE_NO_PAD.encode(&self.id);
+        let client_data = json!({
+            "type": "webauthn.get",
+            "challenge": challenge,
+            "origin": format!("https://{HOST}"),
+        })
+        .to_string();
+        let auth_data = self.auth_data(0x01, 1, false);
+        let mut signed = auth_data.clone();
+        signed.extend(Sha256::digest(client_data.as_bytes()));
+        let signature = self
+            .key
+            .sign(&SystemRandom::new(), &signed)
+            .map_err(|_| "sign")?;
+        Ok(json!({
+            "id": id,
+            "rawId": id,
+            "type": "public-key",
+            "authenticatorAttachment": "cross-platform",
+            "clientExtensionResults": {},
+            "response": {
+                "authenticatorData": URL_SAFE_NO_PAD.encode(auth_data),
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+                "signature": URL_SAFE_NO_PAD.encode(signature.as_ref()),
+                "userHandle": null,
+            },
+        }))
+    }
+}
+
+#[tokio::test]
+async fn a_security_key_is_set_up_and_signs_in_with_what_the_browser_answers() -> TestResult {
+    let app = App::new()?;
+    let password = password();
+    app.store.upsert_user(user(ADA, &password)?).await?;
+    let key = SecurityKey::new()?;
+    // The accounts app's second steps: the sign-in form's values
+    // (`User.toJSON`, as Node writes it) and the key's answer.
+    let step = |credential: Option<Value>| {
+        let mut data = json!({ "email": ADA, "password": hashed(&password) });
+        if let Some(credential) = credential {
+            data["credential"] = credential;
+        }
+        json!({ "data": data })
+    };
+
+    let options = "/api/identity/security-key-enrolment-options";
+    let (status, _, answer) = app.post(options, step(None)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let challenge = answer["options"]["challenge"].as_str().ok_or("challenge")?;
+    let enrol = step(Some(key.register(challenge)));
+    let (status, _, answer) = app
+        .post("/api/identity/verify-security-key-enrolment", enrol)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&answer), "{answer}");
+
+    let options = "/api/identity/security-key-sign-in-options";
+    let (status, _, answer) = app.post(options, step(None)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let challenge = answer["options"]["challenge"].as_str().ok_or("challenge")?;
+    let sign_in = step(Some(key.authenticate(challenge)?));
+    let (status, _, answer) = app
+        .post("/api/identity/verify-webauthn-auth", sign_in)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&answer), "{answer}");
     Ok(())
 }

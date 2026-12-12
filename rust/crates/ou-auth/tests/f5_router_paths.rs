@@ -147,9 +147,9 @@ async fn second_factor_routes_refuse_a_missing_code_and_read_it_by_its_node_name
         .await?;
     let assertion = json!({
         "id": "not-registered",
-        "clientDataJsonB64": "e30",
-        "authenticatorDataB64": "AA",
-        "signatureB64": "AA",
+        "rawId": "not-registered",
+        "type": "public-key",
+        "response": { "clientDataJSON": "e30", "authenticatorData": "AA", "signature": "AA" },
     });
     let body = credentials(json!({ "credential": assertion }));
     let unregistered = status(&app, "/api/identity/verify-webauthn-auth", body, &[]).await;
@@ -170,7 +170,12 @@ async fn passkey_routes_refuse_another_origin_and_an_unreadable_or_unknown_key()
     }
     for credential in [
         json!("unreadable"),
-        json!({ "id": "unknown", "clientDataJsonB64": "e30", "authenticatorDataB64": "AA", "signatureB64": "AA" }),
+        json!({
+            "id": "unknown",
+            "rawId": "unknown",
+            "type": "public-key",
+            "response": { "clientDataJSON": "e30", "authenticatorData": "AA", "signature": "AA" },
+        }),
     ] {
         let (_, headers, _) = app
             .post(
