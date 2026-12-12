@@ -105,9 +105,17 @@ impl IngressConfig {
         let trusted_proxy_allowlist =
             TrustedProxyAllowlist::parse_env(env.get("NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES"));
 
-        let explicit_bind_addr = env
-            .get_non_empty("NGINX_LISTEN_ADDRESS")
-            .and_then(|raw| raw.trim_end_matches(':').parse::<IpAddr>().ok());
+        // Written before the port in nginx's `listen ${NGINX_LISTEN_ADDRESS}7849`: "0.0.0.0:"
+        // or "[::]:" (config.example.env), an IPv6 address in brackets.
+        let explicit_bind_addr = env.get_non_empty("NGINX_LISTEN_ADDRESS").and_then(|raw| {
+            let address = raw.trim_end_matches(':');
+            address
+                .strip_prefix('[')
+                .and_then(|bracketed| bracketed.strip_suffix(']'))
+                .unwrap_or(address)
+                .parse::<IpAddr>()
+                .ok()
+        });
 
         let listener_topology = ListenerTopology {
             explicit_bind_addr,

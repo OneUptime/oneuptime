@@ -22,6 +22,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::io::Read;
+use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tempfile::tempdir;
@@ -772,4 +773,31 @@ fn ingest_access_log_is_off_for_what_nginx_maps_off() {
             "{value:?}"
         );
     }
+}
+
+/// NGINX_LISTEN_ADDRESS is written before the port in nginx's `listen` (config.example.env:
+/// "0.0.0.0:" for IPv4 alone, "[::]:" for IPv6 alone): an IPv6 address is in brackets.
+#[test]
+fn the_listen_address_is_read_as_nginx_listen_reads_it() -> TestResult {
+    for (raw, address) in [
+        ("0.0.0.0:", Some("0.0.0.0")),
+        ("127.0.0.1:", Some("127.0.0.1")),
+        ("[::]:", Some("::")),
+        ("[::1]:", Some("::1")),
+        ("[2001:db8::7]:", Some("2001:db8::7")),
+        ("", None),
+        ("   ", None),
+        ("localhost:", None),
+        ("[::1", None),
+    ] {
+        let expected: Option<IpAddr> = address.map(str::parse).transpose()?;
+        assert_eq!(
+            config_of(&[("NGINX_LISTEN_ADDRESS", raw)])
+                .listener_topology
+                .explicit_bind_addr,
+            expected,
+            "{raw:?}"
+        );
+    }
+    Ok(())
 }
