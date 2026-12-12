@@ -2299,3 +2299,97 @@ fn unfolding_removes_each_fold_once_left_to_right() {
     let long = format!("DESCRIPTION:{}", "é".repeat(80));
     assert_eq!(ics_unfold(&ics_fold_line(&long)), long);
 }
+
+async fn minted_feed_token(router: &axum::Router, project_id: &str) -> TestResult<String> {
+    let auth = user_headers("user-feeds", project_id);
+    let minted = send(
+        router,
+        Method::POST,
+        "/api/on-call-calendar/feed/rotate",
+        &auth,
+        None,
+    )
+    .await?;
+    Ok(minted.json()?["urls"]["https"]
+        .as_str()
+        .and_then(|u| u.split("/on-call-calendar/user/").nth(1))
+        .and_then(|s| s.strip_suffix("/shifts.ics"))
+        .ok_or("no feed url")?
+        .to_string())
+}
+
+/// The public feed's refusals, word for word as OnCallCalendarAPI and
+/// OnCallCalendarFeedRateLimit give them.
+#[tokio::test]
+async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
+    let project_id = Uuid::new_v4().to_string();
+
+    // Rate limited: one request per token and address.
+    let mut limited = PlatformDomainState::in_memory();
+    limited.calendar_rate_limit = ou_security::OnCallCalendarFeedRateLimit::new(
+        Arc::new(ou_security::InMemoryRateLimitStore::new()),
+        ou_security::OnCallCalendarFeedRateLimitConfig {
+            window_seconds: 60,
+            per_token_limit: 1,
+            per_ip_limit: 100,
+        },
+    );
+    let limited_router = build_router(Arc::new(limited));
+    let token = minted_feed_token(&limited_router, &project_id).await?;
+    let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
+    let first = send(&limited_router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(first.status, StatusCode::OK);
+    let second = send(&limited_router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(second.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        second.json()?["message"],
+        "Too many requests. Please try again later."
+    );
+    assert!(second.header("retry-after").is_some());
+
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let router = build_router(Arc::clone(&state));
+    let token = minted_feed_token(&router, &project_id).await?;
+    let feed = format!("/api/on-call-calendar/user/{token}/shifts.ics");
+
+    // A well-formed token no feed has.
+    let unknown = send(
+        &router,
+        Method::GET,
+        &format!(
+            "/api/on-call-calendar/user/{}/shifts.ics",
+            mint_calendar_feed_token()
+        ),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.json()?["message"], "Not found.");
+
+    // Every render slot taken and nothing cached.
+    let slots: Vec<_> =
+        std::iter::from_fn(|| state.calendar_render_semaphore.try_acquire().ok()).collect();
+    assert!(!slots.is_empty());
+    let busy = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(busy.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        busy.json()?["message"],
+        "The calendar feed cannot be rendered right now. Please try again later."
+    );
+    assert_eq!(busy.header("retry-after"), Some("60"));
+    drop(slots);
+
+    state
+        .config
+        .disable_on_call_calendar_feed
+        .store(true, Ordering::SeqCst);
+    let killed = send(&router, Method::GET, &feed, &[], None).await?;
+    assert_eq!(killed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        killed.json()?["message"],
+        "On-call calendar feeds are disabled on this OneUptime instance."
+    );
+    assert_eq!(killed.header("retry-after"), Some("3600"));
+    Ok(())
+}

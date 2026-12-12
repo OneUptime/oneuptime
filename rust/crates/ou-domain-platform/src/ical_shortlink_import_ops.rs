@@ -657,7 +657,7 @@ async fn serve_public_ics_feed(
         && state.config.is_calendar_feed_disabled()
     {
         return PlatformError::ServiceUnavailable {
-            message: "On-call calendar feeds are temporarily disabled.".to_string(),
+            message: "On-call calendar feeds are disabled on this OneUptime instance.".to_string(),
             retry_after_secs: Some(state.config.calendar_kill_switch_retry_after_secs),
         }
         .into_response();
@@ -675,7 +675,7 @@ async fn serve_public_ics_feed(
         .await
     {
         return PlatformError::TooManyRequests {
-            message: "Calendar feed rate limit exceeded.".to_string(),
+            message: "Too many requests. Please try again later.".to_string(),
             retry_after_secs: retry_after_seconds.max(1),
         }
         .into_response();
@@ -980,7 +980,8 @@ fn stale_or_503(
         );
     }
     PlatformError::ServiceUnavailable {
-        message: "Calendar feed is temporarily busy; retry shortly.".to_string(),
+        message: "The calendar feed cannot be rendered right now. Please try again later."
+            .to_string(),
         retry_after_secs: Some(60),
     }
     .into_response()
