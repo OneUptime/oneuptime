@@ -15,8 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{
-    DateTime, Datelike, Days, Duration, FixedOffset, LocalResult, Months, NaiveDateTime, NaiveTime,
-    Offset, TimeZone, Utc,
+    DateTime, Datelike, Days, Duration, FixedOffset, LocalResult, Months, NaiveDate, NaiveDateTime,
+    NaiveTime, Offset, TimeZone, Utc,
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -850,14 +850,15 @@ fn find_zone(name: &str) -> Option<Tz> {
 
 /// A wall time in `tz` as moment-timezone reads one when a moment is moved
 /// to it: an ambiguous time keeps the offset the moment had (`kept`) when it
-/// is one of the two, else takes the earlier; a time a DST gap skips is
+/// is one of the two, else - or for a moment made from the wall time
+/// alone - takes the earlier; a time a DST gap skips is
 /// read with the offset in force before the gap, which moves it forward by
 /// the gap's length (00:00 on a day that starts at 01:00 is 01:00).
-fn resolve_wall_time(tz: Tz, wall: NaiveDateTime, kept: FixedOffset) -> DateTime<Tz> {
+fn resolve_wall_time(tz: Tz, wall: NaiveDateTime, kept: Option<FixedOffset>) -> DateTime<Tz> {
     match tz.from_local_datetime(&wall) {
         LocalResult::Single(at) => at,
         LocalResult::Ambiguous(earlier, later) => {
-            if later.offset().fix() == kept {
+            if Some(later.offset().fix()) == kept {
                 later
             } else {
                 earlier
@@ -881,14 +882,22 @@ fn month_start(tz: Tz, at: DateTime<Utc>) -> DateTime<Tz> {
         .date_naive()
         .checked_sub_days(Days::new(u64::from(local.day0())))
         .unwrap_or(local.date_naive());
-    resolve_wall_time(tz, first_day.and_time(NaiveTime::MIN), local.offset().fix())
+    resolve_wall_time(
+        tz,
+        first_day.and_time(NaiveTime::MIN),
+        Some(local.offset().fix()),
+    )
 }
 
 /// `moment.clone().add(months, "months")`: the same wall time that many
 /// months on, or None past the end of time.
 fn add_months(at: DateTime<Tz>, months: u32) -> Option<DateTime<Tz>> {
     let wall = at.naive_local().checked_add_months(Months::new(months))?;
-    Some(resolve_wall_time(at.timezone(), wall, at.offset().fix()))
+    Some(resolve_wall_time(
+        at.timezone(),
+        wall,
+        Some(at.offset().fix()),
+    ))
 }
 
 /// Resolves a `CalendarMonth` compliance window as
@@ -1650,6 +1659,85 @@ fn measure_slo_window(
     }
 }
 
+/// The months a monthly report asks for, as `parseSloMonthlyReportPeriod`
+/// reads its query: the last `months` (1 to 24, the current one included),
+/// or one calendar `year` from 2000 to the year after this one (in UTC); the
+/// last 12 months when neither is given.
+#[derive(Debug, Clone, Copy)]
+enum ReportPeriod {
+    LastMonths(u32),
+    Year(i32),
+}
+
+const REPORT_MONTHS_MESSAGE: &str = "The months option must be a whole number from 1 to 24: how many months the report covers, ending with the current month.";
+const REPORT_YEAR_MESSAGE: &str =
+    "The year option must be a calendar year from 2000 to this year, such as 2025.";
+const REPORT_BOTH_MESSAGE: &str = "Ask for either months or year, not both: months covers the last few months, and year one calendar year.";
+
+fn parse_report_period(
+    query: &HashMap<String, String>,
+    now: DateTime<Utc>,
+) -> Result<ReportPeriod, PlatformError> {
+    // readWholeNumber: digits, with spaces around them allowed.
+    let whole_number = |value: &String| value.trim().parse::<u64>().ok();
+    let given = |key: &str| query.get(key).filter(|value| !value.is_empty());
+    match (given("months"), given("year")) {
+        (Some(_), Some(_)) => Err(PlatformError::BadData(REPORT_BOTH_MESSAGE.to_string())),
+        (None, Some(year)) => whole_number(year)
+            .and_then(|year| i32::try_from(year).ok())
+            .filter(|year| (2000..=now.year() + 1).contains(year))
+            .map(ReportPeriod::Year)
+            .ok_or_else(|| PlatformError::BadData(REPORT_YEAR_MESSAGE.to_string())),
+        (Some(months), None) => whole_number(months)
+            .and_then(|months| u32::try_from(months).ok())
+            .filter(|months| (1..=24).contains(months))
+            .map(ReportPeriod::LastMonths)
+            .ok_or_else(|| PlatformError::BadData(REPORT_MONTHS_MESSAGE.to_string())),
+        (None, None) => Ok(ReportPeriod::LastMonths(12)),
+    }
+}
+
+/// The zone a report's months are cut in, as `getSloMonthlyReportTimezone`:
+/// the SLO's own, trimmed, or UTC when it has none or names one that is not
+/// known.
+fn report_timezone(timezone: Option<&str>) -> Tz {
+    find_zone(timezone.unwrap_or("").trim()).unwrap_or(Tz::UTC)
+}
+
+/// A report's months, oldest first, as `getSloReportMonths` lists them: from
+/// the first month of the period, each a month of wall time after the one
+/// before, up to the month `now` is in - a month that has not started is
+/// left out.
+fn report_months(
+    period: ReportPeriod,
+    tz: Tz,
+    now: DateTime<Utc>,
+) -> Vec<(DateTime<Tz>, DateTime<Tz>)> {
+    let this_month = month_start(tz, now);
+    let (first, count) = match period {
+        ReportPeriod::LastMonths(months) => {
+            let wall = this_month
+                .naive_local()
+                .checked_sub_months(Months::new(months.saturating_sub(1)))
+                .unwrap_or(this_month.naive_local());
+            let first = resolve_wall_time(tz, wall, Some(this_month.offset().fix()));
+            (first, months)
+        }
+        ReportPeriod::Year(year) => {
+            // A year from 2000 to next year always has a 1 January.
+            let january = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or_default();
+            (
+                resolve_wall_time(tz, january.and_time(NaiveTime::MIN), None),
+                12,
+            )
+        }
+    };
+    (0..count)
+        .map_while(|index| add_months(first, index).zip(add_months(first, index + 1)))
+        .take_while(|(start, _)| start.with_timezone(&Utc) <= now)
+        .collect()
+}
+
 async fn monthly_report_handler(
     State(state): State<Arc<PlatformDomainState>>,
     headers: HeaderMap,
@@ -1670,6 +1758,9 @@ async fn monthly_report_handler(
         ));
     }
 
+    let now = state.config.now();
+    let period = parse_report_period(&query, now)?;
+
     let slo = state
         .store
         .get_slo(&project_id, trimmed_id)
@@ -1681,67 +1772,19 @@ async fn monthly_report_handler(
         })?;
     validate_target_percentage(slo.target_percentage)?;
 
-    let now = state.config.now();
-    let tz_name = slo.timezone.as_deref().unwrap_or("UTC");
-    let tz: Tz = tz_name
-        .parse()
-        .map_err(|_| PlatformError::BadData(format!("Unknown timezone: {tz_name}")))?;
-
-    let month_anchors: Vec<DateTime<Utc>> = if let Some(year_str) = query.get("year") {
-        let year: i32 = year_str.trim().parse().map_err(|_| {
-            PlatformError::BadData("year must be a valid calendar year.".to_string())
-        })?;
-        let mut anchors = Vec::with_capacity(12);
-        for month in 1..=12 {
-            if let Some(dt) = tz.with_ymd_and_hms(year, month, 1, 12, 0, 0).earliest() {
-                anchors.push(dt.with_timezone(&Utc));
-            }
-        }
-        anchors
-    } else {
-        let months_count: u32 = match query.get("months") {
-            Some(m) => {
-                let n: u32 = m.trim().parse().map_err(|_| {
-                    PlatformError::BadData(
-                        "months must be an integer between 1 and 24.".to_string(),
-                    )
-                })?;
-                if !(1..=24).contains(&n) {
-                    return Err(PlatformError::BadData(
-                        "months must be an integer between 1 and 24.".to_string(),
-                    ));
-                }
-                n
-            }
-            None => 12,
-        };
-        let local_now = now.with_timezone(&tz);
-        let mut cur_year = local_now.year();
-        let mut cur_month = local_now.month() as i32;
-        let mut anchors = Vec::with_capacity(months_count as usize);
-        for _ in 0..months_count {
-            if let Some(dt) = tz
-                .with_ymd_and_hms(cur_year, cur_month as u32, 1, 12, 0, 0)
-                .earliest()
-            {
-                anchors.push(dt.with_timezone(&Utc));
-            }
-            cur_month -= 1;
-            if cur_month == 0 {
-                cur_month = 12;
-                cur_year -= 1;
-            }
-        }
-        anchors.reverse();
-        anchors
-    };
-
-    let mut months_json = Vec::with_capacity(month_anchors.len());
+    let tz = report_timezone(slo.timezone.as_deref());
+    let tz_name = tz.name();
+    let months = report_months(period, tz, now);
+    let mut months_json = Vec::with_capacity(months.len());
     let mut sum_bad = 0.0;
     let mut sum_total = 0.0;
 
-    for anchor in &month_anchors {
-        let win = calendar_month_window(Some(tz_name), *anchor)?;
+    for (start, end) in months {
+        let win = CalendarMonthWindow {
+            start_date: start.with_timezone(&Utc),
+            end_date: end.with_timezone(&Utc),
+            total_seconds_in_full_period: (end - start).num_milliseconds() as f64 / 1000.0,
+        };
         let (bad, total, sli_pct) = if slo.sli_type.is_event_sli() {
             let ev = compute_event_sli(&slo.event_buckets, win.start_date, win.end_date, None);
             (
