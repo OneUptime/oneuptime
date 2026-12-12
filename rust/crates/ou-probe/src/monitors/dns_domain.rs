@@ -675,11 +675,8 @@ fn interface_index(interface: &str) -> Option<u32> {
         .ok()?
         .flatten()
         .find_map(|entry| {
-            let index: u32 = std::fs::read_to_string(entry.path().join("ifindex"))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()?;
+            let ifindex = std::fs::read_to_string(entry.path().join("ifindex")).ok()?;
+            let index: u32 = ifindex.trim().parse().ok()?;
             (entry.file_name() == interface || index.to_string() == interface).then_some(index)
         })
 }

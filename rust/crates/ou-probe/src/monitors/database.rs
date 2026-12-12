@@ -1313,7 +1313,8 @@ mod tests {
             ("blob", 17),       // BYTEA
             ("missing", 2950),  // UUID (NULL)
         ];
-        let row = [
+        let mut row = Vec::new();
+        for cell in [
             "0002000000000004007b1194",
             "0002b1f843c09c40",
             "0002b1f843c65b20",
@@ -1325,11 +1326,10 @@ mod tests {
             "7b2262223a20312c2020226161223a20747275657d",
             "000004eb",
             "0102",
-        ]
-        .iter()
-        .map(|cell| hex::decode(cell).map(Some))
-        .chain([Ok(None)])
-        .collect::<Result<Vec<_>, _>>()?;
+        ] {
+            row.push(Some(hex::decode(cell)?));
+        }
+        row.push(None);
         let (server, dsn) =
             start_fake_postgres(pg_startup_ok(), pg_select_replies(&columns, &[row])).await?;
 
