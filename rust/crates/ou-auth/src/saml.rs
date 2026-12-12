@@ -2075,16 +2075,25 @@ impl SamlSingleLogout {
                         "The sign-out request was not issued in the last few minutes.".to_string(),
                     ));
                 }
-                let name_id = root
-                    .direct_children_ns(SAML2_ASSERTION_NS, "NameID")
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| {
-                        AuthError::BadData("SAML LogoutRequest missing <NameID>.".to_string())
-                    })?
-                    .strict_plain_text()?
-                    .trim()
-                    .to_string();
+                // As `SamlSingleLogout.readLogoutRequest`: one person, named
+                // by one SAML 2.0 NameID a session could have kept.
+                for refused in ["EncryptedID", "BaseID"] {
+                    if root.child_elements().any(|c| c.local_name == refused) {
+                        return Err(AuthError::BadData(format!(
+                            "A sign-out request that names the person by {refused} is not supported."
+                        )));
+                    }
+                }
+                let name_ids = root.direct_children_ns(SAML2_ASSERTION_NS, "NameID");
+                let name_id = match name_ids.as_slice() {
+                    [only] => only.strict_plain_text()?.trim().to_string(),
+                    _ => String::new(),
+                };
+                if !is_usable_sign_out_value(&name_id) {
+                    return Err(AuthError::BadData(
+                        "The identity provider's sign-out request names no one person.".to_string(),
+                    ));
+                }
                 let mut session_indexes = Vec::new();
                 for si in root.direct_children_ns(SAML_PROTOCOL_NS, "SessionIndex") {
                     let t = si.strict_plain_text()?.trim().to_string();
@@ -2144,6 +2153,18 @@ impl SamlSingleLogout {
             }
         }
     }
+}
+
+/// Whether a sign-out value - a Name ID, a SessionIndex - is one a session
+/// could have kept: not empty, no space around it, at most 1024 UTF-16 code
+/// units, and nothing XML cannot carry (`isUsableSamlSignOutValue`).
+fn is_usable_sign_out_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 1024
+        && value == value.trim()
+        && !value.chars().any(|c| {
+            matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+        })
 }
 
 /// The top-level `StatusCode` of a `LogoutResponse`: its one `Status`'s one

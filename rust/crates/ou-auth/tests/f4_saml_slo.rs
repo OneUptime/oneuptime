@@ -385,3 +385,72 @@ fn the_sign_out_issuer_is_the_configured_issuer_exactly() -> TestResult {
     );
     Ok(())
 }
+
+const NO_ONE_PERSON: &str = "The identity provider's sign-out request names no one person.";
+
+/// SamlSingleLogout.readLogoutRequest: the request names exactly one
+/// person by one SAML 2.0 NameID whose value a session could have kept;
+/// one naming them by EncryptedID or BaseID is not supported.
+#[test]
+fn a_logout_request_names_exactly_one_person() -> TestResult {
+    let p = parties()?;
+    let to_us = format!(
+        r#" IssueInstant="{}" Destination="{SLO_URL}""#,
+        p.now.to_rfc3339()
+    );
+    let refuse = |body: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let signed = sign(&p, &logout_request(&to_us, body), "_lr1")?;
+        refusal(post_request(&p, &signed))
+    };
+
+    assert_eq!(refuse("")?, NO_ONE_PERSON);
+    assert_eq!(
+        refuse(
+            "<saml:NameID>ada@example.com</saml:NameID><saml:NameID>bob@example.com</saml:NameID>"
+        )?,
+        NO_ONE_PERSON
+    );
+    assert_eq!(refuse("<saml:NameID> </saml:NameID>")?, NO_ONE_PERSON);
+    assert_eq!(
+        refuse("<saml:NameID>ada&#1;@example.com</saml:NameID>")?,
+        NO_ONE_PERSON
+    );
+    assert_eq!(
+        refuse(&format!("<saml:NameID>{}</saml:NameID>", "a".repeat(1025)))?,
+        NO_ONE_PERSON
+    );
+    // A NameID in another namespace is not the SAML 2.0 one.
+    assert_eq!(
+        refuse(r#"<x:NameID xmlns:x="urn:example">ada@example.com</x:NameID>"#)?,
+        NO_ONE_PERSON
+    );
+    for refused in ["EncryptedID", "BaseID"] {
+        assert_eq!(
+            refuse(&format!(
+                r#"<saml:{refused} xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"/>{ADA}"#
+            ))?,
+            format!("A sign-out request that names the person by {refused} is not supported.")
+        );
+    }
+    let other_ns = format!(r#"<x:EncryptedID xmlns:x="urn:example"/>{ADA}"#);
+    assert_eq!(
+        refuse(&other_ns)?,
+        "A sign-out request that names the person by EncryptedID is not supported."
+    );
+
+    let longest = "a".repeat(1024);
+    let named = sign(
+        &p,
+        &logout_request(
+            &to_us,
+            &format!(
+                "<saml:NameID>{longest}</saml:NameID><samlp:SessionIndex>_s1</samlp:SessionIndex><samlp:SessionIndex> </samlp:SessionIndex>"
+            ),
+        ),
+        "_lr1",
+    )?;
+    let request = post_request(&p, &named)?.ok().ok_or("not a request")?;
+    assert_eq!(request.name_id, longest);
+    assert_eq!(request.session_indexes, vec!["_s1".to_string()]);
+    Ok(())
+}
