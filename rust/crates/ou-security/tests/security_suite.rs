@@ -1512,6 +1512,7 @@ async fn mcp_delegation_slack_whatsapp_and_telemetry_disabled_middleware(
                     .uri("/slack/events")
                     .header("x-slack-request-timestamp", ts.to_string())
                     .header("x-slack-signature", &uv_sig)
+                    .header("content-type", "application/json")
                     .body(Body::from(uv_body.as_slice()))?,
             )
             .await?;

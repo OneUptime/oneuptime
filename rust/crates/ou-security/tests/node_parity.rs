@@ -977,3 +977,96 @@ async fn each_mcp_oauth_route_refuses_in_its_own_words() -> TestResult {
     }
     Ok(())
 }
+
+/// Slack's `url_verification` is let through again without a replay claim when
+/// the body Node's parsers read says so (`req.body?.["type"]`): JSON under
+/// `application/json`, the extended (qs) form parser under
+/// `application/x-www-form-urlencoded`. A body no parser reads has no `type`,
+/// and qs makes a `type` sent twice an array.
+#[tokio::test]
+async fn a_slack_url_verification_is_read_from_the_body_nodes_parsers_read() -> TestResult {
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(1_700_000_000_000));
+    let ts = "1700000000";
+    let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut cases = 0;
+    for (content_type, body, repeated_is_delivered) in [
+        (
+            "application/json",
+            r#"{"type":"url_verification","challenge":"c"}"#,
+            true,
+        ),
+        (
+            "Application/JSON; charset=utf-8",
+            r#"{"type":"url_verification"}"#,
+            true,
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            "type=url_verification&challenge=c",
+            true,
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            "typ%65=url%5Fverification",
+            true,
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            "type=url_verification&type=url_verification",
+            false,
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            "type[]=url_verification",
+            false,
+        ),
+        ("text/plain", r#"{"type":"url_verification"}"#, false),
+        ("application/json", r#"["type","url_verification"]"#, false),
+    ] {
+        let replay_store = Arc::new(InMemoryRateLimitStore::with_clock(clock.clone()));
+        let slack = Arc::new(
+            SlackAuthorization::new(Some("slack-secret".to_string()), replay_store)
+                .with_clock(clock.clone()),
+        );
+        let hits = delivered.clone();
+        let app = Router::new()
+            .route(
+                "/slack/events",
+                post(move || {
+                    let hits = hits.clone();
+                    async move {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        "delivered"
+                    }
+                }),
+            )
+            .layer(from_fn(move |req, next| {
+                slack.clone().authorize_request(req, next)
+            }));
+        let signature =
+            SlackAuthorization::sign_body("slack-secret", 1_700_000_000, body.as_bytes());
+        let before = delivered.load(std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/slack/events")
+                        .header("content-type", content_type)
+                        .header("x-slack-request-timestamp", ts)
+                        .header("x-slack-signature", &signature)
+                        .body(Body::from(body))?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK, "{content_type} {body}");
+        }
+        let times = delivered.load(std::sync::atomic::Ordering::SeqCst) - before;
+        assert_eq!(
+            times,
+            if repeated_is_delivered { 2 } else { 1 },
+            "{content_type} {body}"
+        );
+        cases += 1;
+    }
+    assert_eq!(cases, 8);
+    Ok(())
+}

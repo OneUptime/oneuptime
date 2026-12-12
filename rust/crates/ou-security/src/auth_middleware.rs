@@ -858,14 +858,7 @@ impl SlackAuthorization {
 
         let is_options_load = parts.uri.path() == "/slack/options-load"
             || parts.uri.path().ends_with("/slack/options-load");
-        let is_url_verification = serde_json::from_slice::<serde_json::Value>(&raw_body)
-            .ok()
-            .and_then(|v| {
-                v.get("type")
-                    .and_then(|t| t.as_str())
-                    .map(|s| s == "url_verification")
-            })
-            .unwrap_or(false);
+        let is_url_verification = is_slack_url_verification(&parts.headers, &raw_body);
 
         if !is_options_load && !is_url_verification {
             let expected_hex = hex::encode(expected_bytes);
@@ -895,6 +888,36 @@ impl SlackAuthorization {
 
         let rebuilt = Request::from_parts(parts, Body::from(raw_body));
         next.run(rebuilt).await
+    }
+}
+
+/// Whether the body Node's parsers read is Slack's `url_verification`
+/// (`req.body?.["type"] === "url_verification"`): the JSON parser reads an
+/// `application/json` body, the extended form parser (qs) an
+/// `application/x-www-form-urlencoded` one, and no other body has a `type`.
+/// qs makes a `type` sent twice, or in brackets, an array or object, which is no
+/// `"url_verification"`.
+fn is_slack_url_verification(headers: &axum::http::HeaderMap, raw_body: &[u8]) -> bool {
+    let media_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(|media| media.trim().to_ascii_lowercase());
+    match media_type.as_deref() {
+        Some("application/json") => serde_json::from_slice::<serde_json::Value>(raw_body)
+            .ok()
+            .is_some_and(|body| {
+                body.get("type").and_then(|t| t.as_str()) == Some("url_verification")
+            }),
+        Some("application/x-www-form-urlencoded") => {
+            let mut types = url::form_urlencoded::parse(raw_body)
+                .filter(|(key, _)| key.split('[').next() == Some("type"));
+            matches!(
+                (types.next(), types.next()),
+                (Some((key, value)), None) if key == "type" && value == "url_verification"
+            )
+        }
+        _ => false,
     }
 }
 
