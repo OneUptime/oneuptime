@@ -1337,17 +1337,13 @@ impl WorkerRuntime {
                         legacy_schedules_retired,
                     }))
                 }
-                Err(err) => {
-                    let outcome = match &err {
-                        HandlerError::Timeout(_) => ScheduledJobOutcome::TimedOut,
-                        HandlerError::Failed(_) => ScheduledJobOutcome::Failed,
-                    };
+                Err(failure) => {
                     let nack = self
                         .queue_backend
                         .nack(
                             claimed.id,
                             &self.config.worker_id,
-                            &err.to_string(),
+                            &failure.error.to_string(),
                             policy.retry.base_backoff,
                             policy.retry.max_backoff,
                         )
@@ -1355,7 +1351,7 @@ impl WorkerRuntime {
                     Ok(Some(JobProcessOutcome::Scheduled {
                         job_id: claimed.id,
                         job_name,
-                        outcome,
+                        outcome: failure.outcome,
                         nack: Some(nack),
                         legacy_schedules_retired,
                     }))

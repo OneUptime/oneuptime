@@ -884,6 +884,45 @@ pub struct ScheduledJobExecution {
     pub error: Option<String>,
 }
 
+/// A scheduled run whose queue job fails: how its record says it ended, and
+/// the error it failed with.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{error}")]
+pub struct ScheduledJobFailure {
+    /// [`ScheduledJobOutcome::Failed`] or [`ScheduledJobOutcome::TimedOut`], as recorded.
+    pub outcome: ScheduledJobOutcome,
+    /// What the run failed with.
+    pub error: HandlerError,
+}
+
+/// How a run that was not skipped ended, for its record
+/// (`getScheduledJobOutcome` in `Cron.ts`): timed out when it failed for its
+/// time limit once its deadline had passed, or finished past its time limit
+/// and `grace`, whether it failed or not; failed when it failed otherwise;
+/// succeeded else. A run that stopped at its deadline and returned in time
+/// succeeded: a backlog worked through over several runs is not a failure.
+pub fn scheduled_job_outcome(
+    result: &Result<(), HandlerError>,
+    deadline: &JobDeadline,
+    finished_at: DateTime<Utc>,
+    grace: Duration,
+) -> ScheduledJobOutcome {
+    let failed_for_its_time_limit =
+        deadline.has_passed() && matches!(result, Err(HandlerError::Timeout(_)));
+    let grace = ChronoDuration::milliseconds(i64::try_from(grace.as_millis()).unwrap_or(i64::MAX));
+    let ran_past_its_time_limit = deadline
+        .ends_at()
+        .and_then(|ends_at| ends_at.checked_add_signed(grace))
+        .is_some_and(|limit| finished_at > limit);
+    if failed_for_its_time_limit || ran_past_its_time_limit {
+        ScheduledJobOutcome::TimedOut
+    } else if result.is_err() {
+        ScheduledJobOutcome::Failed
+    } else {
+        ScheduledJobOutcome::Success
+    }
+}
+
 /// Parameters for executing a scheduled job via [`execute_scheduled_job`].
 #[derive(Debug, Clone)]
 pub struct ScheduledExecutionParams {
@@ -912,7 +951,7 @@ pub async fn execute_scheduled_job(
     handler: Arc<dyn WorkerJobHandler>,
     lease_store: Arc<dyn CronLeaseStore>,
     recorder: Option<Arc<dyn ScheduledJobRunRecorder>>,
-) -> Result<ScheduledJobExecution, HandlerError> {
+) -> Result<ScheduledJobExecution, ScheduledJobFailure> {
     let started_at = Utc::now();
     let start_instant = Instant::now();
 
@@ -1015,22 +1054,20 @@ pub async fn execute_scheduled_job(
 
     let finished_at = Utc::now();
     let duration_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(0);
-
-    let (outcome, error_msg) = match &final_result {
-        Ok(()) => (ScheduledJobOutcome::Success, None),
-        Err(HandlerError::Timeout(msg)) => (ScheduledJobOutcome::TimedOut, Some(msg.clone())),
-        Err(HandlerError::Failed(msg)) => {
-            let past_grace = deadline.ends_at().is_some_and(|ends| {
-                let grace_ms =
-                    i64::try_from(params.lock_config.grace_duration.as_millis()).unwrap_or(0);
-                finished_at > ends + ChronoDuration::milliseconds(grace_ms)
-            });
-            if past_grace {
-                (ScheduledJobOutcome::TimedOut, Some(msg.clone()))
-            } else {
-                (ScheduledJobOutcome::Failed, Some(msg.clone()))
-            }
-        }
+    let outcome = scheduled_job_outcome(
+        &final_result,
+        &deadline,
+        finished_at,
+        params.lock_config.grace_duration,
+    );
+    // Node records a run that timed out without failing as still running.
+    let error_msg = match &final_result {
+        Err(HandlerError::Timeout(msg) | HandlerError::Failed(msg)) => Some(msg.clone()),
+        Ok(()) if outcome == ScheduledJobOutcome::TimedOut => Some(format!(
+            "{} was still running past its time limit.",
+            params.job_name
+        )),
+        Ok(()) => None,
     };
 
     if let Some(rec) = &recorder {
@@ -1048,9 +1085,9 @@ pub async fn execute_scheduled_job(
         Ok(()) => Ok(ScheduledJobExecution {
             outcome,
             duration_ms,
-            error: None,
+            error: error_msg,
         }),
-        Err(err) => Err(err),
+        Err(error) => Err(ScheduledJobFailure { outcome, error }),
     }
 }
 

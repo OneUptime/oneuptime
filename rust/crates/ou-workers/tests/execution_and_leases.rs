@@ -8,9 +8,9 @@ use ou_workers::execution::{
     BootCoordinator, BootError, BootMigrationHooks, CronLeaseStore, CronLockConfig,
     CronLockTakeResult, CronRunReport, DeadlineReason, InMemoryCronLeaseStore,
     InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline, NoopBootMigrationHooks,
-    PgCronLeaseStore, ProcessRegistry, ScheduledExecutionParams, ScheduledJobOutcome,
-    StartupDedupDecision, StartupMigration, StartupRunDeduplicator, UnknownJobAction,
-    CRON_LOCK_KEEP_EVERY_MS, CRON_LOCK_LEASE_MS, JOB_DEADLINE_GRACE_MS,
+    PgCronLeaseStore, ProcessRegistry, ScheduledExecutionParams, ScheduledJobFailure,
+    ScheduledJobOutcome, StartupDedupDecision, StartupMigration, StartupRunDeduplicator,
+    UnknownJobAction, CRON_LOCK_KEEP_EVERY_MS, CRON_LOCK_LEASE_MS, JOB_DEADLINE_GRACE_MS,
     STARTUP_MIGRATION_ADVISORY_LOCK_ID, STARTUP_RUN_MAX_WINDOW_MS, STARTUP_RUN_MIN_WINDOW_MS,
 };
 use ou_workers::queues::QueueName;
@@ -202,7 +202,13 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
     // Lease MUST already be released BEFORE report error surfaces!
     assert!(!store.is_locked("Job:PartialReport"));
     assert!(store.renewals_for("Job:PartialReport") >= 1);
-    assert!(matches!(res_report, Err(HandlerError::Failed(ref m)) if m.contains("1 of 10 pages")));
+    assert!(matches!(
+        res_report,
+        Err(ScheduledJobFailure {
+            outcome: ScheduledJobOutcome::Failed,
+            error: HandlerError::Failed(ref m),
+        }) if m.contains("1 of 10 pages")
+    ));
 
     // 3. Mid-run lease loss immediately calls deadline.end(LeaseLost)
     let lost_seen = Arc::new(AtomicBool::new(false));
@@ -282,7 +288,13 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
         Some(Arc::clone(&recorder) as Arc<dyn ou_workers::execution::ScheduledJobRunRecorder>),
     )
     .await;
-    assert!(matches!(timed_out_res, Err(HandlerError::Timeout(_))));
+    assert!(matches!(
+        timed_out_res,
+        Err(ScheduledJobFailure {
+            outcome: ScheduledJobOutcome::TimedOut,
+            error: HandlerError::Timeout(_),
+        })
+    ));
     assert!(!store.is_locked("Job:Hung"));
 
     // 6. Store unavailable on initial acquire -> fail-open (still executes!)
