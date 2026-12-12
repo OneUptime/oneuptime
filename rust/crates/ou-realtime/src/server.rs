@@ -10,7 +10,8 @@ use crate::access::{
 use crate::bus::{ActiveRoomRegistry, BatchKey, ClusterMessage, ModelEventBatcher, RealtimeBus};
 use crate::protocol::{
     EngineOpenPayload, EnginePacket, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
-    DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_VERSION,
+    DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_POLLING_SEPARATOR,
+    ENGINE_IO_VERSION,
 };
 use crate::rooms::{
     client_events, model_room_id, postmortem_document_room_id, project_usage_room_id,
@@ -710,28 +711,21 @@ impl RealtimeServer {
     // Inbound Engine.IO / Socket.IO Packet Dispatch
     // ========================================================================
 
+    /// Takes one packet a client sent (one `read_client_packet` let through); `false` once
+    /// the socket is closed.
     async fn handle_engine_packet(
         &self,
         sock: &Arc<ConnectedSocket>,
         packet: EnginePacket,
     ) -> bool {
-        match packet {
-            EnginePacket::Ping(data) => {
-                sock.send_engine(EnginePacket::Pong(data));
-                true
-            }
-            EnginePacket::Pong(_) | EnginePacket::Noop | EnginePacket::Upgrade => true,
-            EnginePacket::Close => {
-                self.disconnect_socket(&sock.socket_id);
-                false
-            }
-            EnginePacket::Message(raw_sio) => {
-                if let Ok(sio) = SocketPacket::decode(&raw_sio) {
-                    return self.handle_socket_packet(sock, sio).await;
-                }
-                true
-            }
-            EnginePacket::Open(_) => true,
+        let EnginePacket::Message(raw_sio) = packet else {
+            // A pong, a noop, an upgrade or an OPEN: nothing to do.
+            return true;
+        };
+        match SocketPacket::decode(&raw_sio) {
+            Ok(sio) => self.handle_socket_packet(sock, sio).await,
+            // socket.io's Client.onerror: a packet it cannot read closes the connection.
+            Err(_) => self.close_socket(sock),
         }
     }
 
@@ -740,8 +734,10 @@ impl RealtimeServer {
         sock: &Arc<ConnectedSocket>,
         packet: SocketPacket,
     ) -> bool {
+        // "/" is the only namespace there is.
+        let in_namespace = |namespace: &str| namespace == "/" && *sock.connected_namespace.lock();
         match packet {
-            SocketPacket::Connect { namespace, .. } => {
+            SocketPacket::Connect { namespace, .. } if !in_namespace(&namespace) => {
                 if namespace != "/" {
                     sock.send_socket_packet(&SocketPacket::ConnectError {
                         namespace,
@@ -756,23 +752,36 @@ impl RealtimeServer {
                 });
                 true
             }
-            SocketPacket::Disconnect { .. } => {
-                self.disconnect_socket(&sock.socket_id);
-                false
-            }
             SocketPacket::Event {
+                namespace,
                 ack_id,
                 event,
                 args,
-                ..
-            } => {
+            } if in_namespace(&namespace) => {
                 let first_arg = args.into_iter().next().unwrap_or(Value::Null);
                 self.handle_client_event(sock, &event, first_arg, ack_id)
                     .await;
                 true
             }
-            SocketPacket::Ack { .. } | SocketPacket::ConnectError { .. } => true,
+            // An answer to nothing this server asked: ignored, as socket.io ignores a bad ack.
+            SocketPacket::Ack { namespace, .. } if in_namespace(&namespace) => true,
+            // Leaving "/" leaves nothing to hear on the connection, which the page's client
+            // closes then: it is closed here at once.
+            SocketPacket::Disconnect { namespace } if in_namespace(&namespace) => {
+                self.close_socket(sock)
+            }
+            // socket.io's Client.ondecoded: a packet for a namespace the socket is not in, a
+            // second CONNECT, or a CONNECT_ERROR, is an invalid state that closes it.
+            _ => self.close_socket(sock),
         }
+    }
+
+    /// Closes `sock`, returning `false` for what that leaves open. socket.io closes a
+    /// long-polling socket once its next poll has heard so, where here it is closed at once
+    /// and its next poll hears its session is unknown: its page reconnects either way.
+    fn close_socket(&self, sock: &ConnectedSocket) -> bool {
+        self.disconnect_socket(&sock.socket_id);
+        false
     }
 
     async fn handle_client_event(
@@ -1237,25 +1246,40 @@ async fn handle_post(
     let Ok(bytes) = axum::body::to_bytes(body, DEFAULT_MAX_PAYLOAD_BYTES).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Payload too large").into_response();
     };
-    let Ok(raw) = std::str::from_utf8(&bytes) else {
-        return (StatusCode::BAD_REQUEST, "Invalid UTF-8 payload").into_response();
-    };
-    let Ok(packets) = EnginePacket::decode_polling_batch(raw) else {
-        return (StatusCode::BAD_REQUEST, "Malformed Engine.IO payload").into_response();
-    };
-
-    for packet in packets {
-        if !server.handle_engine_packet(&sock, packet).await {
-            break;
+    // Read as engine.io reads a body: as UTF-8, a byte that is not as U+FFFD.
+    let raw = String::from_utf8_lossy(&bytes);
+    // A packet that ends the connection ends it before any message of the body is dispatched,
+    // as socket.io dispatches them a tick later.
+    let packets: Option<Vec<EnginePacket>> = raw
+        .split(ENGINE_IO_POLLING_SEPARATOR)
+        .map(read_client_packet)
+        .collect();
+    match packets {
+        Some(packets) => {
+            for packet in packets {
+                if !server.handle_engine_packet(&sock, packet).await {
+                    break;
+                }
+            }
         }
+        None => server.disconnect_socket(&sock.socket_id),
     }
 
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=UTF-8")],
-        "ok",
-    )
-        .into_response()
+    // "ok", whatever came of it, as engine.io answers.
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html")], "ok").into_response()
+}
+
+/// A packet a client sent, as engine.io takes it: `None` for one that ends the connection, a
+/// close, a ping (in Engine.IO 4 the server pings: "invalid heartbeat direction") or one it
+/// cannot read ("parse error"). engine.io does not read what an OPEN carries, and ignores one
+/// from a client.
+fn read_client_packet(raw: &str) -> Option<EnginePacket> {
+    match EnginePacket::decode(raw) {
+        Ok(EnginePacket::Close | EnginePacket::Ping(_)) => None,
+        Ok(packet) => Some(packet),
+        Err(_) if raw.starts_with('0') => Some(EnginePacket::Noop),
+        Err(_) => None,
+    }
 }
 
 async fn run_websocket_session(
@@ -1325,17 +1349,28 @@ async fn run_websocket_session(
         }
     });
 
+    // An upgrade's probe is answered on the WebSocket until the upgrade is done
+    // (`Socket.maybeUpgrade`); after, it is a ping like any other. The socket sends here from
+    // the moment the WebSocket opens, where engine.io moves it at the upgrade packet.
+    let mut probing = is_upgrade;
     while let Some(Ok(frame)) = ws_rx.next().await {
-        match frame {
-            WsMessage::Text(text) => {
-                if let Ok(pkt) = EnginePacket::decode(&text) {
-                    if !server.handle_engine_packet(&sock, pkt).await {
-                        break;
-                    }
-                }
-            }
-            WsMessage::Close(_) => break,
-            WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Binary(_) => {}
+        let text = match frame {
+            WsMessage::Text(text) => text,
+            WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+            // socket.io takes a binary frame only as an attachment of a binary packet, which
+            // are not ported (OneUptime's pages send none): it cannot read one.
+            WsMessage::Binary(_) | WsMessage::Close(_) => break,
+        };
+        if probing && text.as_str() == "2probe" {
+            let _ = out_tx.send(EnginePacket::Pong(Some("probe".to_string())));
+            continue;
+        }
+        probing &= !text.as_str().starts_with('5');
+        let Some(packet) = read_client_packet(&text) else {
+            break;
+        };
+        if !server.handle_engine_packet(&sock, packet).await {
+            break;
         }
     }
 

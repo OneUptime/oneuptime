@@ -911,9 +911,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
     .await?;
     let _sid_admin = handshake_socketio_ws(&mut ws_admin).await?;
 
-    // Ping/Pong + unknown namespace error check
-    ws1.send(ClientWsMessage::Text("2".into())).await?;
-    assert_eq!(recv_text(&mut ws1).await?, "3");
+    // Unknown namespace error check
     ws1.send(ClientWsMessage::Text("40/invalid-nsp".into()))
         .await?;
     let bad_nsp = recv_text(&mut ws1).await?;
@@ -1320,17 +1318,6 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
     };
     assert_eq!(open.upgrades, vec!["websocket".to_string()]);
     let sid = open.sid;
-
-    // 2. Malformed POST payload returns 400
-    assert_eq!(
-        client
-            .post(format!("{base}?EIO=4&transport=polling&sid={sid}"))
-            .body("9invalid")
-            .send()
-            .await?
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
 
     // 3. POST batched Engine.IO packets (`40` + `421["ListenToProjectUsage", ...]`)
     let join_usage = SocketPacket::Event {
@@ -2215,9 +2202,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     .await?;
     let _ = handshake_socketio_ws(&mut ws).await?;
 
-    // Send WS Binary, Ping (expect automatic RFC 6455 Pong), Pong, EnginePacket::Open, malformed SIO, SocketPacket::Ack, unknown event
-    ws.send(ClientWsMessage::Binary(vec![1, 2, 3].into()))
-        .await?;
+    // Send WS Ping (expect automatic RFC 6455 Pong), Pong, EnginePacket::Open, SocketPacket::Ack, unknown event
     ws.send(ClientWsMessage::Ping(vec![9].into())).await?;
     let pong = tokio::time::timeout(Duration::from_secs(2), ws.next()).await?;
     assert!(matches!(pong, Some(Ok(ClientWsMessage::Pong(_)))));
@@ -2227,8 +2212,6 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
             .into(),
     ))
     .await?;
-    ws.send(ClientWsMessage::Text("4not-valid-sio".into()))
-        .await?;
     ws.send(ClientWsMessage::Text(
         SocketPacket::ack(1, json!({})).encode_engine_frame().into(),
     ))
@@ -2526,16 +2509,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     };
     let sid = p_open.sid;
 
-    // Non-UTF-8 POST -> 400; oversized POST -> 413
-    assert_eq!(
-        http_client
-            .post(format!("{base}?EIO=4&transport=polling&sid={sid}"))
-            .body(vec![0xffu8, 0xfe])
-            .send()
-            .await?
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+    // An oversized POST -> 413, and the socket stays
     assert_eq!(
         http_client
             .post(format!("{base}?EIO=4&transport=polling&sid={sid}"))
@@ -2695,10 +2669,11 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
         return Err("expected open3".into());
     };
     let sid3 = p_open3.sid;
+    // Its namespace answer waits in the polling queue.
     assert_eq!(
         http_client
             .post(format!("{base}?EIO=4&transport=polling&sid={sid3}"))
-            .body("2probe")
+            .body("40")
             .send()
             .await?
             .status(),
@@ -2711,7 +2686,10 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
         None,
     )
     .await?;
-    assert_eq!(recv_text(&mut up_ws3).await?, "3probe");
+    assert_eq!(
+        recv_text(&mut up_ws3).await?,
+        format!("40{{\"sid\":\"{sid3}\"}}")
+    );
     // Re-upgrading an already-WS sid exercises SocketSink::WebSocket branch cleanly
     let mut up_ws3_again = connect_ws(
         port,
@@ -3305,6 +3283,189 @@ async fn a_postmortem_whose_reader_s_session_ends_while_it_is_read_is_not_handed
     );
     let room = postmortem_document_room_id(TENANT_1, INCIDENT_1);
     assert!(!srv.rooms().is_in_room(&sid, &room));
+    handle.abort();
+    Ok(())
+}
+
+/// Whether the server closed a WebSocket after it was sent `frames`, and what it said before.
+/// A socket still open answers the join sent after them.
+async fn ws_after(
+    port: u16,
+    join_namespace_first: bool,
+    frames: Vec<ClientWsMessage>,
+) -> Result<(bool, Vec<String>), Box<dyn std::error::Error>> {
+    let mut ws = connect_ws(
+        port,
+        "EIO=4&transport=websocket",
+        Some("user-token=tok-user-1"),
+        None,
+    )
+    .await?;
+    if join_namespace_first {
+        handshake_socketio_ws(&mut ws).await?;
+    } else {
+        recv_text(&mut ws).await?;
+    }
+    for frame in frames {
+        ws.send(frame).await?;
+    }
+    let still_there = SocketPacket::Event {
+        namespace: "/".to_string(),
+        ack_id: Some(1),
+        event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
+        args: vec![json!({ "tenantId": TENANT_1 })],
+    };
+    // A closed socket may refuse it.
+    let _ = ws
+        .send(ClientWsMessage::Text(
+            still_there.encode_engine_frame().into(),
+        ))
+        .await;
+    let mut heard = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(3), ws.next()).await? {
+            Some(Ok(ClientWsMessage::Text(text))) if text.starts_with("431") => {
+                return Ok((false, heard))
+            }
+            Some(Ok(ClientWsMessage::Text(text))) => heard.push(text.to_string()),
+            Some(Ok(ClientWsMessage::Close(_))) | Some(Err(_)) | None => return Ok((true, heard)),
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_packet_engine_io_or_socket_io_refuses_closes_the_connection(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let provider = MockAuthProvider::new(Arc::new(SystemRealtimeClock));
+    let srv = RealtimeServer::new(provider.clone());
+    let (port, handle) = spawn_server(srv.clone()).await?;
+    let text = |s: &str| ClientWsMessage::Text(s.to_string().into());
+
+    // As socket.io 4.8.1 answers each.
+    for (frame, closes) in [
+        // engine.io: a packet it cannot read, and a ping (in Engine.IO 4 the server pings).
+        (text("x"), true),
+        (text(""), true),
+        (text("bAQID"), true),
+        (ClientWsMessage::Binary(vec![1, 2, 3].into()), true),
+        (text("2"), true),
+        (text("2probe"), true),
+        (text("3"), false),
+        (text("5"), false),
+        (text("6"), false),
+        (text("0{}"), false),
+        // socket.io: a packet it cannot read, and one that does not fit the namespace.
+        (text("4x"), true),
+        (text("42{\"a\":1}"), true),
+        (text("42[]"), true),
+        (text("40"), true),
+        (text("44{}"), true),
+        (text("42/admin,[\"ListenToProjectUsage\"]"), true),
+        (text("41/admin,"), true),
+        (text("431[{}]"), false),
+    ] {
+        let label = format!("{frame:?}");
+        let (closed, _) = ws_after(port, true, vec![frame]).await?;
+        assert_eq!(closed, closes, "{label}");
+    }
+    // A namespace there is not is refused, and the connection stays.
+    let (closed, heard) = ws_after(port, true, vec![text("40/admin,")]).await?;
+    assert!(!closed);
+    assert_eq!(
+        heard,
+        vec!["44/admin,{\"message\":\"Invalid namespace\"}".to_string()]
+    );
+    // An event before the namespace is joined.
+    let (closed, _) = ws_after(port, false, Vec::new()).await?;
+    assert!(closed);
+
+    // The probe of an upgrade is answered until the upgrade is done; then it is a ping.
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{port}{REALTIME_SOCKET_PATH}");
+    let open_polling = || async {
+        let open = http
+            .get(format!("{base}?EIO=4&transport=polling"))
+            .header("cookie", "user-token=tok-user-1")
+            .send()
+            .await?
+            .text()
+            .await?;
+        match EnginePacket::decode(&open)? {
+            EnginePacket::Open(open) => Ok::<String, Box<dyn std::error::Error>>(open.sid),
+            other => Err(format!("expected an open, got {other:?}").into()),
+        }
+    };
+    let sid = open_polling().await?;
+    let mut upgraded = connect_ws(
+        port,
+        &format!("EIO=4&transport=websocket&sid={sid}"),
+        None,
+        None,
+    )
+    .await?;
+    upgraded.send(text("2probe")).await?;
+    assert_eq!(recv_text(&mut upgraded).await?, "3probe");
+    upgraded.send(text("5")).await?;
+    upgraded.send(text("2probe")).await?;
+    let after = tokio::time::timeout(Duration::from_secs(3), upgraded.next()).await?;
+    assert!(
+        matches!(
+            after,
+            None | Some(Err(_)) | Some(Ok(ClientWsMessage::Close(_)))
+        ),
+        "{after:?}"
+    );
+
+    // Over long-polling, a body holding a packet that ends the connection ends it before any
+    // message of the body is dispatched, as socket.io dispatches them a tick later; one that
+    // socket.io cannot read ends it after the messages before it. The answer is "ok" all the
+    // same.
+    let join = SocketPacket::Event {
+        namespace: "/".to_string(),
+        ack_id: Some(1),
+        event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
+        args: vec![json!({ "tenantId": TENANT_1 })],
+    }
+    .encode_engine_frame();
+    let sep = ENGINE_IO_POLLING_SEPARATOR;
+    for (join_namespace_first, body, join_asked) in [
+        (false, format!("40{sep}{join}{sep}x").into_bytes(), false),
+        (true, format!("{join}{sep}x").into_bytes(), false),
+        (true, format!("{join}{sep}2").into_bytes(), false),
+        (true, format!("{join}{sep}1").into_bytes(), false),
+        (true, format!("{join}{sep}4x").into_bytes(), true),
+        (true, format!("{join}{sep}40").into_bytes(), true),
+        (false, Vec::new(), false),
+        (false, vec![0xff, 0xfe], false),
+        (false, b"2probe".to_vec(), false),
+    ] {
+        let sid = open_polling().await?;
+        let post = format!("{base}?EIO=4&transport=polling&sid={sid}");
+        if join_namespace_first {
+            http.post(&post).body("40").send().await?;
+            let joined = http.get(&post).send().await?.text().await?;
+            assert!(joined.starts_with("40{"), "{joined}");
+        }
+        provider.fail_next_auth.store(true, Ordering::SeqCst);
+        let answer = http.post(&post).body(body.clone()).send().await?;
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(
+            answer.headers().get(http::header::CONTENT_TYPE),
+            Some(&HeaderValue::from_static("text/html"))
+        );
+        assert_eq!(answer.text().await?, "ok");
+        let next = http.get(&post).send().await?;
+        assert_eq!(next.status(), StatusCode::BAD_REQUEST, "{body:?}");
+        assert_eq!(
+            provider.fail_next_auth.load(Ordering::SeqCst),
+            !join_asked,
+            "{body:?}"
+        );
+    }
+    provider.fail_next_auth.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(srv.connected_socket_count(), 0);
     handle.abort();
     Ok(())
 }
