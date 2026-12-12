@@ -604,13 +604,12 @@ fn normalize_hostname(authority: &str) -> Option<String> {
         }
         &rest[..end]
     } else if let Some((h, port)) = value.rsplit_once(':') {
-        if !h.contains(':') && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-            h
-        } else if value.contains(':') {
+        // `host:port`; any other colon (an unbracketed IPv6 address, an empty or
+        // non-numeric port) is not a host.
+        if h.contains(':') || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
             return None;
-        } else {
-            value
         }
+        h
     } else {
         value
     };
@@ -658,34 +657,24 @@ async fn security_headers_middleware(
     req: AxumRequest,
     next: Next,
 ) -> Response {
-    let hsts = strict_transport_security_for_request(&st.config, req.headers());
+    let hsts = strict_transport_security_for_request(&st.config, req.headers())
+        .and_then(|value| HeaderValue::from_str(&value).ok());
     let mut resp = next.run(req).await;
+    // A header the handler already set is kept.
     let headers = resp.headers_mut();
-    if !headers.contains_key(header::X_CONTENT_TYPE_OPTIONS) {
-        headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-    }
-    if !headers.contains_key(header::X_FRAME_OPTIONS) {
-        headers.insert(
-            header::X_FRAME_OPTIONS,
-            HeaderValue::from_static("SAMEORIGIN"),
-        );
-    }
-    if !headers.contains_key(header::REFERRER_POLICY) {
-        headers.insert(
-            header::REFERRER_POLICY,
-            HeaderValue::from_static("strict-origin-when-cross-origin"),
-        );
-    }
-    if let Some(hsts_val) = hsts {
-        let hsts_name = HeaderName::from_static("strict-transport-security");
-        if !headers.contains_key(&hsts_name) {
-            if let Ok(val) = HeaderValue::from_str(&hsts_val) {
-                headers.insert(hsts_name, val);
-            }
-        }
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("SAMEORIGIN"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    if let Some(hsts) = hsts {
+        headers
+            .entry(HeaderName::from_static("strict-transport-security"))
+            .or_insert(hsts);
     }
     resp
 }
@@ -726,9 +715,11 @@ async fn handle_support(State(st): State<Arc<HomeState>>) -> Response {
 
 async fn handle_books(State(st): State<Arc<HomeState>>) -> Response {
     let mut extra = Map::new();
-    if let Some(book) = st.catalog.primary_book() {
-        extra.insert("book".into(), serialize_for_template(book));
-    }
+    // The embedded catalog always has a primary book; the page cannot render without one.
+    extra.insert(
+        "book".into(),
+        serialize_for_template(&st.catalog.primary_book()),
+    );
     extra.insert(
         "bookAssets".into(),
         serialize_for_template(&st.static_assets.book_page_assets()),
@@ -1092,7 +1083,6 @@ async fn handle_compare_product(
     let Some(raw_locals) = st.catalog.compare_page_locals.get(&slug) else {
         return st.render_not_found();
     };
-    let locals = parse_raw_json(raw_locals);
     let mut extra = Map::new();
     extra.insert("support".into(), Value::Bool(false));
     extra.insert("footerCards".into(), Value::Bool(true));
@@ -1100,11 +1090,8 @@ async fn handle_compare_product(
     extra.insert("blackLogo".into(), Value::Bool(false));
     extra.insert("requestDemoCta".into(), Value::Bool(false));
     extra.insert("onlyShowCompareTable".into(), Value::Bool(false));
-    if let Some(obj) = locals.as_object() {
-        for (k, v) in obj {
-            extra.insert(k.clone(), v.clone());
-        }
-    }
+    // The page's own locals (an object in the catalog) override the defaults above.
+    extra.extend(serde_json::from_str::<Map<String, Value>>(raw_locals.get()).unwrap_or_default());
     st.render_page(
         "product-compare.html.j2",
         &format!("/compare/{slug}"),
@@ -1394,24 +1381,21 @@ fn blog_post_markdown_response(
     vary_accept: bool,
 ) -> Response {
     let md = render_blog_post_markdown(post);
-    let mut resp = (
+    // A post address that cannot be a header value (a control character) gets no Link.
+    let canonical_link =
+        HeaderValue::from_str(&format!("<{}>; rel=\"canonical\"", post.blog_url)).ok();
+    (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
             (header::CACHE_CONTROL, cache_control),
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
+        canonical_link.map(|link| [(header::LINK, link)]),
+        vary_accept.then_some([(header::VARY, "Accept")]),
         md,
     )
-        .into_response();
-    if let Ok(link) = HeaderValue::from_str(&format!("<{}>; rel=\"canonical\"", post.blog_url)) {
-        resp.headers_mut().insert(header::LINK, link);
-    }
-    if vary_accept {
-        resp.headers_mut()
-            .insert(header::VARY, HeaderValue::from_static("Accept"));
-    }
-    resp
+        .into_response()
 }
 
 async fn handle_blog_validation_summary(
@@ -1429,22 +1413,18 @@ async fn handle_blog_post_asset(
     AxumPath((post_name, file_name)): AxumPath<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if let Some(path) = st.blog.resolve_post_asset(&post_name, &file_name) {
-        let mime = content_type_for_path(&path);
-        if let Some(resp) = serve_precompressed_file(&path, mime, "public, max-age=86400", &headers)
-        {
-            return resp;
-        }
-    }
-    st.render_not_found()
+    st.blog
+        .resolve_post_asset(&post_name, &file_name)
+        .and_then(|path| {
+            let mime = content_type_for_path(&path);
+            serve_precompressed_file(&path, mime, "public, max-age=86400", &headers)
+        })
+        .unwrap_or_else(|| st.render_not_found())
 }
 
+/// A 301 to `dest`, a path built from a slug and the request's own query.
 fn moved_permanently(dest: &str) -> Response {
-    let mut resp = StatusCode::MOVED_PERMANENTLY.into_response();
-    if let Ok(val) = HeaderValue::from_str(dest) {
-        resp.headers_mut().insert(header::LOCATION, val);
-    }
-    resp
+    (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, dest)]).into_response()
 }
 
 async fn handle_blog_list(State(st): State<Arc<HomeState>>, uri: Uri) -> Response {
@@ -1763,16 +1743,14 @@ mod tests {
         std::fs::write(&quickstart, "services: {}\n")?;
         std::fs::write(&seccomp, "{}\n")?;
 
-        std::fs::write(
-            blog_dir.join("Blogs.json"),
-            serde_json::to_string(&json!([{
-                "post": "2026-10-01-otel-rust",
-                "title": "Rust OpenTelemetry Guide",
-                "description": "Fast tracing",
-                "tags": ["Rust", "CI/CD"],
-                "authorGitHubUsername": "alice"
-            }]))?,
-        )?;
+        let blogs_json = serde_json::to_string(&json!([{
+            "post": "2026-10-01-otel-rust",
+            "title": "Rust OpenTelemetry Guide",
+            "description": "Fast tracing",
+            "tags": ["Rust", "CI/CD"],
+            "authorGitHubUsername": "alice"
+        }]))?;
+        std::fs::write(blog_dir.join("Blogs.json"), blogs_json)?;
         std::fs::write(
             blog_dir.join("posts/2026-10-01-otel-rust/README.md"),
             "# Rust OpenTelemetry Guide\n\nTracing works great.\n",
@@ -2164,34 +2142,30 @@ mod tests {
             let (status, _, html) = get_text(&app, route).await?;
             assert_eq!(status, StatusCode::OK, "parity route {route}");
 
-            if let Some(expected_title) = snap["title"].as_str() {
-                let actual_title = extract_between(&html, "<title", "</title>");
-                assert_eq!(
-                    actual_title.as_deref(),
-                    Some(expected_title),
-                    "title mismatch on {route}"
-                );
-            }
-            if let Some(expected_canonical) = snap["canonical"].as_str() {
-                assert!(
-                    html.contains(expected_canonical),
-                    "missing canonical {expected_canonical} on {route}"
-                );
-            }
-            if let Some(expected_h1) = snap["h1"].as_str() {
-                let actual_h1 = extract_between(&html, "<h1", "</h1>");
-                assert_eq!(
-                    actual_h1.as_deref(),
-                    Some(expected_h1),
-                    "h1 mismatch on {route}"
-                );
-            }
-            if snap["hasJsonLd"].as_bool() == Some(true) {
-                assert!(
-                    html.contains("application/ld+json"),
-                    "missing JSON-LD on {route}"
-                );
-            }
+            let expected_title = snap["title"].as_str().ok_or("missing title")?;
+            let actual_title = extract_between(&html, "<title", "</title>");
+            assert_eq!(
+                actual_title.as_deref(),
+                Some(expected_title),
+                "title mismatch on {route}"
+            );
+            let expected_canonical = snap["canonical"].as_str().ok_or("missing canonical")?;
+            assert!(
+                html.contains(expected_canonical),
+                "missing canonical {expected_canonical} on {route}"
+            );
+            let expected_h1 = snap["h1"].as_str().ok_or("missing h1")?;
+            let actual_h1 = extract_between(&html, "<h1", "</h1>");
+            assert_eq!(
+                actual_h1.as_deref(),
+                Some(expected_h1),
+                "h1 mismatch on {route}"
+            );
+            let expects_json_ld = snap["hasJsonLd"].as_bool().ok_or("missing hasJsonLd")?;
+            assert!(
+                !expects_json_ld || html.contains("application/ld+json"),
+                "missing JSON-LD on {route}"
+            );
             let min_bytes = snap["minBytes"].as_u64().unwrap_or(0) as usize;
             assert!(
                 html.len() >= min_bytes,
@@ -2424,6 +2398,278 @@ mod tests {
             .await?;
         assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
+        Ok(())
+    }
+
+    fn open_app(state: Arc<HomeState>) -> Router {
+        let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "test");
+        runtime.gate().open();
+        build_home_router(state, runtime)
+    }
+
+    #[test]
+    fn host_names_lose_ports_and_trailing_dots_and_non_hosts_are_refused() {
+        for (authority, expected) in [
+            ("Example.COM.", Some("example.com")),
+            ("example.com:8443", Some("example.com")),
+            ("[2001:DB8::1]", Some("2001:db8::1")),
+            ("[2001:db8::1]:443", Some("2001:db8::1")),
+            ("", None),
+            ("exa mple.com", None),
+            ("example.com/path", None),
+            ("user@example.com", None),
+            ("example.com:", None),
+            ("example.com:8a", None),
+            ("2001:db8::1", None),
+            ("[2001:db8::1", None),
+            ("[2001:db8::1]x", None),
+            ("[2001:db8::1]:", None),
+            ("[2001:db8::1]:ab", None),
+            (".", None),
+        ] {
+            assert_eq!(
+                normalize_hostname(authority).as_deref(),
+                expected,
+                "{authority:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hsts_is_only_sent_for_an_https_installation() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("oneuptime.com"));
+        let https = HomeServerConfig::default();
+        let http = HomeServerConfig {
+            home_url: "http://oneuptime.com".into(),
+            ..HomeServerConfig::default()
+        };
+        assert_eq!(
+            strict_transport_security_for_request(&https, &headers),
+            Some(format!("max-age={DEFAULT_HSTS_MAX_AGE_SECONDS}"))
+        );
+        assert_eq!(strict_transport_security_for_request(&http, &headers), None);
+    }
+
+    #[tokio::test]
+    async fn security_headers_never_replace_ones_the_handler_set(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    (
+                        [
+                            (header::X_CONTENT_TYPE_OPTIONS, "custom"),
+                            (header::X_FRAME_OPTIONS, "DENY"),
+                            (header::REFERRER_POLICY, "no-referrer"),
+                            (header::STRICT_TRANSPORT_SECURITY, "max-age=60"),
+                        ],
+                        "ok",
+                    )
+                }),
+            )
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                security_headers_middleware,
+            ))
+            .with_state(state);
+        let request = Request::builder()
+            .uri("/")
+            .header(header::HOST, "oneuptime.com")
+            .body(Body::empty())?;
+
+        let resp = app.oneshot(request).await?;
+
+        for (name, value) in [
+            (header::X_CONTENT_TYPE_OPTIONS, "custom"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::STRICT_TRANSPORT_SECURITY, "max-age=60"),
+        ] {
+            assert_eq!(
+                resp.headers().get(&name).and_then(|v| v.to_str().ok()),
+                Some(value),
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_transport_peer_keys_the_reseller_limit_when_no_proxy_is_trusted(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ok_mail: ResellerMailSender = Arc::new(|_| Box::pin(async { Ok(()) }));
+        let reseller = ResellerInquiryService::with_sender(
+            "sales@oneuptime.com".into(),
+            None,
+            1,
+            20,
+            60_000,
+            None,
+            ok_mail,
+        )?;
+        let config = HomeServerConfig {
+            trusted_proxy_hops: 0,
+            ..HomeServerConfig::default()
+        };
+        let state = HomeState::with_overrides(config, BookStore::new_http(), reseller)?;
+        let app = open_app(state);
+        let body = serde_json::to_vec(&json!({
+            "name": "Jane",
+            "email": "jane@acme.com",
+            "company": "Acme",
+            "regions": "EU"
+        }))?;
+
+        let mut statuses = Vec::new();
+        for peer in ["192.0.2.10:5000", "192.0.2.10:5001", "192.0.2.11:5000"] {
+            let peer: SocketAddr = peer.parse()?;
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(RESELLER_INQUIRY_PATH)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", "203.0.113.1")
+                .extension(ConnectInfo(peer))
+                .body(Body::from(body.clone()))?;
+            statuses.push(app.clone().oneshot(request).await?.status());
+        }
+
+        // Same peer address (any port) is one sender; the forwarded header is ignored.
+        assert_eq!(
+            statuses,
+            [
+                StatusCode::OK,
+                StatusCode::TOO_MANY_REQUESTS,
+                StatusCode::OK
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ip_candidates_drop_ports_brackets_and_mapping_and_refuse_anything_else() {
+        let too_long = "1".repeat(MAX_IP_CANDIDATE_LENGTH + 1);
+        for (candidate, expected) in [
+            ("203.0.113.7:51234", Some("203.0.113.7")),
+            ("[2001:db8::1]", Some("2001:db8::1")),
+            ("2001:DB8::1", Some("2001:db8::1")),
+            ("::ffff:cb00:7107", Some("203.0.113.7")),
+            ("", None),
+            (too_long.as_str(), None),
+            ("203.0.113.7:", None),
+            ("203.0.113.7:80a", None),
+            ("[2001:db8::1", None),
+            ("[2001:db8::1]x", None),
+            ("[2001:db8::1]:", None),
+            ("[2001:db8::1]:ab", None),
+        ] {
+            assert_eq!(
+                normalize_ip_candidate(candidate).as_deref(),
+                expected,
+                "{candidate:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn too_few_forwarded_entries_fall_back_to_the_transport_peer(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut one_entry = HeaderMap::new();
+        one_entry.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        let peer: IpAddr = "192.0.2.55".parse()?;
+        assert_eq!(
+            extract_client_ip(&one_entry, Some(peer), 2).as_deref(),
+            Some("192.0.2.55")
+        );
+        assert_eq!(extract_client_ip(&HeaderMap::new(), None, 1), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_configured_file_that_is_missing_is_a_404() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempdir()?;
+        let state = HomeState::new(HomeServerConfig {
+            install_script_path: Some(dir.path().join("Install.sh")),
+            ..HomeServerConfig::default()
+        })?;
+        let (status, _, _) = get_text(&open_app(state), "/install.sh").await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[test]
+    fn a_post_address_that_cannot_be_a_header_gets_no_canonical_link() {
+        let post = BlogPost {
+            title: "T".into(),
+            description: "D".into(),
+            formatted_post_date: "Oct 1, 2026".into(),
+            file_name: "odd".into(),
+            tags: vec![],
+            post_date: "2026-10-01".into(),
+            blog_url: "https://oneuptime.com/blog/post/odd\u{1}/view".into(),
+            contributors: vec![],
+            html_body: String::new(),
+            markdown_body: "Body".into(),
+            social_media_image_url: String::new(),
+            author: None,
+            validation_status: None,
+            validation_date: None,
+            updated_date: None,
+            formatted_updated_date: None,
+        };
+        let resp = blog_post_markdown_response(&post, "no-store", true);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::LINK).is_none());
+        assert_eq!(
+            resp.headers()
+                .get(header::VARY)
+                .and_then(|v| v.to_str().ok()),
+            Some("Accept")
+        );
+    }
+
+    #[tokio::test]
+    async fn stylesheet_and_sprite_routes_404_once_their_content_is_gone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let css = "body{margin:0}";
+        let sheet = dir
+            .path()
+            .join(crate::assets::tailwind_stylesheet_file_name(css));
+        std::fs::write(&sheet, css)?;
+        let mut state = HomeState::new(HomeServerConfig {
+            tailwind_dir: Some(dir.path().to_path_buf()),
+            ..HomeServerConfig::default()
+        })?;
+        let sprite_href = state.icon_sprite.as_ref().ok_or("no sprite")?.href.clone();
+        Arc::get_mut(&mut state)
+            .ok_or("state is shared")?
+            .icon_sprite = None;
+        let app = open_app(state);
+        let older_build = "/css/tailwind.0123456789ab.css";
+
+        // Another build's address gets this build's sheet, uncached, while it exists.
+        let (status, headers, body) = get_text(&app, older_build).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, css);
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        std::fs::remove_file(&sheet)?;
+
+        for path in [older_build, sprite_href.as_str()] {
+            assert_eq!(
+                get_text(&app, path).await?.0,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
         Ok(())
     }
 }
