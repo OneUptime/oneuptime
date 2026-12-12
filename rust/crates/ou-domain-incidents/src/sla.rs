@@ -2,7 +2,7 @@
 //! and internal/public note reminder interval engine (`IncidentSlaStartUtil`, `IncidentSlaDue`,
 //! `IncidentSlaService`).
 
-use crate::state::{IncidentRecord, StateDefinition, StateTimelineRow};
+use crate::state::{is_resolved_among, IncidentRecord, StateDefinition, StateTimelineRow};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -164,37 +164,28 @@ impl IncidentSlaEngine {
             .map(|r| r.starts_at)
     }
 
-    /// Computes `resolvedAt` as the latest timeline row in the resolved state or any state
-    /// placed after it (`order >= resolved_state.order`).
+    /// When the incident was last resolved, by its timeline (`IncidentSlaStartUtil.getResolvedAt`):
+    /// the start of the latest row it became resolved with (`ResolvedStateUtil.getResolutionRows`),
+    /// a row in a resolved state by the project's `states` (`is_resolved_among`) whose row before
+    /// it is not. Moving on from one resolved state to another ("Resolved" to "Closed") is no new
+    /// resolve.
     pub fn get_resolved_at(
         timeline: &[StateTimelineRow],
         states: &[StateDefinition],
     ) -> Option<DateTime<Utc>> {
-        let resolved_min_order: Option<i32> = states
-            .iter()
-            .filter(|s| s.is_resolved_state)
-            .filter_map(|s| s.order)
-            .min();
-
         let mut sorted: Vec<&StateTimelineRow> = timeline.iter().collect();
         sorted.sort_by_key(|r| r.starts_at);
 
-        sorted
-            .into_iter()
-            .rfind(|row| {
-                if row.is_resolved_state {
-                    return true;
-                }
-                let Some(min_ord) = resolved_min_order else {
-                    return false;
-                };
-                states
-                    .iter()
-                    .find(|s| s.id.eq_ignore_ascii_case(&row.state_id))
-                    .and_then(|s| s.order)
-                    .is_some_and(|ord| ord >= min_ord)
-            })
-            .map(|r| r.starts_at)
+        let mut was_resolved = false;
+        let mut resolved_at = None;
+        for row in sorted {
+            let is_resolved = is_resolved_among(states, &row.state_id);
+            if is_resolved && !was_resolved {
+                resolved_at = Some(row.starts_at);
+            }
+            was_resolved = is_resolved;
+        }
+        resolved_at
     }
 
     /// Computes initial SLA fields from incident timestamps, rule budgets, and existing timeline

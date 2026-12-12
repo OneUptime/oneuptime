@@ -2,7 +2,9 @@
 //! IncidentSlaDue (Server/Utils/Incident/IncidentSlaDue.ts) and the SLA moves of
 //! IncidentSlaService.
 
-use crate::common::{at, incident, three_states, TestResult, PROJ, ST_ACK, ST_CREATED, ST_RES};
+use crate::common::{
+    at, incident, state, three_states, TestResult, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES,
+};
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::sla::{
     IncidentSlaBreachCheck, IncidentSlaBreachType, IncidentSlaEngine as Sla, IncidentSlaNoteKind,
@@ -109,6 +111,43 @@ fn an_incident_is_resolved_by_its_latest_resolve() -> TestResult {
     assert_eq!(
         Sla::get_resolved_at(&timeline, &states),
         Some(t0 + Duration::minutes(60))
+    );
+    Ok(())
+}
+
+#[test]
+fn moving_on_from_one_resolved_state_to_another_is_no_new_resolve() -> TestResult {
+    // ResolvedStateUtil.getResolutionRows: Closed, placed after Resolved, is resolved
+    // too, so the incident was resolved when it reached Resolved.
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let mut states = three_states();
+    states.push(state(ST_CLOSED, "Closed", Some(4), false, false));
+    let timeline = [
+        row(ST_CREATED, t0, true),
+        row(ST_RES, t0 + Duration::minutes(20), false),
+        row(ST_CLOSED, t0 + Duration::minutes(50), false),
+    ];
+    assert_eq!(
+        Sla::get_resolved_at(&timeline, &states),
+        Some(t0 + Duration::minutes(20))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_row_is_resolved_by_the_projects_states_not_by_what_it_stored() -> TestResult {
+    // A row whose state the project no longer has is in no resolved state, whatever
+    // flag it was saved with.
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let mut gone = row(
+        "c9999999-9999-4999-8999-999999999999",
+        t0 + Duration::minutes(5),
+        false,
+    );
+    gone.is_resolved_state = true;
+    assert_eq!(
+        Sla::get_resolved_at(&[row(ST_CREATED, t0, true), gone], &three_states()),
+        None
     );
     Ok(())
 }
