@@ -16,6 +16,7 @@ use crate::js::ast::{
 };
 use crate::js::date;
 use crate::js::heap::Tracked;
+use crate::js::json;
 use crate::js::value::{check_nesting_at, Builtin, EnvFrame, JsFunction, JsValue, NativeHandle};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -1738,23 +1739,24 @@ impl Evaluator {
             },
             NativeHandle::Json => match method {
                 "stringify" => {
-                    let val = args.first().and_then(JsValue::to_json);
-                    let Some(jv) = val else {
-                        return Ok(JsValue::Undefined);
-                    };
-                    let pretty = args
-                        .get(2)
-                        .is_some_and(|v| !matches!(v, JsValue::Null | JsValue::Undefined));
-                    let s = if pretty {
-                        serde_json::to_string_pretty(&jv)
-                    } else {
-                        serde_json::to_string(&jv)
+                    // The text is held to the memory the run has left while it
+                    // is written: indentation can make it far larger than the
+                    // value it prints.
+                    let value = args.first().unwrap_or(&JsValue::Undefined);
+                    let gap = json::gap_of(args.get(2));
+                    let room = self.host.memory.room();
+                    let mut text = String::new();
+                    match json::stringify_into(&mut text, value, &gap, room) {
+                        Ok(true) => {
+                            text.shrink_to_fit();
+                            Ok(JsValue::string(text))
+                        }
+                        Ok(false) => Ok(JsValue::Undefined),
+                        Err(json::TooLong) => {
+                            drop(text);
+                            Err(self.host.memory.out_of_room(room.saturating_add(1)))
+                        }
                     }
-                    .map_err(|e| {
-                        SandboxError::RuntimeError(format!("JSON.stringify failed: {e}"))
-                    })?;
-                    self.host.memory.ensure_room(s.len())?;
-                    Ok(JsValue::string(s))
                 }
                 "parse" => {
                     let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();

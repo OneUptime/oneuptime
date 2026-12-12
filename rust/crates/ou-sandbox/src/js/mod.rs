@@ -4,6 +4,7 @@ pub mod ast;
 pub mod date;
 pub mod eval;
 pub mod heap;
+pub mod json;
 pub mod lexer;
 pub mod parser;
 pub mod value;

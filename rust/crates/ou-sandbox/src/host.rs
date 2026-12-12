@@ -190,6 +190,20 @@ impl MemoryTracker {
         Ok(())
     }
 
+    /// Bytes the script may still take before it reaches the limit.
+    pub fn room(&self) -> usize {
+        self.limit_bytes.saturating_sub(self.current_bytes())
+    }
+
+    /// The error for a host operation whose result would need `bytes` more
+    /// than the script holds.
+    pub fn out_of_room(&self, bytes: usize) -> SandboxError {
+        SandboxError::MemoryLimitExceeded {
+            limit_bytes: self.limit_bytes,
+            attempted_bytes: self.current_bytes().saturating_add(bytes),
+        }
+    }
+
     /// Peak accounted bytes observed during execution.
     pub fn peak_bytes(&self) -> usize {
         self.peak_bytes.load(Ordering::SeqCst)

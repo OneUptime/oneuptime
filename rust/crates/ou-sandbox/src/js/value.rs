@@ -2,9 +2,11 @@
 
 use crate::crypto_host::HashAlgorithm;
 use crate::error::SandboxError;
+use crate::host::MAX_LOG_MESSAGE_CHARACTERS;
 use crate::js::ast::{Expr, Stmt};
 use crate::js::date;
 use crate::js::heap::{self, Tracked, BINDING_BYTES};
+use crate::js::json;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use parking_lot::Mutex;
@@ -538,12 +540,23 @@ impl JsValue {
     }
 
     /// Console log formatting (JSON-stringifies objects/arrays like `VMRunner.ts`).
+    /// The JSON is written no further than a console message keeps: VMRunner
+    /// cuts each message to 250,000 UTF-16 code units, which take at most
+    /// three UTF-8 bytes each.
     pub fn to_console_string(&self) -> String {
         match self {
-            Self::Array(_) | Self::Object(_) | Self::Native(NativeHandle::Date(_)) => self
-                .to_json()
-                .and_then(|v| serde_json::to_string(&v).ok())
-                .unwrap_or_else(|| self.to_js_string()),
+            Self::Array(_) | Self::Object(_) | Self::Native(NativeHandle::Date(_)) => {
+                let mut text = String::new();
+                // Cut short, the text is the start of the whole, as the message
+                // keeps it.
+                let _ = json::stringify_into(
+                    &mut text,
+                    self,
+                    "",
+                    MAX_LOG_MESSAGE_CHARACTERS.saturating_mul(3),
+                );
+                text
+            }
             other => other.to_js_string(),
         }
     }
