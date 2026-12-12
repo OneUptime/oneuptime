@@ -2888,90 +2888,299 @@ async fn the_discovery_documents_are_nodes() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn cross_origin_callers_get_nodes_cors_headers() -> TestResult {
-    let h = harness();
-    let header_of = |headers: &HeaderMap, name: header::HeaderName| {
-        headers
-            .get_all(name)
+/// The App's `CORS_EXPOSED_HEADERS`, as the `cors` package joins them.
+const APP_EXPOSED_HEADERS: &str = "x-oneuptime-replay-directive,x-oneuptime-replay-config-epoch,x-oneuptime-replay-reason,Retry-After,x-oneuptime-fields-left-out,x-oneuptime-write-warning,x-request-id";
+
+/// The same, as `setDefaultHeaders` joins them when it answers in `cors`'s place.
+const APP_EXPOSED_HEADERS_SPACED: &str = "x-oneuptime-replay-directive, x-oneuptime-replay-config-epoch, x-oneuptime-replay-reason, Retry-After, x-oneuptime-fields-left-out, x-oneuptime-write-warning, x-request-id";
+
+const MCP_ALLOWED: &str = "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key";
+const EVENTS_ALLOWED: &str =
+    "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key, Last-Event-ID";
+const OAUTH_ALLOWED: &str = "Content-Type, Accept, Authorization, mcp-protocol-version";
+const APP_ALLOWED: &str = "X-Requested-With, X-HTTP-Method-Override, Content-Type, Accept, Authorization, DNT, X-CustomHeader, Keep-Alive, User-Agent, If-Modified-Since, Cache-Control, x-oneuptime-token, x-oneuptime-app-identifier";
+
+/// An answer's CORS headers (and `Vary` and `Content-Length`, which a preflight sets), sorted.
+fn cors_headers_of(headers: &HeaderMap) -> Vec<(String, String)> {
+    let mut named: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| {
+            name.as_str().starts_with("access-control-")
+                || *name == header::VARY
+                || *name == header::CONTENT_LENGTH
+        })
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    named.sort();
+    named
+}
+
+fn sorted_pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = expected
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+/// An answer's CORS headers, leaving out its `Content-Length`, which only a preflight's is
+/// about CORS.
+fn cors_headers_of_answer(headers: &HeaderMap) -> Vec<(String, String)> {
+    cors_headers_of(headers)
+        .into_iter()
+        .filter(|(name, _)| name != "content-length")
+        .collect()
+}
+
+/// A browser's preflight: from another origin, naming the method and the headers it will send.
+async fn preflight(
+    app: &Router,
+    path: &str,
+    requested: &[&str],
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    let mut headers = vec![
+        ("origin", "https://client.example".to_string()),
+        ("access-control-request-method", "POST".to_string()),
+    ];
+    headers.extend(
+        requested
             .iter()
-            .filter_map(|v| v.to_str().ok().map(str::to_string))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    // Discovery and the back channel: open to any origin (OAuthHttp.setCorsHeaders), with a
-    // 204 preflight.
+            .map(|value| ("access-control-request-headers", value.to_string())),
+    );
+    send(app, Method::OPTIONS, path, &headers, None).await
+}
+
+/// The `cors` package's answer to a preflight, with the App's `CorsOptions`.
+fn app_preflight_answer(allowed: Option<&str>) -> Vec<(String, String)> {
+    let mut expected = vec![
+        ("access-control-allow-origin", "*"),
+        (
+            "access-control-allow-methods",
+            "GET,HEAD,PUT,PATCH,POST,DELETE",
+        ),
+        ("vary", "Access-Control-Request-Headers"),
+        ("access-control-max-age", "86400"),
+        ("access-control-expose-headers", APP_EXPOSED_HEADERS),
+        ("content-length", "0"),
+    ];
+    expected.extend(allowed.map(|allowed| ("access-control-allow-headers", allowed)));
+    sorted_pairs(&expected)
+}
+
+/// A CloudEvents validation request: an `OPTIONS` naming its sender, which no preflight is.
+fn cloud_events_validation() -> Vec<(&'static str, String)> {
+    vec![("webhook-request-origin", "eventgrid.azure.net".to_string())]
+}
+
+#[tokio::test]
+async fn every_route_answers_a_preflight_as_nodes_app_does() -> TestResult {
+    let h = harness();
+    // The App's cors answers every preflight itself, before any route sees it - the back
+    // channel's and the discovery documents' too - and allows the headers asked for, all of
+    // them, or none when none were.
     for path in [
+        "/mcp",
+        "/mcp/events",
+        "/mcp/webhooks",
+        "/mcp/webhooks/w-1",
+        "/mcp/tools",
+        "/mcp/health",
         "/.well-known/oauth-protected-resource",
         "/mcp/.well-known/oauth-authorization-server",
         "/mcp/oauth/token",
         "/mcp/oauth/register",
         "/mcp/oauth/revoke",
+        "/mcp/oauth/authorize",
+        "/mcp/oauth/consent/approve",
     ] {
-        let (status, headers, _) = send(&h.app, Method::OPTIONS, path, &[], None).await?;
+        let (status, headers, _) = preflight(&h.app, path, &["content-type,last-event-id"]).await?;
         assert_eq!(status, StatusCode::NO_CONTENT, "{path}");
         assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_ALLOW_ORIGIN),
-            "*"
-        );
-        assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_ALLOW_METHODS),
-            "GET, POST, OPTIONS"
-        );
-        assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_ALLOW_HEADERS),
-            "Content-Type, Accept, Authorization, mcp-protocol-version"
+            cors_headers_of(&headers),
+            app_preflight_answer(Some("content-type,last-event-id")),
+            "{path}"
         );
     }
-    let (_, headers, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/token",
-        &form_headers(&[]),
-        form(&[]),
-    )
-    .await?;
+    let (_, headers, _) =
+        preflight(&h.app, "/mcp", &["authorization", "mcp-protocol-version"]).await?;
     assert_eq!(
-        header_of(&headers, header::ACCESS_CONTROL_ALLOW_ORIGIN),
-        "*"
+        cors_headers_of(&headers),
+        app_preflight_answer(Some("authorization, mcp-protocol-version"))
     );
+    let (_, headers, _) = preflight(&h.app, "/mcp/oauth/token", &[]).await?;
+    assert_eq!(cors_headers_of(&headers), app_preflight_answer(None));
+    let (_, headers, _) = send(&h.app, Method::OPTIONS, "/mcp", &[], None).await?;
+    assert_eq!(cors_headers_of(&headers), app_preflight_answer(None));
+    Ok(())
+}
 
-    // The MCP and events routes (mcpCorsMiddleware): a 200 preflight, the headers a client
-    // sends, and the challenge header exposed.
-    for path in ["/mcp", "/mcp/events", "/mcp/webhooks", "/mcp/webhooks/w-1"] {
-        let (status, headers, _) = send(&h.app, Method::OPTIONS, path, &[], None).await?;
-        assert_eq!(status, StatusCode::OK, "{path}");
+#[tokio::test]
+async fn every_answer_is_open_to_any_origin_with_its_routes_own_headers() -> TestResult {
+    let h = harness();
+    let exposed_with_challenge = format!("{APP_EXPOSED_HEADERS}, WWW-Authenticate");
+
+    // The MCP route (CorsMiddleware, then mcpCorsMiddleware) - a refusal too, whose challenge a
+    // browser-based client must read.
+    for method in [Method::POST, Method::GET, Method::DELETE] {
+        let (_, headers, _) = send(
+            &h.app,
+            method.clone(),
+            "/mcp",
+            &json_headers(),
+            Some(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_string()),
+        )
+        .await?;
         assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_ALLOW_HEADERS),
-            "Content-Type, Accept, Authorization, mcp-protocol-version, x-api-key"
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&[
+                ("access-control-allow-origin", "*"),
+                ("access-control-allow-headers", MCP_ALLOWED),
+                ("access-control-expose-headers", &exposed_with_challenge),
+            ]),
+            "{method}"
         );
+    }
+    // The events routes (eventsCorsMiddleware): the id of the last event read is allowed too.
+    for (method, path) in [
+        (Method::GET, "/mcp/events"),
+        (Method::GET, "/mcp/webhooks"),
+        (Method::POST, "/mcp/webhooks"),
+        (Method::DELETE, "/mcp/webhooks/w-1"),
+    ] {
+        let (_, headers, _) = send(&h.app, method, path, &json_headers(), None).await?;
         assert_eq!(
-            header_of(&headers, header::ACCESS_CONTROL_EXPOSE_HEADERS),
-            "WWW-Authenticate"
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&[
+                ("access-control-allow-origin", "*"),
+                ("access-control-allow-headers", EVENTS_ALLOWED),
+                ("access-control-expose-headers", &exposed_with_challenge),
+            ]),
+            "{path}"
+        );
+    }
+    // The discovery documents and the back channel (OAuthHttp.setCorsHeaders).
+    for (method, path) in [
+        (Method::GET, "/.well-known/oauth-protected-resource"),
+        (Method::GET, "/.well-known/oauth-authorization-server/mcp"),
+        (Method::POST, "/mcp/oauth/token"),
+        (Method::POST, "/mcp/oauth/register"),
+        (Method::POST, "/mcp/oauth/revoke"),
+    ] {
+        let (_, headers, _) = send(&h.app, method, path, &form_headers(&[]), form(&[])).await?;
+        assert_eq!(
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&[
+                ("access-control-allow-origin", "*"),
+                ("access-control-allow-methods", "GET, POST, OPTIONS"),
+                ("access-control-allow-headers", OAUTH_ALLOWED),
+                ("access-control-expose-headers", APP_EXPOSED_HEADERS),
+            ]),
+            "{path}"
+        );
+    }
+    // The routes with nothing of their own: the App's alone. The consent calls ride on the
+    // member's session, which no browser sends to another origin under `*`.
+    for (method, path) in [
+        (Method::GET, "/mcp/tools"),
+        (Method::GET, "/mcp/health"),
+        (Method::GET, "/mcp/oauth/authorize"),
+        (Method::POST, "/mcp/oauth/consent/deny"),
+    ] {
+        let (_, headers, _) = send(
+            &h.app,
+            method,
+            path,
+            &json_headers(),
+            Some("{}".to_string()),
+        )
+        .await?;
+        assert_eq!(
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&[
+                ("access-control-allow-origin", "*"),
+                ("access-control-expose-headers", APP_EXPOSED_HEADERS),
+            ]),
+            "{path}"
         );
     }
 
-    // The consent screen's calls are same-origin only.
-    let (_, headers, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/deny",
-        &json_headers(),
-        Some("{}".to_string()),
-    )
-    .await?;
-    assert!(headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
-
-    // With OAuth off, the OAuth routes step aside and nothing is exposed.
+    // With OAuth off there is no challenge to read, and it is not exposed; the authorization
+    // server's routes are not this router's, and the host answers them.
     let mut cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "k");
     cfg.disabled = true;
     let off = build_router(Arc::new(McpState::new(cfg, WritePolicy::default())));
-    let (status, headers, _) = send(&off, Method::OPTIONS, "/mcp/oauth/token", &[], None).await?;
+    for path in ["/mcp", "/mcp/events"] {
+        let (_, headers, _) = send(&off, Method::GET, path, &[], None).await?;
+        assert_eq!(
+            headers
+                .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                .map(|v| v.as_bytes()),
+            Some(APP_EXPOSED_HEADERS.as_bytes()),
+            "{path}"
+        );
+    }
+    let (status, headers, _) = preflight(&off, "/mcp/oauth/token", &[]).await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
-    let (_, headers, _) = send(&off, Method::OPTIONS, "/mcp", &[], None).await?;
-    assert!(headers.get(header::ACCESS_CONTROL_EXPOSE_HEADERS).is_none());
-    assert!(headers.get(header::ACCESS_CONTROL_ALLOW_HEADERS).is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cloud_events_validation_reaches_the_routes_own_answer() -> TestResult {
+    let h = harness();
+    // Not a preflight: the App lets it through to the route's own answer, with the CORS
+    // headers setDefaultHeaders sends in cors's place, and the route's own over them.
+    let validation = cloud_events_validation();
+    let app_fallback = |allowed: &'static str, methods: &'static str| {
+        vec![
+            ("access-control-allow-origin", "*"),
+            ("access-control-allow-methods", methods),
+            ("access-control-max-age", "86400"),
+            ("access-control-allow-headers", allowed),
+        ]
+    };
+    let spaced_with_challenge = format!("{APP_EXPOSED_HEADERS_SPACED}, WWW-Authenticate");
+    for (path, allowed) in [("/mcp", MCP_ALLOWED), ("/mcp/events", EVENTS_ALLOWED)] {
+        let (status, headers, _) = send(&h.app, Method::OPTIONS, path, &validation, None).await?;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let mut expected = app_fallback(allowed, "GET,PUT,POST,DELETE,OPTIONS");
+        expected.push(("access-control-expose-headers", &spaced_with_challenge));
+        assert_eq!(
+            cors_headers_of_answer(&headers),
+            sorted_pairs(&expected),
+            "{path}"
+        );
+    }
+    let (status, headers, _) = send(
+        &h.app,
+        Method::OPTIONS,
+        "/mcp/oauth/token",
+        &validation,
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let mut expected = app_fallback(OAUTH_ALLOWED, "GET, POST, OPTIONS");
+    expected.push(("access-control-expose-headers", APP_EXPOSED_HEADERS_SPACED));
+    assert_eq!(cors_headers_of_answer(&headers), sorted_pairs(&expected));
+    // A route with no answer of its own to one keeps setDefaultHeaders' (Node's App then
+    // answers its 404, this router its 405).
+    let (_, headers, _) = send(&h.app, Method::OPTIONS, "/mcp/tools", &validation, None).await?;
+    let mut expected = app_fallback(APP_ALLOWED, "GET,PUT,POST,DELETE,OPTIONS");
+    expected.push(("access-control-expose-headers", APP_EXPOSED_HEADERS_SPACED));
+    assert_eq!(cors_headers_of_answer(&headers), sorted_pairs(&expected));
+    // A preflight naming the same sender is still a preflight.
+    let mut both = cloud_events_validation();
+    both.push(("access-control-request-method", "POST".to_string()));
+    let (status, headers, _) = send(&h.app, Method::OPTIONS, "/mcp", &both, None).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(cors_headers_of(&headers), app_preflight_answer(None));
     Ok(())
 }
 
