@@ -118,7 +118,7 @@ flowchart TB
 | Cluster Health Error | 重大 | `ceph_health_status`、Max、直近 1 分 | 2 以上: `HEALTH_ERR` | 1.8 未満: `HEALTH_WARN` またはそれより良い状態 |
 | Cluster Health Warning | 警告 | `ceph_health_status`、Max | 1 以上: `HEALTH_WARN` またはそれより悪い状態 | 0.9 未満: `HEALTH_OK` |
 | Monitor Quorum Degraded | 重大 | `ceph_mon_quorum_status`、`ceph_daemon` ごとの Min、直近 1 分 | モニターが 1 を下回り、クォーラムから外れる。モニターごとに 1 件のインシデント | 1 に戻る |
-| Slow Operations | 警告 | `ceph_healthcheck_slow_ops`、Max | 0 を超える: クラスターの `SLOW_OPS` チェックがアクティブ | 0 になる |
+| Slow Operations | 警告 | `ceph_healthcheck_slow_ops`、Max | 0 を超える: クラスターの `SLOW_OPS` チェックがアクティブ | At 0 or the check clears |
 | Daemon Slow Operations | 警告 | `type = SLOW_OPS` の `ceph_daemon_health_metrics`、`ceph_daemon` ごとの Max | 0 を超える。OSD またはモニターごとに 1 件のインシデント | 系列が消える |
 | Daemon Crash | 重大 | `name = RECENT_CRASH` の `ceph_health_detail`、Max | チェックがアクティブ: アーカイブされていないデーモンのクラッシュがある。mgr には `ceph_crash_*` メトリクスがないため、これが唯一のクラッシュのシグナル | クラッシュがアーカイブされる |
 | Monitor Clock Skew | 警告 | `name = MON_CLOCK_SKEW` の `ceph_health_detail`、Max | チェックがアクティブ: モニターの時計のずれが許容値（デフォルト 0.05 秒）を超えている | チェックが消える |

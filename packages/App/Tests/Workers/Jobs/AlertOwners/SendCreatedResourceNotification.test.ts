@@ -1568,7 +1568,6 @@ describe("AlertOwner:SendCreatedResourceEmail worker", () => {
     });
 
     test.each([
-      UserNotificationStatus.Sending,
       UserNotificationStatus.Sent,
       UserNotificationStatus.Acknowledged,
       UserNotificationStatus.PassedOn,
@@ -1585,7 +1584,11 @@ describe("AlertOwner:SendCreatedResourceEmail worker", () => {
       },
     );
 
-    test.each([UserNotificationStatus.Error, UserNotificationStatus.Skipped])(
+    test.each([
+      UserNotificationStatus.Sending,
+      UserNotificationStatus.Error,
+      UserNotificationStatus.Skipped,
+    ])(
       "a page whose notification is %s did not reach them: they are told, and the feed names them as told",
       async (status: UserNotificationStatus) => {
         alertService.findOwners.mockResolvedValue([ANA, BO]);

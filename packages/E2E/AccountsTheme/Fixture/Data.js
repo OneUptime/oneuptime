@@ -218,7 +218,6 @@ export const licensePageDetails = (standing) => {
       new Date(expiresAt).getTime() + 30 * DAY_IN_MS,
     ).toISOString(),
     isEvaluation: standing === "evaluation",
-    canBeWhiteLabelled: false,
     userLimit: 250,
     userCount: standing === "limit" ? 263 : 184,
     installations: [

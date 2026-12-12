@@ -517,7 +517,6 @@ describe("the license's details", () => {
           ENTERPRISE_LICENSE_GRACE_PERIOD_IN_DAYS * DAY_IN_MS,
       ).toISOString(),
       isEvaluation: false,
-      canBeWhiteLabelled: true,
       userLimit: 100,
       userCount: 12,
       installations: [

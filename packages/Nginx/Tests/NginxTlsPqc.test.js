@@ -334,6 +334,8 @@ function makeSelfSignedCertificate(directory, hostname) {
       "1",
       "-subj",
       `/CN=${hostname}`,
+      "-addext",
+      `subjectAltName=DNS:${hostname}`,
       "-keyout",
       key,
       "-out",
@@ -349,14 +351,21 @@ function makeSelfSignedCertificate(directory, hostname) {
   return { certificate, key };
 }
 
-function tlsRequest({ port, servername, ecdhCurve, minVersion, maxVersion }) {
+function tlsRequest({
+  port,
+  servername,
+  ca,
+  ecdhCurve,
+  minVersion,
+  maxVersion,
+}) {
   return new Promise((resolve, reject) => {
     const socket = tls.connect(
       {
         host: "127.0.0.1",
         port,
         servername,
-        rejectUnauthorized: false,
+        ca,
         ecdhCurve,
         minVersion,
         maxVersion,
@@ -420,6 +429,7 @@ test(
       fs.mkdirSync(path.join(prefix, "logs"));
 
       const cert = makeSelfSignedCertificate(prefix, host);
+      const ca = fs.readFileSync(cert.certificate);
       const [httpPort, tlsPort] = await reservePorts(2);
 
       const env = {
@@ -535,6 +545,7 @@ test(
           await tlsRequest({
             port: tlsPort,
             servername: host,
+            ca,
             ecdhCurve: "X25519",
             minVersion: "TLSv1.3",
           });
@@ -558,6 +569,7 @@ test(
         const res = await tlsRequest({
           port: tlsPort,
           servername: host,
+          ca,
           ecdhCurve: group,
           minVersion: "TLSv1.3",
         });
@@ -569,6 +581,7 @@ test(
       const tls12 = await tlsRequest({
         port: tlsPort,
         servername: host,
+        ca,
         minVersion: "TLSv1.2",
         maxVersion: "TLSv1.2",
       });
@@ -579,6 +592,7 @@ test(
         tlsRequest({
           port: tlsPort,
           servername: host,
+          ca,
           minVersion: "TLSv1.1",
           maxVersion: "TLSv1.1",
         }),

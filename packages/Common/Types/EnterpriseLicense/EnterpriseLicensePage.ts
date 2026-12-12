@@ -82,7 +82,6 @@ export interface EnterpriseLicensePageDetails {
   // When the grace period after the expiry ends.
   graceEndsAt: string;
   isEvaluation: boolean;
-  canBeWhiteLabelled: boolean;
   userLimit: number | null;
   userCount: number | null;
   installations: Array<EnterpriseLicensePageInstallation>;

@@ -31,15 +31,20 @@ function loadHome(relPath) {
   return require(path.join(HOME_ROOT, relPath));
 }
 
+const BASIC_HTML_ENTITIES = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&#x27;": "'",
+  "&nbsp;": " ",
+};
+
 function decodeBasicEntities(s) {
-  return s
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/&nbsp;/g, " ");
+  return s.replace(/&(?:amp|lt|gt|quot|#39|#x27|nbsp);/g, (entity) => {
+    return BASIC_HTML_ENTITIES[entity] || entity;
+  });
 }
 
 function extractTagText(html, tag) {

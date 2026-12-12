@@ -139,7 +139,6 @@ const detailsOf: (overrides?: JSONObject) => JSONObject = (
     expiresAt: new Date(NOW.getTime() + 200 * DAY_IN_MS).toISOString(),
     graceEndsAt: new Date(NOW.getTime() + 230 * DAY_IN_MS).toISOString(),
     isEvaluation: false,
-    canBeWhiteLabelled: false,
     userLimit: 100,
     userCount: 12,
     installations: [

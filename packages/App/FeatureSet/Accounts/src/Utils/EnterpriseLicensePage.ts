@@ -142,7 +142,6 @@ export const parseLicensePageDetails: (
     expiresAt: data["expiresAt"],
     graceEndsAt: data["graceEndsAt"],
     isEvaluation: data["isEvaluation"] === true,
-    canBeWhiteLabelled: data["canBeWhiteLabelled"] === true,
     userLimit: asCount(data["userLimit"]) || null,
     userCount: asCount(data["userCount"]),
     installations,

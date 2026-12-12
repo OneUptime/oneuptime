@@ -118,7 +118,7 @@ flowchart TB
 | Cluster Health Error | بحرانی | `ceph_health_status`، Max، ۱ دقیقهٔ گذشته | ۲ یا بیشتر: `HEALTH_ERR` | زیر ۱٫۸: `HEALTH_WARN` یا بهتر |
 | Cluster Health Warning | هشدار | `ceph_health_status`، Max | ۱ یا بیشتر: `HEALTH_WARN` یا بدتر | زیر ۰٫۹: `HEALTH_OK` |
 | Monitor Quorum Degraded | بحرانی | `ceph_mon_quorum_status`، Min به ازای هر `ceph_daemon`، ۱ دقیقهٔ گذشته | یک mon به زیر ۱ می‌رسد و از حد نصاب بیرون می‌افتد. یک حادثه به ازای هر mon | دوباره ۱ |
-| Slow Operations | هشدار | `ceph_healthcheck_slow_ops`، Max | بالای ۰: بررسی `SLOW_OPS` خوشه فعال است | در ۰ |
+| Slow Operations | هشدار | `ceph_healthcheck_slow_ops`، Max | بالای ۰: بررسی `SLOW_OPS` خوشه فعال است | At 0 or the check clears |
 | Daemon Slow Operations | هشدار | `ceph_daemon_health_metrics` برای `type = SLOW_OPS`، Max به ازای هر `ceph_daemon` | بالای ۰. یک حادثه به ازای هر OSD یا mon | سری ناپدید می‌شود |
 | Daemon Crash | بحرانی | `ceph_health_detail` برای `name = RECENT_CRASH`، Max | بررسی فعال است: فروریزی‌های بایگانی‌نشدهٔ دیمن وجود دارد. mgr هیچ متریک `ceph_crash_*` ندارد، پس این تنها نشانهٔ فروریزی است | فروریزی‌ها بایگانی می‌شوند |
 | Monitor Clock Skew | هشدار | `ceph_health_detail` برای `name = MON_CLOCK_SKEW`، Max | بررسی فعال است: ساعت‌های mon بیش از انحراف مجاز (پیش‌فرض ۰٫۰۵ ثانیه) از هم فاصله گرفته‌اند | بررسی ناپدید می‌شود |
