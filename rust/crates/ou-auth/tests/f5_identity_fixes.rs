@@ -486,3 +486,99 @@ async fn an_invitation_never_takes_over_an_existing_account() -> TestResult {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+/// Node's `/invitation-sso-sign-in` answers every request with the same empty
+/// success, never cached (`Authentication.ts`), so asking tells nobody whether
+/// a token is live or which project it is for. It takes a live invitation as its
+/// mailbox's consent only on OneUptime Cloud, and never for an invitation already
+/// accepted or a blocked or administrator's account (`InvitationSsoSignIn.confirm`,
+/// `SignUpInvitationUtil.confirmProjectSsoForAccount`).
+#[tokio::test]
+async fn an_invitation_sso_sign_in_is_answered_alike_and_confirmed_as_node_confirms_it(
+) -> TestResult {
+    use ou_auth::router::InvitationRecord;
+    const PROJECT: &str = "5f1c1b9e-6a0e-4a8e-9d55-0b6c8a3e2f10";
+
+    let mut hosted = AuthConfig::new(f5_common::HOST, HttpProtocol::Https, f5_common::SECRET);
+    hosted.is_billing_enabled = true;
+    let cloud = App::with_config(hosted)?;
+    let self_hosted = App::new()?;
+
+    let mut accounts = Vec::new();
+    for app in [&cloud, &self_hosted] {
+        let mut ids = Vec::new();
+        for (name, blocked, admin, accepted) in [
+            ("live", false, false, false),
+            ("blocked", true, false, false),
+            ("admin", false, true, false),
+            ("accepted", false, false, true),
+        ] {
+            let mut account = user(&format!("{name}@example.com"), "Account-Password-1")?;
+            account.is_blocked = blocked;
+            account.is_master_admin = admin;
+            let account = app.store.upsert_user(account).await?;
+            app.store.seed_invitation(InvitationRecord {
+                token: format!("{name}-token"),
+                project_id: PROJECT.to_string(),
+                team_id: "team".to_string(),
+                email: format!("{name}@example.com"),
+                accepted,
+            });
+            ids.push((name, account.id));
+        }
+        app.store.seed_invitation(InvitationRecord {
+            token: "nobody-token".to_string(),
+            project_id: PROJECT.to_string(),
+            team_id: "team".to_string(),
+            email: "nobody@example.com".to_string(),
+            accepted: false,
+        });
+        accounts.push(ids);
+    }
+
+    for app in [&cloud, &self_hosted] {
+        for body in [
+            json!({}),
+            json!({ "data": { "token": "no-such-token" } }),
+            json!({ "data": { "token": "nobody-token" } }),
+            json!({ "data": { "token": "blocked-token" } }),
+            json!({ "data": { "token": "admin-token" } }),
+            json!({ "data": { "token": "accepted-token" } }),
+            json!({ "data": { "invitationToken": "live-token" } }),
+        ] {
+            let (status, headers, answer) = app
+                .post("/api/identity/invitation-sso-sign-in", body.clone(), &[])
+                .await?;
+            assert_eq!((status, &answer), (StatusCode::OK, &json!({})), "{body}");
+            assert_eq!(
+                headers.get("cache-control").and_then(|v| v.to_str().ok()),
+                Some("no-store, no-cache, must-revalidate"),
+            );
+            assert_eq!(
+                headers.get("pragma").and_then(|v| v.to_str().ok()),
+                Some("no-cache")
+            );
+            assert_eq!(
+                headers.get("expires").and_then(|v| v.to_str().ok()),
+                Some("0")
+            );
+        }
+    }
+
+    let consents = |app: &App, ids: &[(&'static str, String)]| {
+        let store = app.store.clone();
+        let ids = ids.to_vec();
+        async move {
+            let mut confirmed = Vec::new();
+            for (name, id) in ids {
+                if store.has_project_sso_consent(PROJECT, &id).await? {
+                    confirmed.push(name);
+                }
+            }
+            Ok::<_, ou_auth::AuthError>(confirmed)
+        }
+    };
+    assert_eq!(consents(&cloud, &accounts[0]).await?, ["live"]);
+    assert!(consents(&self_hosted, &accounts[1]).await?.is_empty());
+    Ok(())
+}

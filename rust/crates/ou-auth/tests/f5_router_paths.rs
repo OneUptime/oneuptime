@@ -77,7 +77,6 @@ async fn every_token_route_refuses_a_missing_token_and_reads_its_other_name() ->
         ("/api/identity/login-with-magic-link", "magicLinkToken"),
         ("/api/identity/sign-up-invitation", "invitationToken"),
         ("/api/identity/sign-up-invitation/sso", "invitationToken"),
-        ("/api/identity/invitation-sso-sign-in", "invitationToken"),
         ("/api/identity/verify-email", "verificationToken"),
         ("/api/identity/reset-password", "resetPasswordToken"),
     ];

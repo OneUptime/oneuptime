@@ -2542,6 +2542,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Node answers every invitation SSO sign-in alike, a wrong token included.
     let (st, _, _) = app
         .post_json(
             "/api/identity/invitation-sso-sign-in",
@@ -2549,7 +2550,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
 
     // Invitation for an EXISTING user updates password & grants consent
     let inv_proj = Uuid::new_v4().to_string();

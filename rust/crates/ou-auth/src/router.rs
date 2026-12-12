@@ -949,32 +949,61 @@ async fn handle_sign_up_invitation_sso(
         .into_response())
 }
 
+/// `POST /invitation-sso-sign-in`, answered as Node's route answers every
+/// request: the same empty success, never cached, whatever came of it. A token
+/// that is missing, wrong or spent, an account that is blocked or nobody's, and
+/// a confirmation are one answer, so asking tells nobody whether a token is live,
+/// which project it is for, or whether its address has an account.
+///
+/// Unlike Node, which logs a failure and still answers `{}`, a store that fails
+/// is answered as this router answers any store failure: that tells nothing of
+/// the token either.
 async fn handle_invitation_sso_sign_in(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let data = payload_data(&body);
-    let inv_token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "invitationToken")),
-        "Invitation Token",
-        None,
-    )?;
-    let inv = state
-        .store
-        .find_invitation(inv_token)
-        .await?
-        .ok_or_else(|| AuthError::BadData("Invalid invitation token.".to_string()))?;
-    if let Some(user) = state.store.find_user_by_email(&inv.email).await? {
-        state
-            .store
-            .grant_project_sso_consent(&inv.project_id, &user.id)
-            .await?;
+    confirm_invitation_sso_sign_in(&state, payload_data(&body)).await?;
+    let mut response = empty_success();
+    let headers = response.headers_mut();
+    headers.insert(
+        http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    headers.insert(http::header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(http::header::EXPIRES, HeaderValue::from_static("0"));
+    Ok(response)
+}
+
+/// Takes a live invitation's token as its mailbox's consent to its project's
+/// single sign-on, as `InvitationSsoSignIn.confirm` does: only where that
+/// consent is asked for at all (OneUptime Cloud, Node's
+/// `ProjectSsoSignInConfirmation.isRequired`), and never for what
+/// `confirmProjectSsoForAccount` turns away: an invitation already accepted, or
+/// a blocked or administrator's account.
+async fn confirm_invitation_sso_sign_in(
+    state: &IdentityAppState,
+    data: &Value,
+) -> Result<(), AuthError> {
+    if !state.config.is_billing_enabled {
+        return Ok(());
     }
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "confirmed": true, "projectId": inv.project_id })),
-    )
-        .into_response())
+    let Some(token) = field_str(data, "token").or_else(|| field_str(data, "invitationToken"))
+    else {
+        return Ok(());
+    };
+    let Some(invitation) = state.store.find_invitation(token).await? else {
+        return Ok(());
+    };
+    let Some(user) = state.store.find_user_by_email(&invitation.email).await? else {
+        return Ok(());
+    };
+    if invitation.accepted || user.is_blocked || user.is_master_admin {
+        return Ok(());
+    }
+    state
+        .store
+        .grant_project_sso_consent(&invitation.project_id, &user.id)
+        .await
 }
 
 async fn handle_forgot_password(
