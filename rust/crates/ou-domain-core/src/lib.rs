@@ -470,8 +470,10 @@ pub(crate) fn holds_any_project_permission(
 }
 
 /// Whether the caller themself holds any of `allowed_permissions` in
-/// `project_id` (Node's `CallerPermission.holdsAnyOf`): what the project
-/// gave them, a master admin's included, honoring team `BLOCK` rows.
+/// `project_id` (Node's `CallerPermission.holdsAnyOf`, "the rule"): an allow
+/// row for one of them, and no block row without labels on any of them - a
+/// block on one refuses the question, whatever else is allowed. What the
+/// project gave them is all that counts, a master admin's included.
 pub(crate) fn holds_any_of(
     props: &InteractionProps,
     project_id: &str,
@@ -480,23 +482,16 @@ pub(crate) fn holds_any_of(
     let Some(access) = props.tenant_access(project_id) else {
         return false;
     };
-    for wanted in allowed_permissions {
-        let is_blocked_wide = access
-            .permissions
-            .iter()
-            .any(|p| p.is_block_row() && !p.has_labels() && p.permission == *wanted);
-        if is_blocked_wide {
-            continue;
-        }
-        let is_allowed = access
-            .permissions
-            .iter()
-            .any(|p| p.is_allow_row() && p.permission == *wanted);
-        if is_allowed {
-            return true;
-        }
-    }
-    false
+    let is_blocked = access.permissions.iter().any(|row| {
+        row.is_block_row()
+            && !row.has_labels()
+            && allowed_permissions.contains(&row.permission.as_str())
+    });
+    let is_allowed = access
+        .permissions
+        .iter()
+        .any(|row| row.is_allow_row() && allowed_permissions.contains(&row.permission.as_str()));
+    !is_blocked && is_allowed
 }
 
 /// Enforces `holds_any_project_permission`, returning `422 NotAuthorized` with `message` on refusal.

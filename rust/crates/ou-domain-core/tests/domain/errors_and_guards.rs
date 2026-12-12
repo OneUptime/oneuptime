@@ -433,7 +433,9 @@ async fn a_read_only_credential_cannot_write() -> TestResult {
 
 /// A permission is held when an allow row grants it and no table-wide block
 /// row takes it away; a block row narrowed to labels takes nothing away from
-/// a project-wide question.
+/// a project-wide question. A table-wide block on any one of the
+/// permissions a question accepts refuses it, whatever else is allowed
+/// (Node's `HeldPermissionsUtil.holdsAnyOf`).
 #[tokio::test]
 async fn a_table_wide_block_row_takes_a_permission_away_and_a_labelled_one_does_not() -> TestResult
 {
@@ -459,6 +461,21 @@ async fn a_table_wide_block_row_takes_a_permission_away_and_a_labelled_one_does_
         (
             vec![
                 UserPermission::block("ProjectOwner"),
+                UserPermission::allow("ProjectAdmin"),
+            ],
+            false,
+        ),
+        (
+            vec![
+                UserPermission::block("ProjectOwner")
+                    .with_labels(["0c000000-0000-4000-8000-000000000001"]),
+                UserPermission::allow("ProjectAdmin"),
+            ],
+            true,
+        ),
+        (
+            vec![
+                UserPermission::block("ProjectMember"),
                 UserPermission::allow("ProjectAdmin"),
             ],
             true,
