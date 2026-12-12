@@ -332,9 +332,14 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
     );
     expect(httpSpy.mock.calls[1]![0].body).toBe("Digits=1");
 
+    const callProjectId: ObjectID = ObjectID.generate();
+    const otherProjectId: ObjectID = ObjectID.generate();
+
     // 3. DiCE callback (NOANSWER) updates CallLog -> MissedCall, metrics, and timeline
     jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
       id: callLogId,
+      projectId: callProjectId,
+      providerType: CallAndSmsProviderType.Sinch,
       status: CallStatus.Calling,
       userOnCallLogTimelineId: timelineId,
       createdAt: new Date(Date.now() - 1000),
@@ -416,9 +421,19 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
 
     jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([
       {
+        projectId: callProjectId,
         providerConfig: { applicationKey: projectAppKey },
         providerSecrets: JSON.stringify({
           applicationSecret: projectAppSecret,
+        }),
+      } as unknown as ProjectCallSMSConfig,
+      {
+        projectId: otherProjectId,
+        providerConfig: { applicationKey: "sinch-other-project-key" },
+        providerSecrets: JSON.stringify({
+          applicationSecret: Buffer.from("sinch-other-project-secret").toString(
+            "base64",
+          ),
         }),
       } as unknown as ProjectCallSMSConfig,
     ]);
@@ -453,6 +468,62 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
         status: NotificationDeliveryStatus.NotAnswered,
       }),
     );
+
+    /*
+     * Cross-tenant isolation: another project's Sinch credentials must NOT
+     * read this project's active call prompt (ACE), bridge DTMF (PIE), or
+     * mutate its CallLog / on-call timeline (DiCE).
+     */
+    const otherSecret: string = Buffer.from(
+      "sinch-other-project-secret",
+    ).toString("base64");
+    const foreignAceSig: {
+      headers: Record<string, string>;
+      timestamp: string;
+    } = signSinchVoiceRequest({
+      method: "POST",
+      path: cbPath,
+      body: aceRaw,
+      contentType: cbContentType,
+      applicationKey: "sinch-other-project-key",
+      applicationSecret: otherSecret,
+    });
+    const foreignAce: { statusCode: number; svaml: Record<string, unknown> } =
+      await processSinchVoiceCallback({
+        path: cbPath,
+        rawBody: aceRaw,
+        contentType: cbContentType,
+        timestampHeader: foreignAceSig.timestamp,
+        authorizationHeader: foreignAceSig.headers["Authorization"],
+        body: aceBody,
+      });
+    expect(foreignAce.statusCode).toBe(403);
+
+    const foreignDiceSig: {
+      headers: Record<string, string>;
+      timestamp: string;
+    } = signSinchVoiceRequest({
+      method: "POST",
+      path: cbPath,
+      body: diceRaw,
+      contentType: cbContentType,
+      applicationKey: "sinch-other-project-key",
+      applicationSecret: otherSecret,
+    });
+    const casCallsBefore: number = callCas.mock.calls.length;
+    const timelineCallsBefore: number = timelineSpy.mock.calls.length;
+    const foreignDice: { statusCode: number; svaml: Record<string, unknown> } =
+      await processSinchVoiceCallback({
+        path: cbPath,
+        rawBody: diceRaw,
+        contentType: cbContentType,
+        timestampHeader: foreignDiceSig.timestamp,
+        authorizationHeader: foreignDiceSig.headers["Authorization"],
+        body: diceBody,
+      });
+    expect(foreignDice.statusCode).toBe(403);
+    expect(callCas.mock.calls.length).toBe(casCallsBefore);
+    expect(timelineSpy.mock.calls.length).toBe(timelineCallsBefore);
   });
 
   test("Sinch SMS delivery callback updates SmsLog and rejects invalid token", async () => {

@@ -117,6 +117,50 @@ interface SinchVoiceApp {
   applicationKey: string;
   applicationSecret: string;
   account: NotificationProviderConfig;
+  projectId?: string | undefined;
+}
+
+function resolveAuthorizedSinchApp(data: {
+  signedApps: Array<SinchVoiceApp>;
+  targetProjectId?: string | undefined;
+  targetApplicationKey?: string | undefined;
+}): SinchVoiceApp | null {
+  const candidates: Array<SinchVoiceApp> = data.targetApplicationKey
+    ? data.signedApps.filter((app: SinchVoiceApp): boolean => {
+        return app.applicationKey === data.targetApplicationKey;
+      })
+    : data.signedApps;
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  if (data.targetProjectId) {
+    const projectMatch: SinchVoiceApp | undefined = candidates.find(
+      (app: SinchVoiceApp): boolean => {
+        return (
+          app.account === NotificationProviderConfig.Project &&
+          app.projectId === data.targetProjectId
+        );
+      },
+    );
+
+    if (projectMatch) {
+      return projectMatch;
+    }
+  }
+
+  /*
+   * Only the installation's global Sinch application may act outside a
+   * specific project config match. Project-scoped applications are strictly
+   * pinned to their own projectId so one tenant cannot read or mutate another
+   * tenant's active calls or CallLogs.
+   */
+  return (
+    candidates.find((app: SinchVoiceApp): boolean => {
+      return app.account === NotificationProviderConfig.Global;
+    }) || null
+  );
 }
 
 async function getCandidateSinchVoiceApps(): Promise<Array<SinchVoiceApp>> {
@@ -140,7 +184,11 @@ async function getCandidateSinchVoiceApps(): Promise<Array<SinchVoiceApp>> {
   const projectConfigs: Array<ProjectCallSMSConfig> =
     await ProjectCallSMSConfigService.findBy({
       query: { providerType: CallAndSmsProviderType.Sinch },
-      select: { providerConfig: true, providerSecrets: true },
+      select: {
+        projectId: true,
+        providerConfig: true,
+        providerSecrets: true,
+      },
       limit: LIMIT_MAX,
       skip: 0,
       props: { isRoot: true },
@@ -161,6 +209,7 @@ async function getCandidateSinchVoiceApps(): Promise<Array<SinchVoiceApp>> {
         applicationKey: key.trim(),
         applicationSecret: secret.trim(),
         account: NotificationProviderConfig.Project,
+        projectId: cfg.projectId?.toString(),
       });
     }
   }
@@ -274,8 +323,11 @@ export async function processSinchVoiceCallback(data: {
 }): Promise<{ statusCode: number; svaml: JSONObject }> {
   const apps: Array<SinchVoiceApp> = await getCandidateSinchVoiceApps();
 
-  // The application that signed the callback: the call went out on its account.
-  const signedBy: SinchVoiceApp | undefined = apps.find(
+  /*
+   * Every application whose signature validates this callback (never allow a
+   * project-scoped app to act on another project's call state or CallLog).
+   */
+  const signedApps: Array<SinchVoiceApp> = apps.filter(
     (app: SinchVoiceApp): boolean => {
       return verifySinchVoiceCallbackSignature({
         method: "POST",
@@ -290,7 +342,7 @@ export async function processSinchVoiceCallback(data: {
     },
   );
 
-  if (!signedBy) {
+  if (signedApps.length === 0) {
     return { statusCode: 403, svaml: { error: "Forbidden" } };
   }
 
@@ -317,6 +369,16 @@ export async function processSinchVoiceCallback(data: {
       : null;
 
     if (state) {
+      const authorizedApp: SinchVoiceApp | null = resolveAuthorizedSinchApp({
+        signedApps,
+        targetProjectId: state.projectId,
+        targetApplicationKey: state.applicationKey,
+      });
+
+      if (!authorizedApp) {
+        return { statusCode: 403, svaml: { error: "Forbidden" } };
+      }
+
       return {
         statusCode: 200,
         svaml: buildSinchSvamlRunMenu(state),
@@ -340,18 +402,30 @@ export async function processSinchVoiceCallback(data: {
       const state: SinchVoiceCallState | null =
         await loadSinchVoiceCallState(callLogIdStr);
 
-      if (state?.gatherResponseUrl) {
-        await ProviderHttpClient.request({
-          providerName: "Sinch DTMF Bridge",
-          mode: "private",
-          url: state.gatherResponseUrl,
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new globalThis.URLSearchParams({
-            Digits: digitValue,
-          }).toString(),
-          maxAttempts: 1,
+      if (state) {
+        const authorizedApp: SinchVoiceApp | null = resolveAuthorizedSinchApp({
+          signedApps,
+          targetProjectId: state.projectId,
+          targetApplicationKey: state.applicationKey,
         });
+
+        if (!authorizedApp) {
+          return { statusCode: 403, svaml: { error: "Forbidden" } };
+        }
+
+        if (state.gatherResponseUrl) {
+          await ProviderHttpClient.request({
+            providerName: "Sinch DTMF Bridge",
+            mode: "private",
+            url: state.gatherResponseUrl,
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new globalThis.URLSearchParams({
+              Digits: digitValue,
+            }).toString(),
+            maxAttempts: 1,
+          });
+        }
       }
     }
 
@@ -376,6 +450,7 @@ export async function processSinchVoiceCallback(data: {
       select: {
         _id: true,
         projectId: true,
+        providerType: true,
         status: true,
         statusMessage: true,
         userOnCallLogTimelineId: true,
@@ -384,58 +459,73 @@ export async function processSinchVoiceCallback(data: {
       props: { isRoot: true },
     });
 
-    if (
-      callLog &&
-      callLog.status &&
-      isCallStatusBeforeAnOutcome(callLog.status)
-    ) {
-      const mapped: {
-        callStatus: CallStatus;
-        deliveryStatus: NotificationDeliveryStatus;
-        notificationStatus: UserNotificationStatus;
-      } | null = mapSinchDiceOutcome({
-        result:
-          typeof data.body["result"] === "string"
-            ? data.body["result"]
-            : undefined,
-        reason:
-          typeof data.body["reason"] === "string"
-            ? data.body["reason"]
-            : undefined,
+    if (callLog) {
+      if (
+        callLog.providerType &&
+        callLog.providerType !== CallAndSmsProviderType.Sinch
+      ) {
+        return { statusCode: 403, svaml: { error: "Forbidden" } };
+      }
+
+      const signedBy: SinchVoiceApp | null = resolveAuthorizedSinchApp({
+        signedApps,
+        targetProjectId: callLog.projectId?.toString(),
       });
 
-      if (mapped) {
-        const statusMessage: string = `Sinch DiCE reported call outcome: ${String(data.body["result"] || mapped.callStatus)} (${String(data.body["reason"] || "completed")}).`;
+      if (!signedBy) {
+        return { statusCode: 403, svaml: { error: "Forbidden" } };
+      }
 
-        // How the call ended, if this report wrote it: counted once.
-        const deliveryStatus: NotificationDeliveryStatus | null =
-          await writeCallProviderReport({
-            callLog: callLog,
-            callStatus: mapped.callStatus,
-            statusMessage: statusMessage,
-            deliveryStatus: mapped.deliveryStatus,
-          });
+      if (callLog.status && isCallStatusBeforeAnOutcome(callLog.status)) {
+        const mapped: {
+          callStatus: CallStatus;
+          deliveryStatus: NotificationDeliveryStatus;
+          notificationStatus: UserNotificationStatus;
+        } | null = mapSinchDiceOutcome({
+          result:
+            typeof data.body["result"] === "string"
+              ? data.body["result"]
+              : undefined,
+          reason:
+            typeof data.body["reason"] === "string"
+              ? data.body["reason"]
+              : undefined,
+        });
 
-        if (deliveryStatus) {
-          NotificationDeliveryMetrics.recordDelivery({
-            channel: NotificationDeliveryChannel.Call,
-            provider: NotificationDeliveryProvider.Sinch,
-            providerConfig: getProviderConfigOfAccount(signedBy.account),
-            isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-            status: deliveryStatus,
-            timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-              callLog.createdAt,
-            ),
-            projectId: callLog.projectId,
-          });
-        }
+        if (mapped) {
+          const statusMessage: string = `Sinch DiCE reported call outcome: ${String(data.body["result"] || mapped.callStatus)} (${String(data.body["reason"] || "completed")}).`;
 
-        if (callLog.userOnCallLogTimelineId) {
-          await recordProviderReport({
-            userOnCallLogTimelineId: callLog.userOnCallLogTimelineId,
-            status: mapped.notificationStatus,
-            statusMessage,
-          });
+          // How the call ended, if this report wrote it: counted once.
+          const deliveryStatus: NotificationDeliveryStatus | null =
+            await writeCallProviderReport({
+              callLog: callLog,
+              callStatus: mapped.callStatus,
+              statusMessage: statusMessage,
+              deliveryStatus: mapped.deliveryStatus,
+            });
+
+          if (deliveryStatus) {
+            NotificationDeliveryMetrics.recordDelivery({
+              channel: NotificationDeliveryChannel.Call,
+              provider: NotificationDeliveryProvider.Sinch,
+              providerConfig: getProviderConfigOfAccount(signedBy.account),
+              isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+              status: deliveryStatus,
+              timeToStatusInMs:
+                NotificationDeliveryMetrics.getMillisecondsSince(
+                  callLog.createdAt,
+                ),
+              projectId: callLog.projectId,
+            });
+          }
+
+          if (callLog.userOnCallLogTimelineId) {
+            await recordProviderReport({
+              userOnCallLogTimelineId: callLog.userOnCallLogTimelineId,
+              status: mapped.notificationStatus,
+              statusMessage,
+            });
+          }
         }
       }
     }

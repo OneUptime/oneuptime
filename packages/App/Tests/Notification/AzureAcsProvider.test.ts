@@ -388,9 +388,14 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
     expect(handshake.statusCode).toBe(200);
     expect(handshake.jsonBody).toEqual({ validationResponse: "VAL-CODE-999" });
 
+    const smsProjectId: ObjectID = ObjectID.generate();
+    const foreignProjectId: ObjectID = ObjectID.generate();
+
     // 3. SMSDeliveryReportReceived -> updates SmsLog, metrics, and on-call timeline
     jest.spyOn(SmsLogService, "findOneById").mockResolvedValue({
       id: smsLogId,
+      projectId: smsProjectId,
+      providerType: CallAndSmsProviderType.AzureCommunicationServices,
       status: SmsStatus.Sent,
       userOnCallLogTimelineId: timelineId,
       createdAt: new Date(Date.now() - 500),
@@ -456,7 +461,14 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
      */
     jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([
       {
+        projectId: smsProjectId,
         providerSecrets: JSON.stringify({ webhookSecret: "eg-project-secret" }),
+      } as unknown as ProjectCallSMSConfig,
+      {
+        projectId: foreignProjectId,
+        providerSecrets: JSON.stringify({
+          webhookSecret: "eg-foreign-project-secret",
+        }),
       } as unknown as ProjectCallSMSConfig,
     ]);
 
@@ -483,6 +495,25 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
         status: NotificationDeliveryStatus.Delivered,
       }),
     );
+
+    // 5. Cross-tenant isolation: another project's webhookSecret must NOT mutate this project's SmsLog or timeline
+    const casCallsBeforeForeign: number = casSpy.mock.calls.length;
+    const timelineCallsBeforeForeign: number = timelineSpy.mock.calls.length;
+    await processAzureEventGridSmsWebhook({
+      token: "eg-foreign-project-secret",
+      events: [
+        {
+          eventType: "Microsoft.Communication.SMSDeliveryReportReceived",
+          data: {
+            messageId: "acs-sms-msg-503",
+            deliveryStatus: "Failed",
+            tag: smsLogId.toString(),
+          },
+        },
+      ],
+    });
+    expect(casSpy.mock.calls.length).toBe(casCallsBeforeForeign);
+    expect(timelineSpy.mock.calls.length).toBe(timelineCallsBeforeForeign);
   });
 
   test("a call that could not be placed counts on the account its callback's address names", async () => {

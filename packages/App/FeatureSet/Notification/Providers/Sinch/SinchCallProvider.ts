@@ -31,6 +31,8 @@ const SINCH_CALL_STATE_TTL_SECONDS: number = 900;
 
 export interface SinchVoiceCallState {
   callLogId: string;
+  projectId?: string | undefined;
+  applicationKey?: string | undefined;
   locale: string;
   spokenText: string;
   gatherNumDigits?: number | undefined;
@@ -177,6 +179,8 @@ export class SinchCallProvider implements IOutboundCallProvider {
     ).toString();
     const state: SinchVoiceCallState = {
       callLogId,
+      projectId: input.projectId?.toString(),
+      applicationKey: cfg.applicationKey,
       locale,
       spokenText,
       gatherNumDigits,

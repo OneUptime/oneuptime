@@ -466,9 +466,13 @@ describe("AWS End User Messaging & Amazon SNS providers", () => {
     // 4. SNS Notification carrying TEXT_DELIVERED updates SmsLog, metrics, and on-call timeline
     const smsLogId: ObjectID = ObjectID.generate();
     const timelineId: ObjectID = ObjectID.generate();
+    const smsProjectId: ObjectID = ObjectID.generate();
+    const foreignProjectId: ObjectID = ObjectID.generate();
 
     jest.spyOn(SmsLogService, "findOneById").mockResolvedValue({
       id: smsLogId,
+      projectId: smsProjectId,
+      providerType: CallAndSmsProviderType.AwsEndUserMessaging,
       status: SmsStatus.Sent,
       userOnCallLogTimelineId: timelineId,
       createdAt: new Date(Date.now() - 1000),
@@ -532,8 +536,15 @@ describe("AWS End User Messaging & Amazon SNS providers", () => {
      */
     jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([
       {
+        projectId: smsProjectId,
         providerSecrets: JSON.stringify({
           webhookVerifyToken: "project-verify-tok-654321",
+        }),
+      } as unknown as ProjectCallSMSConfig,
+      {
+        projectId: foreignProjectId,
+        providerSecrets: JSON.stringify({
+          webhookVerifyToken: "foreign-project-verify-tok",
         }),
       } as unknown as ProjectCallSMSConfig,
     ]);
@@ -559,6 +570,26 @@ describe("AWS End User Messaging & Amazon SNS providers", () => {
         status: NotificationDeliveryStatus.Delivered,
       }),
     );
+
+    // 6. Cross-tenant isolation: another project's webhookVerifyToken must be rejected (403)
+    const casCallsBeforeForeign: number = casSpy.mock.calls.length;
+    const timelineCallsBeforeForeign: number = timelineSpy.mock.calls.length;
+    const foreignResult: { statusCode: number; message: string } =
+      await processAwsSmsStatusCallback({
+        token: "foreign-project-verify-tok",
+        body: {
+          Type: "Notification",
+          Message: JSON.stringify({
+            eventType: "TEXT_INVALID",
+            messageId: "eum-msg-1001",
+            context: { oneuptimeSmsLogId: smsLogId.toString() },
+          }),
+        },
+      });
+
+    expect(foreignResult.statusCode).toBe(403);
+    expect(casSpy.mock.calls.length).toBe(casCallsBeforeForeign);
+    expect(timelineSpy.mock.calls.length).toBe(timelineCallsBeforeForeign);
   });
 
   /*

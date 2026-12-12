@@ -83,23 +83,24 @@ export async function verifyAwsWebhookToken(token: string): Promise<boolean> {
   return (await findAwsWebhookTokenAccount(token)) !== null;
 }
 
-/*
- * The account whose SNS subscription an event came in on, by the
- * webhookVerifyToken in its address: the installation's own AWS End User
- * Messaging config, or a project's. Null when no config has the token.
- */
-export async function findAwsWebhookTokenAccount(
+export interface AwsWebhookAuthMatch {
+  account: NotificationProviderConfig;
+  projectId?: string | undefined;
+}
+
+export async function findAwsWebhookTokenMatches(
   token: string,
-): Promise<NotificationProviderConfig | null> {
+): Promise<Array<AwsWebhookAuthMatch>> {
   const cleanToken: string = (token || "").trim();
 
   if (!cleanToken) {
-    return null;
+    return [];
   }
 
   const candidateTokens: Array<{
     token: string;
     account: NotificationProviderConfig;
+    projectId?: string | undefined;
   }> = [];
 
   const globalSms: ResolvedCallAndSmsProviderConfig | null =
@@ -122,6 +123,7 @@ export async function findAwsWebhookTokenAccount(
         providerType: CallAndSmsProviderType.AwsEndUserMessaging,
       },
       select: {
+        projectId: true,
         providerSecrets: true,
       },
       limit: LIMIT_MAX,
@@ -139,28 +141,75 @@ export async function findAwsWebhookTokenAccount(
       candidateTokens.push({
         token: t.trim(),
         account: NotificationProviderConfig.Project,
+        projectId: cfg.projectId?.toString(),
       });
     }
   }
 
+  const matches: Array<AwsWebhookAuthMatch> = [];
+
   for (const expected of candidateTokens) {
     if (timingSafeEquals(cleanToken, expected.token)) {
-      return expected.account;
+      matches.push({
+        account: expected.account,
+        projectId: expected.projectId,
+      });
     }
   }
 
-  return null;
+  return matches;
+}
+
+/*
+ * The account whose SNS subscription an event came in on, by the
+ * webhookVerifyToken in its address: the installation's own AWS End User
+ * Messaging config, or a project's. Null when no config has the token.
+ */
+export async function findAwsWebhookTokenAccount(
+  token: string,
+): Promise<NotificationProviderConfig | null> {
+  const matches: Array<AwsWebhookAuthMatch> =
+    await findAwsWebhookTokenMatches(token);
+  return matches[0]?.account ?? null;
+}
+
+function resolveAuthorizedAwsAccount(
+  matches: Array<AwsWebhookAuthMatch>,
+  targetProjectId?: string | undefined,
+): NotificationProviderConfig | null {
+  if (targetProjectId) {
+    const projectMatch: AwsWebhookAuthMatch | undefined = matches.find(
+      (match: AwsWebhookAuthMatch): boolean => {
+        return (
+          match.account === NotificationProviderConfig.Project &&
+          match.projectId === targetProjectId
+        );
+      },
+    );
+
+    if (projectMatch) {
+      return projectMatch.account;
+    }
+  }
+
+  const globalMatch: AwsWebhookAuthMatch | undefined = matches.find(
+    (match: AwsWebhookAuthMatch): boolean => {
+      return match.account === NotificationProviderConfig.Global;
+    },
+  );
+
+  return globalMatch ? globalMatch.account : null;
 }
 
 export async function processAwsSmsStatusCallback(data: {
   token: string;
   body: JSONObject;
 }): Promise<{ statusCode: number; message: string }> {
-  // The account whose SNS topic the event came in on: the SMS went out on it.
-  const account: NotificationProviderConfig | null =
-    await findAwsWebhookTokenAccount(data.token);
+  // The account(s) whose SNS topic the event came in on.
+  const authMatches: Array<AwsWebhookAuthMatch> =
+    await findAwsWebhookTokenMatches(data.token);
 
-  if (!account) {
+  if (authMatches.length === 0) {
     return { statusCode: 403, message: "Forbidden" };
   }
 
@@ -237,6 +286,7 @@ export async function processAwsSmsStatusCallback(data: {
         select: {
           _id: true,
           projectId: true,
+          providerType: true,
           status: true,
           userOnCallLogTimelineId: true,
           createdAt: true,
@@ -256,6 +306,7 @@ export async function processAwsSmsStatusCallback(data: {
       select: {
         _id: true,
         projectId: true,
+        providerType: true,
         status: true,
         userOnCallLogTimelineId: true,
         createdAt: true,
@@ -266,6 +317,20 @@ export async function processAwsSmsStatusCallback(data: {
 
   if (!smsLog || !smsLog.id) {
     return { statusCode: 200, message: "OK" };
+  }
+
+  if (
+    smsLog.providerType &&
+    smsLog.providerType !== CallAndSmsProviderType.AwsEndUserMessaging
+  ) {
+    return { statusCode: 403, message: "Forbidden" };
+  }
+
+  const account: NotificationProviderConfig | null =
+    resolveAuthorizedAwsAccount(authMatches, smsLog.projectId?.toString());
+
+  if (!account) {
+    return { statusCode: 403, message: "Forbidden" };
   }
 
   const carrierDesc: string =
