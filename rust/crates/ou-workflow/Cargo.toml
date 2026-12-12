@@ -1,0 +1,40 @@
+[package]
+name = "ou-workflow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DAG workflow execution engine, single-pass template engine, built-in and Schema-IR BaseModel components, secret redaction, timeout sweeper, and /workflow HTTP API"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+ou-crypto.workspace = true
+ou-http-kit.workspace = true
+ou-jobs.workspace = true
+ou-sandbox.workspace = true
+ou-schema-ir.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+regex-automata.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true

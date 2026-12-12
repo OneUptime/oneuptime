@@ -2306,6 +2306,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-sandbox"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "data-encoding",
+ "hex",
+ "hmac",
+ "http",
+ "md-5",
+ "ou-http-kit",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "ou-schema-ir"
 version = "18.7.0"
 dependencies = [
@@ -2406,6 +2434,39 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ou-workflow"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "hex",
+ "hmac",
+ "http",
+ "http-body-util",
+ "ou-crypto",
+ "ou-http-kit",
+ "ou-jobs",
+ "ou-sandbox",
+ "ou-schema-ir",
+ "parking_lot",
+ "percent-encoding",
+ "regex-automata",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "url",
  "uuid",
 ]
 

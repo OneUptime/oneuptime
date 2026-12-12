@@ -1,0 +1,260 @@
+//! Host cryptographic helpers (`crypto.*`) and RFC 6238 TOTP generation
+//! (`oneuptime.getTotpCode`) exposed into the sandbox.
+
+use crate::error::SandboxError;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use chrono::Utc;
+use data_encoding::BASE32_NOPAD;
+use hmac::{Hmac, Mac};
+use md5::Md5;
+use rand::RngCore;
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha384, Sha512};
+use std::fmt::Debug;
+use uuid::Uuid;
+
+/// Hard cap on a single `crypto.randomBytes(size)` request (`1 MiB`).
+pub const MAX_RANDOM_BYTES: usize = 1024 * 1024;
+
+/// Maximum span supported by `crypto.randomInt(min, max)` (`2^48 - 1`, matching Node.js).
+pub const MAX_RANDOM_INT_RANGE: u64 = (1u64 << 48) - 1;
+
+/// Supported hash and HMAC algorithms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashAlgorithm {
+    /// SHA-256.
+    Sha256,
+    /// SHA-384.
+    Sha384,
+    /// SHA-512.
+    Sha512,
+    /// SHA-1.
+    Sha1,
+    /// MD5.
+    Md5,
+}
+
+impl HashAlgorithm {
+    /// Parses a Node.js-compatible algorithm name (e.g. `"sha256"`, `"sha-256"`, `"md5"`).
+    pub fn parse(name: &str) -> Result<Self, SandboxError> {
+        let normalized: String = name
+            .trim()
+            .chars()
+            .filter(|c| *c != '-' && *c != '_')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        match normalized.as_str() {
+            "sha256" => Ok(Self::Sha256),
+            "sha384" => Ok(Self::Sha384),
+            "sha512" => Ok(Self::Sha512),
+            "sha1" => Ok(Self::Sha1),
+            "md5" => Ok(Self::Md5),
+            _ => Err(SandboxError::RuntimeError(format!(
+                "Unsupported crypto algorithm: {name}"
+            ))),
+        }
+    }
+}
+
+/// Supported digest encodings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestEncoding {
+    /// Lowercase hexadecimal string.
+    Hex,
+    /// Standard Base64 string.
+    Base64,
+    /// URL-safe unpadded Base64 string.
+    Base64Url,
+}
+
+impl DigestEncoding {
+    /// Parses a digest output encoding name.
+    pub fn parse(name: &str) -> Result<Self, SandboxError> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "hex" => Ok(Self::Hex),
+            "base64" => Ok(Self::Base64),
+            "base64url" => Ok(Self::Base64Url),
+            _ => Err(SandboxError::RuntimeError(format!(
+                "Unsupported digest encoding: {name}"
+            ))),
+        }
+    }
+
+    /// Encodes raw digest bytes into the selected representation.
+    pub fn encode(self, bytes: &[u8]) -> String {
+        match self {
+            Self::Hex => hex::encode(bytes),
+            Self::Base64 => STANDARD.encode(bytes),
+            Self::Base64Url => URL_SAFE_NO_PAD.encode(bytes),
+        }
+    }
+}
+
+/// Computes a raw digest of `data` using `algorithm`.
+pub fn compute_hash_bytes(algorithm: HashAlgorithm, data: &[u8]) -> Vec<u8> {
+    match algorithm {
+        HashAlgorithm::Sha256 => Sha256::digest(data).to_vec(),
+        HashAlgorithm::Sha384 => Sha384::digest(data).to_vec(),
+        HashAlgorithm::Sha512 => Sha512::digest(data).to_vec(),
+        HashAlgorithm::Sha1 => Sha1::digest(data).to_vec(),
+        HashAlgorithm::Md5 => Md5::digest(data).to_vec(),
+    }
+}
+
+/// Computes an encoded hash digest of `data`.
+pub fn compute_hash(algorithm: HashAlgorithm, data: &[u8], encoding: DigestEncoding) -> String {
+    encoding.encode(&compute_hash_bytes(algorithm, data))
+}
+
+macro_rules! run_hmac {
+    ($alg:ty, $key:expr, $data:expr) => {{
+        let mut mac = Hmac::<$alg>::new_from_slice($key)
+            .map_err(|e| SandboxError::RuntimeError(format!("HMAC initialization failed: {e}")))?;
+        mac.update($data);
+        Ok(mac.finalize().into_bytes().to_vec())
+    }};
+}
+
+/// Computes raw HMAC bytes for `algorithm`, `key`, and `data`.
+pub fn compute_hmac_bytes(
+    algorithm: HashAlgorithm,
+    key: &[u8],
+    data: &[u8],
+) -> Result<Vec<u8>, SandboxError> {
+    match algorithm {
+        HashAlgorithm::Sha256 => run_hmac!(Sha256, key, data),
+        HashAlgorithm::Sha384 => run_hmac!(Sha384, key, data),
+        HashAlgorithm::Sha512 => run_hmac!(Sha512, key, data),
+        HashAlgorithm::Sha1 => run_hmac!(Sha1, key, data),
+        HashAlgorithm::Md5 => run_hmac!(Md5, key, data),
+    }
+}
+
+/// Computes an encoded HMAC digest.
+pub fn compute_hmac(
+    algorithm: HashAlgorithm,
+    key: &[u8],
+    data: &[u8],
+    encoding: DigestEncoding,
+) -> Result<String, SandboxError> {
+    Ok(encoding.encode(&compute_hmac_bytes(algorithm, key, data)?))
+}
+
+/// Generates `size` CSPRNG bytes, enforcing `size <= MAX_RANDOM_BYTES` (`1 MiB`).
+pub fn random_bytes(size: usize) -> Result<Vec<u8>, SandboxError> {
+    if size > MAX_RANDOM_BYTES {
+        return Err(SandboxError::RuntimeError(format!(
+            "crypto.randomBytes size ({size}) exceeds maximum allowed ({MAX_RANDOM_BYTES} bytes)"
+        )));
+    }
+    let mut buf = vec![0u8; size];
+    rand::rngs::OsRng.fill_bytes(&mut buf);
+    Ok(buf)
+}
+
+/// Generates a random RFC 4122 UUIDv4 string.
+pub fn random_uuid() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// Generates a cryptographically strong uniform integer in `[min, max)`.
+pub fn random_int(min: i64, max: i64) -> Result<i64, SandboxError> {
+    if min >= max {
+        return Err(SandboxError::RuntimeError(
+            "crypto.randomInt requires min < max".to_string(),
+        ));
+    }
+    let span = max.abs_diff(min);
+    if span == 0 || span > MAX_RANDOM_INT_RANGE {
+        return Err(SandboxError::RuntimeError(format!(
+            "crypto.randomInt range must be in 1..={MAX_RANDOM_INT_RANGE}"
+        )));
+    }
+
+    // Unbiased rejection sampling over u64.
+    let limit = u64::MAX - (u64::MAX % span);
+    let mut buf = [0u8; 8];
+    loop {
+        rand::rngs::OsRng.fill_bytes(&mut buf);
+        let candidate = u64::from_le_bytes(buf);
+        if candidate < limit {
+            let offset = candidate % span;
+            let result = (i128::from(min) + i128::from(offset))
+                .try_into()
+                .map_err(|_| SandboxError::RuntimeError("randomInt overflow".to_string()))?;
+            return Ok(result);
+        }
+    }
+}
+
+/// Generates an RFC 6238 TOTP code (HMAC-SHA1) from a Base32-encoded secret.
+pub fn generate_totp_code(
+    secret_base32: &str,
+    unix_secs: u64,
+    period_secs: u64,
+    digits: u32,
+) -> Result<String, SandboxError> {
+    if period_secs == 0 {
+        return Err(SandboxError::RuntimeError(
+            "TOTP period must be greater than zero".to_string(),
+        ));
+    }
+    if !(6..=8).contains(&digits) {
+        return Err(SandboxError::RuntimeError(
+            "TOTP digits must be between 6 and 8".to_string(),
+        ));
+    }
+
+    let cleaned: String = secret_base32
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '=')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if cleaned.is_empty() {
+        return Err(SandboxError::RuntimeError(
+            "TOTP secret cannot be empty".to_string(),
+        ));
+    }
+
+    let key = BASE32_NOPAD
+        .decode(cleaned.as_bytes())
+        .map_err(|e| SandboxError::RuntimeError(format!("Invalid Base32 TOTP secret: {e}")))?;
+
+    let counter = unix_secs / period_secs;
+    let counter_bytes = counter.to_be_bytes();
+    let digest = compute_hmac_bytes(HashAlgorithm::Sha1, &key, &counter_bytes)?;
+    let offset = usize::from(
+        *digest.last().ok_or_else(|| {
+            SandboxError::RuntimeError("TOTP HMAC digest unexpectedly empty".to_string())
+        })? & 0x0f,
+    );
+    let slice = digest.get(offset..offset + 4).ok_or_else(|| {
+        SandboxError::RuntimeError("TOTP HMAC dynamic truncation out of bounds".to_string())
+    })?;
+    let binary = (u32::from(slice[0] & 0x7f) << 24)
+        | (u32::from(slice[1]) << 16)
+        | (u32::from(slice[2]) << 8)
+        | u32::from(slice[3]);
+    let modulo = 10u32.pow(digits);
+    let otp = binary % modulo;
+    Ok(format!("{otp:0width$}", width = digits as usize))
+}
+
+/// Provider interface for `oneuptime.getTotpCode(secretOrName)`.
+pub trait TotpProvider: Send + Sync + Debug {
+    /// Generates or fetches a TOTP code for the given secret or secret name.
+    fn get_code(&self, secret_or_name: &str) -> Result<String, SandboxError>;
+}
+
+/// Default RFC 6238 TOTP provider interpreting the argument directly as a Base32 secret
+/// (30-second period, 6 digits, current UTC wall-clock time).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DefaultTotpProvider;
+
+impl TotpProvider for DefaultTotpProvider {
+    fn get_code(&self, secret_or_name: &str) -> Result<String, SandboxError> {
+        let now_secs = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
+        generate_totp_code(secret_or_name, now_secs, 30, 6)
+    }
+}

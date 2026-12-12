@@ -1,0 +1,252 @@
+//! Bounded zero-unsafe JavaScript execution sandbox (`ou-sandbox`) implementing
+//! ADR-004, `VMRunner.ts`, and `VMHttpBridge.ts` parity bounds with a pluggable
+//! `ScriptEngineDriver` interface (supporting both the built-in bounded zero-unsafe
+//! ECMAScript interpreter and future QuickJS-in-WASM drivers).
+
+pub mod crypto_host;
+pub mod error;
+pub mod host;
+pub mod http_bridge;
+pub mod js;
+
+pub use crypto_host::{
+    compute_hash, compute_hash_bytes, compute_hmac, compute_hmac_bytes, generate_totp_code,
+    random_bytes, random_int, random_uuid, DefaultTotpProvider, DigestEncoding, HashAlgorithm,
+    TotpProvider, MAX_RANDOM_BYTES, MAX_RANDOM_INT_RANGE,
+};
+pub use error::{sanitize_error_message, SandboxError, MAX_SCRIPT_ERROR_MESSAGE_LEN};
+pub use host::{
+    CapturedMetric, FuelTracker, HostRuntime, LogBuffer, MemoryTracker, TimerManager,
+    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
+    MAX_METRIC_NAME_LEN,
+};
+pub use http_bridge::{
+    resolve_effective_request_url, validate_and_strip_config, DnsLookup, HttpBridge,
+    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge,
+    SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
+    MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
+};
+pub use js::eval::MAX_RECURSION_DEPTH;
+
+use async_trait::async_trait;
+use ou_http_kit::SsrfPolicy;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fmt::Debug;
+use std::sync::Arc;
+
+/// Default script wall-clock timeout (`5,000 ms`).
+pub const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 5_000;
+/// ADR-004 minimum production memory budget (`32 MiB`).
+pub const MIN_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+/// ADR-004 maximum production memory budget (`64 MiB`).
+pub const MAX_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+/// Default memory budget (`64 MiB`).
+pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = MAX_MEMORY_LIMIT_BYTES;
+/// Default instruction/step fuel ceiling (`1,000,000` operations).
+pub const DEFAULT_FUEL_LIMIT: u64 = 1_000_000;
+
+/// Per-invocation options configuring timeouts, budgets, and host capabilities.
+#[derive(Debug, Clone)]
+pub struct SandboxOptions {
+    /// Cloned JSON arguments exposed to the script as `args`.
+    pub args: Value,
+    /// Per-script wall-clock timeout in milliseconds.
+    pub script_timeout_ms: u64,
+    /// Optional remaining workflow budget in milliseconds (`min(script, remaining)` applies).
+    pub remaining_workflow_ms: Option<u64>,
+    /// Maximum interpreter instruction/step fuel budget.
+    pub fuel_limit: u64,
+    /// Per-invocation heap memory ceiling in bytes (`32..=64 MiB` in production).
+    pub memory_limit_bytes: usize,
+    /// SSRF policy applied by the default `PinnedHttpBridge`.
+    pub http_policy: SsrfPolicy,
+    /// Optional custom `HttpBridge` overriding the default `PinnedHttpBridge`.
+    pub http_bridge: Option<Arc<dyn HttpBridge>>,
+    /// Optional custom `TotpProvider` overriding `DefaultTotpProvider`.
+    pub totp_provider: Option<Arc<dyn TotpProvider>>,
+}
+
+impl Default for SandboxOptions {
+    fn default() -> Self {
+        Self {
+            args: json!({}),
+            script_timeout_ms: DEFAULT_SCRIPT_TIMEOUT_MS,
+            remaining_workflow_ms: None,
+            fuel_limit: DEFAULT_FUEL_LIMIT,
+            memory_limit_bytes: DEFAULT_MEMORY_LIMIT_BYTES,
+            http_policy: SsrfPolicy::default(),
+            http_bridge: None,
+            totp_provider: None,
+        }
+    }
+}
+
+impl SandboxOptions {
+    /// Validates and sets a production ADR-004 memory budget within `32 MiB..=64 MiB`.
+    pub fn with_adr004_memory_limit(mut self, bytes: usize) -> Result<Self, SandboxError> {
+        if !(MIN_MEMORY_LIMIT_BYTES..=MAX_MEMORY_LIMIT_BYTES).contains(&bytes) {
+            return Err(SandboxError::InvalidConfiguration(format!(
+                "ADR-004 memory budget must be within {MIN_MEMORY_LIMIT_BYTES}..={MAX_MEMORY_LIMIT_BYTES} bytes, got {bytes}"
+            )));
+        }
+        self.memory_limit_bytes = bytes;
+        Ok(self)
+    }
+
+    /// Computes the effective wall-clock timeout `min(script_timeout_ms, remaining_workflow_ms)`.
+    /// Returns `SandboxError::Timeout` immediately if `remaining_workflow_ms == Some(0)`.
+    pub fn effective_timeout_ms(&self) -> Result<u64, SandboxError> {
+        let base = if self.script_timeout_ms == 0 {
+            DEFAULT_SCRIPT_TIMEOUT_MS
+        } else {
+            self.script_timeout_ms
+        };
+        match self.remaining_workflow_ms {
+            Some(0) => Err(SandboxError::Timeout { timeout_ms: 0 }),
+            Some(rem) => Ok(base.min(rem).max(1)),
+            None => Ok(base),
+        }
+    }
+}
+
+/// Complete outcome of a bounded sandbox execution.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxResult {
+    /// Serialized JSON return value (`null` if undefined or on error).
+    pub return_value: Value,
+    /// Captured `console.{log,info,warn,error}` messages (max 1,000 / 1 MiB).
+    pub log_messages: Vec<String>,
+    /// Captured `oneuptime.captureMetric` entries (max 100).
+    pub captured_metrics: Vec<CapturedMetric>,
+    /// Sanitized script error message if execution threw, timed out, or exceeded a cap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_error: Option<String>,
+    /// Total fuel steps consumed during execution.
+    pub fuel_consumed: u64,
+    /// Peak tracked memory footprint in bytes.
+    pub peak_memory_bytes: usize,
+    /// Elapsed wall-clock execution duration in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// Pluggable execution driver boundary (ADR-004 escape hatch).
+///
+/// The default implementation is [`BoundedJsDriver`]; a QuickJS-in-WASM (`wasmtime`)
+/// driver implements the exact same trait with identical [`SandboxOptions`] and
+/// [`SandboxResult`] contracts.
+#[async_trait]
+pub trait ScriptEngineDriver: Send + Sync + Debug {
+    /// Short identifier of the underlying engine (e.g., `"bounded-js"`, `"quickjs-wasm"`).
+    fn engine_name(&self) -> &'static str;
+
+    /// Executes `code` under `options`, returning a [`SandboxResult`] or hard engine error.
+    async fn execute(
+        &self,
+        code: &str,
+        options: SandboxOptions,
+    ) -> Result<SandboxResult, SandboxError>;
+}
+
+/// Built-in zero-unsafe bounded ECMAScript interpreter driver.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BoundedJsDriver;
+
+#[async_trait]
+impl ScriptEngineDriver for BoundedJsDriver {
+    fn engine_name(&self) -> &'static str {
+        "bounded-js"
+    }
+
+    async fn execute(
+        &self,
+        code: &str,
+        options: SandboxOptions,
+    ) -> Result<SandboxResult, SandboxError> {
+        let timeout_ms = options.effective_timeout_ms()?;
+        let host = Arc::new(HostRuntime::new(
+            timeout_ms,
+            options.fuel_limit,
+            options.memory_limit_bytes,
+            options.http_policy,
+            options.http_bridge,
+            options.totp_provider,
+        ));
+        let exec_res = js::execute_js(code, &options.args, Arc::clone(&host)).await;
+        let elapsed_ms = host.started_at.elapsed().as_millis() as u64;
+        let log_messages = host.logs.lock().messages();
+        let captured_metrics = host.metrics.lock().clone();
+        let fuel_consumed = host.fuel.consumed();
+        let peak_memory_bytes = host.memory.peak_bytes();
+
+        match exec_res {
+            Ok(return_value) => Ok(SandboxResult {
+                return_value,
+                log_messages,
+                captured_metrics,
+                script_error: None,
+                fuel_consumed,
+                peak_memory_bytes,
+                elapsed_ms,
+            }),
+            Err(err) => Ok(SandboxResult {
+                return_value: Value::Null,
+                log_messages,
+                captured_metrics,
+                script_error: Some(sanitize_error_message(&err.to_string())),
+                fuel_consumed,
+                peak_memory_bytes,
+                elapsed_ms,
+            }),
+        }
+    }
+}
+
+/// High-level sandbox runner facade delegating to a configured [`ScriptEngineDriver`].
+#[derive(Debug, Clone)]
+pub struct SandboxRunner {
+    driver: Arc<dyn ScriptEngineDriver>,
+}
+
+impl Default for SandboxRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SandboxRunner {
+    /// Creates a runner using the built-in zero-unsafe [`BoundedJsDriver`].
+    pub fn new() -> Self {
+        Self {
+            driver: Arc::new(BoundedJsDriver),
+        }
+    }
+
+    /// Creates a runner backed by a custom [`ScriptEngineDriver`] (e.g., QuickJS-in-WASM).
+    pub fn with_driver(driver: Arc<dyn ScriptEngineDriver>) -> Self {
+        Self { driver }
+    }
+
+    /// Returns the active driver name.
+    pub fn engine_name(&self) -> &'static str {
+        self.driver.engine_name()
+    }
+
+    /// Executes `code` under `options`, matching `VMRunner.runCodeInSandbox` by returning a
+    /// [`SandboxResult`] with `script_error` populated rather than panicking or rejecting.
+    pub async fn run_code(&self, code: &str, options: SandboxOptions) -> SandboxResult {
+        match self.driver.execute(code, options).await {
+            Ok(result) => result,
+            Err(err) => SandboxResult {
+                return_value: Value::Null,
+                log_messages: Vec::new(),
+                captured_metrics: Vec::new(),
+                script_error: Some(sanitize_error_message(&err.to_string())),
+                fuel_consumed: 0,
+                peak_memory_bytes: 0,
+                elapsed_ms: 0,
+            },
+        }
+    }
+}

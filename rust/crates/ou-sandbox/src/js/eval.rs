@@ -1,0 +1,2272 @@
+//! Bounded async ECMAScript evaluator enforcing wall-clock deadlines, instruction fuel,
+//! memory budgets, recursion limits, and host capability bridges.
+
+use crate::crypto_host::{
+    compute_hash, compute_hmac, random_bytes, random_int, random_uuid, DigestEncoding,
+    HashAlgorithm,
+};
+use crate::error::SandboxError;
+use crate::host::HostRuntime;
+use crate::http_bridge::{
+    resolve_effective_request_url, validate_and_strip_config, HttpBridgeRequest,
+};
+use crate::js::ast::{
+    ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
+};
+use crate::js::value::{EnvFrame, JsFunction, JsValue, NativeHandle};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use chrono::Utc;
+use parking_lot::Mutex;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use url::Url;
+
+/// Maximum call stack recursion depth.
+pub const MAX_RECURSION_DEPTH: usize = 128;
+
+const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+#[derive(Debug)]
+enum ControlFlow {
+    None,
+    Return(JsValue),
+    Break,
+    Continue,
+    Throw(JsValue),
+}
+
+#[derive(Debug)]
+struct ScheduledTimer {
+    id: u64,
+    fire_at: Instant,
+    callback: JsFunction,
+}
+
+/// Async bounded JavaScript evaluator instance for one sandbox execution.
+#[derive(Debug)]
+pub struct Evaluator {
+    host: Arc<HostRuntime>,
+    pending_timers: Mutex<Vec<ScheduledTimer>>,
+}
+
+impl Evaluator {
+    /// Creates a new evaluator bound to `host`.
+    pub fn new(host: Arc<HostRuntime>) -> Self {
+        Self {
+            host,
+            pending_timers: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Populates the root lexical environment with allowed host globals and `args`.
+    pub fn create_root_env(&self, args: &Value) -> Result<Arc<Mutex<EnvFrame>>, SandboxError> {
+        let env = Arc::new(Mutex::new(EnvFrame::default()));
+        let js_args = JsValue::from_json(args);
+        self.host.memory.allocate(js_args.estimated_bytes())?;
+        EnvFrame::define(&env, "args".to_string(), js_args);
+
+        EnvFrame::define(
+            &env,
+            "console".to_string(),
+            JsValue::Native(NativeHandle::Console),
+        );
+        EnvFrame::define(
+            &env,
+            "oneuptime".to_string(),
+            JsValue::Native(NativeHandle::OneUptime),
+        );
+        EnvFrame::define(
+            &env,
+            "axios".to_string(),
+            JsValue::Native(NativeHandle::Axios),
+        );
+        EnvFrame::define(
+            &env,
+            "crypto".to_string(),
+            JsValue::Native(NativeHandle::Crypto),
+        );
+        EnvFrame::define(
+            &env,
+            "http".to_string(),
+            JsValue::Native(NativeHandle::HttpModule { is_https: false }),
+        );
+        EnvFrame::define(
+            &env,
+            "https".to_string(),
+            JsValue::Native(NativeHandle::HttpModule { is_https: true }),
+        );
+        EnvFrame::define(
+            &env,
+            "JSON".to_string(),
+            JsValue::Native(NativeHandle::Json),
+        );
+        EnvFrame::define(
+            &env,
+            "Math".to_string(),
+            JsValue::Native(NativeHandle::Math),
+        );
+        EnvFrame::define(
+            &env,
+            "Object".to_string(),
+            JsValue::Native(NativeHandle::ObjectNs),
+        );
+        EnvFrame::define(
+            &env,
+            "Array".to_string(),
+            JsValue::Native(NativeHandle::ArrayNs),
+        );
+        EnvFrame::define(
+            &env,
+            "Promise".to_string(),
+            JsValue::Native(NativeHandle::PromiseNs),
+        );
+        EnvFrame::define(
+            &env,
+            "Date".to_string(),
+            JsValue::Native(NativeHandle::DateNs),
+        );
+        EnvFrame::define(
+            &env,
+            "Buffer".to_string(),
+            JsValue::Native(NativeHandle::BufferNs),
+        );
+        for name in [
+            "setTimeout",
+            "clearTimeout",
+            "sleep",
+            "Number",
+            "String",
+            "Boolean",
+            "Error",
+            "parseInt",
+            "parseFloat",
+            "isNaN",
+            "isFinite",
+            "encodeURIComponent",
+            "decodeURIComponent",
+        ] {
+            EnvFrame::define(
+                &env,
+                name.to_string(),
+                JsValue::Native(NativeHandle::BuiltinFn(name)),
+            );
+        }
+        EnvFrame::define(&env, "NaN".to_string(), JsValue::Number(f64::NAN));
+        EnvFrame::define(&env, "Infinity".to_string(), JsValue::Number(f64::INFINITY));
+        Ok(env)
+    }
+
+    /// Executes a parsed program and drains any scheduled `setTimeout` callbacks before
+    /// returning the top-level return value.
+    pub async fn run_program(
+        &self,
+        stmts: &[Stmt],
+        env: Arc<Mutex<EnvFrame>>,
+    ) -> Result<JsValue, SandboxError> {
+        // Hoist top-level function declarations.
+        self.hoist_functions(stmts, &env);
+
+        let mut last_value = JsValue::Undefined;
+        for stmt in stmts {
+            match self.exec_stmt(stmt, Arc::clone(&env), 0).await? {
+                ControlFlow::None => {}
+                ControlFlow::Return(val) => {
+                    last_value = val;
+                    break;
+                }
+                ControlFlow::Throw(err) => {
+                    self.cancel_all_timers();
+                    return Err(SandboxError::RuntimeError(format_thrown(&err)));
+                }
+                ControlFlow::Break | ControlFlow::Continue => {
+                    self.cancel_all_timers();
+                    return Err(SandboxError::SyntaxError(
+                        "Illegal break or continue statement".to_string(),
+                    ));
+                }
+            }
+        }
+
+        self.drain_timers(0).await?;
+        Ok(last_value)
+    }
+
+    /// Cancels all pending timers immediately.
+    pub fn cancel_all_timers(&self) {
+        self.pending_timers.lock().clear();
+        self.host.timers.cancel_all();
+    }
+
+    fn hoist_functions(&self, stmts: &[Stmt], env: &Arc<Mutex<EnvFrame>>) {
+        for stmt in stmts {
+            if let Stmt::FnDecl { name, params, body } = stmt {
+                let func = JsFunction {
+                    params: params.clone(),
+                    body: body.clone(),
+                    closure: Arc::clone(env),
+                };
+                EnvFrame::define(env, name.clone(), JsValue::Function(func));
+            }
+        }
+    }
+
+    async fn drain_timers(&self, depth: usize) -> Result<(), SandboxError> {
+        loop {
+            let next_timer = {
+                let mut list = self.pending_timers.lock();
+                list.retain(|t| self.host.timers.is_active(t.id));
+                if list.is_empty() {
+                    return Ok(());
+                }
+                list.sort_by_key(|t| t.fire_at);
+                list.remove(0)
+            };
+
+            let now = Instant::now();
+            if next_timer.fire_at > now {
+                let wait = next_timer.fire_at.saturating_duration_since(now);
+                let remaining = self.host.remaining_duration();
+                if wait > remaining {
+                    self.cancel_all_timers();
+                    return Err(SandboxError::Timeout {
+                        timeout_ms: self.host.timeout_ms,
+                    });
+                }
+                tokio::time::sleep(wait).await;
+            }
+            self.host.check_budget(1)?;
+            if !self.host.timers.is_active(next_timer.id) {
+                continue;
+            }
+            self.host.timers.finish(next_timer.id);
+            let _ = self
+                .call_user_fn(&next_timer.callback, Vec::new(), depth + 1)
+                .await?;
+        }
+    }
+
+    async fn fire_due_timers(&self, depth: usize) -> Result<(), SandboxError> {
+        loop {
+            let due = {
+                let now = Instant::now();
+                let mut list = self.pending_timers.lock();
+                list.retain(|t| self.host.timers.is_active(t.id));
+                list.iter()
+                    .position(|t| t.fire_at <= now)
+                    .map(|idx| list.remove(idx))
+            };
+            let Some(timer) = due else {
+                return Ok(());
+            };
+            self.host.check_budget(1)?;
+            self.host.timers.finish(timer.id);
+            let _ = self
+                .call_user_fn(&timer.callback, Vec::new(), depth + 1)
+                .await?;
+        }
+    }
+
+    fn exec_stmt<'a>(
+        &'a self,
+        stmt: &'a Stmt,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<ControlFlow, SandboxError>> + Send + 'a>> {
+        Box::pin(async move {
+            if depth > MAX_RECURSION_DEPTH {
+                return Err(SandboxError::StackOverflow {
+                    max_depth: MAX_RECURSION_DEPTH,
+                });
+            }
+            self.host.check_budget(1)?;
+
+            match stmt {
+                Stmt::VarDecl { pattern, init } => {
+                    let val = match init {
+                        Some(expr) => self.eval_expr(expr, Arc::clone(&env), depth + 1).await?,
+                        None => JsValue::Undefined,
+                    };
+                    self.bind_pattern(pattern, val, &env)?;
+                    Ok(ControlFlow::None)
+                }
+                Stmt::FnDecl { name, params, body } => {
+                    let func = JsFunction {
+                        params: params.clone(),
+                        body: body.clone(),
+                        closure: Arc::clone(&env),
+                    };
+                    EnvFrame::define(&env, name.clone(), JsValue::Function(func));
+                    Ok(ControlFlow::None)
+                }
+                Stmt::Block(stmts) => {
+                    let child = EnvFrame::child(env);
+                    self.exec_block(stmts, child, depth + 1).await
+                }
+                Stmt::Expr(expr) => {
+                    let _ = self.eval_expr(expr, env, depth + 1).await?;
+                    Ok(ControlFlow::None)
+                }
+                Stmt::If {
+                    cond,
+                    then_branch,
+                    else_branch,
+                } => {
+                    let c = self.eval_expr(cond, Arc::clone(&env), depth + 1).await?;
+                    if c.is_truthy() {
+                        self.exec_stmt(then_branch, env, depth + 1).await
+                    } else if let Some(else_stmt) = else_branch {
+                        self.exec_stmt(else_stmt, env, depth + 1).await
+                    } else {
+                        Ok(ControlFlow::None)
+                    }
+                }
+                Stmt::While { cond, body } => {
+                    loop {
+                        self.host.check_budget(1)?;
+                        let c = self.eval_expr(cond, Arc::clone(&env), depth + 1).await?;
+                        if !c.is_truthy() {
+                            break;
+                        }
+                        match self.exec_stmt(body, Arc::clone(&env), depth + 1).await? {
+                            ControlFlow::None | ControlFlow::Continue => {}
+                            ControlFlow::Break => break,
+                            cf @ (ControlFlow::Return(_) | ControlFlow::Throw(_)) => {
+                                return Ok(cf);
+                            }
+                        }
+                    }
+                    Ok(ControlFlow::None)
+                }
+                Stmt::For {
+                    init,
+                    cond,
+                    update,
+                    body,
+                } => {
+                    let loop_env = EnvFrame::child(env);
+                    if let Some(init_stmt) = init {
+                        self.exec_stmt(init_stmt, Arc::clone(&loop_env), depth + 1)
+                            .await?;
+                    }
+                    loop {
+                        self.host.check_budget(1)?;
+                        if let Some(cond_expr) = cond {
+                            let c = self
+                                .eval_expr(cond_expr, Arc::clone(&loop_env), depth + 1)
+                                .await?;
+                            if !c.is_truthy() {
+                                break;
+                            }
+                        }
+                        match self
+                            .exec_stmt(body, Arc::clone(&loop_env), depth + 1)
+                            .await?
+                        {
+                            ControlFlow::None | ControlFlow::Continue => {}
+                            ControlFlow::Break => break,
+                            cf @ (ControlFlow::Return(_) | ControlFlow::Throw(_)) => {
+                                return Ok(cf);
+                            }
+                        }
+                        if let Some(upd) = update {
+                            let _ = self
+                                .eval_expr(upd, Arc::clone(&loop_env), depth + 1)
+                                .await?;
+                        }
+                    }
+                    Ok(ControlFlow::None)
+                }
+                Stmt::ForIter {
+                    binding,
+                    is_of,
+                    target,
+                    body,
+                } => {
+                    let val = self.eval_expr(target, Arc::clone(&env), depth + 1).await?;
+                    let items: Vec<JsValue> = if *is_of {
+                        match val {
+                            JsValue::Array(arr) => arr,
+                            JsValue::String(s) => {
+                                s.chars().map(|c| JsValue::String(c.to_string())).collect()
+                            }
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        match val {
+                            JsValue::Object(map) => {
+                                map.keys().map(|k| JsValue::String(k.clone())).collect()
+                            }
+                            JsValue::Array(arr) => (0..arr.len())
+                                .map(|i| JsValue::String(i.to_string()))
+                                .collect(),
+                            _ => Vec::new(),
+                        }
+                    };
+                    for item in items {
+                        self.host.check_budget(1)?;
+                        let iter_env = EnvFrame::child(Arc::clone(&env));
+                        EnvFrame::define(&iter_env, binding.clone(), item);
+                        match self.exec_stmt(body, iter_env, depth + 1).await? {
+                            ControlFlow::None | ControlFlow::Continue => {}
+                            ControlFlow::Break => break,
+                            cf @ (ControlFlow::Return(_) | ControlFlow::Throw(_)) => {
+                                return Ok(cf);
+                            }
+                        }
+                    }
+                    Ok(ControlFlow::None)
+                }
+                Stmt::Switch {
+                    discriminant,
+                    cases,
+                } => {
+                    let disc = self
+                        .eval_expr(discriminant, Arc::clone(&env), depth + 1)
+                        .await?;
+                    let mut matched_idx = None;
+                    let mut default_idx = None;
+                    for (idx, arm) in cases.iter().enumerate() {
+                        if let Some(test_expr) = &arm.test {
+                            let test_val = self
+                                .eval_expr(test_expr, Arc::clone(&env), depth + 1)
+                                .await?;
+                            if disc.strict_eq(&test_val) {
+                                matched_idx = Some(idx);
+                                break;
+                            }
+                        } else {
+                            default_idx = Some(idx);
+                        }
+                    }
+                    if let Some(start) = matched_idx.or(default_idx) {
+                        for arm in &cases[start..] {
+                            match self
+                                .exec_block(&arm.body, Arc::clone(&env), depth + 1)
+                                .await?
+                            {
+                                ControlFlow::None => {}
+                                ControlFlow::Break => break,
+                                cf => return Ok(cf),
+                            }
+                        }
+                    }
+                    Ok(ControlFlow::None)
+                }
+                Stmt::Try {
+                    try_block,
+                    catch_clause,
+                    finally_block,
+                } => {
+                    let try_env = EnvFrame::child(Arc::clone(&env));
+                    let try_res = self.exec_block(try_block, try_env, depth + 1).await;
+                    let mut outcome = match try_res {
+                        Ok(ControlFlow::Throw(thrown)) => {
+                            if let Some((binding, catch_body)) = catch_clause {
+                                let catch_env = EnvFrame::child(Arc::clone(&env));
+                                if let Some(name) = binding {
+                                    EnvFrame::define(&catch_env, name.clone(), thrown);
+                                }
+                                self.exec_block(catch_body, catch_env, depth + 1).await?
+                            } else {
+                                ControlFlow::Throw(thrown)
+                            }
+                        }
+                        Ok(other) => other,
+                        Err(err @ (SandboxError::RuntimeError(_) | SandboxError::HttpError(_))) => {
+                            if let Some((binding, catch_body)) = catch_clause {
+                                let catch_env = EnvFrame::child(Arc::clone(&env));
+                                if let Some(name) = binding {
+                                    let mut obj = BTreeMap::new();
+                                    obj.insert(
+                                        "message".to_string(),
+                                        JsValue::String(err.to_string()),
+                                    );
+                                    EnvFrame::define(
+                                        &catch_env,
+                                        name.clone(),
+                                        JsValue::Object(obj),
+                                    );
+                                }
+                                self.exec_block(catch_body, catch_env, depth + 1).await?
+                            } else {
+                                return Err(err);
+                            }
+                        }
+                        Err(fatal) => return Err(fatal),
+                    };
+
+                    if let Some(fin_body) = finally_block {
+                        let fin_env = EnvFrame::child(env);
+                        let fin_cf = self.exec_block(fin_body, fin_env, depth + 1).await?;
+                        if !matches!(fin_cf, ControlFlow::None) {
+                            outcome = fin_cf;
+                        }
+                    }
+                    Ok(outcome)
+                }
+                Stmt::Return(expr) => {
+                    let val = match expr {
+                        Some(e) => self.eval_expr(e, env, depth + 1).await?,
+                        None => JsValue::Undefined,
+                    };
+                    Ok(ControlFlow::Return(val))
+                }
+                Stmt::Throw(expr) => {
+                    let val = self.eval_expr(expr, env, depth + 1).await?;
+                    Ok(ControlFlow::Throw(val))
+                }
+                Stmt::Break => Ok(ControlFlow::Break),
+                Stmt::Continue => Ok(ControlFlow::Continue),
+            }
+        })
+    }
+
+    async fn exec_block(
+        &self,
+        stmts: &[Stmt],
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<ControlFlow, SandboxError> {
+        self.hoist_functions(stmts, &env);
+        for stmt in stmts {
+            let cf = self.exec_stmt(stmt, Arc::clone(&env), depth + 1).await?;
+            if !matches!(cf, ControlFlow::None) {
+                return Ok(cf);
+            }
+        }
+        Ok(ControlFlow::None)
+    }
+
+    fn bind_pattern(
+        &self,
+        pattern: &BindingPattern,
+        value: JsValue,
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<(), SandboxError> {
+        match pattern {
+            BindingPattern::Ident(name) => {
+                EnvFrame::define(env, name.clone(), value);
+                Ok(())
+            }
+            BindingPattern::Object(pairs) => {
+                let map = match value {
+                    JsValue::Object(m) => m,
+                    _ => BTreeMap::new(),
+                };
+                for (key, alias) in pairs {
+                    let val = map.get(key).cloned().unwrap_or(JsValue::Undefined);
+                    EnvFrame::define(env, alias.clone(), val);
+                }
+                Ok(())
+            }
+            BindingPattern::Array(names) => {
+                let arr = match value {
+                    JsValue::Array(a) => a,
+                    _ => Vec::new(),
+                };
+                for (idx, name) in names.iter().enumerate() {
+                    let val = arr.get(idx).cloned().unwrap_or(JsValue::Undefined);
+                    EnvFrame::define(env, name.clone(), val);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn eval_expr<'a>(
+        &'a self,
+        expr: &'a Expr,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
+        Box::pin(async move {
+            if depth > MAX_RECURSION_DEPTH {
+                return Err(SandboxError::StackOverflow {
+                    max_depth: MAX_RECURSION_DEPTH,
+                });
+            }
+            self.host.check_budget(1)?;
+
+            match expr {
+                Expr::Undefined => Ok(JsValue::Undefined),
+                Expr::Null => Ok(JsValue::Null),
+                Expr::Bool(b) => Ok(JsValue::Bool(*b)),
+                Expr::Number(n) => Ok(JsValue::Number(*n)),
+                Expr::String(s) => {
+                    self.host.memory.allocate(s.len())?;
+                    Ok(JsValue::String(s.clone()))
+                }
+                Expr::Template(parts) => {
+                    let mut out = String::new();
+                    for part in parts {
+                        match part {
+                            TemplatePart::Text(t) => out.push_str(t),
+                            TemplatePart::Expr(e) => {
+                                let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
+                                out.push_str(&v.to_js_string());
+                            }
+                        }
+                        self.host.memory.allocate(out.len().min(64))?;
+                    }
+                    self.host.memory.allocate(out.len())?;
+                    Ok(JsValue::String(out))
+                }
+                Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| {
+                    SandboxError::RuntimeError(format!("ReferenceError: {name} is not defined"))
+                }),
+                Expr::Array(items) => {
+                    let mut out = Vec::new();
+                    for item in items {
+                        match item {
+                            ArrayItem::Item(e) => {
+                                out.push(self.eval_expr(e, Arc::clone(&env), depth + 1).await?);
+                            }
+                            ArrayItem::Spread(e) => {
+                                let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
+                                if let JsValue::Array(arr) = v {
+                                    out.extend(arr);
+                                }
+                            }
+                        }
+                    }
+                    self.host.memory.allocate(out.len().saturating_mul(24))?;
+                    Ok(JsValue::Array(out))
+                }
+                Expr::Object(entries) => {
+                    let mut map = BTreeMap::new();
+                    for entry in entries {
+                        match entry {
+                            ObjEntry::Prop(k, e) => {
+                                let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
+                                map.insert(k.clone(), v);
+                            }
+                            ObjEntry::Spread(e) => {
+                                let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
+                                if let JsValue::Object(src) = v {
+                                    for (k, val) in src {
+                                        map.insert(k, val);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.host.memory.allocate(map.len().saturating_mul(48))?;
+                    Ok(JsValue::Object(map))
+                }
+                Expr::Function { params, body } => Ok(JsValue::Function(JsFunction {
+                    params: params.clone(),
+                    body: body.clone(),
+                    closure: env,
+                })),
+                Expr::Unary { op, expr } => {
+                    if *op == UnaryOp::TypeOf {
+                        if let Expr::Ident(name) = expr.as_ref() {
+                            let val = EnvFrame::get(&env, name).unwrap_or(JsValue::Undefined);
+                            return Ok(JsValue::String(val.type_of().to_string()));
+                        }
+                    }
+                    let val = self.eval_expr(expr, env, depth + 1).await?;
+                    Ok(match op {
+                        UnaryOp::Not => JsValue::Bool(!val.is_truthy()),
+                        UnaryOp::Neg => JsValue::Number(-val.to_number()),
+                        UnaryOp::Plus => JsValue::Number(val.to_number()),
+                        UnaryOp::TypeOf => JsValue::String(val.type_of().to_string()),
+                        UnaryOp::Void => JsValue::Undefined,
+                    })
+                }
+                Expr::Update {
+                    name,
+                    increment,
+                    prefix,
+                } => {
+                    let old = EnvFrame::get(&env, name)
+                        .unwrap_or(JsValue::Undefined)
+                        .to_number();
+                    let next = if *increment { old + 1.0 } else { old - 1.0 };
+                    EnvFrame::set(&env, name, JsValue::Number(next));
+                    Ok(JsValue::Number(if *prefix { next } else { old }))
+                }
+                Expr::Binary { op, left, right } => {
+                    self.eval_binary(*op, left, right, env, depth + 1).await
+                }
+                Expr::Ternary {
+                    cond,
+                    then_expr,
+                    else_expr,
+                } => {
+                    let c = self.eval_expr(cond, Arc::clone(&env), depth + 1).await?;
+                    if c.is_truthy() {
+                        self.eval_expr(then_expr, env, depth + 1).await
+                    } else {
+                        self.eval_expr(else_expr, env, depth + 1).await
+                    }
+                }
+                Expr::Assign { target, op, value } => {
+                    self.eval_assign(target, *op, value, env, depth + 1).await
+                }
+                Expr::Member {
+                    object,
+                    property,
+                    optional,
+                } => {
+                    let obj = self.eval_expr(object, env, depth + 1).await?;
+                    if *optional && matches!(obj, JsValue::Null | JsValue::Undefined) {
+                        return Ok(JsValue::Undefined);
+                    }
+                    self.get_property(&obj, property)
+                }
+                Expr::Index {
+                    object,
+                    index,
+                    optional,
+                } => {
+                    let obj = self.eval_expr(object, Arc::clone(&env), depth + 1).await?;
+                    if *optional && matches!(obj, JsValue::Null | JsValue::Undefined) {
+                        return Ok(JsValue::Undefined);
+                    }
+                    let idx = self.eval_expr(index, env, depth + 1).await?;
+                    self.get_index(&obj, &idx)
+                }
+                Expr::Call {
+                    callee,
+                    args,
+                    optional,
+                } => {
+                    self.eval_call(callee, args, *optional, env, depth + 1)
+                        .await
+                }
+                Expr::New { callee, args } => {
+                    let target = self.eval_expr(callee, Arc::clone(&env), depth + 1).await?;
+                    let eval_args = self.eval_arg_list(args, env, depth + 1).await?;
+                    self.eval_new(target, eval_args)
+                }
+                Expr::Await(inner) => self.eval_expr(inner, env, depth + 1).await,
+            }
+        })
+    }
+
+    async fn eval_binary(
+        &self,
+        op: BinOp,
+        left_expr: &Expr,
+        right_expr: &Expr,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        // Short-circuiting operators
+        match op {
+            BinOp::And => {
+                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
+                return if left.is_truthy() {
+                    self.eval_expr(right_expr, env, depth).await
+                } else {
+                    Ok(left)
+                };
+            }
+            BinOp::Or => {
+                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
+                return if left.is_truthy() {
+                    Ok(left)
+                } else {
+                    self.eval_expr(right_expr, env, depth).await
+                };
+            }
+            BinOp::Nullish => {
+                let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
+                return if matches!(left, JsValue::Null | JsValue::Undefined) {
+                    self.eval_expr(right_expr, env, depth).await
+                } else {
+                    Ok(left)
+                };
+            }
+            _ => {}
+        }
+
+        let left = self.eval_expr(left_expr, Arc::clone(&env), depth).await?;
+        let right = self.eval_expr(right_expr, env, depth).await?;
+        self.apply_binary_op(op, &left, &right)
+    }
+
+    fn apply_binary_op(
+        &self,
+        op: BinOp,
+        left: &JsValue,
+        right: &JsValue,
+    ) -> Result<JsValue, SandboxError> {
+        Ok(match op {
+            BinOp::Add => match (left, right) {
+                (JsValue::String(_), _) | (_, JsValue::String(_)) => {
+                    let a = left.to_js_string();
+                    let b = right.to_js_string();
+                    let total = a.len().saturating_add(b.len());
+                    self.host.memory.allocate(total)?;
+                    let mut out = String::with_capacity(total);
+                    out.push_str(&a);
+                    out.push_str(&b);
+                    JsValue::String(out)
+                }
+                _ => JsValue::Number(left.to_number() + right.to_number()),
+            },
+            BinOp::Sub => JsValue::Number(left.to_number() - right.to_number()),
+            BinOp::Mul => JsValue::Number(left.to_number() * right.to_number()),
+            BinOp::Div => JsValue::Number(left.to_number() / right.to_number()),
+            BinOp::Mod => JsValue::Number(left.to_number() % right.to_number()),
+            BinOp::Pow => JsValue::Number(left.to_number().powf(right.to_number())),
+            BinOp::StrictEq => JsValue::Bool(left.strict_eq(right)),
+            BinOp::StrictNe => JsValue::Bool(!left.strict_eq(right)),
+            BinOp::LooseEq => JsValue::Bool(left.loose_eq(right)),
+            BinOp::LooseNe => JsValue::Bool(!left.loose_eq(right)),
+            BinOp::Lt => match (left, right) {
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a < b),
+                _ => JsValue::Bool(left.to_number() < right.to_number()),
+            },
+            BinOp::Le => match (left, right) {
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a <= b),
+                _ => JsValue::Bool(left.to_number() <= right.to_number()),
+            },
+            BinOp::Gt => match (left, right) {
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a > b),
+                _ => JsValue::Bool(left.to_number() > right.to_number()),
+            },
+            BinOp::Ge => match (left, right) {
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a >= b),
+                _ => JsValue::Bool(left.to_number() >= right.to_number()),
+            },
+            BinOp::In => {
+                let key = left.to_js_string();
+                let found = match right {
+                    JsValue::Object(map) => map.contains_key(&key),
+                    JsValue::Array(arr) => key.parse::<usize>().is_ok_and(|i| i < arr.len()),
+                    _ => false,
+                };
+                JsValue::Bool(found)
+            }
+            BinOp::BitAnd => {
+                JsValue::Number(((left.to_number() as i32) & (right.to_number() as i32)) as f64)
+            }
+            BinOp::BitOr => {
+                JsValue::Number(((left.to_number() as i32) | (right.to_number() as i32)) as f64)
+            }
+            BinOp::BitXor => {
+                JsValue::Number(((left.to_number() as i32) ^ (right.to_number() as i32)) as f64)
+            }
+            BinOp::Shl => JsValue::Number(
+                ((left.to_number() as i32) << ((right.to_number() as u32) & 31)) as f64,
+            ),
+            BinOp::Shr => JsValue::Number(
+                ((left.to_number() as i32) >> ((right.to_number() as u32) & 31)) as f64,
+            ),
+            BinOp::And | BinOp::Or | BinOp::Nullish => JsValue::Undefined,
+        })
+    }
+
+    async fn eval_assign(
+        &self,
+        target: &Expr,
+        op: AssignOp,
+        value_expr: &Expr,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        match target {
+            Expr::Ident(name) => {
+                let current = EnvFrame::get(&env, name).unwrap_or(JsValue::Undefined);
+                let next = self
+                    .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
+                    .await?;
+                EnvFrame::set(&env, name, next.clone());
+                Ok(next)
+            }
+            Expr::Member {
+                object, property, ..
+            } => {
+                if let Expr::Ident(obj_name) = object.as_ref() {
+                    let mut root = EnvFrame::get(&env, obj_name).unwrap_or(JsValue::Undefined);
+                    let current = self.get_property(&root, property)?;
+                    let next = self
+                        .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
+                        .await?;
+                    if let JsValue::Object(ref mut map) = root {
+                        map.insert(property.clone(), next.clone());
+                        EnvFrame::set(&env, obj_name, root);
+                    }
+                    return Ok(next);
+                }
+                let val = self.eval_expr(value_expr, env, depth).await?;
+                Ok(val)
+            }
+            Expr::Index { object, index, .. } => {
+                if let Expr::Ident(obj_name) = object.as_ref() {
+                    let mut root = EnvFrame::get(&env, obj_name).unwrap_or(JsValue::Undefined);
+                    let idx_val = self.eval_expr(index, Arc::clone(&env), depth).await?;
+                    let current = self.get_index(&root, &idx_val)?;
+                    let next = self
+                        .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
+                        .await?;
+                    match &mut root {
+                        JsValue::Object(map) => {
+                            map.insert(idx_val.to_js_string(), next.clone());
+                        }
+                        JsValue::Array(arr) => {
+                            let i = idx_val.to_number() as isize;
+                            if i >= 0 {
+                                let u = i as usize;
+                                if u >= arr.len() {
+                                    self.host.memory.allocate((u - arr.len() + 1) * 24)?;
+                                    arr.resize(u + 1, JsValue::Undefined);
+                                }
+                                arr[u] = next.clone();
+                            }
+                        }
+                        _ => {}
+                    }
+                    EnvFrame::set(&env, obj_name, root);
+                    return Ok(next);
+                }
+                let val = self.eval_expr(value_expr, env, depth).await?;
+                Ok(val)
+            }
+            _ => Err(SandboxError::RuntimeError(
+                "Invalid assignment target".to_string(),
+            )),
+        }
+    }
+
+    async fn compute_assigned(
+        &self,
+        current: JsValue,
+        op: AssignOp,
+        value_expr: &Expr,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        match op {
+            AssignOp::Assign => self.eval_expr(value_expr, env, depth).await,
+            AssignOp::NullishAssign => {
+                if matches!(current, JsValue::Null | JsValue::Undefined) {
+                    self.eval_expr(value_expr, env, depth).await
+                } else {
+                    Ok(current)
+                }
+            }
+            AssignOp::OrAssign => {
+                if current.is_truthy() {
+                    Ok(current)
+                } else {
+                    self.eval_expr(value_expr, env, depth).await
+                }
+            }
+            AssignOp::AndAssign => {
+                if current.is_truthy() {
+                    self.eval_expr(value_expr, env, depth).await
+                } else {
+                    Ok(current)
+                }
+            }
+            AssignOp::AddAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op(BinOp::Add, &current, &rhs)
+            }
+            AssignOp::SubAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op(BinOp::Sub, &current, &rhs)
+            }
+            AssignOp::MulAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op(BinOp::Mul, &current, &rhs)
+            }
+            AssignOp::DivAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op(BinOp::Div, &current, &rhs)
+            }
+            AssignOp::ModAssign => {
+                let rhs = self.eval_expr(value_expr, env, depth).await?;
+                self.apply_binary_op(BinOp::Mod, &current, &rhs)
+            }
+        }
+    }
+
+    fn get_property(&self, obj: &JsValue, prop: &str) -> Result<JsValue, SandboxError> {
+        match obj {
+            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(format!(
+                "TypeError: Cannot read properties of {} (reading '{prop}')",
+                obj.to_js_string()
+            ))),
+            JsValue::Object(map) => Ok(map.get(prop).cloned().unwrap_or(JsValue::Undefined)),
+            JsValue::Array(items) => {
+                if prop == "length" {
+                    Ok(JsValue::Number(items.len() as f64))
+                } else {
+                    Ok(JsValue::Undefined)
+                }
+            }
+            JsValue::String(s) => {
+                if prop == "length" {
+                    Ok(JsValue::Number(s.chars().count() as f64))
+                } else {
+                    Ok(JsValue::Undefined)
+                }
+            }
+            JsValue::Bytes(b) => {
+                if prop == "length" {
+                    Ok(JsValue::Number(b.len() as f64))
+                } else {
+                    Ok(JsValue::Undefined)
+                }
+            }
+            JsValue::Native(NativeHandle::Math) => match prop {
+                "PI" => Ok(JsValue::Number(std::f64::consts::PI)),
+                "E" => Ok(JsValue::Number(std::f64::consts::E)),
+                _ => Ok(JsValue::Native(NativeHandle::NativeMethod {
+                    receiver: Box::new(NativeHandle::Math),
+                    method: prop.to_string(),
+                })),
+            },
+            JsValue::Native(handle) => Ok(JsValue::Native(NativeHandle::NativeMethod {
+                receiver: Box::new(handle.clone()),
+                method: prop.to_string(),
+            })),
+            _ => Ok(JsValue::Undefined),
+        }
+    }
+
+    fn get_index(&self, obj: &JsValue, idx: &JsValue) -> Result<JsValue, SandboxError> {
+        match obj {
+            JsValue::Null | JsValue::Undefined => Err(SandboxError::RuntimeError(
+                "TypeError: Cannot index null or undefined".to_string(),
+            )),
+            JsValue::Array(items) => {
+                let n = idx.to_number();
+                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
+                    Ok(items.get(n as usize).cloned().unwrap_or(JsValue::Undefined))
+                } else {
+                    self.get_property(obj, &idx.to_js_string())
+                }
+            }
+            JsValue::String(s) => {
+                let n = idx.to_number();
+                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
+                    Ok(s.chars()
+                        .nth(n as usize)
+                        .map(|c| JsValue::String(c.to_string()))
+                        .unwrap_or(JsValue::Undefined))
+                } else {
+                    self.get_property(obj, &idx.to_js_string())
+                }
+            }
+            JsValue::Bytes(b) => {
+                let n = idx.to_number();
+                if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
+                    Ok(b.get(n as usize)
+                        .map(|byte| JsValue::Number(f64::from(*byte)))
+                        .unwrap_or(JsValue::Undefined))
+                } else {
+                    self.get_property(obj, &idx.to_js_string())
+                }
+            }
+            JsValue::Object(map) => Ok(map
+                .get(&idx.to_js_string())
+                .cloned()
+                .unwrap_or(JsValue::Undefined)),
+            _ => Ok(JsValue::Undefined),
+        }
+    }
+
+    async fn eval_arg_list(
+        &self,
+        items: &[ArrayItem],
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<Vec<JsValue>, SandboxError> {
+        let mut out = Vec::new();
+        for item in items {
+            match item {
+                ArrayItem::Item(e) => {
+                    out.push(self.eval_expr(e, Arc::clone(&env), depth).await?);
+                }
+                ArrayItem::Spread(e) => {
+                    let v = self.eval_expr(e, Arc::clone(&env), depth).await?;
+                    if let JsValue::Array(arr) = v {
+                        out.extend(arr);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn eval_call(
+        &self,
+        callee: &Expr,
+        arg_exprs: &[ArrayItem],
+        optional: bool,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        // Method call on values (Array / String / Bytes / Object / Native)
+        if let Expr::Member {
+            object,
+            property,
+            optional: mem_opt,
+        } = callee
+        {
+            let target = self.eval_expr(object, Arc::clone(&env), depth).await?;
+            if (*mem_opt || optional) && matches!(target, JsValue::Null | JsValue::Undefined) {
+                return Ok(JsValue::Undefined);
+            }
+            let args = self
+                .eval_arg_list(arg_exprs, Arc::clone(&env), depth)
+                .await?;
+            return self
+                .call_method(object, target, property, args, env, depth)
+                .await;
+        }
+
+        let func_val = self.eval_expr(callee, Arc::clone(&env), depth).await?;
+        if optional && matches!(func_val, JsValue::Null | JsValue::Undefined) {
+            return Ok(JsValue::Undefined);
+        }
+        let args = self.eval_arg_list(arg_exprs, env, depth).await?;
+        match func_val {
+            JsValue::Function(func) => self.call_user_fn(&func, args, depth + 1).await,
+            JsValue::Native(NativeHandle::Axios) => self.call_axios("request", args).await,
+            JsValue::Native(NativeHandle::BuiltinFn(name)) => {
+                self.call_builtin_fn(name, args, depth).await
+            }
+            JsValue::Native(NativeHandle::NativeMethod { receiver, method }) => {
+                self.call_native_method(&receiver, &method, args, depth)
+                    .await
+            }
+            _ => Err(SandboxError::RuntimeError(
+                "TypeError: Callee is not a function".to_string(),
+            )),
+        }
+    }
+
+    fn eval_new(&self, target: JsValue, args: Vec<JsValue>) -> Result<JsValue, SandboxError> {
+        match target {
+            JsValue::Native(NativeHandle::NativeMethod { receiver, method })
+                if method == "Agent" =>
+            {
+                let tag = match receiver.as_ref() {
+                    NativeHandle::HttpModule { is_https: true } => "__https_agent__",
+                    NativeHandle::HttpModule { is_https: false } => "__http_agent__",
+                    _ => {
+                        return Err(SandboxError::RuntimeError(
+                            "TypeError: Not a constructor".to_string(),
+                        ));
+                    }
+                };
+                let mut obj = BTreeMap::new();
+                obj.insert("__agentType".to_string(), JsValue::String(tag.to_string()));
+                if let Some(opts) = args.into_iter().next() {
+                    obj.insert("options".to_string(), opts);
+                }
+                Ok(JsValue::Object(obj))
+            }
+            JsValue::Native(NativeHandle::BuiltinFn("Error")) => {
+                let msg = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                let mut obj = BTreeMap::new();
+                obj.insert("name".to_string(), JsValue::String("Error".to_string()));
+                obj.insert("message".to_string(), JsValue::String(msg));
+                Ok(JsValue::Object(obj))
+            }
+            JsValue::Native(NativeHandle::DateNs) => {
+                let now_ms = if let Some(first) = args.first() {
+                    match first {
+                        JsValue::Number(n) => *n as i64,
+                        JsValue::String(s) => chrono::DateTime::parse_from_rfc3339(s)
+                            .map(|d| d.timestamp_millis())
+                            .unwrap_or_else(|_| Utc::now().timestamp_millis()),
+                        _ => Utc::now().timestamp_millis(),
+                    }
+                } else {
+                    Utc::now().timestamp_millis()
+                };
+                let mut obj = BTreeMap::new();
+                obj.insert("_ms".to_string(), JsValue::Number(now_ms as f64));
+                Ok(JsValue::Object(obj))
+            }
+            _ => Err(SandboxError::RuntimeError(
+                "TypeError: Target is not a constructor".to_string(),
+            )),
+        }
+    }
+
+    async fn call_user_fn(
+        &self,
+        func: &JsFunction,
+        args: Vec<JsValue>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        if depth > MAX_RECURSION_DEPTH {
+            return Err(SandboxError::StackOverflow {
+                max_depth: MAX_RECURSION_DEPTH,
+            });
+        }
+        let fn_env = EnvFrame::child(Arc::clone(&func.closure));
+        for (idx, (param_name, default_expr)) in func.params.iter().enumerate() {
+            let val = match args.get(idx) {
+                Some(v) if !matches!(v, JsValue::Undefined) => v.clone(),
+                _ => match default_expr {
+                    Some(def) => self.eval_expr(def, Arc::clone(&fn_env), depth + 1).await?,
+                    None => JsValue::Undefined,
+                },
+            };
+            EnvFrame::define(&fn_env, param_name.clone(), val);
+        }
+        match self.exec_block(&func.body, fn_env, depth + 1).await? {
+            ControlFlow::Return(v) => Ok(v),
+            ControlFlow::Throw(err) => Err(SandboxError::RuntimeError(format_thrown(&err))),
+            _ => Ok(JsValue::Undefined),
+        }
+    }
+
+    async fn call_builtin_fn(
+        &self,
+        name: &str,
+        args: Vec<JsValue>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        match name {
+            "setTimeout" => {
+                let Some(JsValue::Function(cb)) = args.first().cloned() else {
+                    return Err(SandboxError::RuntimeError(
+                        "setTimeout requires a callback function".to_string(),
+                    ));
+                };
+                let delay_ms = args
+                    .get(1)
+                    .map(JsValue::to_number)
+                    .filter(|n| n.is_finite() && *n > 0.0)
+                    .map(|n| n as u64)
+                    .unwrap_or(0);
+                let delay = Duration::from_millis(delay_ms);
+                let id = self.host.timers.register(delay)?;
+                self.pending_timers.lock().push(ScheduledTimer {
+                    id,
+                    fire_at: Instant::now() + delay,
+                    callback: cb,
+                });
+                Ok(JsValue::Number(id as f64))
+            }
+            "clearTimeout" => {
+                if let Some(id_val) = args.first() {
+                    let id = id_val.to_number();
+                    if id.is_finite() && id >= 0.0 {
+                        let id_u64 = id as u64;
+                        self.host.timers.clear(id_u64);
+                        self.pending_timers.lock().retain(|t| t.id != id_u64);
+                    }
+                }
+                Ok(JsValue::Undefined)
+            }
+            "sleep" => {
+                let delay_ms = args
+                    .first()
+                    .map(JsValue::to_number)
+                    .filter(|n| n.is_finite() && *n > 0.0)
+                    .map(|n| n as u64)
+                    .unwrap_or(0);
+                let delay = Duration::from_millis(delay_ms);
+                let id = self.host.timers.register(delay)?;
+                let remaining = self.host.remaining_duration();
+                if delay > remaining {
+                    self.cancel_all_timers();
+                    return Err(SandboxError::Timeout {
+                        timeout_ms: self.host.timeout_ms,
+                    });
+                }
+                if delay_ms > 0 {
+                    tokio::time::sleep(delay).await;
+                }
+                self.host.timers.finish(id);
+                self.host.check_budget(1)?;
+                self.fire_due_timers(depth + 1).await?;
+                Ok(JsValue::Undefined)
+            }
+            "Number" => Ok(JsValue::Number(
+                args.first().map(JsValue::to_number).unwrap_or(0.0),
+            )),
+            "String" => Ok(JsValue::String(
+                args.first().map(JsValue::to_js_string).unwrap_or_default(),
+            )),
+            "Boolean" => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
+            "Error" => self.eval_new(JsValue::Native(NativeHandle::BuiltinFn("Error")), args),
+            "parseInt" => {
+                let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                let radix = args
+                    .get(1)
+                    .map(JsValue::to_number)
+                    .filter(|n| n.is_finite() && *n >= 2.0 && *n <= 36.0)
+                    .map(|n| n as u32)
+                    .unwrap_or(10);
+                let trimmed = raw.trim();
+                let cleaned = trimmed
+                    .strip_prefix("0x")
+                    .or_else(|| trimmed.strip_prefix("0X"));
+                let (digits, effective_radix) =
+                    if radix == 16 || (args.get(1).is_none() && cleaned.is_some()) {
+                        (cleaned.unwrap_or(trimmed), 16)
+                    } else {
+                        (trimmed, radix)
+                    };
+                let parsed = i64::from_str_radix(digits, effective_radix)
+                    .map(|v| v as f64)
+                    .unwrap_or(f64::NAN);
+                Ok(JsValue::Number(parsed))
+            }
+            "parseFloat" => {
+                let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                Ok(JsValue::Number(
+                    raw.trim().parse::<f64>().unwrap_or(f64::NAN),
+                ))
+            }
+            "isNaN" => Ok(JsValue::Bool(
+                args.first().map(JsValue::to_number).is_none_or(f64::is_nan),
+            )),
+            "isFinite" => Ok(JsValue::Bool(
+                args.first()
+                    .map(JsValue::to_number)
+                    .is_some_and(f64::is_finite),
+            )),
+            "encodeURIComponent" => {
+                let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                Ok(JsValue::String(
+                    utf8_percent_encode(&s, URI_COMPONENT_SET).to_string(),
+                ))
+            }
+            "decodeURIComponent" => {
+                let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                let decoded = percent_decode_str(&s).decode_utf8().map_err(|_| {
+                    SandboxError::RuntimeError("URIError: URI malformed".to_string())
+                })?;
+                Ok(JsValue::String(decoded.into_owned()))
+            }
+            _ => Err(SandboxError::RuntimeError(format!(
+                "Unknown builtin function: {name}"
+            ))),
+        }
+    }
+
+    async fn call_method(
+        &self,
+        object_expr: &Expr,
+        target: JsValue,
+        method: &str,
+        args: Vec<JsValue>,
+        env: Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        match target {
+            JsValue::Native(handle) => self.call_native_method(&handle, method, args, depth).await,
+            JsValue::String(s) => self.call_string_method(&s, method, args),
+            JsValue::Bytes(b) => self.call_bytes_method(&b, method, args),
+            JsValue::Array(mut arr) => {
+                let mut mutated = false;
+                let res = self
+                    .call_array_method(&mut arr, method, args, &mut mutated, depth)
+                    .await?;
+                if mutated {
+                    if let Expr::Ident(name) = object_expr {
+                        EnvFrame::set(&env, name, JsValue::Array(arr));
+                    }
+                }
+                Ok(res)
+            }
+            JsValue::Object(map) => {
+                if method == "getTime" {
+                    if let Some(JsValue::Number(ms)) = map.get("_ms") {
+                        return Ok(JsValue::Number(*ms));
+                    }
+                }
+                if method == "toISOString" {
+                    if let Some(JsValue::Number(ms)) = map.get("_ms") {
+                        let dt = chrono::DateTime::from_timestamp_millis(*ms as i64)
+                            .unwrap_or_else(Utc::now);
+                        return Ok(JsValue::String(dt.to_rfc3339()));
+                    }
+                }
+                if let Some(JsValue::Function(func)) = map.get(method) {
+                    return self.call_user_fn(func, args, depth + 1).await;
+                }
+                Err(SandboxError::RuntimeError(format!(
+                    "TypeError: {method} is not a function"
+                )))
+            }
+            _ => Err(SandboxError::RuntimeError(format!(
+                "TypeError: {method} is not a function"
+            ))),
+        }
+    }
+
+    async fn call_native_method(
+        &self,
+        handle: &NativeHandle,
+        method: &str,
+        args: Vec<JsValue>,
+        _depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        match handle {
+            NativeHandle::Console => {
+                if matches!(method, "log" | "info" | "warn" | "error") {
+                    let msg: String = args
+                        .iter()
+                        .map(JsValue::to_console_string)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(250_000)
+                        .collect();
+                    self.host.record_log(msg);
+                    Ok(JsValue::Undefined)
+                } else {
+                    Err(SandboxError::RuntimeError(format!(
+                        "console.{method} is not a function"
+                    )))
+                }
+            }
+            NativeHandle::OneUptime => match method {
+                "captureMetric" => {
+                    let name = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                    let val = args.get(1).map(JsValue::to_number).unwrap_or(f64::NAN);
+                    let attrs = args
+                        .get(2)
+                        .and_then(JsValue::to_json)
+                        .and_then(|v| match v {
+                            Value::Object(map) => Some(map),
+                            _ => None,
+                        });
+                    self.host.record_metric(&name, val, attrs);
+                    Ok(JsValue::Undefined)
+                }
+                "getTotpCode" => {
+                    let secret = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                    let code = self.host.totp_provider.get_code(&secret)?;
+                    Ok(JsValue::String(code))
+                }
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "oneuptime.{method} is not a function"
+                ))),
+            },
+            NativeHandle::Axios => self.call_axios(method, args).await,
+            NativeHandle::Crypto => match method {
+                "createHash" => {
+                    let alg_str = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                    let algorithm = HashAlgorithm::parse(&alg_str)?;
+                    Ok(JsValue::Native(NativeHandle::Hasher {
+                        algorithm,
+                        buffer: Arc::new(Mutex::new(Vec::new())),
+                    }))
+                }
+                "createHmac" => {
+                    let alg_str = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                    let algorithm = HashAlgorithm::parse(&alg_str)?;
+                    let key = args.get(1).map(JsValue::to_raw_bytes).unwrap_or_default();
+                    Ok(JsValue::Native(NativeHandle::Hmac {
+                        algorithm,
+                        key,
+                        buffer: Arc::new(Mutex::new(Vec::new())),
+                    }))
+                }
+                "randomBytes" => {
+                    let size_f = args.first().map(JsValue::to_number).unwrap_or(-1.0);
+                    if !size_f.is_finite() || size_f < 0.0 || size_f.fract() != 0.0 {
+                        return Err(SandboxError::RuntimeError(
+                            "crypto.randomBytes requires a non-negative integer size".to_string(),
+                        ));
+                    }
+                    let size = size_f as usize;
+                    let bytes = random_bytes(size)?;
+                    self.host.memory.allocate(bytes.len())?;
+                    Ok(JsValue::Bytes(bytes))
+                }
+                "randomUUID" => Ok(JsValue::String(random_uuid())),
+                "randomInt" => {
+                    let (min, max) = match (args.first(), args.get(1)) {
+                        (Some(first), Some(second)) => {
+                            (first.to_number() as i64, second.to_number() as i64)
+                        }
+                        (Some(first), None) => (0, first.to_number() as i64),
+                        _ => {
+                            return Err(SandboxError::RuntimeError(
+                                "crypto.randomInt requires at least one argument".to_string(),
+                            ));
+                        }
+                    };
+                    let val = random_int(min, max)?;
+                    Ok(JsValue::Number(val as f64))
+                }
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "crypto.{method} is not a function"
+                ))),
+            },
+            NativeHandle::Hasher { algorithm, buffer } => match method {
+                "update" => {
+                    let chunk = args.first().map(JsValue::to_raw_bytes).unwrap_or_default();
+                    self.host.memory.allocate(chunk.len())?;
+                    buffer.lock().extend_from_slice(&chunk);
+                    Ok(JsValue::Native(handle.clone()))
+                }
+                "digest" => {
+                    let enc_str = args
+                        .first()
+                        .map(JsValue::to_js_string)
+                        .unwrap_or_else(|| "hex".to_string());
+                    let enc = DigestEncoding::parse(&enc_str)?;
+                    let data = buffer.lock().clone();
+                    Ok(JsValue::String(compute_hash(*algorithm, &data, enc)))
+                }
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "Hash.{method} is not a function"
+                ))),
+            },
+            NativeHandle::Hmac {
+                algorithm,
+                key,
+                buffer,
+            } => match method {
+                "update" => {
+                    let chunk = args.first().map(JsValue::to_raw_bytes).unwrap_or_default();
+                    self.host.memory.allocate(chunk.len())?;
+                    buffer.lock().extend_from_slice(&chunk);
+                    Ok(JsValue::Native(handle.clone()))
+                }
+                "digest" => {
+                    let enc_str = args
+                        .first()
+                        .map(JsValue::to_js_string)
+                        .unwrap_or_else(|| "hex".to_string());
+                    let enc = DigestEncoding::parse(&enc_str)?;
+                    let data = buffer.lock().clone();
+                    Ok(JsValue::String(compute_hmac(*algorithm, key, &data, enc)?))
+                }
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "Hmac.{method} is not a function"
+                ))),
+            },
+            NativeHandle::Json => match method {
+                "stringify" => {
+                    let val = args.first().and_then(JsValue::to_json);
+                    let Some(jv) = val else {
+                        return Ok(JsValue::Undefined);
+                    };
+                    let pretty = args
+                        .get(2)
+                        .is_some_and(|v| !matches!(v, JsValue::Null | JsValue::Undefined));
+                    let s = if pretty {
+                        serde_json::to_string_pretty(&jv)
+                    } else {
+                        serde_json::to_string(&jv)
+                    }
+                    .map_err(|e| {
+                        SandboxError::RuntimeError(format!("JSON.stringify failed: {e}"))
+                    })?;
+                    self.host.memory.allocate(s.len())?;
+                    Ok(JsValue::String(s))
+                }
+                "parse" => {
+                    let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                    let jv: Value = serde_json::from_str(&raw)
+                        .map_err(|e| SandboxError::RuntimeError(format!("SyntaxError: {e}")))?;
+                    let out = JsValue::from_json(&jv);
+                    self.host.memory.allocate(out.estimated_bytes())?;
+                    Ok(out)
+                }
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "JSON.{method} is not a function"
+                ))),
+            },
+            NativeHandle::Math => {
+                let n = args.first().map(JsValue::to_number).unwrap_or(f64::NAN);
+                let out = match method {
+                    "abs" => n.abs(),
+                    "floor" => n.floor(),
+                    "ceil" => n.ceil(),
+                    "round" => n.round(),
+                    "trunc" => n.trunc(),
+                    "sqrt" => n.sqrt(),
+                    "pow" => n.powf(args.get(1).map(JsValue::to_number).unwrap_or(f64::NAN)),
+                    "min" => args
+                        .iter()
+                        .map(JsValue::to_number)
+                        .fold(f64::INFINITY, f64::min),
+                    "max" => args
+                        .iter()
+                        .map(JsValue::to_number)
+                        .fold(f64::NEG_INFINITY, f64::max),
+                    "random" => {
+                        let r = random_int(0, 1_000_000).unwrap_or(0);
+                        (r as f64) / 1_000_000.0
+                    }
+                    _ => {
+                        return Err(SandboxError::RuntimeError(format!(
+                            "Math.{method} is not a function"
+                        )));
+                    }
+                };
+                Ok(JsValue::Number(out))
+            }
+            NativeHandle::ObjectNs => match method {
+                "keys" => {
+                    let keys = match args.first() {
+                        Some(JsValue::Object(m)) => {
+                            m.keys().map(|k| JsValue::String(k.clone())).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    Ok(JsValue::Array(keys))
+                }
+                "values" => {
+                    let vals = match args.first() {
+                        Some(JsValue::Object(m)) => m.values().cloned().collect(),
+                        _ => Vec::new(),
+                    };
+                    Ok(JsValue::Array(vals))
+                }
+                "entries" => {
+                    let entries = match args.first() {
+                        Some(JsValue::Object(m)) => m
+                            .iter()
+                            .map(|(k, v)| {
+                                JsValue::Array(vec![JsValue::String(k.clone()), v.clone()])
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    Ok(JsValue::Array(entries))
+                }
+                "assign" => {
+                    let mut target = match args.first() {
+                        Some(JsValue::Object(m)) => m.clone(),
+                        _ => BTreeMap::new(),
+                    };
+                    for src in args.iter().skip(1) {
+                        if let JsValue::Object(m) = src {
+                            for (k, v) in m {
+                                target.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                    Ok(JsValue::Object(target))
+                }
+                "fromEntries" => {
+                    let mut out = BTreeMap::new();
+                    if let Some(JsValue::Array(items)) = args.first() {
+                        for pair in items {
+                            if let JsValue::Array(kv) = pair {
+                                if let Some(k) = kv.first() {
+                                    let v = kv.get(1).cloned().unwrap_or(JsValue::Undefined);
+                                    out.insert(k.to_js_string(), v);
+                                }
+                            }
+                        }
+                    }
+                    Ok(JsValue::Object(out))
+                }
+                "freeze" => Ok(args.into_iter().next().unwrap_or(JsValue::Undefined)),
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "Object.{method} is not a function"
+                ))),
+            },
+            NativeHandle::ArrayNs => match method {
+                "isArray" => Ok(JsValue::Bool(matches!(
+                    args.first(),
+                    Some(JsValue::Array(_))
+                ))),
+                "from" => match args.first() {
+                    Some(JsValue::Array(a)) => Ok(JsValue::Array(a.clone())),
+                    Some(JsValue::String(s)) => Ok(JsValue::Array(
+                        s.chars().map(|c| JsValue::String(c.to_string())).collect(),
+                    )),
+                    _ => Ok(JsValue::Array(Vec::new())),
+                },
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "Array.{method} is not a function"
+                ))),
+            },
+            NativeHandle::PromiseNs => match method {
+                "all" => Ok(args
+                    .into_iter()
+                    .next()
+                    .unwrap_or(JsValue::Array(Vec::new()))),
+                "resolve" => Ok(args.into_iter().next().unwrap_or(JsValue::Undefined)),
+                "reject" => {
+                    let err = args
+                        .first()
+                        .map(format_thrown)
+                        .unwrap_or_else(|| "Rejected".to_string());
+                    Err(SandboxError::RuntimeError(err))
+                }
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "Promise.{method} is not a function"
+                ))),
+            },
+            NativeHandle::DateNs => match method {
+                "now" => Ok(JsValue::Number(Utc::now().timestamp_millis() as f64)),
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "Date.{method} is not a function"
+                ))),
+            },
+            NativeHandle::BufferNs => match method {
+                "from" => {
+                    let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
+                    let enc = args
+                        .get(1)
+                        .map(JsValue::to_js_string)
+                        .unwrap_or_else(|| "utf8".to_string());
+                    let bytes = match enc.to_ascii_lowercase().as_str() {
+                        "hex" => hex::decode(&raw)
+                            .map_err(|e| SandboxError::RuntimeError(format!("Invalid hex: {e}")))?,
+                        "base64" => STANDARD.decode(&raw).map_err(|e| {
+                            SandboxError::RuntimeError(format!("Invalid base64: {e}"))
+                        })?,
+                        "base64url" => URL_SAFE_NO_PAD.decode(&raw).map_err(|e| {
+                            SandboxError::RuntimeError(format!("Invalid base64url: {e}"))
+                        })?,
+                        _ => raw.into_bytes(),
+                    };
+                    self.host.memory.allocate(bytes.len())?;
+                    Ok(JsValue::Bytes(bytes))
+                }
+                _ => Err(SandboxError::RuntimeError(format!(
+                    "Buffer.{method} is not a function"
+                ))),
+            },
+            _ => Err(SandboxError::RuntimeError(format!(
+                "Method {method} is not supported on native handle"
+            ))),
+        }
+    }
+
+    async fn call_axios(
+        &self,
+        method_name: &str,
+        args: Vec<JsValue>,
+    ) -> Result<JsValue, SandboxError> {
+        let lower_method = method_name.to_ascii_lowercase();
+        let valid_methods = [
+            "get", "head", "options", "post", "put", "patch", "delete", "request",
+        ];
+        if !valid_methods.contains(&lower_method.as_str()) {
+            return Err(SandboxError::HttpError(format!(
+                "axios.{method_name} is not a supported HTTP method"
+            )));
+        }
+
+        let has_body_arg = matches!(lower_method.as_str(), "post" | "put" | "patch");
+        let (positional_url, raw_body_val, raw_config_val) = if lower_method == "request" {
+            (None, None, args.first())
+        } else if has_body_arg {
+            (
+                args.first().map(JsValue::to_js_string),
+                args.get(1),
+                args.get(2),
+            )
+        } else {
+            (args.first().map(JsValue::to_js_string), None, args.get(1))
+        };
+
+        // Reject function callbacks in body or config before serializing!
+        if raw_body_val.is_some_and(JsValue::contains_function)
+            || raw_config_val.is_some_and(JsValue::contains_function)
+        {
+            return Err(SandboxError::HttpError(
+                "Function callbacks are not permitted in sandbox HTTP requests.".to_string(),
+            ));
+        }
+
+        let config_json = raw_config_val.and_then(JsValue::to_json);
+        let config_map: Option<&Map<String, Value>> =
+            config_json.as_ref().and_then(Value::as_object);
+
+        let sanitized = validate_and_strip_config(config_map, true)?;
+        let effective_url =
+            resolve_effective_request_url(&lower_method, positional_url.as_deref(), config_map)?;
+
+        let final_url = if sanitized.query_params.is_empty() {
+            effective_url
+        } else {
+            let mut u = Url::parse(&effective_url)
+                .map_err(|e| SandboxError::HttpError(format!("Invalid URL: {e}")))?;
+            {
+                let mut pairs = u.query_pairs_mut();
+                for (k, v) in &sanitized.query_params {
+                    pairs.append_pair(k, v);
+                }
+            }
+            u.into()
+        };
+
+        let effective_verb = if lower_method == "request" {
+            config_map
+                .and_then(|m| m.get("method"))
+                .and_then(Value::as_str)
+                .unwrap_or("GET")
+                .to_ascii_uppercase()
+        } else {
+            lower_method.to_ascii_uppercase()
+        };
+
+        let body_value: Option<Value> = if lower_method == "request" {
+            config_map.and_then(|m| m.get("data")).cloned()
+        } else {
+            raw_body_val.and_then(JsValue::to_json)
+        };
+
+        let mut headers = sanitized.headers;
+        let body_bytes: Option<Vec<u8>> = match body_value {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.into_bytes()),
+            Some(other) => {
+                let bytes = serde_json::to_vec(&other).map_err(|e| {
+                    SandboxError::HttpError(format!("Body serialization failed: {e}"))
+                })?;
+                let has_ct = headers
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("content-type"));
+                if !has_ct {
+                    headers.insert("content-type".to_string(), "application/json".to_string());
+                }
+                Some(bytes)
+            }
+        };
+
+        // Measure config bytes excluding `data` (as VMHttpBridge.ts does).
+        let config_bytes = if let Some(cfg) = config_map {
+            let mut cfg_no_body = cfg.clone();
+            cfg_no_body.remove("data");
+            serde_json::to_vec(&cfg_no_body)
+                .map(|b| b.len())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        let _in_flight_guard = self.host.http_budget.reserve_request(
+            final_url.len(),
+            body_bytes.as_ref().map_or(0, Vec::len),
+            config_bytes,
+        )?;
+
+        let remaining_ms = self.host.remaining_duration().as_millis() as u64;
+        if remaining_ms == 0 {
+            return Err(SandboxError::Timeout {
+                timeout_ms: self.host.timeout_ms,
+            });
+        }
+        let req_timeout_ms = sanitized
+            .timeout_ms
+            .map_or(remaining_ms, |t| t.min(remaining_ms));
+
+        let remaining_resp = self.host.http_budget.remaining_response_bytes();
+        let req = HttpBridgeRequest {
+            method: effective_verb,
+            url: final_url,
+            headers,
+            body: body_bytes,
+            timeout_ms: req_timeout_ms.max(1),
+            max_response_bytes: remaining_resp,
+            reject_unauthorized: sanitized.reject_unauthorized,
+        };
+
+        let resp = self.host.http_bridge.execute(req).await?;
+        self.host
+            .http_budget
+            .charge_response_bytes(resp.raw_bytes)?;
+        self.host.memory.allocate(resp.raw_bytes)?;
+
+        let mut hdr_obj = BTreeMap::new();
+        for (k, v) in resp.headers {
+            hdr_obj.insert(k, JsValue::String(v));
+        }
+
+        let mut out = BTreeMap::new();
+        out.insert(
+            "status".to_string(),
+            JsValue::Number(f64::from(resp.status)),
+        );
+        out.insert("statusText".to_string(), JsValue::String(resp.status_text));
+        out.insert("headers".to_string(), JsValue::Object(hdr_obj));
+        out.insert("data".to_string(), JsValue::from_json(&resp.data));
+        Ok(JsValue::Object(out))
+    }
+
+    fn call_bytes_method(
+        &self,
+        bytes: &[u8],
+        method: &str,
+        args: Vec<JsValue>,
+    ) -> Result<JsValue, SandboxError> {
+        match method {
+            "toString" => {
+                let enc = args
+                    .first()
+                    .map(JsValue::to_js_string)
+                    .unwrap_or_else(|| "utf8".to_string());
+                let encoded = JsValue::encode_bytes(bytes, &enc)?;
+                self.host.memory.allocate(encoded.len())?;
+                Ok(JsValue::String(encoded))
+            }
+            _ => Err(SandboxError::RuntimeError(format!(
+                "Buffer.{method} is not a function"
+            ))),
+        }
+    }
+
+    fn call_string_method(
+        &self,
+        s: &str,
+        method: &str,
+        args: Vec<JsValue>,
+    ) -> Result<JsValue, SandboxError> {
+        let arg0 = args.first().map(JsValue::to_js_string).unwrap_or_default();
+        Ok(match method {
+            "trim" => JsValue::String(s.trim().to_string()),
+            "trimStart" => JsValue::String(s.trim_start().to_string()),
+            "trimEnd" => JsValue::String(s.trim_end().to_string()),
+            "toLowerCase" => JsValue::String(s.to_lowercase()),
+            "toUpperCase" => JsValue::String(s.to_uppercase()),
+            "includes" => JsValue::Bool(s.contains(&arg0)),
+            "startsWith" => JsValue::Bool(s.starts_with(&arg0)),
+            "endsWith" => JsValue::Bool(s.ends_with(&arg0)),
+            "indexOf" => {
+                let idx = s
+                    .find(&arg0)
+                    .map_or(-1.0, |byte_i| s[..byte_i].chars().count() as f64);
+                JsValue::Number(idx)
+            }
+            "split" => {
+                let parts: Vec<JsValue> = if arg0.is_empty() {
+                    s.chars().map(|c| JsValue::String(c.to_string())).collect()
+                } else {
+                    s.split(&arg0)
+                        .map(|p| JsValue::String(p.to_string()))
+                        .collect()
+                };
+                self.host.memory.allocate(parts.len().saturating_mul(24))?;
+                JsValue::Array(parts)
+            }
+            "replace" => {
+                let arg1 = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+                let out = s.replacen(&arg0, &arg1, 1);
+                self.host.memory.allocate(out.len())?;
+                JsValue::String(out)
+            }
+            "replaceAll" => {
+                let arg1 = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+                let out = s.replace(&arg0, &arg1);
+                self.host.memory.allocate(out.len())?;
+                JsValue::String(out)
+            }
+            "repeat" => {
+                let count_f = args.first().map(JsValue::to_number).unwrap_or(0.0);
+                if !count_f.is_finite() || count_f < 0.0 {
+                    return Err(SandboxError::RuntimeError(
+                        "RangeError: Invalid count value".to_string(),
+                    ));
+                }
+                let count = count_f as usize;
+                let total = s.len().saturating_mul(count);
+                self.host.memory.allocate(total)?;
+                JsValue::String(s.repeat(count))
+            }
+            "slice" | "substring" => {
+                let chars: Vec<char> = s.chars().collect();
+                let len = chars.len() as isize;
+                let raw_start = args.first().map(JsValue::to_number).unwrap_or(0.0) as isize;
+                let raw_end = args
+                    .get(1)
+                    .map(JsValue::to_number)
+                    .map_or(len, |n| n as isize);
+                let norm = |i: isize| -> usize {
+                    if i < 0 && method == "slice" {
+                        (len + i).max(0) as usize
+                    } else {
+                        i.clamp(0, len) as usize
+                    }
+                };
+                let start = norm(raw_start);
+                let end = norm(raw_end);
+                let out: String = if start < end {
+                    chars[start..end].iter().collect()
+                } else {
+                    String::new()
+                };
+                self.host.memory.allocate(out.len())?;
+                JsValue::String(out)
+            }
+            "concat" => {
+                let mut out = s.to_string();
+                for a in &args {
+                    out.push_str(&a.to_js_string());
+                }
+                self.host.memory.allocate(out.len())?;
+                JsValue::String(out)
+            }
+            _ => {
+                return Err(SandboxError::RuntimeError(format!(
+                    "String.{method} is not a function"
+                )));
+            }
+        })
+    }
+
+    async fn call_array_method(
+        &self,
+        arr: &mut Vec<JsValue>,
+        method: &str,
+        args: Vec<JsValue>,
+        mutated: &mut bool,
+        depth: usize,
+    ) -> Result<JsValue, SandboxError> {
+        match method {
+            "push" => {
+                for v in args {
+                    self.host.memory.allocate(v.estimated_bytes())?;
+                    arr.push(v);
+                }
+                *mutated = true;
+                Ok(JsValue::Number(arr.len() as f64))
+            }
+            "pop" => {
+                *mutated = true;
+                Ok(arr.pop().unwrap_or(JsValue::Undefined))
+            }
+            "join" => {
+                let sep = args
+                    .first()
+                    .map(JsValue::to_js_string)
+                    .unwrap_or_else(|| ",".to_string());
+                let out = arr
+                    .iter()
+                    .map(|v| match v {
+                        JsValue::Null | JsValue::Undefined => String::new(),
+                        other => other.to_js_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(&sep);
+                self.host.memory.allocate(out.len())?;
+                Ok(JsValue::String(out))
+            }
+            "includes" => {
+                let needle = args.first().unwrap_or(&JsValue::Undefined);
+                Ok(JsValue::Bool(arr.iter().any(|item| item.strict_eq(needle))))
+            }
+            "indexOf" => {
+                let needle = args.first().unwrap_or(&JsValue::Undefined);
+                let idx = arr
+                    .iter()
+                    .position(|item| item.strict_eq(needle))
+                    .map_or(-1.0, |i| i as f64);
+                Ok(JsValue::Number(idx))
+            }
+            "slice" => {
+                let len = arr.len() as isize;
+                let raw_start = args.first().map(JsValue::to_number).unwrap_or(0.0) as isize;
+                let raw_end = args
+                    .get(1)
+                    .map(JsValue::to_number)
+                    .map_or(len, |n| n as isize);
+                let norm = |i: isize| -> usize {
+                    if i < 0 {
+                        (len + i).max(0) as usize
+                    } else {
+                        i.clamp(0, len) as usize
+                    }
+                };
+                let start = norm(raw_start);
+                let end = norm(raw_end);
+                let slice = if start < end {
+                    arr[start..end].to_vec()
+                } else {
+                    Vec::new()
+                };
+                Ok(JsValue::Array(slice))
+            }
+            "concat" => {
+                let mut out = arr.clone();
+                for a in args {
+                    match a {
+                        JsValue::Array(items) => out.extend(items),
+                        other => out.push(other),
+                    }
+                }
+                self.host.memory.allocate(out.len().saturating_mul(24))?;
+                Ok(JsValue::Array(out))
+            }
+            "reverse" => {
+                arr.reverse();
+                *mutated = true;
+                Ok(JsValue::Array(arr.clone()))
+            }
+            "flat" => {
+                let mut out = Vec::new();
+                for item in arr.iter() {
+                    match item {
+                        JsValue::Array(inner) => out.extend(inner.clone()),
+                        other => out.push(other.clone()),
+                    }
+                }
+                Ok(JsValue::Array(out))
+            }
+            "map" => {
+                let Some(JsValue::Function(cb)) = args.first() else {
+                    return Err(SandboxError::RuntimeError(
+                        "Array.map requires a callback function".to_string(),
+                    ));
+                };
+                let mut out = Vec::with_capacity(arr.len());
+                for (i, item) in arr.iter().enumerate() {
+                    self.host.check_budget(1)?;
+                    let mapped = self
+                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .await?;
+                    out.push(mapped);
+                }
+                Ok(JsValue::Array(out))
+            }
+            "filter" => {
+                let Some(JsValue::Function(cb)) = args.first() else {
+                    return Err(SandboxError::RuntimeError(
+                        "Array.filter requires a callback function".to_string(),
+                    ));
+                };
+                let mut out = Vec::new();
+                for (i, item) in arr.iter().enumerate() {
+                    self.host.check_budget(1)?;
+                    let keep = self
+                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .await?;
+                    if keep.is_truthy() {
+                        out.push(item.clone());
+                    }
+                }
+                Ok(JsValue::Array(out))
+            }
+            "reduce" => {
+                let Some(JsValue::Function(cb)) = args.first() else {
+                    return Err(SandboxError::RuntimeError(
+                        "Array.reduce requires a callback function".to_string(),
+                    ));
+                };
+                let (mut acc, start_idx) = if let Some(init) = args.get(1) {
+                    (init.clone(), 0usize)
+                } else if let Some(first) = arr.first() {
+                    (first.clone(), 1usize)
+                } else {
+                    return Err(SandboxError::RuntimeError(
+                        "Reduce of empty array with no initial value".to_string(),
+                    ));
+                };
+                for (i, item) in arr.iter().enumerate().skip(start_idx) {
+                    self.host.check_budget(1)?;
+                    acc = self
+                        .call_user_fn(
+                            cb,
+                            vec![acc, item.clone(), JsValue::Number(i as f64)],
+                            depth + 1,
+                        )
+                        .await?;
+                }
+                Ok(acc)
+            }
+            "find" => {
+                let Some(JsValue::Function(cb)) = args.first() else {
+                    return Err(SandboxError::RuntimeError(
+                        "Array.find requires a callback function".to_string(),
+                    ));
+                };
+                for (i, item) in arr.iter().enumerate() {
+                    self.host.check_budget(1)?;
+                    if self
+                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .await?
+                        .is_truthy()
+                    {
+                        return Ok(item.clone());
+                    }
+                }
+                Ok(JsValue::Undefined)
+            }
+            "some" => {
+                let Some(JsValue::Function(cb)) = args.first() else {
+                    return Err(SandboxError::RuntimeError(
+                        "Array.some requires a callback function".to_string(),
+                    ));
+                };
+                for (i, item) in arr.iter().enumerate() {
+                    self.host.check_budget(1)?;
+                    if self
+                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .await?
+                        .is_truthy()
+                    {
+                        return Ok(JsValue::Bool(true));
+                    }
+                }
+                Ok(JsValue::Bool(false))
+            }
+            "every" => {
+                let Some(JsValue::Function(cb)) = args.first() else {
+                    return Err(SandboxError::RuntimeError(
+                        "Array.every requires a callback function".to_string(),
+                    ));
+                };
+                for (i, item) in arr.iter().enumerate() {
+                    self.host.check_budget(1)?;
+                    if !self
+                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .await?
+                        .is_truthy()
+                    {
+                        return Ok(JsValue::Bool(false));
+                    }
+                }
+                Ok(JsValue::Bool(true))
+            }
+            "forEach" => {
+                let Some(JsValue::Function(cb)) = args.first() else {
+                    return Err(SandboxError::RuntimeError(
+                        "Array.forEach requires a callback function".to_string(),
+                    ));
+                };
+                for (i, item) in arr.iter().enumerate() {
+                    self.host.check_budget(1)?;
+                    let _ = self
+                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .await?;
+                }
+                Ok(JsValue::Undefined)
+            }
+            _ => Err(SandboxError::RuntimeError(format!(
+                "Array.{method} is not a function"
+            ))),
+        }
+    }
+}
+
+fn format_thrown(val: &JsValue) -> String {
+    match val {
+        JsValue::Object(map) => map
+            .get("message")
+            .map(JsValue::to_js_string)
+            .unwrap_or_else(|| val.to_console_string()),
+        other => other.to_js_string(),
+    }
+}
