@@ -1003,3 +1003,233 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
 
     Ok(())
 }
+
+/// The status and `message` of `method uri` sent with `headers` and `body`.
+async fn answer(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: impl Into<Body>,
+) -> Result<(StatusCode, Option<String>), Box<dyn std::error::Error>> {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let (status, _, bytes) = send(app, req.body(body.into())?).await?;
+    let message = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| v["message"].as_str().map(ToString::to_string));
+    Ok((status, message))
+}
+
+#[tokio::test]
+async fn compatible_endpoints_read_the_ingestion_key_where_node_does() -> TestResult {
+    // Node: CompatibleIngestCredential.ts. Keys are UUIDs; Sentry's DSN
+    // parser and the Datadog Agent only take one as its 32 hex digits.
+    const KEY: &str = "8c5d1b2e-4f6a-4b7c-9d8e-1f2a3b4c5d6e";
+    const UNDASHED: &str = "8C5D1B2E4F6A4B7C9D8E1F2A3B4C5D6E";
+    const WRONG: &str = "00000000000000000000000000000000";
+    let (state, store, _, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", KEY));
+    let app = compatible::router(state);
+    let missing = Some("Missing telemetry ingestion key.".to_string());
+    let invalid = Some("Invalid telemetry ingestion key.".to_string());
+
+    // Sentry: X-Sentry-Auth, else ?sentry_key=; OneUptime's header wins.
+    let store_event = r#"{"event_id":"e1","message":"m"}"#;
+    let sentry_cases = [
+        (
+            "",
+            vec![(
+                "x-sentry-auth",
+                format!("Sentry sentry_version=7, sentry_key={UNDASHED}"),
+            )],
+            StatusCode::OK,
+        ),
+        (
+            "",
+            vec![(
+                "x-sentry-auth",
+                format!("SENTRY  sentry_version=7, Sentry_Key = {KEY} ,x=y"),
+            )],
+            StatusCode::OK,
+        ),
+        (
+            "?sentry_key=",
+            vec![(
+                "x-sentry-auth",
+                "Sentry sentry_version=7, sentry_client".to_string(),
+            )],
+            StatusCode::OK,
+        ),
+        (
+            "?sentry_key=",
+            vec![("x-sentry-auth", format!("sentry_key=, sentry_key={WRONG}"))],
+            StatusCode::OK,
+        ),
+        (
+            "",
+            vec![
+                ("x-sentry-auth", format!("sentry_key={WRONG}")),
+                ("x-oneuptime-token", KEY.to_string()),
+            ],
+            StatusCode::OK,
+        ),
+        (
+            "",
+            vec![("x-sentry-auth", format!("Sentry_key={KEY}"))],
+            StatusCode::OK,
+        ),
+        (
+            "",
+            vec![("x-sentry-auth", "Sentry".to_string())],
+            StatusCode::UNAUTHORIZED,
+        ),
+    ];
+    for (query, headers, expected) in sentry_cases {
+        let uri = if query.is_empty() {
+            "/sentry/api/42/store".to_string()
+        } else {
+            format!("/sentry/api/42/store{query}{UNDASHED}")
+        };
+        let headers: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let (status, _) = answer(&app, Method::POST, &uri, &headers, store_event).await?;
+        assert_eq!(status, expected, "{uri} {headers:?}");
+    }
+
+    // Datadog: DD-API-KEY, or any of OneUptime's three headers; the tracer
+    // routes also read Basic and Bearer, the others do not.
+    let logs = r#"[{"message":"m"}]"#;
+    for headers in [
+        vec![("dd-api-key", UNDASHED)],
+        vec![("x-oneuptime-service-token", KEY)],
+        vec![("x-oneuptime-ingestion-key", UNDASHED)],
+        vec![("x-oneuptime-token", "  "), ("dd-api-key", KEY)],
+    ] {
+        let (status, _) =
+            answer(&app, Method::POST, "/datadog/api/v2/logs", &headers, logs).await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{headers:?}");
+    }
+    let bearer = format!("Bearer {KEY}");
+    let (status, message) = answer(
+        &app,
+        Method::POST,
+        "/datadog/api/v2/logs",
+        &[("authorization", &bearer)],
+        logs,
+    )
+    .await?;
+    assert_eq!(
+        (status, message),
+        (StatusCode::UNAUTHORIZED, missing.clone())
+    );
+    let (status, _) = answer(
+        &app,
+        Method::PUT,
+        "/datadog/v0.4/traces",
+        &[
+            ("authorization", &bearer),
+            ("content-type", "application/json"),
+        ],
+        "[]",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // Loki and Prometheus: Basic reads the password, or the username when
+    // there is no password or only the username is a key; base64 is read as
+    // Node's Buffer reads it.
+    let loki = r#"{"streams":[{"stream":{"a":"b"},"values":[["1700000000000000000","line"]]}]}"#;
+    let mut garbled = vec![0xfb_u8, 0xff];
+    garbled.extend_from_slice(format!(":{KEY}").as_bytes());
+    let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&garbled);
+    assert!(url_safe.contains('-') && url_safe.contains('_'));
+    let loki_cases = [
+        (
+            format!("Basic {}", BASE64_STD.encode(KEY)),
+            StatusCode::NO_CONTENT,
+            None,
+        ),
+        (
+            format!("Basic {}", BASE64_STD.encode(format!("{KEY}:not-a-key"))),
+            StatusCode::NO_CONTENT,
+            None,
+        ),
+        (
+            format!("basic\t{}", BASE64_STD.encode(format!("12345:{UNDASHED}"))),
+            StatusCode::NO_CONTENT,
+            None,
+        ),
+        (
+            format!("Basic {}.{}Q=junk", &url_safe[..20], &url_safe[20..]),
+            StatusCode::NO_CONTENT,
+            None,
+        ),
+        (
+            format!("Basic {}", BASE64_STD.encode("user:   ")),
+            StatusCode::UNAUTHORIZED,
+            missing.clone(),
+        ),
+        (
+            "Basic".to_string(),
+            StatusCode::UNAUTHORIZED,
+            missing.clone(),
+        ),
+        (
+            format!("Bearer {}", "k".repeat(257)),
+            StatusCode::UNAUTHORIZED,
+            missing.clone(),
+        ),
+        (
+            format!("Bearer {}", "k".repeat(256)),
+            StatusCode::UNAUTHORIZED,
+            invalid.clone(),
+        ),
+    ];
+    for (authorization, expected, expected_message) in loki_cases {
+        let (status, message) = answer(
+            &app,
+            Method::POST,
+            "/loki/api/v1/push",
+            &[
+                ("authorization", &authorization),
+                ("content-type", "application/json"),
+            ],
+            loki,
+        )
+        .await?;
+        assert_eq!(status, expected, "{authorization}");
+        if expected_message.is_some() {
+            assert_eq!(message, expected_message, "{authorization}");
+        }
+    }
+    let proto = build_prom_write_request("up", 1.0, 1_700_000_000_000);
+    let (status, _) = answer(
+        &app,
+        Method::POST,
+        "/prometheus/api/v1/write",
+        &[("authorization", &format!("bearer \t {UNDASHED}"))],
+        proto,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Splunk HEC: Splunk, Basic or Bearer.
+    for authorization in [
+        format!("Splunk {UNDASHED}"),
+        format!("Basic {}", BASE64_STD.encode(format!("x:{KEY}"))),
+        bearer.clone(),
+    ] {
+        let (status, _) = answer(
+            &app,
+            Method::POST,
+            "/services/collector/event",
+            &[("authorization", &authorization)],
+            r#"{"event":"x"}"#,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{authorization}");
+    }
+    Ok(())
+}

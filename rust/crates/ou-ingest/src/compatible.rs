@@ -6,14 +6,13 @@
 //! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
 
 use crate::auth::{
-    authenticate_http, authenticate_telemetry_token, check_signal_shed_429, read_oneuptime_token,
-    IngestSignal, TelemetryAuthPolicy, TelemetryState,
+    authenticate_http, authenticate_telemetry_token, check_signal_shed_429, IngestSignal,
+    TelemetryAuthPolicy, TelemetryState,
 };
 use crate::secondary::{severity_number_from_text, LARGE_BODY_LIMIT};
 use crate::wire::{
-    decode_body_http, extract_basic_credentials, extract_bearer_token, extract_splunk_token,
-    header_str, json_error, json_error_with_retry_after, snappy_decompress, write_ch_rows,
-    write_rows_http, ProtoReader, WireCodecError,
+    decode_body_http, header_str, json_error, json_error_with_retry_after, snappy_decompress,
+    write_ch_rows, write_rows_http, ProtoReader, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -73,20 +72,173 @@ pub fn router(state: TelemetryState) -> Router {
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
-fn bearer_or_basic_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(tok) = read_oneuptime_token(headers) {
-        return Some(tok);
+// ============================================================================
+// 0. The ingestion key, where another tool's client puts it
+//    (CompatibleIngestCredential.ts)
+// ============================================================================
+
+/// Where a compatible client puts its ingestion key (Node's
+/// `CompatibleCredentialScheme`); each route tries the ones its clients use,
+/// in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyScheme {
+    /// `Authorization: Bearer <key>` (Prometheus, Loki clients, Grafana Alloy).
+    Bearer,
+    /// `Authorization: Basic base64(<user>:<key>)`: the username can be
+    /// anything; a key given as the username with no password is read too.
+    Basic,
+    /// `Authorization: Splunk <key>` (HEC clients).
+    Splunk,
+    /// `DD-API-KEY: <key>` (the Datadog Agent and Datadog's API clients).
+    DatadogApiKey,
+}
+
+const PROMETHEUS_KEY_SCHEMES: &[KeyScheme] = &[KeyScheme::Bearer, KeyScheme::Basic];
+const LOKI_KEY_SCHEMES: &[KeyScheme] = &[KeyScheme::Basic, KeyScheme::Bearer];
+const SPLUNK_KEY_SCHEMES: &[KeyScheme] = &[KeyScheme::Splunk, KeyScheme::Basic, KeyScheme::Bearer];
+const DATADOG_KEY_SCHEMES: &[KeyScheme] = &[KeyScheme::DatadogApiKey];
+const DATADOG_TRACER_KEY_SCHEMES: &[KeyScheme] = &[
+    KeyScheme::DatadogApiKey,
+    KeyScheme::Basic,
+    KeyScheme::Bearer,
+];
+
+/// The headers OneUptime's own clients send the key in, in the order
+/// Node's `TelemetryIngest` reads them.
+const ONEUPTIME_KEY_HEADERS: [&str; 3] = [
+    "x-oneuptime-token",
+    "x-oneuptime-service-token",
+    "x-oneuptime-ingestion-key",
+];
+
+/// A key longer than this (in UTF-16 units, as JavaScript counts) is not one.
+const MAX_KEY_LENGTH: usize = 256;
+
+/// The ingestion key of a request to a compatible endpoint, as Node's
+/// `CompatibleIngestCredential.apply` passes it on: a key in one of
+/// OneUptime's own headers wins, so a client that can send one is not
+/// second-guessed; else the first of `schemes` that holds a usable key.
+fn compatible_key(headers: &HeaderMap, schemes: &[KeyScheme]) -> Option<String> {
+    oneuptime_header_key(headers).or_else(|| {
+        schemes
+            .iter()
+            .find_map(|&scheme| scheme_key(headers, scheme))
+            .map(|key| normalize_key(&key))
+    })
+}
+
+fn oneuptime_header_key(headers: &HeaderMap) -> Option<String> {
+    ONEUPTIME_KEY_HEADERS
+        .iter()
+        .find_map(|name| header_str(headers, name).filter(|value| !value.trim().is_empty()))
+        .map(normalize_key)
+}
+
+fn scheme_key(headers: &HeaderMap, scheme: KeyScheme) -> Option<String> {
+    match scheme {
+        KeyScheme::Bearer => authorization_credential(headers, "bearer"),
+        KeyScheme::Splunk => authorization_credential(headers, "splunk"),
+        KeyScheme::Basic => basic_key(headers),
+        KeyScheme::DatadogApiKey => header_str(headers, "dd-api-key").and_then(usable_key),
     }
-    if let Some(tok) = extract_bearer_token(headers) {
-        return Some(tok);
+}
+
+/// A key as the key check reads it: trimmed, and in UUID form when it was
+/// written as 32 hex digits without hyphens, as Sentry DSNs and Datadog API
+/// keys must be.
+fn normalize_key(raw: &str) -> String {
+    let key = raw.trim();
+    if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let hex = key.to_ascii_lowercase();
+        format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        )
+    } else {
+        key.to_string()
     }
-    if let Some((user, pass)) = extract_basic_credentials(headers) {
-        let candidate = if !pass.trim().is_empty() { pass } else { user };
-        if !candidate.trim().is_empty() {
-            return Some(candidate);
-        }
+}
+
+/// Whether `value`, normalized, is a key: a UUID in its hyphenated form.
+fn looks_like_key(value: &str) -> bool {
+    let key = normalize_key(value);
+    key.len() == 36
+        && key.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// `value` trimmed, when it can be a key: not empty, and not too long.
+fn usable_key(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty() && trimmed.encode_utf16().count() <= MAX_KEY_LENGTH)
+        .then(|| trimmed.to_string())
+}
+
+/// The credential of `Authorization: <scheme> <credential>` when its scheme
+/// is `scheme` in any case, matched as Node matches `^(\S+)\s+(.+)$`.
+fn authorization_credential(headers: &HeaderMap, scheme: &str) -> Option<String> {
+    let value = header_str(headers, "authorization")?.trim();
+    let (name, credential) = value.split_once(char::is_whitespace)?;
+    if name.eq_ignore_ascii_case(scheme) {
+        usable_key(credential)
+    } else {
+        None
     }
-    None
+}
+
+/// The key of `Authorization: Basic base64(<user>:<password>)`: the
+/// password, whatever the username is, unless only the username looks like
+/// a key (a key pasted into the wrong field); the username when there is no
+/// password. A password of spaces is no key, as in Node.
+fn basic_key(headers: &HeaderMap) -> Option<String> {
+    let encoded = authorization_credential(headers, "basic")?;
+    let decoded = String::from_utf8_lossy(&decode_base64_like_node(&encoded)).into_owned();
+    let (username, password) = decoded.split_once(':').unwrap_or((decoded.as_str(), ""));
+    if !password.is_empty() && !looks_like_key(password) && looks_like_key(username) {
+        return usable_key(username);
+    }
+    usable_key(if password.is_empty() {
+        username
+    } else {
+        password
+    })
+}
+
+/// Base64 decoded as Node's `Buffer.from(text, "base64")` decodes it: the
+/// URL-safe alphabet too, up to the first `=`, skipping any other character,
+/// with or without padding; a last lone character holds no byte.
+fn decode_base64_like_node(text: &str) -> Vec<u8> {
+    const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut cleaned: String = text
+        .chars()
+        .take_while(|&c| c != '=')
+        .filter_map(|c| match c {
+            '-' => Some('+'),
+            '_' => Some('/'),
+            c if c.is_ascii_alphanumeric() || c == '+' || c == '/' => Some(c),
+            _ => None,
+        })
+        .collect();
+    if cleaned.len() % 4 == 1 {
+        cleaned.pop();
+    }
+    // Only the alphabet is left, in whole groups or a 2- or 3-character tail,
+    // which the lenient engine always decodes.
+    base64::Engine::decode(&LENIENT, cleaned).unwrap_or_default()
 }
 
 // ============================================================================
@@ -102,7 +254,7 @@ async fn prometheus_remote_write(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
 
-    let token = bearer_or_basic_token(&headers);
+    let token = compatible_key(&headers, PROMETHEUS_KEY_SCHEMES);
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
@@ -262,7 +414,7 @@ async fn loki_push(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
 
-    let token = bearer_or_basic_token(&headers);
+    let token = compatible_key(&headers, LOKI_KEY_SCHEMES);
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
@@ -486,7 +638,7 @@ async fn authenticate_splunk(
     state: &TelemetryState,
     headers: &HeaderMap,
 ) -> Result<crate::auth::TelemetryKeyPolicy, Response> {
-    let token = extract_splunk_token(headers).or_else(|| bearer_or_basic_token(headers));
+    let token = compatible_key(headers, SPLUNK_KEY_SCHEMES);
     if token.as_deref().map(str::trim).unwrap_or("").is_empty() {
         return Err(splunk_json(
             StatusCode::UNAUTHORIZED,
@@ -746,16 +898,12 @@ async fn splunk_hec_raw(
 // ============================================================================
 
 fn extract_datadog_token(headers: &HeaderMap, allow_tracer_auth: bool) -> Option<String> {
-    if let Some(key) = header_str(headers, "dd-api-key")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(key.to_string());
-    }
-    if allow_tracer_auth {
-        return bearer_or_basic_token(headers);
-    }
-    read_oneuptime_token(headers)
+    let schemes = if allow_tracer_auth {
+        DATADOG_TRACER_KEY_SCHEMES
+    } else {
+        DATADOG_KEY_SCHEMES
+    };
+    compatible_key(headers, schemes)
 }
 
 async fn datadog_root_logs(
@@ -1241,30 +1389,40 @@ struct SentryQuery {
     sentry_key: Option<String>,
 }
 
+/// The key of a Sentry SDK's request: `X-Sentry-Auth: Sentry sentry_key=<key>, ...`
+/// (server SDKs), else `?sentry_key=<key>` (browser SDKs, so a report is a
+/// simple request with no CORS preflight); a key in OneUptime's own headers
+/// wins, as on every compatible endpoint.
 fn extract_sentry_key(headers: &HeaderMap, query: &SentryQuery) -> Option<String> {
-    if let Some(auth) = header_str(headers, "x-sentry-auth") {
-        for part in auth.split(',') {
-            let cleaned = part
-                .trim()
-                .strip_prefix("Sentry ")
-                .or_else(|| part.trim().strip_prefix("sentry "))
-                .unwrap_or(part.trim())
-                .trim();
-            if let Some(val) = cleaned.strip_prefix("sentry_key=") {
-                let k = val.trim();
-                if !k.is_empty() {
-                    return Some(k.to_string());
-                }
+    oneuptime_header_key(headers).or_else(|| {
+        sentry_auth_key(headers)
+            .or_else(|| query.sentry_key.as_deref().and_then(usable_key))
+            .map(|key| normalize_key(&key))
+    })
+}
+
+/// `sentry_key` among the comma-separated pairs of `X-Sentry-Auth`, after an
+/// optional leading `Sentry` word, any case.
+fn sentry_auth_key(headers: &HeaderMap) -> Option<String> {
+    let header = header_str(headers, "x-sentry-auth")?.trim();
+    let pairs = match header.get(..6) {
+        Some(word) if word.eq_ignore_ascii_case("sentry") => {
+            let rest = header[6..].trim_start();
+            if rest.len() < header.len() - 6 {
+                rest
+            } else {
+                header
             }
         }
-    }
-    if let Some(ref k) = query.sentry_key {
-        let trimmed = k.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    read_oneuptime_token(headers)
+        _ => header,
+    };
+    pairs.split(',').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        // The first sentry_key pair decides, even when it holds no key.
+        name.trim()
+            .eq_ignore_ascii_case("sentry_key")
+            .then(|| usable_key(value))
+    })?
 }
 
 async fn write_sentry_rows(
