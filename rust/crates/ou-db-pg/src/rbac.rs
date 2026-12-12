@@ -7,7 +7,9 @@ use crate::metadata::{
     join_table_columns, operational_wildcard_for, parent_access_rule, target_table_of,
     BillingPlanGateRegistry, OwnerTableRegistry,
 };
-use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserPermission};
+use crate::props::{
+    DatabaseRequestType, DbError, InteractionProps, UserPermission, UserTenantAccessPermission,
+};
 use crate::query::{
     extract_uuid, sanitize_retired_query, validate_uuid, ScopePredicate, ScopedQueryBranch,
 };
@@ -18,6 +20,16 @@ use uuid::Uuid;
 
 /// Minimum SCIM bearer token length permitted during tighten-only rotation without Enterprise license.
 pub const MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH: usize = 32;
+
+/// The teams a block comes from, said after "is blocked": `" by team Ops, Sec"`, or nothing
+/// when no team is named.
+fn team_clause(teams: &[String]) -> String {
+    if teams.is_empty() {
+        String::new()
+    } else {
+        format!(" by team {}", teams.join(", "))
+    }
+}
 
 /// Summary of a caller's effective allow/block permissions in one project (parity with `HeldPermissions.ts`).
 #[derive(Debug, Clone, Default)]
@@ -460,11 +472,7 @@ impl RbacEngine {
         let wildcard = operational_wildcard_for(table, op);
 
         if let Some((blocked_perm, teams)) = held.find_table_wide_block(accepted) {
-            let team_clause = if teams.is_empty() {
-                String::new()
-            } else {
-                format!(" by team {}", teams.join(", "))
-            };
+            let team_clause = team_clause(&teams);
             return Err(self.deny(
                 props,
                 format!(
@@ -495,11 +503,7 @@ impl RbacEngine {
             let read_accepted = table.read_permissions();
             let read_wc = operational_wildcard_for(table, DatabaseRequestType::Read);
             if let Some((blocked_perm, teams)) = held.find_table_wide_block(read_accepted) {
-                let team_clause = if teams.is_empty() {
-                    String::new()
-                } else {
-                    format!(" by team {}", teams.join(", "))
-                };
+                let team_clause = team_clause(&teams);
                 return Err(self.deny(
                     props,
                     format!(
@@ -603,22 +607,18 @@ impl RbacEngine {
 
         let mut branches = Vec::new();
         let mut combined_withholding = ColumnWithholdingPlan::default();
-        let mut tenant_ids: Vec<String> = props
-            .user_tenant_access_permission
-            .keys()
-            .cloned()
-            .collect();
-        tenant_ids.sort();
+        let mut tenants: Vec<(&String, &UserTenantAccessPermission)> =
+            props.user_tenant_access_permission.iter().collect();
+        tenants.sort_by(|a, b| a.0.cmp(b.0));
 
-        for tid in tenant_ids {
-            let Some(access) = props.tenant_access(&tid) else {
-                continue;
-            };
+        for (tid, own_access) in tenants {
+            // The lookup every check makes; a tenant the caller holds access in always has it.
+            let access = props.tenant_access(tid).unwrap_or(own_access);
             // Skip projects awaiting SSO sign-in (except Project table itself so UI can show SSO prompt).
             if access.is_sso_sign_in_awaited && table.table_name != "Project" {
                 continue;
             }
-            let pinned = props.pinned_to_tenant(&tid);
+            let pinned = props.pinned_to_tenant(tid);
             if let Ok(res) = self.check_single_tenant_query(
                 table,
                 raw_query,
@@ -909,33 +909,30 @@ impl RbacEngine {
                         predicates.push(ScopePredicate::False);
                     }
                 }
-                1 => {
-                    if let Some(only) = positive_branches.into_iter().next() {
-                        predicates.push(only);
-                    }
-                }
+                1 => predicates.extend(positive_branches),
                 _ => {
                     predicates.push(ScopePredicate::Or(positive_branches));
                 }
             }
         }
 
-        // 3. @CanAccessIfCanReadOn parent inheritance
-        if let Some(parent_rule) = parent_access_rule(table) {
-            if let Some(parent_table) = find_table(&parent_rule.parent_table) {
-                let parent_preds = self.build_record_scope_predicates(
-                    parent_table,
-                    props,
-                    DatabaseRequestType::Read,
-                    held,
-                )?;
-                if !parent_preds.is_empty() {
-                    predicates.push(ScopePredicate::ParentReadable {
-                        child_fk_column: parent_rule.parent_fk_column,
-                        parent_table: parent_rule.parent_table,
-                        parent_predicates: parent_preds,
-                    });
-                }
+        // 3. @CanAccessIfCanReadOn parent inheritance (every parent a rule names is a table).
+        let parent = parent_access_rule(table).and_then(|rule| {
+            find_table(&rule.parent_table).map(|parent_table| (rule, parent_table))
+        });
+        if let Some((parent_rule, parent_table)) = parent {
+            let parent_preds = self.build_record_scope_predicates(
+                parent_table,
+                props,
+                DatabaseRequestType::Read,
+                held,
+            )?;
+            if !parent_preds.is_empty() {
+                predicates.push(ScopePredicate::ParentReadable {
+                    child_fk_column: parent_rule.parent_fk_column,
+                    parent_table: parent_rule.parent_table,
+                    parent_predicates: parent_preds,
+                });
             }
         }
 
@@ -985,41 +982,43 @@ impl RbacEngine {
                         continue;
                     }
                     "OwnedBy" => {
-                        if let Some(entry) = OwnerTableRegistry::get(table.table_name) {
-                            if let Some(ut) = find_table(entry.owner_user_table) {
-                                self.check_table_permission(
-                                    ut,
-                                    props,
-                                    DatabaseRequestType::Read,
-                                    held,
-                                )?;
-                            }
+                        // A read of the owner table (every one the registry names is a table).
+                        if let Some(ut) = OwnerTableRegistry::get(table.table_name)
+                            .and_then(|entry| find_table(entry.owner_user_table))
+                        {
+                            self.check_table_permission(
+                                ut,
+                                props,
+                                DatabaseRequestType::Read,
+                                held,
+                            )?;
                         }
                         continue;
                     }
                     "LinkedTo" => {
                         if let Some(rels) = val.get("relations").and_then(Value::as_object) {
                             for rel_name in rels.keys() {
-                                if let Some(link) =
+                                // A read of the link table, or of the relation's table: every
+                                // one the registry or the schema names is a table.
+                                if let Some(lt) =
                                     find_link_table_relation(table.table_name, rel_name)
+                                        .and_then(|link| find_table(link.link_table))
                                 {
-                                    if let Some(lt) = find_table(link.link_table) {
-                                        self.check_table_permission(
-                                            lt,
-                                            props,
-                                            DatabaseRequestType::Read,
-                                            held,
-                                        )?;
-                                    }
-                                } else if let Some(rel) = find_relation(table, rel_name) {
-                                    if let Some(target) = target_table_of(rel) {
-                                        self.check_table_permission(
-                                            target,
-                                            props,
-                                            DatabaseRequestType::Read,
-                                            held,
-                                        )?;
-                                    }
+                                    self.check_table_permission(
+                                        lt,
+                                        props,
+                                        DatabaseRequestType::Read,
+                                        held,
+                                    )?;
+                                } else if let Some(target) =
+                                    find_relation(table, rel_name).and_then(target_table_of)
+                                {
+                                    self.check_table_permission(
+                                        target,
+                                        props,
+                                        DatabaseRequestType::Read,
+                                        held,
+                                    )?;
                                 } else if find_column(table, rel_name).is_some() {
                                     self.check_single_query_column(
                                         table, rel_name, props, held, read_wc,
@@ -1083,11 +1082,7 @@ impl RbacEngine {
         }
         let col_perms = col.read_permissions();
         if let Some((blocked, teams)) = held.find_table_wide_block(col_perms) {
-            let team_clause = if teams.is_empty() {
-                String::new()
-            } else {
-                format!(" by team {}", teams.join(", "))
-            };
+            let team_clause = team_clause(&teams);
             return Err(self.deny(
                 props,
                 format!(
@@ -1127,12 +1122,11 @@ impl RbacEngine {
             if val == &Value::Bool(false) || val.is_null() || is_retired_column(table, key) {
                 continue;
             }
-            if let Some(rel) = find_relation(table, key) {
-                if let Some(target) = target_table_of(rel) {
-                    self.check_table_permission(target, props, DatabaseRequestType::Read, held)?;
-                    if let Some(nested) = val.as_object() {
-                        let _ = self.check_select_permission(target, nested, props, held)?;
-                    }
+            // A relation: a read of the table it points at (every relation points at one).
+            if let Some(target) = find_relation(table, key).and_then(target_table_of) {
+                self.check_table_permission(target, props, DatabaseRequestType::Read, held)?;
+                if let Some(nested) = val.as_object() {
+                    let _ = self.check_select_permission(target, nested, props, held)?;
                 }
                 continue;
             }
@@ -1153,11 +1147,7 @@ impl RbacEngine {
                 ));
             }
             if let Some((blocked, teams)) = held.find_table_wide_block(col_perms) {
-                let team_clause = if teams.is_empty() {
-                    String::new()
-                } else {
-                    format!(" by team {}", teams.join(", "))
-                };
+                let team_clause = team_clause(&teams);
                 return Err(self.deny(
                     props,
                     format!(
@@ -1271,19 +1261,17 @@ impl RbacEngine {
                 filtered.insert(key.clone(), val.clone());
                 continue;
             }
-            if let Some(rel) = find_relation(table, key) {
-                if let Some(target) = target_table_of(rel) {
-                    if self
-                        .check_table_permission(target, props, DatabaseRequestType::Read, &held)
-                        .is_ok()
-                    {
-                        if let Some(nested) = val.as_object() {
-                            let clean_nested =
-                                self.without_unreadable_columns(target, nested, props);
-                            filtered.insert(key.clone(), Value::Object(clean_nested));
-                        } else {
-                            filtered.insert(key.clone(), val.clone());
-                        }
+            // A relation: kept when the table it points at may be read.
+            if let Some(target) = find_relation(table, key).and_then(target_table_of) {
+                if self
+                    .check_table_permission(target, props, DatabaseRequestType::Read, &held)
+                    .is_ok()
+                {
+                    if let Some(nested) = val.as_object() {
+                        let clean_nested = self.without_unreadable_columns(target, nested, props);
+                        filtered.insert(key.clone(), Value::Object(clean_nested));
+                    } else {
+                        filtered.insert(key.clone(), val.clone());
                     }
                 }
                 continue;
@@ -1327,11 +1315,7 @@ impl RbacEngine {
                 }
                 let perms = col.read_permissions();
                 if let Some((blocked, teams)) = held.find_table_wide_block(perms) {
-                    let team_clause = if teams.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" by team {}", teams.join(", "))
-                    };
+                    let team_clause = team_clause(&teams);
                     return Err(self.deny(
                         props,
                         format!(
@@ -1425,11 +1409,7 @@ impl RbacEngine {
                     let perms = col.create_permissions();
                     if col.name != "_id" {
                         if let Some((blocked, teams)) = held.find_table_wide_block(perms) {
-                            let team_clause = if teams.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" by team {}", teams.join(", "))
-                            };
+                            let team_clause = team_clause(&teams);
                             return Err(self.deny(
                                 props,
                                 format!(
@@ -1560,11 +1540,7 @@ impl RbacEngine {
                 }
                 let perms = col.update_permissions();
                 if let Some((blocked, teams)) = held.find_table_wide_block(perms) {
-                    let team_clause = if teams.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" by team {}", teams.join(", "))
-                    };
+                    let team_clause = team_clause(&teams);
                     return Err(self.deny(
                         props,
                         format!(
