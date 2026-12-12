@@ -2,21 +2,67 @@
 //! timeline engine, monitor groups, probes and packet captures.
 
 use crate::support::*;
+use axum::http::StatusCode;
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput, TimelineDeleteResult, UptimeSummary,
     MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE, MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
 };
-use ou_domain_core::{CoreStore, DomainError, MonitorRecord, MonitorStatusTimelineRow};
+use ou_domain_core::{
+    CoreDomainConfig, CoreStore, DomainError, MonitorRecord, MonitorStatusTimelineRow,
+};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+const NO_ACCESS: &str = "You do not have access to this project.";
+
 const MONITOR: &str = "21000000-0000-4000-8000-000000000001";
+const SECOND_MONITOR: &str = "21000000-0000-4000-8000-000000000002";
+const KUBERNETES_MONITOR: &str = "21000000-0000-4000-8000-000000000003";
+const SERVER_MONITOR: &str = "21000000-0000-4000-8000-000000000004";
+const FOREIGN_MONITOR: &str = "21000000-0000-4000-8000-000000000009";
+const MISSING: &str = "99999999-9999-4999-8999-999999999999";
 
 const OPERATIONAL: &str = "5a000000-0000-4000-8000-000000000001";
 const OFFLINE: &str = "5a000000-0000-4000-8000-000000000002";
 const DEGRADED: &str = "5a000000-0000-4000-8000-000000000003";
 
 const MINUTE: i64 = 60_000;
+const DAY: i64 = 86_400_000;
+
+#[derive(Clone, Copy)]
+enum Verb {
+    Get,
+    Post,
+}
+
+fn request<'a>(fx: &'a Fixture, verb: Verb, uri: &str) -> Call<'a> {
+    match verb {
+        Verb::Get => fx.get(uri),
+        Verb::Post => fx.post(uri),
+    }
+}
+
+/// The refusals of a route that takes any principal of the project - a
+/// member or one of its API keys: nobody signed in (401), no project named
+/// (400), and somebody outside the project (422).
+async fn assert_needs_a_project_principal(fx: &Fixture, verb: Verb, uri: &str) -> TestResult {
+    request(fx, verb, uri)
+        .project(PROJECT)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    request(fx, verb, uri)
+        .bearer(&fx.owner)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    request(fx, verb, uri)
+        .as_outsider()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
+    Ok(())
+}
 
 /// An active monitor of `kind` in `project`, up, with no template, device or
 /// probe.
@@ -95,6 +141,21 @@ fn without_ids(value: impl serde::Serialize) -> Res<Value> {
     let mut value = serde_json::to_value(value)?;
     strip(&mut value)?;
     Ok(value)
+}
+
+/// `MONITOR`, an active API monitor, and `SECOND_MONITOR`, an inactive
+/// website monitor with monitoring off, in `PROJECT`; `FOREIGN_MONITOR` in
+/// `OTHER_PROJECT`.
+fn seed_monitors(fx: &Fixture) {
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
+    fx.store.insert_monitor(MonitorRecord {
+        is_active: false,
+        is_monitoring_off: true,
+        ..monitor(SECOND_MONITOR, PROJECT, "Old site", "Website")
+    });
+    fx.store
+        .insert_monitor(monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"));
 }
 
 async fn stored_monitor(fx: &Fixture, id: &str) -> Res<MonitorRecord> {
@@ -491,4 +552,380 @@ async fn deleting_only_the_current_status_event_is_refused() -> TestResult {
         }
     );
     Ok(())
+}
+
+// ============================================================================
+// MonitorAPI
+// ============================================================================
+
+/// The query is handed to the AI converter with its format, `promql` when
+/// none is given.
+#[tokio::test]
+async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/monitor/import/convert-query-with-ai";
+    let reply = fx
+        .post(uri)
+        .as_member()
+        .json(json!({ "query": "avg:system.cpu.user{*}", "sourceFormat": "datadog" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "sourceFormat": "datadog",
+            "convertedQuery": "oneuptime_metric(avg:system.cpu.user{*})",
+            "confidence": 0.95,
+        })
+    );
+    let reply = fx
+        .post(uri)
+        .as_api_key()
+        .json(json!({ "query": "up" }))
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "sourceFormat": "promql",
+            "convertedQuery": "oneuptime_metric(up)",
+            "confidence": 0.95,
+        })
+    );
+
+    for body in [json!({}), json!({ "query": "  " }), json!({ "query": 3 })] {
+        fx.post(uri)
+            .as_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "query is required.");
+    }
+    fx.post(uri)
+        .as_owner()
+        .raw(b"{not json")
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
+    fx.post(uri)
+        .as_owner()
+        .json(json!(["up"]))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        );
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that counts the project's monitors
+/// and calls every active one covered.
+#[tokio::test]
+async fn recommendation_coverage_counts_the_projects_active_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let uri = "/api/monitor/recommendation-coverage";
+    let reply = fx.post(uri).as_api_key().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "totalMonitors": 2,
+            "activeMonitors": 1,
+            "coveredRecommendations": 1,
+        })
+    );
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that lists the project's
+/// Kubernetes monitors, whatever the cluster.
+#[tokio::test]
+async fn kubernetes_warning_event_monitors_are_the_projects_kubernetes_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    fx.store.insert_monitor(monitor(
+        KUBERNETES_MONITOR,
+        PROJECT,
+        "Cluster events",
+        "kubernetes",
+    ));
+    fx.store.insert_monitor(monitor(
+        FOREIGN_MONITOR,
+        OTHER_PROJECT,
+        "Their cluster",
+        "Kubernetes",
+    ));
+    let uri = "/api/monitor/kubernetes-warning-events-monitors";
+    let reply = fx
+        .post(uri)
+        .as_member()
+        .json(json!({ "clusterId": "prod-eu" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "clusterId": "prod-eu",
+            "monitors": [{ "id": KUBERNETES_MONITOR, "name": "Cluster events" }],
+        })
+    );
+    let reply = fx.post(uri).as_member().send().await?;
+    assert_eq!(reply.json["clusterId"], "default");
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that lists the project's server
+/// monitors, whatever the host.
+#[tokio::test]
+async fn host_service_monitors_are_the_projects_server_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    fx.store
+        .insert_monitor(monitor(SERVER_MONITOR, PROJECT, "web-01", "Server"));
+    let uri = "/api/monitor/host-service-monitors";
+    let reply = fx
+        .post(uri)
+        .as_member()
+        .json(json!({ "hostId": "host-1" }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "hostId": "host-1",
+            "monitors": [{ "id": SERVER_MONITOR, "name": "web-01" }],
+        })
+    );
+    let reply = fx.post(uri).as_member().send().await?;
+    assert_eq!(reply.json["hostId"], "");
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that never finds an open incident
+/// or alert.
+#[tokio::test]
+async fn a_series_has_no_open_records() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/monitor/series-open-records";
+    let reply = fx
+        .post(uri)
+        .as_member()
+        .json(json!({ "monitorId": MONITOR }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "projectId": PROJECT,
+            "monitorId": MONITOR,
+            "openIncidents": [],
+            "openAlerts": [],
+        })
+    );
+    let reply = fx.post(uri).as_member().send().await?;
+    assert_eq!(reply.json["monitorId"], "");
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that lists every monitor of the
+/// project with its switches.
+#[tokio::test]
+async fn listing_telemetry_lists_the_projects_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let uri = "/api/monitor/list-telemetry";
+    let reply = fx.post(uri).as_member().send().await?;
+    reply.assert_ok();
+    let mut items = reply.json["items"].as_array().ok_or("no items")?.clone();
+    items.sort_by_key(|item| item["monitorId"].to_string());
+    assert_eq!(
+        items,
+        [
+            json!({ "monitorId": MONITOR, "name": "API", "isActive": true, "isMonitoringOff": false }),
+            json!({
+                "monitorId": SECOND_MONITOR,
+                "name": "Old site",
+                "isActive": false,
+                "isMonitoringOff": true,
+            }),
+        ]
+    );
+    assert_needs_a_project_principal(&fx, Verb::Post, uri).await
+}
+
+/// The project's active monitors against one configured limit. Node reads
+/// the limit of the project's plan (`ActiveMonitorLimit`), which is not
+/// ported yet.
+#[tokio::test]
+async fn the_active_monitor_limit_counts_the_projects_active_monitors() -> TestResult {
+    let uri = "/api/monitor/active-monitor-limit";
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let reply = fx.get(uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "currentCount": 1, "limit": 100, "remaining": 99, "isLimitReached": false })
+    );
+    assert_needs_a_project_principal(&fx, Verb::Get, uri).await?;
+
+    let fx = Fixture::build(
+        CoreDomainConfig {
+            active_monitor_limit: 1,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    seed_monitors(&fx);
+    let reply = fx.get(uri).as_api_key().send().await?;
+    assert_eq!(
+        reply.json,
+        json!({ "currentCount": 1, "limit": 1, "remaining": 0, "isLimitReached": true })
+    );
+    Ok(())
+}
+
+/// A monitor of the caller's project is refreshed through its probes; any
+/// other id is not found.
+#[tokio::test]
+async fn a_monitor_of_the_project_is_refreshed() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let uri = format!("/api/monitor/refresh-status/{MONITOR}");
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "projectId": PROJECT, "monitorId": MONITOR, "refreshed": true })
+    );
+    for id in [FOREIGN_MONITOR, MISSING] {
+        fx.get(&format!("/api/monitor/refresh-status/{id}"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    }
+    fx.get("/api/monitor/refresh-status/nope")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// Uptime over the thirty days to now, or over `startMs`..`endMs`; values
+/// that are not numbers fall back to those defaults.
+#[tokio::test]
+async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let t = fx.now_ms();
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("e1", OPERATIONAL, true, t - 40 * DAY, Some(t - 15 * DAY)),
+                event("e2", OFFLINE, false, t - 15 * DAY, None),
+            ],
+        )
+        .await?;
+    let uri = format!("/api/monitor/uptime-summary/{MONITOR}");
+    let thirty_days = json!({
+        "monitorId": MONITOR,
+        "summary": {
+            "monitoredMs": 30 * DAY,
+            "operationalMs": 15 * DAY,
+            "downtimeMs": 15 * DAY,
+            "monitoringOffMs": 0,
+            "uptimePercentage": 50.0,
+        },
+    });
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, thirty_days);
+    let reply = fx
+        .get(&format!("{uri}?startMs=never&endMs=soon"))
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(reply.json, thirty_days);
+
+    let reply = fx
+        .get(&format!(
+            "{uri}?startMs={}&endMs={}",
+            t - 18 * DAY,
+            t - 14 * DAY
+        ))
+        .as_api_key()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorId": MONITOR,
+            "summary": {
+                "monitoredMs": 4 * DAY,
+                "operationalMs": 3 * DAY,
+                "downtimeMs": DAY,
+                "monitoringOffMs": 0,
+                "uptimePercentage": 75.0,
+            },
+        })
+    );
+
+    fx.get(&format!("/api/monitor/uptime-summary/{FOREIGN_MONITOR}"))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    fx.get("/api/monitor/uptime-summary/nope")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// Not ported from Node yet: a stand-in that returns the cloud resources
+/// stored on the monitor.
+#[tokio::test]
+async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    fx.store.insert_monitor(MonitorRecord {
+        suggested_cloud_resources: vec!["arn:aws:ec2:us-east-1:1:instance/i-1".to_string()],
+        ..monitor(MONITOR, PROJECT, "API", "API")
+    });
+    let uri = format!("/api/monitor/cloud-resource-suggestions/{MONITOR}");
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorId": MONITOR,
+            "suggestions": ["arn:aws:ec2:us-east-1:1:instance/i-1"],
+        })
+    );
+    fx.get(&format!(
+        "/api/monitor/cloud-resource-suggestions/{FOREIGN_MONITOR}"
+    ))
+    .as_owner()
+    .send()
+    .await?
+    .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    fx.get("/api/monitor/cloud-resource-suggestions/nope")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
 }
