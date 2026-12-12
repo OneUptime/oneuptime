@@ -2601,7 +2601,9 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     let mut repeated_origin = HeaderMap::new();
     repeated_origin.append("webhook-request-origin", HeaderValue::from_static("a.com"));
     repeated_origin.append("webhook-request-origin", HeaderValue::from_static("b.com"));
-    assert!(!CorsConfig::is_cloud_events_validation(
+    // Node joins a repeated header into one string: still a handshake, but its
+    // "a.com, b.com" is no host name, so it is not answered.
+    assert!(CorsConfig::is_cloud_events_validation(
         &Method::OPTIONS,
         &repeated_origin
     ));

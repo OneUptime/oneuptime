@@ -1229,10 +1229,14 @@ impl Default for CorsConfig {
 impl CorsConfig {
     /// Returns `true` for a CloudEvents `OPTIONS` validation handshake
     /// (`WebHook-Request-Origin` present and `Access-Control-Request-Method` absent).
+    ///
+    /// Present means sent at all, as `WebhookVerification.isCloudEventsValidation`
+    /// reads it: Node's HTTP parser hands it an empty value as `""` and a repeated
+    /// one joined into one string, and neither is `null`.
     pub fn is_cloud_events_validation(method: &Method, headers: &HeaderMap) -> bool {
         method == Method::OPTIONS
-            && single_header(headers, CLOUD_EVENTS_REQUEST_ORIGIN_HEADER).is_some()
-            && single_header(headers, "access-control-request-method").is_none()
+            && headers.contains_key(CLOUD_EVENTS_REQUEST_ORIGIN_HEADER)
+            && !headers.contains_key("access-control-request-method")
     }
 
     /// Builds the CloudEvents 1.0 `OPTIONS` validation `200 OK` response echoing a

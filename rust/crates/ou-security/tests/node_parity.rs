@@ -748,3 +748,40 @@ fn gzip_refusals_are_worded_as_node_words_them() {
         "The request body is not the gzip or deflate data its Content-Encoding header says it is, so this did not finish. Compress the body as the header says, or send it uncompressed without the header."
     );
 }
+
+/// `isCloudEventsValidation` asks only whether each header was sent: Node's
+/// parser hands an empty value over as `""` and a repeated one joined, and neither
+/// is `null`.
+#[test]
+fn a_cloud_events_handshake_is_told_by_which_headers_were_sent() -> TestResult {
+    use axum::http::{HeaderMap, HeaderValue, Method};
+    let headers =
+        |pairs: &[(&'static str, &'static str)]| -> Result<HeaderMap, Box<dyn std::error::Error>> {
+            let mut map = HeaderMap::new();
+            for (name, value) in pairs {
+                map.append(*name, HeaderValue::from_str(value)?);
+            }
+            Ok(map)
+        };
+    let handshake = |map: &HeaderMap| CorsConfig::is_cloud_events_validation(&Method::OPTIONS, map);
+
+    assert!(handshake(&headers(&[("webhook-request-origin", "")])?));
+    assert!(handshake(&headers(&[
+        ("webhook-request-origin", "a.example"),
+        ("webhook-request-origin", "b.example"),
+    ])?));
+    assert!(!handshake(&headers(&[
+        ("webhook-request-origin", "a.example"),
+        ("access-control-request-method", ""),
+    ])?));
+    assert!(!handshake(&headers(&[
+        ("webhook-request-origin", "a.example"),
+        ("access-control-request-method", "POST"),
+        ("access-control-request-method", "GET"),
+    ])?));
+    assert!(!CorsConfig::is_cloud_events_validation(
+        &Method::GET,
+        &headers(&[("webhook-request-origin", "a.example")])?
+    ));
+    Ok(())
+}
