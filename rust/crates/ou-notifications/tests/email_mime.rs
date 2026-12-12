@@ -4,7 +4,8 @@ mod email_support;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use email_support::{message, TestResult};
+use email_support::{message, TestResult, TINY_PNG_B64};
+use ou_markdown::email::EmailInlineImage;
 use ou_notifications::email::{build_mime_message, EmailFileAttachment};
 
 #[test]
@@ -31,7 +32,7 @@ fn a_long_attachment_is_wrapped_in_76_character_lines_without_losing_any() {
     });
     let mime = build_mime_message(&email);
     let (_, part) = mime
-        .split_once("filename=\"report.bin\"\r\n\r\n")
+        .split_once("filename=report.bin\r\n\r\n")
         .unwrap_or_default();
     let lines: Vec<&str> = part
         .split("\r\n")
@@ -352,5 +353,240 @@ fn every_header_of_a_message_in_any_script_is_ascii_within_76_characters() -> Te
         .ok_or("headers, then the body")?;
     assert!(head.is_ascii(), "{head}");
     assert!(head.split("\r\n").all(|l| l.len() <= 76), "{head}");
+    Ok(())
+}
+
+/// The `Content-Type` and `Content-Disposition` of the attachment named `name`
+/// (sent as `application/pdf`), as written.
+fn attachment_headers(name: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let mut email = message("<p>Report attached</p>");
+    email.attachments.push(EmailFileAttachment {
+        file_name: name.to_owned(),
+        mime_type: "application/pdf".to_owned(),
+        base64: STANDARD.encode("hello"),
+    });
+    let mime = build_mime_message(&email);
+    let start = mime
+        .find("Content-Type: application/pdf")
+        .ok_or("the attachment's part")?;
+    let (part, _) = mime[start..].split_once("\r\n\r\n").ok_or("its headers")?;
+    let content_type = header(part, "Content-Type").ok_or("its Content-Type")?;
+    let disposition = header(part, "Content-Disposition").ok_or("its Content-Disposition")?;
+    Ok((content_type.to_owned(), disposition.to_owned()))
+}
+
+// What nodemailer's MailComposer writes for an attachment of each name.
+
+#[test]
+fn a_plain_file_name_goes_as_it_is() -> TestResult {
+    assert_eq!(
+        attachment_headers("report.pdf")?,
+        (
+            "Content-Type: application/pdf; name=report.pdf".to_owned(),
+            "Content-Disposition: attachment; filename=report.pdf".to_owned()
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_name_with_a_blank_or_a_special_goes_quoted() -> TestResult {
+    for name in ["my report (final).pdf", "x'y.pdf", "-dash.pdf"] {
+        assert_eq!(
+            attachment_headers(name)?,
+            (
+                format!("Content-Type: application/pdf; name=\"{name}\""),
+                format!("Content-Disposition: attachment; filename=\"{name}\"")
+            )
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_name_beyond_ascii_goes_as_encoded_words_and_rfc_2231_sections() -> TestResult {
+    assert_eq!(
+        attachment_headers("Bericht über Störungen.pdf")?,
+        (
+            "Content-Type: application/pdf;\r\n name=\"=?UTF-8?Q?Bericht_=C3=BCber_St=C3=B6rungen=2Epdf?=\"".to_owned(),
+            "Content-Disposition: attachment;\r\n filename*0*=utf-8''Bericht%20%C3%BCber%20St%C3%B6rungen.pdf".to_owned()
+        )
+    );
+    assert_eq!(
+        attachment_headers("障害レポート.pdf")?,
+        (
+            "Content-Type: application/pdf;\r\n name=\"=?UTF-8?B?6Zqc5a6z44Os44Od44O844OILnBkZg==?=\"".to_owned(),
+            "Content-Disposition: attachment;\r\n filename*0*=utf-8''%E9%9A%9C%E5%AE%B3%E3%83%AC%E3%83%9D;\r\n filename*1*=%E3%83%BC%E3%83%88.pdf".to_owned()
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn a_plain_run_in_a_long_file_name_is_written_again_encoded_when_it_has_room() -> TestResult {
+    // A section that begins on a character needing no encoding stays plain
+    // until one that does; with room for it, the section starts over encoded.
+    assert_eq!(
+        attachment_headers("Monatsbericht für den Zeitraum Januar bis Dezember 2026 – endgültige Fassung.pdf")?,
+        (
+            "Content-Type: application/pdf;\r\n name=\"=?UTF-8?Q?Monatsbericht_f=C3=BCr_den_Zeitraum_Janu?=\r\n =?UTF-8?Q?ar_bis_Dezember_2026_=E2=80=93_endg?=\r\n =?UTF-8?Q?=C3=BCltige_Fassung=2Epdf?=\"".to_owned(),
+            "Content-Disposition: attachment;\r\n filename*0*=utf-8''Monatsbericht%20f%C3%BCr%20den%20Zeitraum;\r\n filename*1*=%20Januar%20bis%20Dezember%202026%20%E2%80%93%20e;\r\n filename*2*=ndg%C3%BCltige%20Fassung.pdf".to_owned()
+        )
+    );
+    // A last section with nothing to encode stays plain.
+    let name = format!("{} ä.txt", "a".repeat(82));
+    assert_eq!(
+        attachment_headers(&name)?,
+        (
+            format!("Content-Type: application/pdf;\r\n name=\"=?UTF-8?Q?{a40}?=\r\n =?UTF-8?Q?{a40}?=\r\n =?UTF-8?Q?aa_=C3=A4=2Etxt?=\"", a40 = "a".repeat(40)),
+            format!("Content-Disposition: attachment;\r\n filename*0*=utf-8''{};\r\n filename*1*={}%20%C3%A4;\r\n filename*2=.txt", "a".repeat(42), "a".repeat(40))
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn a_plain_run_without_room_for_an_encoded_character_ends_its_section() -> TestResult {
+    assert_eq!(
+        attachment_headers("monthly-availability-and-incident-report-for-every-monitor-in-the-eu-west-and-central-für-2026.pdf")?,
+        (
+            "Content-Type: application/pdf;\r\n name=\"=?UTF-8?Q?monthly-availability-and-incident-report?=\r\n =?UTF-8?Q?-for-every-monitor-in-the-eu-west-and-ce?=\r\n =?UTF-8?Q?ntral-f=C3=BCr-2026=2Epdf?=\"".to_owned(),
+            "Content-Disposition: attachment;\r\n filename*0*=utf-8''monthly-availability-and-incident-report-f;\r\n filename*1=or-every-monitor-in-the-eu-west-and-central-f;\r\n filename*2*=%C3%BCr-2026.pdf".to_owned()
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn a_long_plain_file_name_is_split_into_plain_sections() -> TestResult {
+    assert_eq!(
+        attachment_headers("a-very-long-file-name-for-the-monthly-incident-and-uptime-report-of-2026.pdf")?,
+        (
+            "Content-Type: application/pdf;\r\n name=a-very-long-file-name-for-the-monthly-incident-and-uptime-report-of-2026.pdf".to_owned(),
+            "Content-Disposition: attachment;\r\n filename*0=a-very-long-file-name-for-the-monthly-incident-and;\r\n filename*1=\"-uptime-report-of-2026.pdf\"".to_owned()
+        )
+    );
+    // An apostrophe inside a section needs no quotes.
+    assert_eq!(
+        attachment_headers("it's-a-very-long-file-name-for-the-monthly-incident-and-uptime-report-'.pdf")?,
+        (
+            "Content-Type: application/pdf;\r\n name=\"it's-a-very-long-file-name-for-the-monthly-incident-and-uptime-report-'.pdf\"".to_owned(),
+            "Content-Disposition: attachment;\r\n filename*0=it's-a-very-long-file-name-for-the-monthly-inciden;\r\n filename*1=t-and-uptime-report-'.pdf".to_owned()
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn an_ascii_file_name_a_receiver_could_misread_is_encoded() -> TestResult {
+    let cases = [
+        (
+            "tab\there.pdf",
+            "Content-Type: application/pdf; name=\"=?UTF-8?Q?tab=09here=2Epdf?=\"",
+            "Content-Disposition: attachment; filename*0*=utf-8''tab%09here.pdf",
+        ),
+        (
+            "say \"hi\".pdf",
+            "Content-Type: application/pdf; name=\"=?UTF-8?Q?say_=22hi=22=2Epdf?=\"",
+            "Content-Disposition: attachment; filename*0*=utf-8''say%20%22hi%22.pdf",
+        ),
+        // Plain text that looks like an encoded word would be decoded as one.
+        (
+            "a=?b.pdf",
+            "Content-Type: application/pdf; name=\"a=?b.pdf\"",
+            "Content-Disposition: attachment; filename*0*=utf-8''a%3D%3Fb.pdf",
+        ),
+    ];
+    for (name, content_type, disposition) in cases {
+        assert_eq!(
+            attachment_headers(name)?,
+            (content_type.to_owned(), disposition.to_owned())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_part_without_a_file_name_has_no_name_parameters() -> TestResult {
+    assert_eq!(
+        attachment_headers("")?,
+        (
+            "Content-Type: application/pdf".to_owned(),
+            "Content-Disposition: attachment".to_owned()
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_name_keeps_its_blanks_and_line_breaks_encoded() -> TestResult {
+    let cases = [
+        // A line break goes encoded, never into the header as it is.
+        (
+            "line\r\nbreak.pdf",
+            "Content-Type: application/pdf; name=\"=?UTF-8?Q?line=0D=0Abreak=2Epdf?=\"",
+            "Content-Disposition: attachment; filename*0*=utf-8''line%0D%0Abreak.pdf",
+        ),
+        // Quoted-printable writes a space ending a line or the text as =20.
+        (
+            "a \r\nb.pdf",
+            "Content-Type: application/pdf; name=\"=?UTF-8?Q?a=20=0D=0Ab=2Epdf?=\"",
+            "Content-Disposition: attachment; filename*0*=utf-8''a%20%0D%0Ab.pdf",
+        ),
+        (
+            "Bericht ü ",
+            "Content-Type: application/pdf; name=\"=?UTF-8?Q?Bericht_=C3=BC=20?=\"",
+            "Content-Disposition: attachment; filename*0*=utf-8''Bericht%20%C3%BC%20",
+        ),
+        (
+            " lead.pdf",
+            "Content-Type: application/pdf; name=\" lead.pdf\"",
+            "Content-Disposition: attachment; filename=\" lead.pdf\"",
+        ),
+        (
+            "trail.pdf ",
+            "Content-Type: application/pdf; name=\"trail.pdf \"",
+            "Content-Disposition: attachment; filename=\"trail.pdf \"",
+        ),
+        (
+            "a\\b.pdf",
+            "Content-Type: application/pdf; name=\"a\\\\b.pdf\"",
+            "Content-Disposition: attachment; filename=\"a\\\\b.pdf\"",
+        ),
+    ];
+    for (name, content_type, disposition) in cases {
+        assert_eq!(
+            attachment_headers(name)?,
+            (content_type.to_owned(), disposition.to_owned()),
+            "{name:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inline_image_is_named_as_an_attachment_is() -> TestResult {
+    let mut email = message("<p>Hi <img src=\"cid:pic@x\"></p>");
+    email.inline_images.push(EmailInlineImage {
+        content_id: "pic@x".to_owned(),
+        file_name: "Bericht über Störungen.png".to_owned(),
+        mime_type: "image/png".to_owned(),
+        base64: TINY_PNG_B64.to_owned(),
+        byte_length: 68,
+    });
+    let mime = build_mime_message(&email);
+    let start = mime
+        .find("Content-Type: image/png")
+        .ok_or("the image's part")?;
+    let (part, _) = mime[start..].split_once("\r\n\r\n").ok_or("its headers")?;
+    assert_eq!(
+        header(part, "Content-Type"),
+        Some("Content-Type: image/png;\r\n name=\"=?UTF-8?Q?Bericht_=C3=BCber_St=C3=B6rungen=2Epng?=\"")
+    );
+    assert_eq!(header(part, "Content-ID"), Some("Content-ID: <pic@x>"));
+    assert_eq!(
+        header(part, "Content-Disposition"),
+        Some("Content-Disposition: inline;\r\n filename*0*=utf-8''Bericht%20%C3%BCber%20St%C3%B6rungen.png")
+    );
     Ok(())
 }

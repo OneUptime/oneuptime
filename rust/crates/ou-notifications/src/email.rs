@@ -921,31 +921,32 @@ fn encoded_words(text: &str, q: bool) -> String {
     // 52 less the 12 of `=?UTF-8?Q?` and `?=`: 40 characters of `Q` text, or
     // 30 bytes of text, which base64 writes in 40.
     let budget = if q { 40 } else { 30 };
-    let mut runs = Vec::new();
-    let (mut start, mut spent) = (0, 0);
-    for (at, ch) in text.char_indices() {
-        let cost = if q {
-            q_encoded(ch).len()
+    // Each word's `Q` text, or for `B` the text it encodes.
+    let mut words = vec![String::new()];
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let line_ends = chars.peek().is_none_or(|next| matches!(next, '\r' | '\n'));
+        let piece = if !q {
+            ch.to_string()
+        } else if ch == ' ' && line_ends {
+            // nodemailer runs quoted-printable first, which writes a space
+            // ending the text or a line as `=20`.
+            "=20".to_owned()
         } else {
-            ch.len_utf8()
+            q_encoded(ch)
         };
-        if spent + cost > budget {
-            runs.push(&text[start..at]);
-            (start, spent) = (at, 0);
+        match words.last_mut() {
+            Some(word) if word.len() + piece.len() <= budget => word.push_str(&piece),
+            _ => words.push(piece),
         }
-        spent += cost;
     }
-    runs.push(&text[start..]);
-    let words: Vec<String> = runs
+    let words: Vec<String> = words
         .into_iter()
-        .map(|run| {
+        .map(|word| {
             if q {
-                format!(
-                    "=?UTF-8?Q?{}?=",
-                    run.chars().map(q_encoded).collect::<String>()
-                )
+                format!("=?UTF-8?Q?{word}?=")
             } else {
-                format!("=?UTF-8?B?{}?=", STANDARD.encode(run))
+                format!("=?UTF-8?B?{}?=", STANDARD.encode(word))
             }
         })
         .collect();
@@ -1036,6 +1037,156 @@ fn ses_mailbox(email: &str, name: Option<&str>) -> String {
     }
 }
 
+/// Whether a parameter value holds what nodemailer never writes in a parameter
+/// as it is (`isPlainText(value, true)`): a control character, a quote, or
+/// anything beyond ASCII.
+fn needs_encoding(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c == '"' || !c.is_ascii() || c.is_ascii_control())
+}
+
+/// Whether a parameter value goes in quotes, as nodemailer has it
+/// (`/[\s'"\\;:/=(),<>@[\]?]|^-/`): it holds a blank or a special, or starts
+/// with a hyphen.
+fn needs_quotes(value: &str) -> bool {
+    value.starts_with('-')
+        || value
+            .chars()
+            .any(|c| c.is_ascii_whitespace() || "'\"\\;:/=(),<>@[]?".contains(c))
+}
+
+/// A part's `Content-Type`, named `name` as nodemailer names it
+/// (`MimeNode.buildHeaders`): a name that needs encoding as encoded words,
+/// then quoted, as is any name that needs quotes. A part without a name has
+/// no `name` parameter. A name is never cleaned first: whatever it holds
+/// that a header cannot, a line break included, goes encoded.
+fn named_content_type(mime_type: &str, name: &str) -> String {
+    if name.is_empty() {
+        return mime_type.to_owned();
+    }
+    let param = if needs_encoding(name) {
+        quoted_string(&encoded_words(name, q_encoding_suits(name)))
+    } else if needs_quotes(name) {
+        quoted_string(name)
+    } else {
+        name.to_owned()
+    };
+    format!("{mime_type}; name={param}")
+}
+
+/// A part's `Content-Disposition`, its `filename` as nodemailer writes the
+/// parameter (`mimeFuncs.buildHeaderValue`): plain ASCII under 75 characters
+/// as it is, or quoted; any other as RFC 2231 sections (`buildHeaderParam`),
+/// each of them quoted when it is not encoded and needs it. Text that looks
+/// like an encoded word (`=?`) is not plain (`isPlainParamValue`): a reader
+/// would decode it. A part without a name has no `filename` parameter.
+fn named_disposition(disposition: &str, name: &str) -> String {
+    if name.is_empty() {
+        return disposition.to_owned();
+    }
+    let plain = !needs_encoding(name) && !name.contains("=?");
+    if plain && name.len() < 75 {
+        let value = if needs_quotes(name) {
+            quoted_string(name)
+        } else {
+            name.to_owned()
+        };
+        return format!("{disposition}; filename={value}");
+    }
+    let sections = if plain {
+        let chars: Vec<char> = name.chars().collect();
+        let chunks = chars
+            .chunks(50)
+            .map(|chunk| (chunk.iter().collect(), false));
+        chunks.collect()
+    } else {
+        rfc2231_sections(name)
+    };
+    let params: Vec<String> = sections
+        .into_iter()
+        .enumerate()
+        .map(|(index, (text, encoded))| {
+            // nodemailer's `/[\s"\\;:/=(),<>@[\]?]|^[-']|'$/` for a section.
+            let quote = !encoded
+                && (text.starts_with(['-', '\''])
+                    || text.ends_with('\'')
+                    || text
+                        .chars()
+                        .any(|c| c.is_ascii_whitespace() || "\"\\;:/=(),<>@[]?".contains(c)));
+            let star = if encoded { "*" } else { "" };
+            let value = if quote { quoted_string(&text) } else { text };
+            format!("filename*{index}{star}={value}")
+        })
+        .collect();
+    format!("{disposition}; {}", params.join("; "))
+}
+
+/// One character as RFC 2231 extended text (nodemailer's
+/// `safeEncodeURIComponent`): `A-Z a-z 0-9 - _ . ! ~` as they are, each byte
+/// of anything else as `%XX`.
+fn percent_encoded(ch: char) -> String {
+    if ch.is_ascii_alphanumeric() || "-_.!~".contains(ch) {
+        ch.to_string()
+    } else {
+        ch.to_string()
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect()
+    }
+}
+
+/// `value` as the RFC 2231 sections nodemailer splits a parameter into
+/// (`mimeFuncs.buildHeaderParam(key, value, 50)`), each with whether it is
+/// percent-encoded: under 50 characters a section, the first one encoded and
+/// marked `utf-8''`; a section begun on a character that needs no encoding
+/// stays plain until one that does, which either starts a new section or, if
+/// the plain one has room, has it written again encoded.
+fn rfc2231_sections(value: &str) -> Vec<(String, bool)> {
+    const MAX: usize = 50;
+    let chars: Vec<char> = value.chars().collect();
+    let mut sections = Vec::new();
+    let mut line = String::from("utf-8''");
+    let mut encoded = true;
+    let mut line_start = 0;
+    let mut i = 0;
+    while let Some(&ch) = chars.get(i) {
+        let raw = ch.to_string();
+        let piece = if !encoded && ch == ' ' {
+            raw.clone()
+        } else {
+            percent_encoded(ch)
+        };
+        if !encoded && piece != raw {
+            let plain_as_encoded: usize = line.chars().map(|c| percent_encoded(c).len()).sum();
+            encoded = true;
+            if plain_as_encoded + piece.len() >= MAX {
+                sections.push((std::mem::take(&mut line), false));
+            } else {
+                line.clear();
+                i = line_start;
+                continue;
+            }
+        }
+        if line.len() + piece.len() >= MAX {
+            sections.push((std::mem::take(&mut line), encoded));
+            line = if ch == ' ' {
+                raw.clone()
+            } else {
+                percent_encoded(ch)
+            };
+            encoded = line != raw;
+            line_start = i;
+        } else {
+            line.push_str(&piece);
+        }
+        i += 1;
+    }
+    // Never empty: every pass leaves a character in it.
+    sections.push((line, encoded));
+    sections
+}
+
 /// Builds a standards-compliant RFC 5322 MIME message (`multipart/mixed` ->
 /// `multipart/related` -> `multipart/alternative` with UTF-8 plain text & HTML,
 /// inline CID images, and file attachments).
@@ -1084,19 +1235,19 @@ fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
         ));
         rel.push_str(&format!("\r\n--{rel_boundary}\r\n{alt}"));
         for img in &msg.inline_images {
-            let safe_name = sanitize_header_value(&img.file_name);
+            let name = &img.file_name;
             let safe_cid = sanitize_header_value(&img.content_id);
             let mime_type = sanitize_header_value(&img.mime_type);
             rel.push_str(&format!("--{rel_boundary}\r\n"));
             rel.push_str(&header_line(
                 "Content-Type",
-                &format!("{mime_type}; name=\"{safe_name}\""),
+                &named_content_type(&mime_type, name),
             ));
             rel.push_str("Content-Transfer-Encoding: base64\r\n");
             rel.push_str(&header_line("Content-ID", &format!("<{safe_cid}>")));
             rel.push_str(&header_line(
                 "Content-Disposition",
-                &format!("inline; filename=\"{safe_name}\""),
+                &named_disposition("inline", name),
             ));
             rel.push_str("\r\n");
             rel.push_str(&wrap_base64_76(&img.base64));
@@ -1115,17 +1266,17 @@ fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
         ));
         mix.push_str(&format!("\r\n--{mix_boundary}\r\n{body_with_inline}"));
         for att in &msg.attachments {
-            let safe_name = sanitize_header_value(&att.file_name);
+            let name = &att.file_name;
             let mime_type = sanitize_header_value(&att.mime_type);
             mix.push_str(&format!("--{mix_boundary}\r\n"));
             mix.push_str(&header_line(
                 "Content-Type",
-                &format!("{mime_type}; name=\"{safe_name}\""),
+                &named_content_type(&mime_type, name),
             ));
             mix.push_str("Content-Transfer-Encoding: base64\r\n");
             mix.push_str(&header_line(
                 "Content-Disposition",
-                &format!("attachment; filename=\"{safe_name}\""),
+                &named_disposition("attachment", name),
             ));
             mix.push_str("\r\n");
             mix.push_str(&wrap_base64_76(&att.base64));
