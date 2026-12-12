@@ -345,6 +345,17 @@ fn is_uuid_text(text: &str) -> bool {
         })
 }
 
+/// `IncidentPostmortemActionItemAPI.readId`: an ID from the body, text that is an ID with
+/// nothing around it, or a refusal that names what is missing.
+fn read_body_id(value: Option<&Value>, what: &str) -> Result<String, DomainError> {
+    match value {
+        Some(Value::String(text)) if is_uuid_text(text) => Ok(text.to_lowercase()),
+        _ => Err(DomainError::BadData(format!(
+            "Say which {what} you mean: its id is missing or is not an id."
+        ))),
+    }
+}
+
 /// The text of an ID as `IncidentAPI.parseObjectID` reads one: a string, or a serialized
 /// `ObjectID` (`{"_type": "ObjectID", "value": ...}`). Any other value is no ID.
 fn id_text(value: &Value) -> Option<&str> {
@@ -2170,18 +2181,7 @@ async fn track_action_items_from_postmortem(
     let _user_id = assert_authenticated_user(&props, SIGNED_IN_USER_REQUIRED)?;
     let project_id = assert_tenant_scoped(&props)?;
 
-    let raw_inc = body_map
-        .get("incidentId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "Say which incident you mean: its id is missing or is not an id.".to_string(),
-            )
-        })?;
-    let incident_id = parse_uuid(
-        raw_inc,
-        "Say which incident you mean: its id is missing or is not an id.",
-    )?;
+    let incident_id = read_body_id(body_map.get("incidentId"), "incident")?;
 
     // The incident is read with the caller's props: the database layer refuses a caller who
     // may not read incidents, and one they cannot see is not found.
@@ -2292,35 +2292,8 @@ async fn start_action_item_code_task(
             )
         })?;
 
-    let action_item_id = body_map
-        .get("actionItemId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "Say which action item you mean: its id is missing or is not an id.".to_string(),
-            )
-        })
-        .and_then(|s| {
-            parse_uuid(
-                s,
-                "Say which action item you mean: its id is missing or is not an id.",
-            )
-        })?;
-
-    let repository_id = body_map
-        .get("repositoryId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "Say which repository you mean: its id is missing or is not an id.".to_string(),
-            )
-        })
-        .and_then(|s| {
-            parse_uuid(
-                s,
-                "Say which repository you mean: its id is missing or is not an id.",
-            )
-        })?;
+    let action_item_id = read_body_id(body_map.get("actionItemId"), "action item")?;
+    let repository_id = read_body_id(body_map.get("repositoryId"), "repository")?;
 
     // The item is read with the caller's props: refused without a read permission, and
     // not found when it is another project's or its private incident is out of sight.

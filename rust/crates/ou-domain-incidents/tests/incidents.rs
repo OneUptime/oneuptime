@@ -3734,3 +3734,57 @@ async fn action_item_routes_wait_while_incidents_is_off() -> TestResult {
     }
     Ok(())
 }
+
+/// `IncidentPostmortemActionItemAPI.readId`: each ID is text that is an ID with nothing around
+/// it, or the route says which one it needs; the kind is `PullRequest` or `Test`.
+#[tokio::test]
+async fn action_item_routes_read_ids_as_node_does() -> TestResult {
+    let w = World::new().await?;
+    let owner = w.owner()?;
+    let track = "/incident-postmortem-action-item/track-from-postmortem";
+    let start = "/incident-postmortem-action-item/start-code-task";
+    let say = |what: &str| format!("Say which {what} you mean: its id is missing or is not an id.");
+    let not_ids = [
+        Value::Null,
+        json!(7),
+        json!("42"),
+        json!(format!(" {INC_1} ")),
+        json!(format!("{{{INC_1}}}")),
+        json!(INC_1.replace('-', "")),
+    ];
+    for id in not_ids {
+        let answer = w.post(track, &owner, json!({ "incidentId": id })).await?;
+        assert_refused(&answer, StatusCode::BAD_REQUEST, &say("incident"));
+        let answer = w
+            .post(
+                start,
+                &owner,
+                json!({ "kind": "Test", "actionItemId": id, "repositoryId": REPO_1 }),
+            )
+            .await?;
+        assert_refused(&answer, StatusCode::BAD_REQUEST, &say("action item"));
+        let answer = w
+            .post(
+                start,
+                &owner,
+                json!({ "kind": "Test", "actionItemId": ACTION_1, "repositoryId": id }),
+            )
+            .await?;
+        assert_refused(&answer, StatusCode::BAD_REQUEST, &say("repository"));
+    }
+    for kind in [Value::Null, json!("pullrequest"), json!(1)] {
+        let answer = w
+            .post(
+                start,
+                &owner,
+                json!({ "kind": kind, "actionItemId": ACTION_1, "repositoryId": REPO_1 }),
+            )
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::BAD_REQUEST,
+            "Say what OneUptime AI should write for the action item: PullRequest or Test.",
+        );
+    }
+    Ok(())
+}
