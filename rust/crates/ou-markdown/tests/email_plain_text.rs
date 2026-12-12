@@ -108,6 +108,11 @@ fn a_tag_that_never_ends_leaves_the_tags_after_it_read() {
 }
 
 #[test]
+fn a_single_quoted_value_that_never_closes_ends_no_tag() {
+    assert_eq!(plain("<a b='x<p>one</p><p>two</p>"), "a b='x\n\none\n\ntwo");
+}
+
+#[test]
 fn a_quote_opens_a_value_only_after_an_equals_sign() {
     assert_eq!(plain("<p it's>quoted</p>after"), "quoted\n\nafter");
 }
@@ -304,6 +309,44 @@ fn a_tag_with_no_name_opens_nothing() {
 #[test]
 fn a_byte_order_mark_before_the_html_is_not_text() {
     assert_eq!(plain("\u{FEFF}<p>Hello</p>"), "Hello");
+}
+
+#[test]
+fn an_equals_sign_where_an_attribute_name_starts_is_stepped_past() {
+    assert_eq!(
+        plain(r#"<a ="x" href="https://x.y">link</a>"#),
+        "link (https://x.y)"
+    );
+}
+
+#[test]
+fn an_image_with_no_alt_text_is_left_out() {
+    assert_eq!(plain(r#"<p>a<img src="logo.png">b</p>"#), "ab");
+}
+
+#[test]
+fn a_hidden_void_or_self_closed_element_hides_nothing_after_it() {
+    assert_eq!(
+        plain(r#"<p><input type="hidden" hidden>shown</p>"#),
+        "shown"
+    );
+    assert_eq!(plain("<div hidden/>shown"), "shown");
+}
+
+#[test]
+fn header_cells_outside_a_table_are_parted_by_a_space() {
+    assert_eq!(plain("<tr><th>a</th><th>b</th></tr>"), "a b");
+}
+
+#[test]
+fn cells_outside_a_row_are_not_parted() {
+    assert_eq!(plain("<td>a</td><td>b</td>"), "ab");
+}
+
+#[test]
+fn at_most_one_blank_line_is_kept_in_a_row() {
+    assert_eq!(plain("a<br><br><br><br>b"), "a\n\nb");
+    assert_eq!(plain("<pre>a\n\n\n\nb</pre>"), "a\n\nb");
 }
 
 // ---------------------------------------------------------------------------

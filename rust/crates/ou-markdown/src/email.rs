@@ -2266,12 +2266,9 @@ impl PlainTextWalk {
         false
     }
 
-    /// An element ends: what it leaves after itself.
+    /// An element ends.
     fn close(&mut self, element: OpenElement) {
         let index = self.open.len();
-        if let Some(count) = self.open_names.get_mut(&element.name) {
-            *count -= 1;
-        }
         for stack in [&mut self.tables, &mut self.rows, &mut self.lists] {
             if stack.last() == Some(&index) {
                 stack.pop();
@@ -2280,10 +2277,17 @@ impl PlainTextWalk {
         if element.is_data_cell {
             self.data_cells_open -= 1;
         }
-        if element.is_hidden {
-            return;
+        if !element.is_hidden {
+            self.leave(&element);
         }
+        // Every open element was counted under its name when it opened.
+        self.open_names
+            .entry(element.name)
+            .and_modify(|count| *count -= 1);
+    }
 
+    /// What a shown element leaves after itself when it ends.
+    fn leave(&mut self, element: &OpenElement) {
         if let Some(address) = element.address.as_deref() {
             // Its words are read back only when they are about as long as the address, the
             // only words that can be it: a link around a whole table of links is never read
