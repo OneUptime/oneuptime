@@ -1177,7 +1177,10 @@ async fn not_signed_up(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+    // Whether an address has an account on this server is the server's to
+    // tell, not a project's: master administrators only, like the link
+    // itself (Node's TeamMemberAPI: MasterAdminAuthorization).
+    assert_master_admin(&props)?;
     let members = state
         .store
         .list_team_members_in_project(&project_id)

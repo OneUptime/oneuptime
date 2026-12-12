@@ -1118,10 +1118,19 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
         json!([{ "id": PENDING_MEMBERSHIP, "email": "new@acme.test", "teamId": SUPPORT_TEAM }]);
     let reply = fx
         .post("/api/team-member/not-signed-up")
-        .as_owner()
+        .as_master()
         .send()
         .await?;
     assert_eq!(reply.json, json!({ "data": pending, "count": 1 }));
+    // Whether an address has an account here is the server's to tell.
+    for call in [
+        fx.post("/api/team-member/not-signed-up").as_owner(),
+        fx.post("/api/team-member/not-signed-up").as_api_key(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
     let reply = fx
         .post("/api/team-member/invitation-emails-not-sent")
         .as_owner()
