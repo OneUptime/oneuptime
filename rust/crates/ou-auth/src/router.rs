@@ -57,6 +57,7 @@ use crate::project_sso_confirmation::{
     is_confirmation_signature_valid, is_project_sso_kind, outcome_page, read_new_account_token,
     request_confirmation, request_confirmation_for_new_account, PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
 };
+use crate::request_fields::{self, present_password, typed_text, TextType};
 use crate::saml::{
     create_saml_request_url, filter_project_teams, is_usable_single_logout_url,
     verify_saml_response, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateUser,
@@ -812,8 +813,8 @@ async fn verify_password_credentials(
     data: &Value,
 ) -> Result<UserRecord, AuthError> {
     let settings = state.store.get_global_settings().await?;
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
+    let email = request_fields::email(data, "email")?;
+    let password = request_fields::password(data, "password")?;
 
     let user_opt = state.store.find_user_by_email(email).await?;
     let Some(mut user) = user_opt else {
@@ -985,9 +986,10 @@ async fn handle_signup(
         ));
     }
     let data = payload_data(&body);
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
-    let name = CredentialGuard::assert_present(field_str(data, "name"), "Name", None)?;
+    let email = request_fields::email(data, "email")?;
+    let password = request_fields::password(data, "password")?;
+    let name =
+        CredentialGuard::assert_present(typed_text(data, "name", TextType::Name), "Name", None)?;
     if !is_valid_email(email) {
         return Err(AuthError::BadData("Invalid email address.".to_string()));
     }
@@ -1068,9 +1070,10 @@ async fn handle_first_account(
             return Err(AuthError::BadData("Invalid setup token.".to_string()));
         }
     }
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
-    let name = CredentialGuard::assert_present(field_str(data, "name"), "Name", None)?;
+    let email = request_fields::email(data, "email")?;
+    let password = request_fields::password(data, "password")?;
+    let name =
+        CredentialGuard::assert_present(typed_text(data, "name", TextType::Name), "Name", None)?;
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     let user = state
@@ -1119,8 +1122,8 @@ async fn handle_sign_up_invitation(
         .filter(|i| !i.accepted)
         .ok_or_else(|| AuthError::BadData("Invalid or already used invitation.".to_string()))?;
 
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
-    let name = field_str(data, "name").unwrap_or("Invited User");
+    let password = request_fields::password(data, "password")?;
+    let name = typed_text(data, "name", TextType::Name).unwrap_or("Invited User");
 
     // The token proves the invited mailbox, not the right to an account
     // that is there already: that one signs in as it always does, and its
@@ -1236,7 +1239,7 @@ async fn handle_forgot_password(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
+    let email = request_fields::email(data, "email")?;
     let Some(mut user) = state.store.find_user_by_email(email).await? else {
         return Ok(empty_success());
     };
@@ -1291,7 +1294,7 @@ async fn handle_reset_password(
         "Reset password token",
         Some(INCOMPLETE_RESET_LINK_MESSAGE),
     )?;
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
+    let password = request_fields::password(data, "password")?;
     let hashed = hash_link_token(token, &state.config.encryption_secret);
     let mut user = state
         .store
@@ -1324,7 +1327,7 @@ async fn handle_send_magic_link(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
+    let email = request_fields::email(data, "email")?;
     let token = Uuid::new_v4().to_string();
     let hashed = hash_link_token(&token, &state.config.encryption_secret);
     let Some(mut user) = state.store.find_user_by_email(email).await? else {
@@ -1360,7 +1363,8 @@ async fn handle_verify_email(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "verificationToken")),
+        typed_text(data, "token", TextType::ObjectId)
+            .or_else(|| field_str(data, "verificationToken")),
         "Verification Token",
         None,
     )?;
@@ -1996,8 +2000,7 @@ async fn handle_send_sso_sign_in_links(
     State(_state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    let _email =
-        CredentialGuard::assert_present(field_str(payload_data(&body), "email"), "Email", None)?;
+    let _email = request_fields::email(payload_data(&body), "email")?;
     Ok((
         StatusCode::OK,
         Json(json!({
@@ -4187,6 +4190,32 @@ async fn issue_private_sso_login_code_redirect(
     Ok(Redirect::to(&format!("{}{sep}loginCode={code}", res.public_url)).into_response())
 }
 
+/// The text `data[key]` holds, as `kind`'s Node routes read it: a status
+/// page's through its model (`BaseModel.fromJSON`), so as text or in
+/// `text_type`'s envelope; a dashboard's or a form's as text alone
+/// (`readText`: anything else is no credential).
+fn private_field<'a>(
+    kind: PrivateResourceKind,
+    data: &'a Value,
+    key: &str,
+    text_type: TextType,
+) -> Option<&'a str> {
+    match kind {
+        PrivateResourceKind::StatusPage => typed_text(data, key, text_type),
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form => field_str(data, key),
+    }
+}
+
+/// The status page a sign-in names: its id, as text or the `ObjectID` its
+/// pages send.
+fn status_page_id(data: &Value) -> Result<&str, AuthError> {
+    CredentialGuard::assert_present(
+        typed_text(data, "statusPageId", TextType::ObjectId),
+        "Status Page ID",
+        None,
+    )
+}
+
 async fn private_login_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
@@ -4208,8 +4237,17 @@ async fn private_login_common(
             "This resource signs its visitors in with single sign-on only.".to_string(),
         ));
     }
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
+    let email = CredentialGuard::assert_present(
+        private_field(kind, data, "email", TextType::Email),
+        "Email",
+        None,
+    )?;
+    let password = present_password(private_field(
+        kind,
+        data,
+        "password",
+        TextType::HashedString,
+    ))?;
     let user_opt = state
         .store
         .find_private_user_by_email(kind, resource_id, email)
@@ -4478,7 +4516,11 @@ async fn private_forgot_password_common(
     resource_id: &str,
     data: &Value,
 ) -> Result<Response, AuthError> {
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
+    let email = CredentialGuard::assert_present(
+        private_field(kind, data, "email", TextType::Email),
+        "Email",
+        None,
+    )?;
     if let Some(mut user) = state
         .store
         .find_private_user_by_email(kind, resource_id, email)
@@ -4500,7 +4542,12 @@ async fn private_reset_password_common(
         "Reset Password Token",
         None,
     )?;
-    let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
+    let password = present_password(private_field(
+        kind,
+        data,
+        "password",
+        TextType::HashedString,
+    ))?;
     let mut user = state
         .store
         .find_private_user_by_reset_token(kind, token)
@@ -4569,8 +4616,7 @@ async fn handle_sp_login(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let sp_id =
-        CredentialGuard::assert_present(field_str(data, "statusPageId"), "Status Page ID", None)?;
+    let sp_id = status_page_id(data)?;
     private_login_common(&state, PrivateResourceKind::StatusPage, sp_id, data).await
 }
 
@@ -4603,8 +4649,7 @@ async fn handle_sp_forgot_password(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let sp_id =
-        CredentialGuard::assert_present(field_str(data, "statusPageId"), "Status Page ID", None)?;
+    let sp_id = status_page_id(data)?;
     private_forgot_password_common(&state, PrivateResourceKind::StatusPage, sp_id, data).await
 }
 
@@ -4621,9 +4666,8 @@ async fn handle_sp_send_magic_link(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let sp_id =
-        CredentialGuard::assert_present(field_str(data, "statusPageId"), "Status Page ID", None)?;
-    let email = CredentialGuard::assert_present(field_str(data, "email"), "Email", None)?;
+    let sp_id = status_page_id(data)?;
+    let email = request_fields::email(data, "email")?;
     if let Some(mut user) = state
         .store
         .find_private_user_by_email(PrivateResourceKind::StatusPage, sp_id, email)

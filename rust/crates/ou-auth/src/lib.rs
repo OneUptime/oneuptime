@@ -15,6 +15,7 @@ pub mod oidc;
 pub mod passkeys;
 pub mod project_sso_confirmation;
 pub mod reauthentication;
+pub mod request_fields;
 pub mod router;
 pub mod saml;
 pub mod store;

@@ -1,0 +1,340 @@
+//! The bodies today's clients send (#13895), read as Node reads them.
+//!
+//! The accounts app, the dashboard and a status page post a `ModelForm`:
+//! `BasicForm` makes a `HashedString` of every password field, and
+//! `JSONFunctions.serialize` writes it as `{"_type": "HashedString", "value":
+//! …}`. The bodies below marked "as Node writes it" are what running those
+//! two functions on each form gave. The mobile app writes its own
+//! (`MobileApp/src/api/auth.ts`, `credentialPayload`): the address as an
+//! `Email` and the password as a `HashedString`. A public dashboard's or a
+//! form's sign-in page sends plain text, and its routes read text alone.
+
+use crate::common::{user, App, TestResult, SECRET};
+use axum::http::StatusCode;
+use ou_auth::account_mail::AccountMailKind;
+use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::router::{
+    IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
+};
+use serde_json::{json, Value};
+
+const ADA: &str = "ada@example.com";
+const STATUS_PAGE: &str = "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+const DASHBOARD: &str = "9b4d8e0f-1a2c-4d3e-8f5a-6b7c8d9e0f1a";
+const FORM: &str = "7e2f9a1b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
+const TOKEN: &str = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
+
+/// The password the accounts here have, made at run time.
+fn password() -> String {
+    ["Correct", "Horse", "Battery", "1"].join("-")
+}
+
+/// `value` as a `HashedString`.
+fn hashed(value: &str) -> Value {
+    json!({ "_type": "HashedString", "value": value })
+}
+
+/// The mobile app's `credentialPayload(email, password)`.
+fn mobile_credentials(email: &str, password: &str) -> Value {
+    json!({
+        "email": { "_type": "Email", "value": email },
+        "password": { "_type": "HashedString", "value": password },
+    })
+}
+
+fn message(text: &str) -> Value {
+    json!({ "message": text })
+}
+
+/// Whether `body` is a signed-in answer.
+fn is_signed_in(body: &Value) -> bool {
+    body["token"]
+        .as_str()
+        .is_some_and(|token| !token.is_empty())
+}
+
+#[tokio::test]
+async fn every_client_signs_in_with_what_it_sends() -> TestResult {
+    let app = App::new()?;
+    let password = password();
+    app.store.upsert_user(user(ADA, &password)?).await?;
+    let bodies = [
+        // The accounts app's sign-in page, as Node writes it.
+        json!({ "data": { "email": ADA, "password": hashed(&password) }, "miscDataProps": {} }),
+        // The mobile app's `login`.
+        json!({ "data": mobile_credentials(ADA, &password) }),
+        // An API client's plain text.
+        json!({ "data": { "email": ADA, "password": password } }),
+    ];
+    for body in bodies {
+        let (status, _, answer) = app.post("/api/identity/login", body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+        assert!(is_signed_in(&answer), "{answer}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_password_is_read_as_it_was_typed() -> TestResult {
+    let app = App::new()?;
+    let spaced = format!(" {} ", password());
+    app.store.upsert_user(user(ADA, &spaced)?).await?;
+    let login = |password: &str| json!({ "data": { "email": ADA, "password": hashed(password) } });
+
+    let (status, _, answer) = app.post("/api/identity/login", login(&spaced)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, _, answer) = app.post("/api/identity/login", login(&password())).await?;
+    let refused = message("Invalid login: Email or password does not match.");
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
+
+    // Spaces alone are no password.
+    let (status, _, answer) = app.post("/api/identity/login", login("   ")).await?;
+    let required = message("Password is required.");
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, required));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_field_holds_text_or_its_own_type_and_nothing_else() -> TestResult {
+    let app = App::new()?;
+    let password = password();
+    app.store.upsert_user(user(ADA, &password)?).await?;
+    let wrong_type = json!({ "_type": "Email", "value": password });
+    let no_text = json!({ "_type": "HashedString", "value": 42 });
+    for field in [wrong_type, no_text, json!(42), json!([password])] {
+        let body = json!({ "data": { "email": ADA, "password": field } });
+        let (status, _, answer) = app.post("/api/identity/login", body).await?;
+        let required = message("Password is required.");
+        assert_eq!((status, answer), (StatusCode::BAD_REQUEST, required));
+    }
+    let body =
+        json!({ "data": { "email": { "_type": "Name", "value": ADA }, "password": password } });
+    let (status, _, answer) = app.post("/api/identity/login", body).await?;
+    let required = message("Email is required.");
+    assert_eq!((status, answer), (StatusCode::BAD_REQUEST, required));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sign_up_reads_the_registration_form() -> TestResult {
+    let app = App::new()?;
+    let password = password();
+    // The accounts app's registration page, as Node writes it.
+    let web = json!({
+        "data": { "name": "Ada Lovelace", "email": ADA, "password": hashed(&password) },
+        "miscDataProps": {},
+    });
+    let (status, _, answer) = app.post("/api/identity/signup", web).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let account = app.account(ADA).await?;
+    assert_eq!(account.name, "Ada Lovelace");
+    let matched = PasswordHash::verify_with_rotation(
+        &password,
+        &account.password_hash,
+        account.password_salt.as_deref(),
+        SECRET,
+        None,
+    )?;
+    assert!(matched.matched);
+
+    // Every field typed, as `User.toJSON` writes a user.
+    let typed = json!({
+        "data": {
+            "name": { "_type": "Name", "value": "Grace Hopper" },
+            "email": { "_type": "Email", "value": "grace@example.com" },
+            "password": hashed(&password),
+        },
+    });
+    let (status, _, answer) = app.post("/api/identity/signup", typed).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(app.account("grace@example.com").await?.name, "Grace Hopper");
+    Ok(())
+}
+
+#[tokio::test]
+async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> TestResult {
+    let app = App::new()?;
+    app.store.upsert_user(user(ADA, &password())?).await?;
+
+    // The mobile app's `requestPasswordReset`.
+    let forgot = json!({ "data": { "email": { "_type": "Email", "value": ADA } } });
+    let (status, _, answer) = app.post("/api/identity/forgot-password", forgot).await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].kind, AccountMailKind::ForgotPassword);
+    let link = sent[0].link.as_deref().ok_or("no link")?;
+    let token = link.rsplit('/').next().ok_or("no token")?;
+
+    // The accounts app's reset page, as Node writes it.
+    let new_password = format!("{}-2", password());
+    let reset = json!({
+        "data": { "password": hashed(&new_password), "resetPasswordToken": token },
+        "miscDataProps": {},
+    });
+    let (status, _, answer) = app.post("/api/identity/reset-password", reset).await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    let login = json!({ "data": mobile_credentials(ADA, &new_password) });
+    let (status, _, answer) = app.post("/api/identity/login", login).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let magic = json!({ "data": { "email": { "_type": "Email", "value": ADA } } });
+    let (status, _, answer) = app.post("/api/identity/send-magic-link", magic).await?;
+    assert_eq!((status, answer), (StatusCode::OK, json!({})));
+    let sent = app.outbox().await?;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1].kind, AccountMailKind::MagicLink);
+    assert_eq!(sent[1].to, ADA);
+
+    let links = json!({ "data": { "email": { "_type": "Email", "value": ADA } } });
+    let (status, _, _) = app
+        .post("/api/identity/send-sso-sign-in-links", links)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_verification_page_sends_its_token_as_an_object_id() -> TestResult {
+    let app = App::new()?;
+    let mut account = user(ADA, &password())?;
+    account.is_email_verified = false;
+    account.email_verification_token = Some(TOKEN.to_string());
+    app.store.upsert_user(account).await?;
+
+    // The accounts app's verification page, as Node writes it.
+    let verify = json!({
+        "data": { "token": { "_type": "ObjectID", "value": TOKEN } },
+        "miscDataProps": {},
+    });
+    let (status, _, answer) = app.post("/api/identity/verify-email", verify).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(app.account(ADA).await?.is_email_verified);
+    Ok(())
+}
+
+/// A private user of `kind`'s `resource_id`, at `ADA`, with `password`.
+async fn seed_private_user(
+    app: &App,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    password: &str,
+) -> TestResult {
+    app.store.seed_private_resource(PrivateResourceConfig {
+        kind,
+        resource_id: resource_id.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        public_url: "https://private.example.com".to_string(),
+    });
+    let salt = PasswordHash::generate_salt();
+    app.store
+        .upsert_private_user(PrivateUserRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            kind,
+            resource_id: resource_id.to_string(),
+            email: ADA.to_string(),
+            password_hash: PasswordHash::hash(password, &salt, SECRET)?,
+            password_salt: Some(salt),
+            reset_password_token: None,
+            magic_link_token: None,
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
+    let app = App::new()?;
+    let password = password();
+    let kind = PrivateResourceKind::StatusPage;
+    seed_private_user(&app, kind, STATUS_PAGE, &password).await?;
+    let page = json!({ "_type": "ObjectID", "value": STATUS_PAGE });
+
+    // The status page's sign-in page, as Node writes it.
+    let login = |password: &str| {
+        json!({
+            "data": { "statusPageId": page, "email": ADA, "password": hashed(password) },
+            "miscDataProps": {},
+        })
+    };
+    let (status, _, answer) = app.post("/status-page/login", login(&password)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(is_signed_in(&answer), "{answer}");
+
+    // Its forgot-password page, as Node writes it.
+    let forgot = json!({ "data": { "statusPageId": page, "email": ADA }, "miscDataProps": {} });
+    let (status, _, answer) = app.post("/status-page/forgot-password", forgot).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let kept = app
+        .store
+        .find_private_user_by_email(kind, STATUS_PAGE, ADA)
+        .await?;
+    let token = kept
+        .and_then(|u| u.reset_password_token)
+        .ok_or("no token")?;
+
+    // Its reset page, as Node writes it.
+    let new_password = format!("{password}-2");
+    let reset = json!({
+        "data": {
+            "statusPageId": page,
+            "password": hashed(&new_password),
+            "resetPasswordToken": token,
+        },
+        "miscDataProps": {},
+    });
+    let (status, _, answer) = app.post("/status-page/reset-password", reset).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, _, answer) = app.post("/status-page/login", login(&new_password)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let magic =
+        json!({ "data": { "statusPageId": page, "email": { "_type": "Email", "value": ADA } } });
+    let (status, _, answer) = app.post("/status-page/send-magic-link", magic).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let kept = app
+        .store
+        .find_private_user_by_email(kind, STATUS_PAGE, ADA)
+        .await?;
+    assert!(kept.and_then(|u| u.magic_link_token).is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dashboard_or_form_sign_in_reads_text_alone() -> TestResult {
+    let app = App::new()?;
+    let spaced = format!("{} ", password());
+    let resources = [
+        (PrivateResourceKind::Dashboard, "dashboard", DASHBOARD),
+        (PrivateResourceKind::Form, "form", FORM),
+    ];
+    for (kind, path, id) in resources {
+        seed_private_user(&app, kind, id, &spaced).await?;
+        let login = format!("/api/{path}/private-user/login/{id}");
+        // Its sign-in page's body (`PublicDashboard/src/Utils/SignIn.ts`,
+        // `Accounts/src/Utils/FormSignIn.ts`): the password as typed.
+        let body = json!({ "data": { "email": ADA, "password": spaced } });
+        let (status, _, answer) = app.post(&login, body).await?;
+        assert_eq!(status, StatusCode::OK, "{login}: {answer}");
+
+        // Node's `readText`: anything but text is no credential.
+        let typed = json!({ "data": mobile_credentials(ADA, &spaced) });
+        let (status, _, answer) = app.post(&login, typed).await?;
+        let required = message("Email is required.");
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, required),
+            "{login}"
+        );
+        let typed = json!({ "data": { "email": ADA, "password": hashed(&spaced) } });
+        let (status, _, answer) = app.post(&login, typed).await?;
+        let required = message("Password is required.");
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, required),
+            "{login}"
+        );
+    }
+    Ok(())
+}
