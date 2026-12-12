@@ -1790,6 +1790,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-analytics-api"
+version = "18.7.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "http",
+ "http-body-util",
+ "ou-cache",
+ "ou-db-ch",
+ "ou-schema-ir",
+ "ou-wire",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ou-auth"
 version = "18.7.0"
 dependencies = [
@@ -1911,12 +1936,18 @@ version = "18.7.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "chrono",
  "crc32fast",
  "flate2",
+ "hex",
+ "ou-schema-ir",
+ "ou-wire",
  "parking_lot",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

@@ -1,0 +1,1383 @@
+//! Generic `BaseAnalyticsAPI` Axum router factory mounting all 15 ClickHouse
+//! CRUD analytics models from `ou-schema-ir`, plus `AuditLog` and `CloudCost`
+//! subclass extensions (`BaseAnalyticsAPI.ts`, `AuditLogAPI.ts`, `CloudCostAPI.ts`).
+
+use crate::scope::{
+    authorize_and_scope_query, check_create_row_scope, parse_caller_headers, CallerContext,
+    OperationKind, SnappedWindowBucket, SnappedWindowCache,
+};
+use crate::{AnalyticsApiError, AnalyticsApiState};
+use axum::extract::{Path, Query as AxumQuery, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
+use ou_db_ch::{
+    format_clickhouse_datetime, parse_datetime_value, AggregateRequest, AggregationInterval,
+    AggregationType, ChParamType, CountRequest, FindRequest, LogProjectionRouter,
+    MetricRollupRouter, MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter,
+    Statement, StatementGenerator, TopKConfig,
+};
+use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
+use ou_wire::{copy_safe_json_value, ListData, DEFAULT_LIMIT, LIMIT_PER_PROJECT};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// FOCUS specification version header emitted by `POST /cloud-cost/export`.
+pub const CLOUD_COST_FOCUS_VERSION: &str = "1.2";
+
+/// Query string parameters for `get-list`.
+#[derive(Debug, Deserialize, Default)]
+pub struct ListQueryParams {
+    /// Pagination offset.
+    pub skip: Option<u64>,
+    /// Page size (`1..=LIMIT_PER_PROJECT`).
+    pub limit: Option<u32>,
+    /// Optional `"csv"` output format (`?output-type=csv`).
+    #[serde(rename = "output-type")]
+    pub output_type: Option<String>,
+}
+
+/// Builds the complete `BaseAnalyticsAPI` Axum router dynamically from all 15
+/// `crud_api_path` ClickHouse models in `ou-schema-ir`, plus `AuditLog` and
+/// `CloudCost` extensions.
+pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
+    let mut router = Router::new();
+
+    for table in ch_tables().iter().filter(|t| t.crud_api_path.is_some()) {
+        let Some(path) = table.crud_api_path else {
+            continue;
+        };
+        let table_ref: &'static ChTableDescriptor = table;
+
+        router = router
+            .route(
+                &format!("{path}/get-list"),
+                post({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap,
+                          params: AxumQuery<ListQueryParams>,
+                          body: Option<Json<Value>>| async move {
+                        handle_get_list(st, table_ref, headers, params.0, body.map(|b| b.0)).await
+                    }
+                })
+                .get({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap, params: AxumQuery<ListQueryParams>| async move {
+                        handle_get_list(st, table_ref, headers, params.0, None).await
+                    }
+                }),
+            )
+            .route(
+                &format!("{path}/aggregate"),
+                post({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap, body: Option<Json<Value>>| async move {
+                        handle_aggregate(st, table_ref, headers, body.map(|b| b.0)).await
+                    }
+                })
+                .get({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap| async move {
+                        handle_aggregate(st, table_ref, headers, None).await
+                    }
+                }),
+            )
+            .route(
+                &format!("{path}/count"),
+                post({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap, body: Option<Json<Value>>| async move {
+                        handle_count(st, table_ref, headers, body.map(|b| b.0)).await
+                    }
+                }),
+            )
+            .route(
+                &format!("{path}/{{id}}/get-item"),
+                post({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap,
+                          Path(id): Path<String>,
+                          body: Option<Json<Value>>| async move {
+                        handle_get_item(st, table_ref, headers, id, body.map(|b| b.0)).await
+                    }
+                })
+                .get({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap, Path(id): Path<String>| async move {
+                        handle_get_item(st, table_ref, headers, id, None).await
+                    }
+                }),
+            )
+            .route(
+                path,
+                post({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap, body: Json<Value>| async move {
+                        handle_create_item(st, table_ref, headers, body.0).await
+                    }
+                }),
+            )
+            .route(
+                &format!("{path}/{{id}}"),
+                put({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap, Path(id): Path<String>, body: Json<Value>| async move {
+                        handle_update_item(st, table_ref, headers, id, body.0).await
+                    }
+                })
+                .delete({
+                    let st = Arc::clone(&state);
+                    move |headers: HeaderMap, Path(id): Path<String>| async move {
+                        handle_delete_item(st, table_ref, headers, id).await
+                    }
+                }),
+            );
+    }
+
+    // Subclass extensions: AuditLog & CloudCost
+    router
+        .route(
+            "/audit-log/{id}/related-record-names",
+            get(handle_audit_log_related_record_names),
+        )
+        .route("/cloud-cost/breakdown", post(handle_cloud_cost_breakdown))
+        .route("/cloud-cost/export", post(handle_cloud_cost_export))
+        .with_state(state)
+}
+
+// ============================================================================
+// Core CRUD & Aggregate Handlers
+// ============================================================================
+
+async fn handle_get_list(
+    state: Arc<AnalyticsApiState>,
+    table: &'static ChTableDescriptor,
+    headers: HeaderMap,
+    params: ListQueryParams,
+    raw_body: Option<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let safe_body = raw_body
+        .map(|v| copy_safe_json_value(&v))
+        .unwrap_or_else(|| json!({}));
+    let body_obj = safe_body.as_object();
+
+    let skip = params
+        .skip
+        .or_else(|| body_obj.and_then(|o| o.get("skip")).and_then(Value::as_u64))
+        .unwrap_or(0);
+    let limit = params
+        .limit
+        .or_else(|| {
+            body_obj
+                .and_then(|o| o.get("limit"))
+                .and_then(Value::as_u64)
+                .map(|v| v.min(u64::from(u32::MAX)) as u32)
+        })
+        .unwrap_or(DEFAULT_LIMIT);
+    if limit == 0 || limit > LIMIT_PER_PROJECT {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Limit must be between 1 and {LIMIT_PER_PROJECT}"
+        )));
+    }
+
+    let mut query = body_obj
+        .and_then(|o| o.get("query"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let select = parse_bool_key_list(body_obj.and_then(|o| o.get("select")));
+    let group_by = parse_bool_key_list(body_obj.and_then(|o| o.get("groupBy")));
+    let sort = parse_sort_terms(body_obj.and_then(|o| o.get("sort")))?;
+
+    let mut checked_cols: Vec<String> = select.clone();
+    checked_cols.extend(group_by.iter().cloned());
+    checked_cols.extend(sort.iter().map(|(c, _)| c.clone()));
+    checked_cols.extend(query.keys().cloned());
+
+    authorize_and_scope_query(
+        &caller,
+        table,
+        OperationKind::Read,
+        &mut query,
+        &checked_cols,
+    )?;
+
+    let overfetch_limit = limit.saturating_add(1);
+    let gen = StatementGenerator::new(table, state.client.database());
+    let compiled = gen.to_find_statement(&FindRequest {
+        query,
+        select,
+        sort,
+        group_by,
+        limit: overfetch_limit,
+        skip,
+    })?;
+
+    let mut rows = state
+        .client
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
+        .await?;
+
+    let has_more = rows.len() > limit as usize;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+
+    if params
+        .output_type
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("csv"))
+    {
+        let csv = rows_to_csv(&compiled.columns, &rows);
+        return Ok(csv_response(
+            csv,
+            &format!("{}.csv", table.table_name.to_lowercase()),
+            None,
+        ));
+    }
+
+    let lower_bound = skip
+        .saturating_add(rows.len() as u64)
+        .saturating_add(u64::from(has_more));
+    let list_data = ListData::new(rows, lower_bound, skip, limit).with_has_more(has_more);
+    Ok((StatusCode::OK, Json(list_data)).into_response())
+}
+
+async fn handle_aggregate(
+    state: Arc<AnalyticsApiState>,
+    table: &'static ChTableDescriptor,
+    headers: HeaderMap,
+    raw_body: Option<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let safe_body = raw_body
+        .map(|v| copy_safe_json_value(&v))
+        .unwrap_or_else(|| json!({}));
+
+    let agg_obj = safe_body
+        .as_object()
+        .and_then(|o| o.get("aggregateBy"))
+        .and_then(Value::as_object)
+        .ok_or_else(|| AnalyticsApiError::BadData("AggregateBy is required".to_string()))?;
+
+    let mut req = parse_aggregate_request(
+        agg_obj,
+        safe_body.as_object().and_then(|o| o.get("groupBy")),
+    )?;
+
+    // Server-side limit clamp (<= LIMIT_PER_PROJECT) before cache key computation
+    if req.limit > LIMIT_PER_PROJECT {
+        req.limit = LIMIT_PER_PROJECT;
+    }
+
+    let raw_query_snapshot = req.query.clone();
+
+    let mut checked_cols = vec![
+        req.aggregate_column_name.clone(),
+        req.aggregation_timestamp_column_name.clone(),
+    ];
+    checked_cols.extend(req.group_by.iter().cloned());
+    checked_cols.extend(req.sort.iter().map(|(c, _)| c.clone()));
+    checked_cols.extend(req.query.keys().cloned());
+
+    // Authorize & scope BEFORE checking the cache (prevents cross-tenant/unauthorized cache leaks!)
+    authorize_and_scope_query(
+        &caller,
+        table,
+        OperationKind::Read,
+        &mut req.query,
+        &checked_cols,
+    )?;
+
+    // AuditLogV2 answers are reader-specific and never shared across readers in cache
+    let shares_cache = table.table_name != "AuditLogV2";
+    let bucket =
+        SnappedWindowBucket::for_window(Some(req.start_timestamp), Some(req.end_timestamp));
+    let cache_key = if shares_cache {
+        caller.tenant_id.as_deref().map(|tenant| {
+            let key_payload = json!({
+                "rawQuery": raw_query_snapshot,
+                "scopedQuery": req.query,
+                "startTimestamp": req.start_timestamp.to_rfc3339(),
+                "endTimestamp": req.end_timestamp.to_rfc3339(),
+                "aggregationType": req.aggregation_type,
+                "aggregateColumnName": req.aggregate_column_name,
+                "aggregationTimestampColumnName": req.aggregation_timestamp_column_name,
+                "aggregationInterval": req.aggregation_interval,
+                "timezone": req.timezone,
+                "groupBy": req.group_by,
+                "groupByAttributeKeys": req.group_by_attribute_keys,
+                "includeSampleAttributes": req.include_sample_attributes,
+                "topK": req.top_k,
+                "sort": req.sort,
+                "limit": req.limit,
+                "skip": req.skip,
+            });
+            SnappedWindowCache::build_key(
+                &format!("{}-aggregate", table.class_name),
+                tenant,
+                &key_payload,
+                bucket,
+            )
+        })
+    } else {
+        None
+    };
+
+    if let Some(ref key) = cache_key {
+        if let Some(cached) = state.cache.get_json(key).await {
+            return Ok((StatusCode::OK, Json(cached)).into_response());
+        }
+    }
+
+    let compiled = compile_table_aggregate(table, state.client.database(), &req)?;
+    let rows = state
+        .client
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
+        .await?;
+
+    let total_groups: Option<u64> =
+        rows.first()
+            .and_then(|r| r.get("__total_groups"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+            });
+
+    let mut group_cols = req.group_by.clone();
+    if !req.group_by_attribute_keys.is_empty() && !group_cols.iter().any(|c| c == "attributes") {
+        group_cols.push("attributes".to_string());
+    }
+
+    let mut data: Vec<Value> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let Some(obj) = row.as_object() else {
+            continue;
+        };
+        let Some(ts_val) = obj.get(&req.aggregation_timestamp_column_name) else {
+            continue;
+        };
+        let raw_val = obj
+            .get(&req.aggregate_column_name)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let num_val = match raw_val {
+            Value::String(s) => s
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
+            other => other,
+        };
+        let mut item = Map::new();
+        item.insert("timestamp".to_string(), ts_val.clone());
+        item.insert("value".to_string(), num_val);
+        for g in &group_cols {
+            if let Some(v) = obj.get(g) {
+                item.insert(g.clone(), v.clone());
+            }
+        }
+        data.push(Value::Object(item));
+    }
+
+    let applied_limit = if req.limit == 0 { 1000 } else { req.limit } as usize;
+    let mut truncated = rows.len() >= applied_limit;
+    if let (Some(tk), Some(tg)) = (req.top_k, total_groups) {
+        if tg > u64::from(tk.count) {
+            truncated = true;
+        }
+    }
+
+    let mut response_obj = Map::new();
+    response_obj.insert("data".to_string(), Value::Array(data));
+    if let Some(tg) = total_groups {
+        response_obj.insert("totalGroups".to_string(), json!(tg));
+    }
+    response_obj.insert("truncated".to_string(), Value::Bool(truncated));
+    let response_value = Value::Object(response_obj);
+
+    if let Some(ref key) = cache_key {
+        state.cache.set_json(key, &response_value, bucket).await;
+    }
+
+    Ok((StatusCode::OK, Json(response_value)).into_response())
+}
+
+async fn handle_count(
+    state: Arc<AnalyticsApiState>,
+    table: &'static ChTableDescriptor,
+    headers: HeaderMap,
+    raw_body: Option<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let safe_body = raw_body
+        .map(|v| copy_safe_json_value(&v))
+        .unwrap_or_else(|| json!({}));
+    let body_obj = safe_body.as_object();
+
+    let mut query = body_obj
+        .and_then(|o| o.get("query"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let group_by = parse_bool_key_list(body_obj.and_then(|o| o.get("groupBy")));
+    let exact = body_obj
+        .and_then(|o| o.get("exact"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut checked_cols: Vec<String> = group_by.clone();
+    checked_cols.extend(query.keys().cloned());
+    authorize_and_scope_query(
+        &caller,
+        table,
+        OperationKind::Read,
+        &mut query,
+        &checked_cols,
+    )?;
+
+    let count_req = CountRequest {
+        query,
+        group_by,
+        exact,
+    };
+
+    let compiled = match table.table_name {
+        "SpanItemV3" => {
+            SpanProjectionRouter::new(state.client.database())
+                .route_count(&count_req)?
+                .compiled
+        }
+        "LogItemV3" => {
+            LogProjectionRouter::new(state.client.database())
+                .route_count(&count_req)?
+                .compiled
+        }
+        _ => StatementGenerator::new(table, state.client.database())
+            .to_count_statement(&count_req)?,
+    };
+
+    let rows = match state
+        .client
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(err) if err.is_timeout() && !exact => {
+            // Non-exact count timeout returns 0 gracefully; exact count surfaces 504
+            return Ok((StatusCode::OK, Json(json!({ "count": 0 }))).into_response());
+        }
+        Err(err) => return Err(AnalyticsApiError::from(err)),
+    };
+
+    let count = rows
+        .first()
+        .and_then(|r| r.get("count"))
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        })
+        .unwrap_or(0);
+
+    Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())
+}
+
+async fn handle_get_item(
+    state: Arc<AnalyticsApiState>,
+    table: &'static ChTableDescriptor,
+    headers: HeaderMap,
+    id: String,
+    raw_body: Option<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let safe_body = raw_body
+        .map(|v| copy_safe_json_value(&v))
+        .unwrap_or_else(|| json!({}));
+    let select = parse_bool_key_list(safe_body.as_object().and_then(|o| o.get("select")));
+
+    let mut query = Map::new();
+    query.insert("_id".to_string(), Value::String(id));
+
+    let mut checked_cols = select.clone();
+    checked_cols.push("_id".to_string());
+    authorize_and_scope_query(
+        &caller,
+        table,
+        OperationKind::Read,
+        &mut query,
+        &checked_cols,
+    )?;
+
+    let gen = StatementGenerator::new(table, state.client.database());
+    let compiled = gen.to_find_statement(&FindRequest {
+        query,
+        select,
+        sort: Vec::new(),
+        group_by: Vec::new(),
+        limit: 1,
+        skip: 0,
+    })?;
+
+    let rows = state
+        .client
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
+        .await?;
+    let Some(item) = rows.into_iter().next() else {
+        return Err(AnalyticsApiError::NotFound(format!(
+            "{} not found.",
+            table.singular_name
+        )));
+    };
+
+    Ok((StatusCode::OK, Json(item)).into_response())
+}
+
+async fn handle_create_item(
+    state: Arc<AnalyticsApiState>,
+    table: &'static ChTableDescriptor,
+    headers: HeaderMap,
+    raw_body: Value,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let safe_body = copy_safe_json_value(&raw_body);
+    let mut item = safe_body
+        .as_object()
+        .and_then(|o| o.get("data"))
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| {
+            AnalyticsApiError::BadData(
+                "Invalid request body. Expected { \"data\": { ... } }.".to_string(),
+            )
+        })?;
+
+    let mut scope_query = Map::new();
+    let cols: Vec<String> = item.keys().cloned().collect();
+    authorize_and_scope_query(
+        &caller,
+        table,
+        OperationKind::Create,
+        &mut scope_query,
+        &cols,
+    )?;
+
+    if let Some(ref tenant) = caller.tenant_id {
+        if table.find_column("projectId").is_some() {
+            item.insert("projectId".to_string(), Value::String(tenant.clone()));
+        }
+    }
+
+    check_create_row_scope(&caller, table, &item)?;
+
+    if table.find_column("_id").is_some() && !item.contains_key("_id") {
+        item.insert("_id".to_string(), Value::String(Uuid::now_v7().to_string()));
+    }
+    let now = Utc::now();
+    if table.find_column("createdAt").is_some() && !item.contains_key("createdAt") {
+        item.insert(
+            "createdAt".to_string(),
+            Value::String(format_clickhouse_datetime(now)),
+        );
+    }
+    if table.find_column("updatedAt").is_some() && !item.contains_key("updatedAt") {
+        item.insert(
+            "updatedAt".to_string(),
+            Value::String(format_clickhouse_datetime(now)),
+        );
+    }
+    if table.find_column("retentionDate").is_some() && !item.contains_key("retentionDate") {
+        let retention = now + ChronoDuration::days(state.default_retention_days);
+        item.insert(
+            "retentionDate".to_string(),
+            Value::String(format_clickhouse_datetime(retention)),
+        );
+    }
+
+    let row_val = Value::Object(item);
+    let payload = format!(
+        "{}\n",
+        serde_json::to_string(&row_val).map_err(|e| AnalyticsApiError::Internal(e.to_string()))?
+    );
+    state
+        .client
+        .insert_json_each_row_bytes(table.table_name, payload.as_bytes())
+        .await?;
+
+    Ok((StatusCode::OK, Json(row_val)).into_response())
+}
+
+async fn handle_update_item(
+    state: Arc<AnalyticsApiState>,
+    table: &'static ChTableDescriptor,
+    headers: HeaderMap,
+    id: String,
+    raw_body: Value,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let safe_body = copy_safe_json_value(&raw_body);
+    let mut data = safe_body
+        .as_object()
+        .and_then(|o| o.get("data"))
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| {
+            AnalyticsApiError::BadData(
+                "Invalid request body. The update payload should be an object of the form { \"data\": { ...fields to update... } }."
+                    .to_string(),
+            )
+        })?;
+
+    // Strip immutable system columns
+    data.remove("_id");
+    data.remove("createdAt");
+    data.remove("updatedAt");
+
+    if data.is_empty() {
+        return Err(AnalyticsApiError::BadData(
+            "No fields to update. Please include at least one field to update in the \"data\" object of the request body."
+                .to_string(),
+        ));
+    }
+
+    let update_cols: Vec<String> = data.keys().cloned().collect();
+    let mut write_query = Map::new();
+    write_query.insert("_id".to_string(), Value::String(id.clone()));
+    authorize_and_scope_query(
+        &caller,
+        table,
+        OperationKind::Update,
+        &mut write_query,
+        &update_cols,
+    )?;
+
+    ensure_row_reachable_for_write(
+        &state,
+        &caller,
+        table,
+        &id,
+        &write_query,
+        OperationKind::Update,
+    )
+    .await?;
+
+    let gen = StatementGenerator::new(table, state.client.database());
+    let stmt = gen.to_update_statement(&write_query, &data)?;
+    state
+        .client
+        .execute_statement(&stmt, &QuerySettings::default())
+        .await?;
+
+    Ok((StatusCode::OK, Json(json!({}))).into_response())
+}
+
+async fn handle_delete_item(
+    state: Arc<AnalyticsApiState>,
+    table: &'static ChTableDescriptor,
+    headers: HeaderMap,
+    id: String,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let mut write_query = Map::new();
+    write_query.insert("_id".to_string(), Value::String(id.clone()));
+    authorize_and_scope_query(&caller, table, OperationKind::Delete, &mut write_query, &[])?;
+
+    ensure_row_reachable_for_write(
+        &state,
+        &caller,
+        table,
+        &id,
+        &write_query,
+        OperationKind::Delete,
+    )
+    .await?;
+
+    let gen = StatementGenerator::new(table, state.client.database());
+    let del_stmts = gen.to_delete_statements(&write_query)?;
+    state
+        .client
+        .execute_row_deletion(&del_stmts, &QuerySettings::default())
+        .await?;
+
+    Ok((StatusCode::OK, Json(json!({}))).into_response())
+}
+
+/// Checks whether a row exists under the write scope; if absent, distinguishes
+/// `404` (not readable at all) from `422` (readable, but caller may not modify it).
+async fn ensure_row_reachable_for_write(
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
+    table: &'static ChTableDescriptor,
+    id: &str,
+    write_query: &Map<String, Value>,
+    op: OperationKind,
+) -> Result<(), AnalyticsApiError> {
+    let gen = StatementGenerator::new(table, state.client.database());
+    let exists_write = gen.to_exists_statement(write_query)?;
+    let write_rows = state
+        .client
+        .query_statement_json_values(&exists_write.statement, &exists_write.settings)
+        .await?;
+    if !write_rows.is_empty() {
+        return Ok(());
+    }
+
+    // Not in write scope: check read scope to choose 422 vs 404
+    let mut read_query = Map::new();
+    read_query.insert("_id".to_string(), Value::String(id.to_string()));
+    if authorize_and_scope_query(caller, table, OperationKind::Read, &mut read_query, &[]).is_ok() {
+        let exists_read = gen.to_exists_statement(&read_query)?;
+        let read_rows = state
+            .client
+            .query_statement_json_values(&exists_read.statement, &exists_read.settings)
+            .await?;
+        if !read_rows.is_empty() {
+            return Err(AnalyticsApiError::NotAuthorized(format!(
+                "You can read this {} but do not have permission to {} it.",
+                table.singular_name,
+                op.as_str()
+            )));
+        }
+    }
+
+    Err(AnalyticsApiError::NotFound(format!(
+        "{} not found.",
+        table.singular_name
+    )))
+}
+
+// ============================================================================
+// Subclass Extensions: AuditLog & CloudCost
+// ============================================================================
+
+async fn handle_audit_log_related_record_names(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, AnalyticsApiError> {
+    if Uuid::parse_str(&id).is_err() {
+        return Err(AnalyticsApiError::BadData(
+            "Audit Log ID is not valid.".to_string(),
+        ));
+    }
+    let caller = parse_caller_headers(&headers)?;
+    let table = find_ch_table("AuditLogV2")
+        .ok_or_else(|| AnalyticsApiError::Internal("AuditLogV2 missing from Schema-IR".into()))?;
+
+    let mut query = Map::new();
+    query.insert("_id".to_string(), Value::String(id.clone()));
+    authorize_and_scope_query(&caller, table, OperationKind::Read, &mut query, &[])?;
+
+    let gen = StatementGenerator::new(table, state.client.database());
+    let compiled = gen.to_find_statement(&FindRequest {
+        query,
+        select: vec![
+            "_id".to_string(),
+            "resourceType".to_string(),
+            "resourceId".to_string(),
+            "resourceName".to_string(),
+        ],
+        sort: Vec::new(),
+        group_by: Vec::new(),
+        limit: 1,
+        skip: 0,
+    })?;
+
+    let rows = state
+        .client
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
+        .await?;
+    let Some(entry) = rows.into_iter().next() else {
+        return Err(AnalyticsApiError::NotFound(
+            "Audit Log not found.".to_string(),
+        ));
+    };
+
+    let mut records = Map::new();
+    if let (Some(rtype), Some(rid)) = (
+        entry.get("resourceType").and_then(Value::as_str),
+        entry.get("resourceId").and_then(Value::as_str),
+    ) {
+        if !rtype.is_empty() && !rid.is_empty() {
+            let name = entry
+                .get("resourceName")
+                .and_then(Value::as_str)
+                .unwrap_or(rid);
+            records.insert(
+                format!("{rtype}:{rid}"),
+                json!({ "resourceType": rtype, "id": rid, "name": name }),
+            );
+        }
+    }
+
+    Ok((StatusCode::OK, Json(json!({ "records": records }))).into_response())
+}
+
+async fn handle_cloud_cost_breakdown(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: HeaderMap,
+    Json(raw_body): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let table = find_ch_table("CloudCostV1")
+        .ok_or_else(|| AnalyticsApiError::Internal("CloudCostV1 missing from Schema-IR".into()))?;
+
+    let safe_body = copy_safe_json_value(&raw_body);
+    let body = safe_body.as_object().cloned().unwrap_or_default();
+
+    let (start_day, end_day) = parse_cloud_cost_window(&body, Utc::now())?;
+    let by = body
+        .get("by")
+        .and_then(Value::as_str)
+        .unwrap_or("service")
+        .trim();
+    let tag_key = body.get("tagKey").and_then(Value::as_str).map(str::trim);
+    let format = body
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("json")
+        .trim()
+        .to_lowercase();
+
+    let group_expr = match by {
+        "service" => "service".to_string(),
+        "region" => "region".to_string(),
+        "account" | "cloudAccountId" => "cloudAccountId".to_string(),
+        "resource" | "resourceId" => "resourceId".to_string(),
+        "tag" => {
+            let Some(tk) = tag_key.filter(|s| !s.is_empty()) else {
+                return Err(AnalyticsApiError::BadData(
+                    "tagKey is required when breaking down cloud costs by tag.".to_string(),
+                ));
+            };
+            format!("tags['{}']", tk.replace('\'', ""))
+        }
+        other => {
+            return Err(AnalyticsApiError::BadData(format!(
+                "Unsupported cloud cost breakdown dimension: {other}"
+            )));
+        }
+    };
+
+    let mut scope_query = Map::new();
+    if let Some(ids) = parse_optional_uuid_list(body.get("cloudAccountIds"))? {
+        scope_query.insert(
+            "cloudAccountId".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        );
+    }
+    authorize_and_scope_query(&caller, table, OperationKind::Read, &mut scope_query, &[])?;
+
+    let gen = StatementGenerator::new(table, state.client.database());
+    let where_stmt = gen.to_where_statement(&scope_query, None)?;
+
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT {group_expr} AS groupKey, sum(billedCost) AS billedCost, sum(effectiveCost) AS effectiveCost FROM "
+    ));
+    stmt.push_identifier(state.client.database());
+    stmt.push_sql(".CloudCostV1 WHERE TRUE");
+    stmt.append(&where_stmt);
+    stmt.push_sql(" AND day >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_day));
+    stmt.push_sql(" AND day <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_day));
+    stmt.push_sql(" GROUP BY groupKey ORDER BY billedCost DESC LIMIT 500");
+
+    let rows = state
+        .client
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await?;
+
+    let mut total_billed = 0.0f64;
+    let mut total_effective = 0.0f64;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let key = row
+            .get("groupKey")
+            .and_then(Value::as_str)
+            .unwrap_or("(untagged)")
+            .to_string();
+        let billed = json_as_f64(row.get("billedCost"));
+        let effective = json_as_f64(row.get("effectiveCost"));
+        total_billed += billed;
+        total_effective += effective;
+        items.push(json!({
+            "key": key,
+            "billedCost": billed,
+            "effectiveCost": effective,
+        }));
+    }
+
+    if format == "csv" {
+        let cols = vec![
+            "key".to_string(),
+            "billedCost".to_string(),
+            "effectiveCost".to_string(),
+        ];
+        let csv = rows_to_csv(&cols, &items);
+        return Ok(csv_response(
+            csv,
+            &format!(
+                "cloud-costs-{}-{}-{}.csv",
+                by,
+                start_day.format("%Y-%m-%d"),
+                end_day.format("%Y-%m-%d")
+            ),
+            None,
+        ));
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "by": by,
+            "tagKey": tag_key,
+            "start": start_day.format("%Y-%m-%d").to_string(),
+            "lastDay": end_day.format("%Y-%m-%d").to_string(),
+            "totalBilledCost": total_billed,
+            "totalEffectiveCost": total_effective,
+            "items": items,
+        })),
+    )
+        .into_response())
+}
+
+async fn handle_cloud_cost_export(
+    State(state): State<Arc<AnalyticsApiState>>,
+    headers: HeaderMap,
+    Json(raw_body): Json<Value>,
+) -> Result<Response, AnalyticsApiError> {
+    let caller = parse_caller_headers(&headers)?;
+    let table = find_ch_table("CloudCostV1")
+        .ok_or_else(|| AnalyticsApiError::Internal("CloudCostV1 missing from Schema-IR".into()))?;
+
+    let safe_body = copy_safe_json_value(&raw_body);
+    let body = safe_body.as_object().cloned().unwrap_or_default();
+    let (start_day, end_day) = parse_cloud_cost_window(&body, Utc::now())?;
+
+    let mut scope_query = Map::new();
+    if let Some(ids) = parse_optional_uuid_list(body.get("cloudAccountIds"))? {
+        scope_query.insert(
+            "cloudAccountId".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        );
+    }
+    authorize_and_scope_query(&caller, table, OperationKind::Read, &mut scope_query, &[])?;
+
+    let gen = StatementGenerator::new(table, state.client.database());
+    let where_stmt = gen.to_where_statement(&scope_query, None)?;
+
+    let mut stmt = Statement::from_sql(
+        "SELECT billedCost, effectiveCost, currency, day, provider, service, region, resourceId, resourceName, cloudAccountId, tags FROM ",
+    );
+    stmt.push_identifier(state.client.database());
+    stmt.push_sql(".CloudCostV1 WHERE TRUE");
+    stmt.append(&where_stmt);
+    stmt.push_sql(" AND day >= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start_day));
+    stmt.push_sql(" AND day <= ");
+    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end_day));
+    stmt.push_sql(" ORDER BY day ASC LIMIT 100000");
+
+    let rows = state
+        .client
+        .query_statement_json_values(&stmt, &QuerySettings::export())
+        .await?;
+
+    let focus_headers = [
+        "BilledCost",
+        "EffectiveCost",
+        "BillingCurrency",
+        "ChargePeriodStart",
+        "ChargePeriodEnd",
+        "ProviderName",
+        "ServiceName",
+        "RegionId",
+        "ResourceId",
+        "ResourceName",
+        "SubAccountId",
+        "Tags",
+    ];
+    let mut csv = String::with_capacity(rows.len() * 128 + 256);
+    csv.push_str(&focus_headers.join(","));
+    csv.push('\n');
+
+    for row in &rows {
+        let day_str = row.get("day").and_then(Value::as_str).unwrap_or("");
+        let tags_json = row
+            .get("tags")
+            .map(|v| serde_json::to_string(v).unwrap_or_default())
+            .unwrap_or_else(|| "{}".to_string());
+        let fields = [
+            value_to_csv_cell(row.get("billedCost")),
+            value_to_csv_cell(row.get("effectiveCost")),
+            value_to_csv_cell(row.get("currency")),
+            day_str.to_string(),
+            day_str.to_string(),
+            value_to_csv_cell(row.get("provider")),
+            value_to_csv_cell(row.get("service")),
+            value_to_csv_cell(row.get("region")),
+            value_to_csv_cell(row.get("resourceId")),
+            value_to_csv_cell(row.get("resourceName")),
+            value_to_csv_cell(row.get("cloudAccountId")),
+            tags_json,
+        ];
+        for (idx, cell) in fields.iter().enumerate() {
+            if idx > 0 {
+                csv.push(',');
+            }
+            csv.push_str(&escape_csv_field(cell));
+        }
+        csv.push('\n');
+    }
+
+    let filename = format!(
+        "cloud-costs-focus-{CLOUD_COST_FOCUS_VERSION}-{}-{}.csv",
+        start_day.format("%Y-%m-%d"),
+        end_day.format("%Y-%m-%d")
+    );
+    Ok(csv_response(csv, &filename, Some(CLOUD_COST_FOCUS_VERSION)))
+}
+
+// ============================================================================
+// Shared Parsing, Compilation & CSV Helpers
+// ============================================================================
+
+fn compile_table_aggregate(
+    table: &'static ChTableDescriptor,
+    database: &str,
+    req: &AggregateRequest,
+) -> Result<ou_db_ch::CompiledQuery, AnalyticsApiError> {
+    match table.table_name {
+        "MetricItemV3" => Ok(MetricRollupRouter::new(database)
+            .route_aggregate(req, &MetricRoutingHints::default())?
+            .compiled),
+        "SpanItemV3" => Ok(SpanProjectionRouter::new(database)
+            .route_aggregate(req)?
+            .compiled),
+        "LogItemV3" => Ok(LogProjectionRouter::new(database)
+            .route_aggregate(req)?
+            .compiled),
+        _ => Ok(StatementGenerator::new(table, database).to_aggregate_statement(req)?),
+    }
+}
+
+fn parse_bool_key_list(val: Option<&Value>) -> Vec<String> {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    obj.iter()
+        .filter(|(_, v)| v.as_bool().unwrap_or(false))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+fn parse_sort_terms(val: Option<&Value>) -> Result<Vec<(String, SortOrder)>, AnalyticsApiError> {
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(obj.len());
+    for (k, v) in obj {
+        let dir = match v.as_str() {
+            Some("ASC" | "asc" | "Ascending") => SortOrder::Asc,
+            Some("DESC" | "desc" | "Descending") => SortOrder::Desc,
+            other => {
+                return Err(AnalyticsApiError::BadData(format!(
+                    "Invalid sort direction for {k:?}: {other:?}. Sort it \"ASC\" or \"DESC\"."
+                )));
+            }
+        };
+        out.push((k.clone(), dir));
+    }
+    Ok(out)
+}
+
+fn parse_aggregate_request(
+    obj: &Map<String, Value>,
+    outer_group_by: Option<&Value>,
+) -> Result<AggregateRequest, AnalyticsApiError> {
+    let query = obj
+        .get("query")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let start_timestamp = obj
+        .get("startTimestamp")
+        .ok_or_else(|| AnalyticsApiError::BadData("startTimestamp is required".to_string()))
+        .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
+    let end_timestamp = obj
+        .get("endTimestamp")
+        .ok_or_else(|| AnalyticsApiError::BadData("endTimestamp is required".to_string()))
+        .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
+
+    let agg_type: AggregationType = obj
+        .get("aggregationType")
+        .ok_or_else(|| AnalyticsApiError::BadData("aggregationType is required".to_string()))
+        .and_then(|v| {
+            serde_json::from_value(v.clone())
+                .map_err(|_| AnalyticsApiError::BadData(format!("Invalid aggregationType: {v}")))
+        })?;
+
+    let aggregate_column_name = obj
+        .get("aggregateColumnName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AnalyticsApiError::BadData("aggregateColumnName is required".to_string()))?
+        .to_string();
+    let aggregation_timestamp_column_name = obj
+        .get("aggregationTimestampColumnName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AnalyticsApiError::BadData("aggregationTimestampColumnName is required".to_string())
+        })?
+        .to_string();
+
+    let aggregation_interval: Option<AggregationInterval> = match obj.get("aggregationInterval") {
+        Some(Value::Null) | None => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| {
+            AnalyticsApiError::BadData(format!("Invalid aggregationInterval: {v}"))
+        })?),
+    };
+
+    let timezone = obj
+        .get("timezone")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+
+    let mut group_by = parse_bool_key_list(obj.get("groupBy"));
+    if group_by.is_empty() {
+        group_by = parse_bool_key_list(outer_group_by);
+    }
+
+    let group_by_attribute_keys: Vec<String> = obj
+        .get("groupByAttributeKeys")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let include_sample_attributes = obj
+        .get("includeSampleAttributes")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let top_k: Option<TopKConfig> = match obj.get("topK") {
+        Some(Value::Null) | None => None,
+        Some(v) => Some(
+            serde_json::from_value(v.clone())
+                .map_err(|_| AnalyticsApiError::BadData(format!("Invalid topK: {v}")))?,
+        ),
+    };
+
+    let sort = parse_sort_terms(obj.get("sort"))?;
+    let limit = obj
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+        .unwrap_or(1000);
+    let skip = obj.get("skip").and_then(Value::as_u64).unwrap_or(0);
+
+    Ok(AggregateRequest {
+        query,
+        start_timestamp,
+        end_timestamp,
+        aggregation_type: agg_type,
+        aggregate_column_name,
+        aggregation_timestamp_column_name,
+        aggregation_interval,
+        timezone,
+        group_by,
+        group_by_attribute_keys,
+        include_sample_attributes,
+        top_k,
+        sort,
+        limit,
+        skip,
+    })
+}
+
+fn parse_cloud_cost_window(
+    body: &Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Result<(DateTime<Utc>, DateTime<Utc>), AnalyticsApiError> {
+    if body.contains_key("startDate") || body.contains_key("endDate") {
+        let start = body
+            .get("startDate")
+            .ok_or_else(|| {
+                AnalyticsApiError::BadData(
+                    "Send startDate and endDate as dates, such as 2026-11-01 and 2026-11-30."
+                        .to_string(),
+                )
+            })
+            .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
+        let end = body
+            .get("endDate")
+            .ok_or_else(|| {
+                AnalyticsApiError::BadData(
+                    "Send startDate and endDate as dates, such as 2026-11-01 and 2026-11-30."
+                        .to_string(),
+                )
+            })
+            .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
+        if end < start {
+            return Err(AnalyticsApiError::BadData(
+                "endDate must be on or after startDate.".to_string(),
+            ));
+        }
+        return Ok((start, end));
+    }
+
+    let period = body
+        .get("period")
+        .and_then(Value::as_str)
+        .unwrap_or("last-month")
+        .trim()
+        .to_lowercase();
+
+    match period.as_str() {
+        "this-month" | "month-to-date" => {
+            let start = Utc
+                .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+                .single()
+                .unwrap_or(now);
+            Ok((start, now))
+        }
+        "last-month" => {
+            let first_of_this = Utc
+                .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+                .single()
+                .unwrap_or(now);
+            let last_of_prev = first_of_this - ChronoDuration::days(1);
+            let first_of_prev = Utc
+                .with_ymd_and_hms(last_of_prev.year(), last_of_prev.month(), 1, 0, 0, 0)
+                .single()
+                .unwrap_or(last_of_prev);
+            Ok((first_of_prev, last_of_prev))
+        }
+        "last-week" => Ok((now - ChronoDuration::days(7), now)),
+        "last-30-days" => Ok((now - ChronoDuration::days(30), now)),
+        _ => Err(AnalyticsApiError::BadData(
+            "Send period as this-month, last-month, last-week or last-30-days, or send startDate and endDate."
+                .to_string(),
+        )),
+    }
+}
+
+fn parse_optional_uuid_list(val: Option<&Value>) -> Result<Option<Vec<String>>, AnalyticsApiError> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let Some(arr) = v.as_array() else {
+        return Err(AnalyticsApiError::BadData(
+            "Send cloudAccountIds as a list of IDs.".to_string(),
+        ));
+    };
+    let mut ids = Vec::with_capacity(arr.len());
+    for elem in arr {
+        let s = elem.as_str().map(str::trim).unwrap_or("");
+        if Uuid::parse_str(s).is_err() {
+            return Err(AnalyticsApiError::BadData(
+                "Send each of cloudAccountIds as an ID.".to_string(),
+            ));
+        }
+        ids.push(s.to_string());
+    }
+    Ok(Some(ids))
+}
+
+/// Converts JSON rows into RFC 4180 CSV text.
+pub fn rows_to_csv(columns: &[String], rows: &[Value]) -> String {
+    let mut cols: Vec<String> = columns.to_vec();
+    if cols.is_empty() {
+        let mut seen = BTreeMap::new();
+        for row in rows {
+            if let Some(obj) = row.as_object() {
+                for k in obj.keys() {
+                    seen.insert(k.clone(), ());
+                }
+            }
+        }
+        cols = seen.into_keys().collect();
+    }
+
+    let mut out = String::with_capacity(rows.len() * 64 + 64);
+    for (idx, col) in cols.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(&escape_csv_field(col));
+    }
+    out.push('\n');
+
+    for row in rows {
+        for (idx, col) in cols.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            let cell = value_to_csv_cell(row.get(col));
+            out.push_str(&escape_csv_field(&cell));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Escapes a single CSV field according to RFC 4180.
+pub fn escape_csv_field(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+fn value_to_csv_cell(val: Option<&Value>) -> String {
+    match val {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(other) => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn json_as_f64(val: Option<&Value>) -> f64 {
+    match val {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::String(s)) => s.parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+fn csv_response(csv: String, filename: &str, focus_version: Option<&str>) -> Response {
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(fv) = focus_version {
+        if let Ok(hv) = HeaderValue::from_str(fv) {
+            builder = builder.header("X-FOCUS-Version", hv);
+        }
+    }
+    builder
+        .body(axum::body::Body::from(csv))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}

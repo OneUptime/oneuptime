@@ -1,0 +1,1935 @@
+//! Materialized-view, projection, and `MinuteRollupRange` exactness router
+//! matching `MinuteRollupRange.ts`, `MetricRollupStates.ts`,
+//! `DistributionAggregation.ts`, `ClassicHistogramPercentile.ts`,
+//! `MetricService.ts`, `SpanService.ts`, and `LogService.ts`.
+
+use crate::client::ClickHouseError;
+use crate::query::{
+    build_bucket_timestamp_select_statement, wire_value_to_string, AggregateRequest,
+    AggregationInterval, AggregationType, CompiledQuery, CountRequest, SortOrder,
+    StatementGenerator,
+};
+use crate::settings::QuerySettings;
+use crate::statement::{
+    format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, Statement,
+};
+use chrono::{DateTime, TimeZone, Utc};
+use ou_schema_ir::find_ch_table;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+/// 1 minute in milliseconds.
+const MINUTE_MS: i64 = 60_000;
+/// Shortest non-aligned window that splits into `[start, wholeFrom)` raw +
+/// `[wholeFrom, wholeTo)` rollup + `[wholeTo, end)` raw (30 minutes).
+pub const MIN_WINDOW_TO_SPLIT_MS: i64 = 30 * MINUTE_MS;
+
+/// The four 1m metric rollup aggregate-function state columns.
+pub const METRIC_ROLLUP_STATE_COLUMNS: &[&str] = &[
+    "valueSumState",
+    "valueCountState",
+    "valueMinState",
+    "valueMaxState",
+];
+
+/// Raw metric row recorded-value filter (drops stale markers with no value and no count).
+pub const METRIC_ROW_HAS_RECORDED_VALUE_SQL: &str = "(isNotNull(value) OR isNotNull(count))";
+
+/// Expression rolled into 1m rollup states from raw rows.
+pub const METRIC_ROLLUP_VALUE_EXPR: &str = "toFloat64(coalesce(value, sum, 0))";
+
+// ============================================================================
+// 1. Entity Key Computation (byte-identical to Common/Utils/Telemetry/EntityKey.ts)
+// ============================================================================
+
+fn escape_identity_token(token: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    for ch in token.chars() {
+        if matches!(ch, '\\' | '|' | '=') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Computes the canonical 16-hex-char SHA-256 entity key matching `EntityKey.ts`.
+pub fn compute_entity_key(
+    project_id: &str,
+    entity_type: &str,
+    identifying_attributes: &BTreeMap<&str, &str>,
+) -> String {
+    let mut parts = Vec::with_capacity(identifying_attributes.len());
+    for (k, v) in identifying_attributes {
+        let canonical_val = v.trim().to_lowercase();
+        parts.push(format!(
+            "{}={}",
+            escape_identity_token(k),
+            escape_identity_token(&canonical_val)
+        ));
+    }
+    let preimage = format!("{project_id}|{entity_type}|{}", parts.join("|"));
+    let digest = Sha256::digest(preimage.as_bytes());
+    let hex_str = hex::encode(digest);
+    hex_str[..16].to_string()
+}
+
+/// Computes the `hostEntityKey` for `resource.host.name`.
+pub fn key_for_host(project_id: &str, host_name: &str) -> String {
+    let mut attrs = BTreeMap::new();
+    attrs.insert("host.name", host_name);
+    compute_entity_key(project_id, "host", &attrs)
+}
+
+/// Computes the `k8sClusterEntityKey` for `resource.k8s.cluster.name`.
+pub fn key_for_k8s_cluster(project_id: &str, cluster_name: &str) -> String {
+    let mut attrs = BTreeMap::new();
+    attrs.insert("k8s.cluster.name", cluster_name);
+    compute_entity_key(project_id, "k8s.cluster", &attrs)
+}
+
+/// Computes the `containerEntityKey` for `resource.container.id`.
+pub fn key_for_container(project_id: &str, container_id: &str) -> String {
+    let mut attrs = BTreeMap::new();
+    attrs.insert("container.id", container_id);
+    compute_entity_key(project_id, "container", &attrs)
+}
+
+/// Computes the `serviceEntityKey` for `service.name` (+ optional `service.namespace`).
+pub fn key_for_service(project_id: &str, service_name: &str, namespace: Option<&str>) -> String {
+    let mut attrs = BTreeMap::new();
+    attrs.insert("service.name", service_name);
+    if let Some(ns) = namespace.filter(|s| !s.trim().is_empty()) {
+        attrs.insert("service.namespace", ns);
+    }
+    compute_entity_key(project_id, "service", &attrs)
+}
+
+// ============================================================================
+// 2. MinuteRollupRange Exactness Planner
+// ============================================================================
+
+/// A half-open raw edge stretch `[from, to)` of a split rollup read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MinuteRollupEdge {
+    /// Inclusive start timestamp.
+    pub from: DateTime<Utc>,
+    /// Exclusive end timestamp.
+    pub to: DateTime<Utc>,
+}
+
+/// Split representation of a non-aligned `>= 30m` window (`MinuteRollupRange.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MinuteRollupSplit {
+    /// Original window start.
+    pub start: DateTime<Utc>,
+    /// First whole minute boundary `>= start`.
+    pub whole_from: DateTime<Utc>,
+    /// Last whole minute boundary `<= end`.
+    pub whole_to: DateTime<Utc>,
+    /// Original window end.
+    pub end: DateTime<Utc>,
+}
+
+impl MinuteRollupSplit {
+    /// Returns the non-empty raw edge stretches (`[start, whole_from)` and/or `[whole_to, end)`).
+    pub fn edges(&self) -> Vec<MinuteRollupEdge> {
+        let mut out = Vec::with_capacity(2);
+        if self.start < self.whole_from {
+            out.push(MinuteRollupEdge {
+                from: self.start,
+                to: self.whole_from,
+            });
+        }
+        if self.whole_to < self.end {
+            out.push(MinuteRollupEdge {
+                from: self.whole_to,
+                to: self.end,
+            });
+        }
+        out
+    }
+}
+
+/// How a 1-minute rollup or projection may serve a requested time range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RollupWindowPlan {
+    /// Rollup/projection serves the entire range directly (`<=` or `<`).
+    Direct {
+        /// Comparison operator for upper bound (`"<="` or `"<"`).
+        end_op: &'static str,
+    },
+    /// Non-aligned `>= 30m` half-open range split into raw edges + whole-minute rollup.
+    SplitUnion {
+        /// The computed whole-minute split bounds.
+        split: MinuteRollupSplit,
+        /// Non-empty raw edge slices.
+        edges: Vec<MinuteRollupEdge>,
+    },
+    /// Short (`< 30m`) non-aligned half-open window: must read raw rows directly.
+    RawOnly,
+}
+
+/// Exactness rules for routing time ranges onto 1-minute rollups and projections.
+#[derive(Debug, Clone, Copy)]
+pub struct MinuteRollupRange;
+
+impl MinuteRollupRange {
+    /// Returns `true` if `dt` lands exactly on a whole-minute boundary (`ms % 60_000 == 0`).
+    pub fn is_whole_minute(dt: DateTime<Utc>) -> bool {
+        dt.timestamp_millis().rem_euclid(MINUTE_MS) == 0
+    }
+
+    /// Returns `true` if a 1-minute rollup may serve `[start, end]` / `[start, end)` directly.
+    pub fn can_serve(start: DateTime<Utc>, end: DateTime<Utc>, includes_end: bool) -> bool {
+        if includes_end {
+            return true;
+        }
+        Self::is_whole_minute(start) && Self::is_whole_minute(end)
+    }
+
+    /// Returns the comparison operator (`"<="` or `"<"`) for rollup upper bounds.
+    pub const fn end_operator(includes_end: bool) -> &'static str {
+        if includes_end {
+            "<="
+        } else {
+            "<"
+        }
+    }
+
+    /// Splits a non-aligned `>= 30m` half-open window into whole minutes + raw edges.
+    pub fn split(
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        includes_end: bool,
+    ) -> Option<MinuteRollupSplit> {
+        if Self::can_serve(start, end, includes_end) {
+            return None;
+        }
+        let start_ms = start.timestamp_millis();
+        let end_ms = end.timestamp_millis();
+        if end_ms - start_ms < MIN_WINDOW_TO_SPLIT_MS {
+            return None;
+        }
+        let whole_from_ms = if start_ms.rem_euclid(MINUTE_MS) == 0 {
+            start_ms
+        } else {
+            start_ms + (MINUTE_MS - start_ms.rem_euclid(MINUTE_MS))
+        };
+        let whole_to_ms = end_ms - end_ms.rem_euclid(MINUTE_MS);
+
+        let whole_from = Utc.timestamp_millis_opt(whole_from_ms).single()?;
+        let whole_to = Utc.timestamp_millis_opt(whole_to_ms).single()?;
+
+        Some(MinuteRollupSplit {
+            start,
+            whole_from,
+            whole_to,
+            end,
+        })
+    }
+
+    /// Computes the exact `RollupWindowPlan` for `[start, end]` / `[start, end)`.
+    pub fn plan(start: DateTime<Utc>, end: DateTime<Utc>, includes_end: bool) -> RollupWindowPlan {
+        if Self::can_serve(start, end, includes_end) {
+            return RollupWindowPlan::Direct {
+                end_op: Self::end_operator(includes_end),
+            };
+        }
+        if let Some(split) = Self::split(start, end, includes_end) {
+            let edges = split.edges();
+            return RollupWindowPlan::SplitUnion { split, edges };
+        }
+        RollupWindowPlan::RawOnly
+    }
+}
+
+// ============================================================================
+// 3. Distribution-Aware Aggregation & Classic Histogram Fanout
+// ============================================================================
+
+/// Returns `true` when `point_type` is `Histogram`, `ExponentialHistogram`, or `Summary`.
+pub fn is_distribution_point_type(point_type: Option<&str>) -> bool {
+    matches!(
+        point_type,
+        Some("Histogram" | "ExponentialHistogram" | "Summary")
+    )
+}
+
+/// Returns `true` when a metric name ends with `_bucket` (Prometheus classic histogram).
+pub fn is_classic_histogram_bucket_name(name: &str) -> bool {
+    name.len() > "_bucket".len() && name.ends_with("_bucket")
+}
+
+/// ClickHouse merge expression for 1-minute metric rollup states (`DistributionAggregation.ts`).
+pub fn rollup_aggregation_expression(agg_type: AggregationType) -> &'static str {
+    match agg_type {
+        AggregationType::Sum => "sumMerge(valueSumState)",
+        AggregationType::Count => "countMerge(valueCountState)",
+        AggregationType::Min => "minMerge(valueMinState)",
+        AggregationType::Max => "maxMerge(valueMaxState)",
+        _ => "if(countMerge(valueCountState) = 0, 0, sumMerge(valueSumState) / countMerge(valueCountState))",
+    }
+}
+
+/// Distribution-aware scalar aggregation expression over `column` handling
+/// both scalar (Sum/Gauge) and pre-aggregated distribution (Histogram/Summary) rows.
+pub fn distribution_aware_aggregation_expression(
+    agg_type: AggregationType,
+    column: &str,
+) -> String {
+    let dist_cond = format!("isNotNull(count) AND isNotNull(coalesce(sum, {column}))");
+    let total_expr = format!(
+        "sum(multiIf({dist_cond}, toFloat64(coalesce(sum, {column})), isNotNull({column}), toFloat64({column}), 0))"
+    );
+    let totalled_count =
+        format!("sum(multiIf({dist_cond}, toFloat64(count), isNotNull({column}), 1, 0))");
+    let obs_count =
+        format!("sum(multiIf(isNotNull(count), toFloat64(count), isNotNull({column}), 1, 0))");
+    let mean_expr = format!("toFloat64(coalesce(sum, {column})) / toFloat64(count)");
+
+    match agg_type {
+        AggregationType::Sum => total_expr,
+        AggregationType::Count => obs_count,
+        AggregationType::Avg => format!("if({totalled_count} = 0, 0, {total_expr} / {totalled_count})"),
+        AggregationType::Min => format!(
+            "min(multiIf(isNotNull(min), toFloat64(min), {dist_cond} AND count > 0, {mean_expr}, isNotNull({column}), toFloat64({column}), NULL))"
+        ),
+        AggregationType::Max => format!(
+            "max(multiIf(isNotNull(max), toFloat64(max), {dist_cond} AND count > 0, {mean_expr}, isNotNull({column}), toFloat64({column}), NULL))"
+        ),
+        other => other.to_sql_expression(column),
+    }
+}
+
+/// Per-row `(midpoint, weight)` sample fanout for `quantileExactWeighted` over
+/// OTel `Histogram`, `ExponentialHistogram`, `Summary`, and scalar fallback rows.
+pub fn percentile_sample_fanout_expression(level: f64) -> String {
+    format!(
+        "multiIf(\
+            metricPointType = 'Histogram' AND notEmpty(bucketCounts), \
+            arrayMap(i -> tuple(\
+                multiIf(\
+                    empty(bucketBounds), toFloat64(coalesce(value, 0)), \
+                    i = 1, bucketBounds[1] / 2.0, \
+                    i > length(bucketBounds), bucketBounds[length(bucketBounds)] * 1.5, \
+                    (bucketBounds[i - 1] + bucketBounds[i]) / 2.0\
+                ), \
+                toFloat64(bucketCounts[i])\
+            ), arrayEnumerate(bucketCounts)), \
+            metricPointType = 'ExponentialHistogram' AND notEmpty(expHistPositiveBucketCounts), \
+            arrayMap(i -> tuple(\
+                pow(pow(2.0, pow(2.0, -toFloat64(coalesce(expHistScale, 0)))), toFloat64(coalesce(expHistPositiveOffset, 0)) + toFloat64(i) - 0.5), \
+                toFloat64(expHistPositiveBucketCounts[i])\
+            ), arrayEnumerate(expHistPositiveBucketCounts)), \
+            metricPointType = 'Summary' AND notEmpty(summaryQuantiles) AND length(summaryQuantiles) = length(summaryValues), \
+            [tuple(toFloat64(summaryValues[if(arrayFirstIndex(q -> q >= {level}, summaryQuantiles) > 0, arrayFirstIndex(q -> q >= {level}, summaryQuantiles), length(summaryValues))]), 1.0)], \
+            isNotNull(value), [tuple(toFloat64(value), 1.0)], \
+            CAST([], 'Array(Tuple(Float64, Float64))')\
+        )"
+    )
+}
+
+/// Fanout expression for Prometheus classic `_bucket` histograms (`ClassicHistogramPercentile.ts`).
+pub fn classic_histogram_fanout_expression() -> &'static str {
+    "if(\
+        empty(__classic_buckets) OR isInfinite(__classic_buckets[1].1), \
+        CAST([], 'Array(Tuple(Float64, Float64))'), \
+        arrayMap(\
+            i -> tuple(\
+                multiIf(\
+                    i = 1, __classic_buckets[1].1 / 2.0, \
+                    isInfinite(__classic_buckets[i].1), __classic_buckets[i - 1].1 * 1.5, \
+                    (__classic_buckets[i - 1].1 + __classic_buckets[i].1) / 2.0\
+                ), \
+                __classic_buckets[i].2 - if(i = 1, 0.0, __classic_buckets[i - 1].2)\
+            ), \
+            arrayEnumerate(__classic_buckets)\
+        )\
+    )"
+}
+
+// ============================================================================
+// 4. MetricRollupRouter (MutableMetricItem, 4 Entity 1m MVs, MetricItemAggMV1m, Raw)
+// ============================================================================
+
+/// Selected execution target chosen by `MetricRollupRouter`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetricRouteTarget {
+    /// `MutableMetricItem` (`argMax(value, time)` deduplicated source).
+    MutableMetric,
+    /// One of the 4 per-entity 1-minute materialized views.
+    EntityMv {
+        /// Target MV table name (`MetricItemAggMV1mByHostV2`, `ByK8sCluster`, `ByContainer`, `ByService`).
+        table_name: &'static str,
+        /// Entity key column name.
+        key_column: &'static str,
+        /// `true` if routed via 3-way `UNION ALL` split over raw edges + MV.
+        split_union: bool,
+    },
+    /// Global 1-minute rollup `MetricItemAggMV1m`.
+    GlobalMv {
+        /// `true` if routed via 3-way `UNION ALL` split over raw edges + MV.
+        split_union: bool,
+    },
+    /// Raw `MetricItemV3` with distribution-aware scalar or weighted-quantile fanout.
+    Raw {
+        /// Whether lossless entity key pre-prune (`[...keys, '']`) was injected.
+        entity_key_pruned: bool,
+        /// Whether `quantileExactWeighted` fanout was used.
+        weighted_quantile: bool,
+    },
+}
+
+/// Optional metadata hints supplied by the caller/registry to `MetricRollupRouter`.
+#[derive(Debug, Clone, Default)]
+pub struct MetricRoutingHints {
+    /// Known OTel point type (`Gauge`, `Sum`, `Histogram`, `ExponentialHistogram`, `Summary`).
+    pub point_type: Option<String>,
+    /// Whether this metric is stored in `MutableMetricItem`.
+    pub is_mutable_metric: bool,
+    /// Registry-resolved `serviceEntityKey` list for `resource.service.name` filters.
+    pub service_entity_keys: Vec<String>,
+}
+
+/// Compiled metric aggregate plan including route target and SQL statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetricAggregatePlan {
+    /// Which storage tier/MV/projection serves this query.
+    pub target: MetricRouteTarget,
+    /// Executable parameterized ClickHouse query.
+    pub compiled: CompiledQuery,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EntityMvSpec {
+    attribute_key: &'static str,
+    table_name: &'static str,
+    key_column: &'static str,
+    derive_fn: Option<fn(&str, &str) -> String>,
+}
+
+const ENTITY_MV_SPECS: &[EntityMvSpec] = &[
+    EntityMvSpec {
+        attribute_key: "resource.host.name",
+        table_name: "MetricItemAggMV1mByHostV2",
+        key_column: "hostEntityKey",
+        derive_fn: Some(key_for_host),
+    },
+    EntityMvSpec {
+        attribute_key: "resource.k8s.cluster.name",
+        table_name: "MetricItemAggMV1mByK8sCluster",
+        key_column: "k8sClusterEntityKey",
+        derive_fn: Some(key_for_k8s_cluster),
+    },
+    EntityMvSpec {
+        attribute_key: "resource.container.id",
+        table_name: "MetricItemAggMV1mByContainer",
+        key_column: "containerEntityKey",
+        derive_fn: Some(key_for_container),
+    },
+    EntityMvSpec {
+        attribute_key: "resource.service.name",
+        table_name: "MetricItemAggMV1mByService",
+        key_column: "serviceEntityKey",
+        derive_fn: None,
+    },
+];
+
+/// Routes `MetricItemV3` aggregate queries across `MutableMetricItem`, the 4
+/// entity 1m MVs, `MetricItemAggMV1m`, and lossless-pruned / distribution-aware raw SQL.
+#[derive(Debug, Clone)]
+pub struct MetricRollupRouter {
+    database: String,
+}
+
+impl MetricRollupRouter {
+    /// Creates a `MetricRollupRouter` for `database`.
+    pub fn new(database: impl Into<String>) -> Self {
+        Self {
+            database: database.into(),
+        }
+    }
+
+    /// Injects lossless entity key pre-prune predicates (`<keyColumn> IN [...keys, '']`)
+    /// onto a raw `MetricItemV3` query when `projectId` and a recognized entity
+    /// attribute filter are present (`MetricService.withRawEntityKeyPrune`).
+    pub fn with_raw_entity_key_prune(query: &Map<String, Value>) -> (Map<String, Value>, bool) {
+        let project_id = query
+            .get("projectId")
+            .and_then(|v| wire_value_to_string(v).ok())
+            .unwrap_or_default();
+        if project_id.is_empty() {
+            return (query.clone(), false);
+        }
+        let Some(attrs) = query.get("attributes").and_then(Value::as_object) else {
+            return (query.clone(), false);
+        };
+
+        let mut next = query.clone();
+        let mut pruned = false;
+
+        for (attr_key, attr_val) in attrs {
+            let Some(spec) = ENTITY_MV_SPECS
+                .iter()
+                .find(|s| s.attribute_key == attr_key.as_str())
+            else {
+                continue;
+            };
+            let Some(derive) = spec.derive_fn else {
+                continue;
+            };
+            if next.contains_key(spec.key_column) {
+                continue;
+            }
+            let Some(mut keys) = extract_entity_keys_from_attr(&project_id, attr_val, derive)
+            else {
+                continue;
+            };
+            // Include empty string so legacy rows predating the key column are never lost!
+            if !keys.iter().any(String::is_empty) {
+                keys.push(String::new());
+            }
+            next.insert(
+                spec.key_column.to_string(),
+                serde_json::json!({ "_type": "Includes", "value": keys }),
+            );
+            pruned = true;
+        }
+
+        (next, pruned)
+    }
+
+    /// Routes an `AggregateRequest` on `MetricItemV3` to the optimal storage table.
+    pub fn route_aggregate(
+        &self,
+        req: &AggregateRequest,
+        hints: &MetricRoutingHints,
+    ) -> Result<MetricAggregatePlan, ClickHouseError> {
+        let metric_table = find_ch_table("MetricItemV3").ok_or_else(|| {
+            ClickHouseError::Protocol("MetricItemV3 missing from Schema-IR".to_string())
+        })?;
+        let gen = StatementGenerator::new(metric_table, &self.database);
+
+        // 1. MutableMetricItem path (`argMax(value, time)` dedup subquery)
+        if hints.is_mutable_metric && req.group_by_attribute_keys.is_empty() {
+            return self.build_mutable_metric_plan(req, &gen);
+        }
+
+        let is_percentile = req.aggregation_type.percentile_level().is_some();
+        let is_distribution = is_distribution_point_type(hints.point_type.as_deref());
+        let interval = AggregationInterval::for_window(
+            req.start_timestamp,
+            req.end_timestamp,
+            req.aggregation_interval,
+        );
+        let time_range = extract_in_between_range(&req.query, "time");
+
+        // 2. Try 1-minute MVs when non-percentile, non-distribution, no groupByAttributeKeys,
+        //    aggregating `value` by `time`, and no grouped topK.
+        let mv_basic_eligible = !is_percentile
+            && !is_distribution
+            && req.group_by_attribute_keys.is_empty()
+            && req.aggregate_column_name == "value"
+            && req.aggregation_timestamp_column_name == "time"
+            && !(req.top_k.is_some() && !req.group_by.is_empty());
+
+        if mv_basic_eligible {
+            if let Some((range_start, range_end, includes_end)) = time_range {
+                let window_plan = MinuteRollupRange::plan(range_start, range_end, includes_end);
+                if !matches!(window_plan, RollupWindowPlan::RawOnly) {
+                    // 2a. Try one of the 4 per-entity 1m MVs
+                    if let Some(plan) = self.try_route_entity_mv(
+                        req,
+                        hints,
+                        interval,
+                        &window_plan,
+                        range_start,
+                        range_end,
+                    )? {
+                        return Ok(plan);
+                    }
+
+                    // 2b. Try global MetricItemAggMV1m
+                    if let Some(plan) = self.try_route_global_mv(
+                        req,
+                        interval,
+                        &window_plan,
+                        range_start,
+                        range_end,
+                    )? {
+                        return Ok(plan);
+                    }
+                }
+            }
+        }
+
+        // 3. Raw `MetricItemV3` fallback with lossless entity key pre-prune
+        let (pruned_query, entity_key_pruned) = Self::with_raw_entity_key_prune(&req.query);
+        let mut raw_req = req.clone();
+        raw_req.query = pruned_query;
+
+        // 3a. Weighted quantile (`quantileExactWeighted`) for percentiles on `value`
+        if let Some(level) = req.aggregation_type.percentile_level() {
+            if req.aggregate_column_name == "value" {
+                let compiled =
+                    self.build_weighted_quantile_query(&raw_req, &gen, level, interval)?;
+                return Ok(MetricAggregatePlan {
+                    target: MetricRouteTarget::Raw {
+                        entity_key_pruned,
+                        weighted_quantile: true,
+                    },
+                    compiled,
+                });
+            }
+        }
+
+        // 3b. Distribution-aware scalar aggregation when point_type is distribution
+        if is_distribution && req.aggregate_column_name == "value" && req.top_k.is_none() {
+            let compiled = self.build_distribution_scalar_query(&raw_req, &gen, interval)?;
+            return Ok(MetricAggregatePlan {
+                target: MetricRouteTarget::Raw {
+                    entity_key_pruned,
+                    weighted_quantile: false,
+                },
+                compiled,
+            });
+        }
+
+        // 3c. Standard raw statement generator
+        let compiled = gen.to_aggregate_statement(&raw_req)?;
+        Ok(MetricAggregatePlan {
+            target: MetricRouteTarget::Raw {
+                entity_key_pruned,
+                weighted_quantile: false,
+            },
+            compiled,
+        })
+    }
+
+    fn build_mutable_metric_plan(
+        &self,
+        req: &AggregateRequest,
+        gen: &StatementGenerator<'_>,
+    ) -> Result<MetricAggregatePlan, ClickHouseError> {
+        let interval = AggregationInterval::for_window(
+            req.start_timestamp,
+            req.end_timestamp,
+            req.aggregation_interval,
+        );
+        let bucket_by_time = !interval.is_total();
+        let agg_col = &req.aggregate_column_name;
+        let ts_col = &req.aggregation_timestamp_column_name;
+        let agg_expr = req.aggregation_type.to_sql_expression(agg_col);
+        let bucket_select = build_bucket_timestamp_select_statement(
+            interval,
+            ts_col,
+            ts_col,
+            req.timezone.as_deref(),
+        )?;
+        let inner_where = gen.to_where_statement(&req.query, None)?;
+        let limit = if req.limit == 0 { 1000 } else { req.limit };
+        let settings = QuerySettings::for_aggregate();
+
+        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as {agg_col}, "));
+        stmt.append(&bucket_select);
+        for g in &req.group_by {
+            stmt.push_sql(", ");
+            stmt.push_identifier(g);
+        }
+        stmt.push_sql(" FROM (SELECT projectId, name, primaryEntityId, argMax(value, time) AS value, max(time) AS time FROM ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".MutableMetricItem WHERE TRUE");
+        stmt.append(&inner_where);
+        stmt.push_sql(" AND retentionDate >= now() GROUP BY projectId, name, primaryEntityType, primaryEntityId, metricPointId)");
+
+        if bucket_by_time || !req.group_by.is_empty() {
+            stmt.push_sql(" GROUP BY ");
+            let mut first = true;
+            if bucket_by_time {
+                stmt.push_sql(ts_col);
+                first = false;
+            }
+            for g in &req.group_by {
+                if !first {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_identifier(g);
+                first = false;
+            }
+        } else {
+            stmt.push_sql(" HAVING count() > 0");
+        }
+        stmt.push_sql(&format!(" ORDER BY {ts_col} ASC LIMIT "));
+        stmt.push_param(ChParamType::Int32, limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(&settings.to_sql_clause());
+
+        let mut columns = vec![agg_col.clone(), ts_col.clone()];
+        columns.extend(req.group_by.iter().cloned());
+
+        Ok(MetricAggregatePlan {
+            target: MetricRouteTarget::MutableMetric,
+            compiled: CompiledQuery {
+                statement: stmt,
+                columns,
+                settings,
+            },
+        })
+    }
+
+    fn try_route_entity_mv(
+        &self,
+        req: &AggregateRequest,
+        hints: &MetricRoutingHints,
+        interval: AggregationInterval,
+        window_plan: &RollupWindowPlan,
+        range_start: DateTime<Utc>,
+        range_end: DateTime<Utc>,
+    ) -> Result<Option<MetricAggregatePlan>, ClickHouseError> {
+        const ALLOWED_QUERY_KEYS: &[&str] =
+            &["projectId", "name", "time", "attributes", "entityScope"];
+        if req
+            .query
+            .keys()
+            .any(|k| !ALLOWED_QUERY_KEYS.contains(&k.as_str()))
+        {
+            return Ok(None);
+        }
+        const ALLOWED_GROUP_KEYS: &[&str] = &["name"];
+        if req
+            .group_by
+            .iter()
+            .any(|g| !ALLOWED_GROUP_KEYS.contains(&g.as_str()))
+        {
+            return Ok(None);
+        }
+
+        let project_id = req
+            .query
+            .get("projectId")
+            .and_then(|v| wire_value_to_string(v).ok())
+            .unwrap_or_default();
+        if project_id.is_empty() {
+            return Ok(None);
+        }
+
+        let Some((spec, keys_opt)) =
+            resolve_entity_mv_spec(&req.query, &project_id, &hints.service_entity_keys)
+        else {
+            return Ok(None);
+        };
+
+        let mut entity_filter = Statement::new();
+        entity_filter.push_sql(" AND projectId = ");
+        entity_filter.push_param(ChParamType::String, project_id);
+
+        if let Some(name_val) = req.query.get("name") {
+            append_name_filter(&mut entity_filter, name_val)?;
+        }
+
+        match keys_opt {
+            None => {
+                // Scoped "All" (`NotEqual("")`) -> `<keyColumn> != ''`
+                entity_filter.push_sql(&format!(" AND {} != ''", spec.key_column));
+            }
+            Some(keys) if keys.len() == 1 => {
+                entity_filter.push_sql(&format!(" AND {} = ", spec.key_column));
+                entity_filter.push_text_param(&keys[0], ParamOptions::plain());
+            }
+            Some(keys) => {
+                entity_filter.push_sql(&format!(" AND {} IN ", spec.key_column));
+                entity_filter.push_text_array_param(&keys, ParamOptions::plain());
+            }
+        }
+
+        let split_union = matches!(window_plan, RollupWindowPlan::SplitUnion { .. });
+        let compiled = self.build_mv_aggregate_query(
+            req,
+            spec.table_name,
+            &entity_filter,
+            interval,
+            window_plan,
+            range_start,
+            range_end,
+        )?;
+
+        Ok(Some(MetricAggregatePlan {
+            target: MetricRouteTarget::EntityMv {
+                table_name: spec.table_name,
+                key_column: spec.key_column,
+                split_union,
+            },
+            compiled,
+        }))
+    }
+
+    fn try_route_global_mv(
+        &self,
+        req: &AggregateRequest,
+        interval: AggregationInterval,
+        window_plan: &RollupWindowPlan,
+        range_start: DateTime<Utc>,
+        range_end: DateTime<Utc>,
+    ) -> Result<Option<MetricAggregatePlan>, ClickHouseError> {
+        const ALLOWED_QUERY_KEYS: &[&str] = &["projectId", "name", "primaryEntityId", "time"];
+        if req
+            .query
+            .keys()
+            .any(|k| !ALLOWED_QUERY_KEYS.contains(&k.as_str()))
+        {
+            return Ok(None);
+        }
+        const ALLOWED_GROUP_KEYS: &[&str] = &["name", "primaryEntityId"];
+        if req
+            .group_by
+            .iter()
+            .any(|g| !ALLOWED_GROUP_KEYS.contains(&g.as_str()))
+        {
+            return Ok(None);
+        }
+
+        let project_id = req
+            .query
+            .get("projectId")
+            .and_then(|v| wire_value_to_string(v).ok())
+            .unwrap_or_default();
+        if project_id.is_empty() {
+            return Ok(None);
+        }
+
+        let mut filter = Statement::new();
+        filter.push_sql(" AND projectId = ");
+        filter.push_param(ChParamType::String, project_id);
+
+        if let Some(name_val) = req.query.get("name") {
+            append_name_filter(&mut filter, name_val)?;
+        }
+        if let Some(peid_val) = req.query.get("primaryEntityId") {
+            append_id_filter(&mut filter, "primaryEntityId", peid_val)?;
+        }
+
+        let split_union = matches!(window_plan, RollupWindowPlan::SplitUnion { .. });
+        let compiled = self.build_mv_aggregate_query(
+            req,
+            "MetricItemAggMV1m",
+            &filter,
+            interval,
+            window_plan,
+            range_start,
+            range_end,
+        )?;
+
+        Ok(Some(MetricAggregatePlan {
+            target: MetricRouteTarget::GlobalMv { split_union },
+            compiled,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_mv_aggregate_query(
+        &self,
+        req: &AggregateRequest,
+        mv_table: &str,
+        non_time_filter: &Statement,
+        interval: AggregationInterval,
+        window_plan: &RollupWindowPlan,
+        range_start: DateTime<Utc>,
+        range_end: DateTime<Utc>,
+    ) -> Result<CompiledQuery, ClickHouseError> {
+        let bucket_by_time = !interval.is_total();
+        let agg_expr = rollup_aggregation_expression(req.aggregation_type);
+        let bucket_select = build_bucket_timestamp_select_statement(
+            interval,
+            "bucketTime",
+            "time",
+            req.timezone.as_deref(),
+        )?;
+        let limit = if req.limit == 0 { 1000 } else { req.limit };
+        let settings = QuerySettings::for_aggregate();
+
+        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as value, "));
+        stmt.append(&bucket_select);
+        for g in &req.group_by {
+            stmt.push_sql(", ");
+            stmt.push_identifier(g);
+        }
+
+        match window_plan {
+            RollupWindowPlan::Direct { end_op } => {
+                stmt.push_sql(" FROM ");
+                stmt.push_identifier(&self.database);
+                stmt.push_sql(".");
+                stmt.push_identifier(mv_table);
+                stmt.push_sql(" WHERE TRUE");
+                stmt.append(non_time_filter);
+                stmt.push_sql(" AND bucketTime >= toStartOfMinute(toDateTime(");
+                stmt.push_param(
+                    ChParamType::DateTime,
+                    format_clickhouse_datetime(range_start),
+                );
+                stmt.push_sql(&format!(
+                    ")) AND bucketTime {end_op} toStartOfMinute(toDateTime("
+                ));
+                stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(range_end));
+                stmt.push_sql(")) AND retentionDate >= now()");
+            }
+            RollupWindowPlan::SplitUnion { split, edges } => {
+                let extra_cols = if req.group_by.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {}", req.group_by.join(", "))
+                };
+                let state_cols = METRIC_ROLLUP_STATE_COLUMNS.join(", ");
+
+                stmt.push_sql(" FROM (");
+                // Whole-minute rollup slice
+                stmt.push_sql(&format!(
+                    "SELECT bucketTime{extra_cols}, {state_cols} FROM "
+                ));
+                stmt.push_identifier(&self.database);
+                stmt.push_sql(".");
+                stmt.push_identifier(mv_table);
+                stmt.push_sql(" WHERE TRUE");
+                stmt.append(non_time_filter);
+                stmt.push_sql(" AND bucketTime >= ");
+                stmt.push_param(
+                    ChParamType::DateTime,
+                    format_clickhouse_datetime(split.whole_from),
+                );
+                stmt.push_sql(" AND bucketTime < ");
+                stmt.push_param(
+                    ChParamType::DateTime,
+                    format_clickhouse_datetime(split.whole_to),
+                );
+                stmt.push_sql(" AND retentionDate >= now()");
+
+                // Raw partial-minute edge slices
+                for edge in edges {
+                    stmt.push_sql(&format!(
+                        " UNION ALL SELECT toDateTime(toStartOfMinute(time)) AS bucketTime{extra_cols}, \
+                        sumState({METRIC_ROLLUP_VALUE_EXPR}) AS valueSumState, \
+                        countState({METRIC_ROLLUP_VALUE_EXPR}) AS valueCountState, \
+                        minState({METRIC_ROLLUP_VALUE_EXPR}) AS valueMinState, \
+                        maxState({METRIC_ROLLUP_VALUE_EXPR}) AS valueMaxState FROM "
+                    ));
+                    stmt.push_identifier(&self.database);
+                    stmt.push_sql(".MetricItemV3 WHERE TRUE");
+                    stmt.append(non_time_filter);
+                    stmt.push_sql(" AND time >= ");
+                    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.from));
+                    stmt.push_sql(" AND time < ");
+                    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.to));
+                    stmt.push_sql(&format!(
+                        " AND retentionDate >= now() AND {METRIC_ROW_HAS_RECORDED_VALUE_SQL} GROUP BY bucketTime{extra_cols}"
+                    ));
+                }
+                stmt.push_sql(")");
+            }
+            RollupWindowPlan::RawOnly => {
+                return Err(ClickHouseError::Protocol(
+                    "RawOnly plan passed to build_mv_aggregate_query".to_string(),
+                ));
+            }
+        }
+
+        if bucket_by_time || !req.group_by.is_empty() {
+            stmt.push_sql(" GROUP BY ");
+            let mut first = true;
+            if bucket_by_time {
+                stmt.push_sql("time");
+                first = false;
+            }
+            for g in &req.group_by {
+                if !first {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_identifier(g);
+                first = false;
+            }
+        } else {
+            stmt.push_sql(" HAVING count() > 0");
+        }
+
+        let sort_col = req.sort.first().map(|(c, _)| c.as_str()).unwrap_or("time");
+        let sort_dir = req
+            .sort
+            .first()
+            .map(|(_, d)| d.as_sql())
+            .unwrap_or(SortOrder::Asc.as_sql());
+        stmt.push_sql(" ORDER BY ");
+        stmt.push_identifier(sort_col);
+        stmt.push_sql(&format!(" {sort_dir} LIMIT "));
+        stmt.push_param(ChParamType::Int32, limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(&settings.to_sql_clause());
+
+        let mut columns = vec!["value".to_string(), "time".to_string()];
+        columns.extend(req.group_by.iter().cloned());
+
+        Ok(CompiledQuery {
+            statement: stmt,
+            columns,
+            settings,
+        })
+    }
+
+    fn build_distribution_scalar_query(
+        &self,
+        req: &AggregateRequest,
+        gen: &StatementGenerator<'_>,
+        interval: AggregationInterval,
+    ) -> Result<CompiledQuery, ClickHouseError> {
+        let agg_col = &req.aggregate_column_name;
+        let ts_col = &req.aggregation_timestamp_column_name;
+        let bucket_by_time = !interval.is_total();
+        let agg_expr = distribution_aware_aggregation_expression(req.aggregation_type, agg_col);
+        let bucket_select = build_bucket_timestamp_select_statement(
+            interval,
+            ts_col,
+            ts_col,
+            req.timezone.as_deref(),
+        )?;
+        let where_stmt = gen.to_where_statement(&req.query, Some("MetricItemV3"))?;
+        let read_filter = gen.read_filter_sql(Some("MetricItemV3"));
+        let limit = if req.limit == 0 { 1000 } else { req.limit };
+        let settings = QuerySettings::for_aggregate();
+
+        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as {agg_col}, "));
+        stmt.append(&bucket_select);
+        for g in &req.group_by {
+            stmt.push_sql(", ");
+            stmt.push_identifier(g);
+        }
+        stmt.push_sql(" FROM ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".MetricItemV3 WHERE TRUE");
+        stmt.append(&where_stmt);
+        stmt.push_sql(&read_filter);
+
+        if bucket_by_time || !req.group_by.is_empty() {
+            stmt.push_sql(" GROUP BY ");
+            let mut first = true;
+            if bucket_by_time {
+                stmt.push_sql(ts_col);
+                first = false;
+            }
+            for g in &req.group_by {
+                if !first {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_identifier(g);
+                first = false;
+            }
+        } else {
+            stmt.push_sql(" HAVING count() > 0");
+        }
+        stmt.push_sql(&format!(" ORDER BY {ts_col} ASC LIMIT "));
+        stmt.push_param(ChParamType::Int32, limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(&settings.to_sql_clause());
+
+        let mut columns = vec![agg_col.clone(), ts_col.clone()];
+        columns.extend(req.group_by.iter().cloned());
+
+        Ok(CompiledQuery {
+            statement: stmt,
+            columns,
+            settings,
+        })
+    }
+
+    fn build_weighted_quantile_query(
+        &self,
+        req: &AggregateRequest,
+        gen: &StatementGenerator<'_>,
+        level: f64,
+        interval: AggregationInterval,
+    ) -> Result<CompiledQuery, ClickHouseError> {
+        let ts_col = &req.aggregation_timestamp_column_name;
+        let bucket_by_time = !interval.is_total();
+        let metric_name = req
+            .query
+            .get("name")
+            .and_then(|v| wire_value_to_string(v).ok())
+            .unwrap_or_default();
+        let is_classic = is_classic_histogram_bucket_name(&metric_name);
+
+        let fanout = if is_classic {
+            classic_histogram_fanout_expression().to_string()
+        } else {
+            percentile_sample_fanout_expression(level)
+        };
+        let bucket_select = build_bucket_timestamp_select_statement(
+            interval,
+            ts_col,
+            ts_col,
+            req.timezone.as_deref(),
+        )?;
+        let where_stmt = gen.to_where_statement(&req.query, None)?;
+        let read_filter = gen.read_filter_sql(None);
+        let limit = if req.limit == 0 { 1000 } else { req.limit };
+        let settings = QuerySettings::for_aggregate();
+
+        let mut inner_cols = vec![ts_col.clone()];
+        for g in &req.group_by {
+            if !inner_cols.contains(g) {
+                inner_cols.push(g.clone());
+            }
+        }
+        let inner_cols_sql = inner_cols.join(", ");
+
+        let mut stmt = Statement::from_sql(format!(
+            "SELECT quantileExactWeighted({level})(__pcl_pair.1, toUInt64(greatest(0, round(__pcl_pair.2)))) as value, "
+        ));
+        stmt.append(&bucket_select);
+        for g in &req.group_by {
+            stmt.push_sql(", ");
+            stmt.push_identifier(g);
+        }
+
+        if is_classic {
+            stmt.push_sql(&format!(
+                " FROM (SELECT {inner_cols_sql}, arrayJoin({fanout}) AS __pcl_pair FROM (\
+                SELECT {inner_cols_sql}, \
+                mapSort(mapFilter((k, v) -> k != 'le', attributes)) AS __classic_attributes, \
+                arraySort(b -> b.1, groupArray(tuple(toFloat64OrZero(attributes['le']), toFloat64(coalesce(value, 0))))) AS __classic_buckets \
+                FROM "
+            ));
+            stmt.push_identifier(&self.database);
+            stmt.push_sql(".MetricItemV3 WHERE TRUE");
+            stmt.append(&where_stmt);
+            stmt.push_sql(&read_filter);
+            stmt.push_sql(&format!(
+                " AND NOT isNaN(ifNull(toFloat64OrNull(attributes['le']), nan)) \
+                GROUP BY primaryEntityId, timeUnixNano, {inner_cols_sql}, __classic_attributes))"
+            ));
+        } else {
+            stmt.push_sql(&format!(
+                " FROM (SELECT {inner_cols_sql}, arrayJoin({fanout}) AS __pcl_pair FROM "
+            ));
+            stmt.push_identifier(&self.database);
+            stmt.push_sql(".MetricItemV3 WHERE TRUE");
+            stmt.append(&where_stmt);
+            stmt.push_sql(&read_filter);
+            stmt.push_sql(")");
+        }
+
+        if bucket_by_time || !req.group_by.is_empty() {
+            stmt.push_sql(" GROUP BY ");
+            let mut first = true;
+            if bucket_by_time {
+                stmt.push_sql(ts_col);
+                first = false;
+            }
+            for g in &req.group_by {
+                if !first {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_identifier(g);
+                first = false;
+            }
+        } else {
+            stmt.push_sql(" HAVING count() > 0");
+        }
+        stmt.push_sql(&format!(" ORDER BY {ts_col} ASC LIMIT "));
+        stmt.push_param(ChParamType::Int32, limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(&settings.to_sql_clause());
+
+        let mut columns = vec!["value".to_string(), ts_col.clone()];
+        columns.extend(req.group_by.iter().cloned());
+
+        Ok(CompiledQuery {
+            statement: stmt,
+            columns,
+            settings,
+        })
+    }
+}
+
+// ============================================================================
+// 5. SpanProjectionRouter (`proj_hist_by_minute_v2`, `proj_agg_by_service`)
+// ============================================================================
+
+/// Selected projection (or raw fallback) for `SpanItemV3`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpanProjectionTarget {
+    /// `proj_hist_by_minute_v2` projection (`count()` with statusCode/isRootSpan/isEntrySpan/hasException).
+    ProjHistByMinuteV2 {
+        /// `true` if routed via 3-way `UNION ALL` split.
+        split_union: bool,
+    },
+    /// `proj_agg_by_service` projection (`count()` / `avg(durationUnixNano)` / `quantile(0.99)(durationUnixNano)`).
+    ProjAggByService,
+    /// Raw `SpanItemV3` fallback.
+    Raw,
+}
+
+/// Compiled `SpanItemV3` query plus projection target metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpanQueryPlan {
+    /// Target projection or raw table.
+    pub target: SpanProjectionTarget,
+    /// Executable query with `optimize_use_projections` set appropriately.
+    pub compiled: CompiledQuery,
+}
+
+/// Routes eligible `SpanItemV3` count & aggregate queries through
+/// `proj_hist_by_minute_v2` and `proj_agg_by_service`.
+#[derive(Debug, Clone)]
+pub struct SpanProjectionRouter {
+    database: String,
+}
+
+impl SpanProjectionRouter {
+    /// Creates a `SpanProjectionRouter` for `database`.
+    pub fn new(database: impl Into<String>) -> Self {
+        Self {
+            database: database.into(),
+        }
+    }
+
+    /// Routes a `SpanItemV3` count query onto `proj_hist_by_minute_v2` when non-exact
+    /// and eligible, falling back to raw `SpanItemV3` otherwise.
+    pub fn route_count(&self, req: &CountRequest) -> Result<SpanQueryPlan, ClickHouseError> {
+        let span_table = find_ch_table("SpanItemV3").ok_or_else(|| {
+            ClickHouseError::Protocol("SpanItemV3 missing from Schema-IR".to_string())
+        })?;
+        let gen = StatementGenerator::new(span_table, &self.database);
+
+        if req.exact || !req.group_by.is_empty() {
+            return Ok(SpanQueryPlan {
+                target: SpanProjectionTarget::Raw,
+                compiled: gen.to_count_statement(req)?,
+            });
+        }
+
+        const ELIGIBLE: &[&str] = &[
+            "projectId",
+            "startTime",
+            "primaryEntityId",
+            "statusCode",
+            "isRootSpan",
+            "isEntrySpan",
+            "hasException",
+        ];
+        if req.query.keys().any(|k| !ELIGIBLE.contains(&k.as_str()))
+            || !req.query.contains_key("projectId")
+        {
+            return Ok(SpanQueryPlan {
+                target: SpanProjectionTarget::Raw,
+                compiled: gen.to_count_statement(req)?,
+            });
+        }
+
+        let Some((start, end, includes_end)) = extract_in_between_range(&req.query, "startTime")
+        else {
+            return Ok(SpanQueryPlan {
+                target: SpanProjectionTarget::Raw,
+                compiled: gen.to_count_statement(req)?,
+            });
+        };
+
+        let plan = MinuteRollupRange::plan(start, end, includes_end);
+        if matches!(plan, RollupWindowPlan::RawOnly) {
+            return Ok(SpanQueryPlan {
+                target: SpanProjectionTarget::Raw,
+                compiled: gen.to_count_statement(req)?,
+            });
+        }
+
+        let mut non_time_query = req.query.clone();
+        non_time_query.remove("startTime");
+        let non_time_where = gen.to_where_statement(&non_time_query, None)?;
+        let settings = QuerySettings::for_count(false).with_projections(true);
+
+        let (stmt, split_union) = match plan {
+            RollupWindowPlan::Direct { end_op } => {
+                let mut s = Statement::from_sql("SELECT count() AS count FROM ");
+                s.push_identifier(&self.database);
+                s.push_sql(".SpanItemV3 WHERE TRUE");
+                s.append(&non_time_where);
+                s.push_sql(" AND toStartOfMinute(startTime) >= toStartOfMinute(toDateTime(");
+                s.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+                s.push_sql(&format!(
+                    ")) AND toStartOfMinute(startTime) {end_op} toStartOfMinute(toDateTime("
+                ));
+                s.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+                s.push_sql("))");
+                s.push_sql(&settings.to_sql_clause());
+                (s, false)
+            }
+            RollupWindowPlan::SplitUnion { split, edges } => {
+                let mut s =
+                    Statement::from_sql("SELECT sum(c) AS count FROM (SELECT count() AS c FROM ");
+                s.push_identifier(&self.database);
+                s.push_sql(".SpanItemV3 WHERE TRUE");
+                s.append(&non_time_where);
+                s.push_sql(" AND toStartOfMinute(startTime) >= ");
+                s.push_param(
+                    ChParamType::DateTime,
+                    format_clickhouse_datetime(split.whole_from),
+                );
+                s.push_sql(" AND toStartOfMinute(startTime) < ");
+                s.push_param(
+                    ChParamType::DateTime,
+                    format_clickhouse_datetime(split.whole_to),
+                );
+                for edge in edges {
+                    s.push_sql(" UNION ALL SELECT count() AS c FROM ");
+                    s.push_identifier(&self.database);
+                    s.push_sql(".SpanItemV3 WHERE TRUE");
+                    s.append(&non_time_where);
+                    s.push_sql(" AND startTime >= ");
+                    s.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.from));
+                    s.push_sql(" AND startTime < ");
+                    s.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.to));
+                    s.push_sql(" AND retentionDate >= now()");
+                }
+                s.push_sql(")");
+                s.push_sql(&settings.to_sql_clause());
+                (s, true)
+            }
+            RollupWindowPlan::RawOnly => {
+                return Ok(SpanQueryPlan {
+                    target: SpanProjectionTarget::Raw,
+                    compiled: gen.to_count_statement(req)?,
+                });
+            }
+        };
+
+        Ok(SpanQueryPlan {
+            target: SpanProjectionTarget::ProjHistByMinuteV2 { split_union },
+            compiled: CompiledQuery {
+                statement: stmt,
+                columns: vec!["count".to_string()],
+                settings,
+            },
+        })
+    }
+
+    /// Routes eligible `SpanItemV3` duration aggregates (`Count`, `Avg`, `P99`)
+    /// through `proj_agg_by_service` or `proj_hist_by_minute_v2`.
+    pub fn route_aggregate(
+        &self,
+        req: &AggregateRequest,
+    ) -> Result<SpanQueryPlan, ClickHouseError> {
+        let span_table = find_ch_table("SpanItemV3").ok_or_else(|| {
+            ClickHouseError::Protocol("SpanItemV3 missing from Schema-IR".to_string())
+        })?;
+        let gen = StatementGenerator::new(span_table, &self.database);
+
+        let agg_expr = match req.aggregation_type {
+            AggregationType::Count => "count()",
+            AggregationType::Avg => "avg(durationUnixNano)",
+            AggregationType::P99 => "quantile(0.99)(durationUnixNano)",
+            _ => {
+                return Ok(SpanQueryPlan {
+                    target: SpanProjectionTarget::Raw,
+                    compiled: gen.to_aggregate_statement(req)?,
+                });
+            }
+        };
+
+        if req.aggregate_column_name != "durationUnixNano"
+            || req.aggregation_timestamp_column_name != "startTime"
+            || req.aggregation_interval.is_some()
+            || !req.group_by.is_empty()
+            || !req.group_by_attribute_keys.is_empty()
+            || !req.query.contains_key("projectId")
+        {
+            return Ok(SpanQueryPlan {
+                target: SpanProjectionTarget::Raw,
+                compiled: gen.to_aggregate_statement(req)?,
+            });
+        }
+
+        let is_count = req.aggregation_type == AggregationType::Count;
+        let allowed_keys: &[&str] = if is_count {
+            &[
+                "projectId",
+                "startTime",
+                "primaryEntityId",
+                "statusCode",
+                "isRootSpan",
+                "isEntrySpan",
+                "hasException",
+            ]
+        } else {
+            &["projectId", "startTime", "primaryEntityId"]
+        };
+
+        if req
+            .query
+            .keys()
+            .any(|k| !allowed_keys.contains(&k.as_str()))
+        {
+            return Ok(SpanQueryPlan {
+                target: SpanProjectionTarget::Raw,
+                compiled: gen.to_aggregate_statement(req)?,
+            });
+        }
+
+        let Some((start, end, includes_end)) = extract_in_between_range(&req.query, "startTime")
+        else {
+            return Ok(SpanQueryPlan {
+                target: SpanProjectionTarget::Raw,
+                compiled: gen.to_aggregate_statement(req)?,
+            });
+        };
+
+        if !MinuteRollupRange::can_serve(start, end, includes_end) {
+            return Ok(SpanQueryPlan {
+                target: SpanProjectionTarget::Raw,
+                compiled: gen.to_aggregate_statement(req)?,
+            });
+        }
+
+        let interval =
+            AggregationInterval::for_window(req.start_timestamp, req.end_timestamp, None);
+        let bucket_select = build_bucket_timestamp_select_statement(
+            interval,
+            "toStartOfMinute(s.startTime)",
+            "startTime",
+            req.timezone.as_deref(),
+        )?;
+
+        let mut non_time_query = req.query.clone();
+        non_time_query.remove("startTime");
+        let non_time_where = gen.to_where_statement(&non_time_query, Some("s"))?;
+        let end_op = MinuteRollupRange::end_operator(includes_end);
+        let limit = if req.limit == 0 { 1000 } else { req.limit };
+        let settings = QuerySettings::for_aggregate().with_projections(true);
+
+        let mut stmt = Statement::from_sql(format!("SELECT {agg_expr} as durationUnixNano, "));
+        stmt.append(&bucket_select);
+        stmt.push_sql(" FROM ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".SpanItemV3 AS s WHERE TRUE");
+        stmt.append(&non_time_where);
+        stmt.push_sql(" AND toStartOfMinute(s.startTime) >= toStartOfMinute(toDateTime(");
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+        stmt.push_sql(&format!(
+            ")) AND toStartOfMinute(s.startTime) {end_op} toStartOfMinute(toDateTime("
+        ));
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+        stmt.push_sql(")) GROUP BY startTime ORDER BY startTime ASC LIMIT ");
+        stmt.push_param(ChParamType::Int32, limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(&settings.to_sql_clause());
+
+        let has_hist_only_filter = req.query.contains_key("statusCode")
+            || req.query.contains_key("isRootSpan")
+            || req.query.contains_key("isEntrySpan")
+            || req.query.contains_key("hasException");
+        let target = if is_count && has_hist_only_filter {
+            SpanProjectionTarget::ProjHistByMinuteV2 { split_union: false }
+        } else {
+            SpanProjectionTarget::ProjAggByService
+        };
+
+        Ok(SpanQueryPlan {
+            target,
+            compiled: CompiledQuery {
+                statement: stmt,
+                columns: vec!["durationUnixNano".to_string(), "startTime".to_string()],
+                settings,
+            },
+        })
+    }
+}
+
+// ============================================================================
+// 6. LogProjectionRouter (`proj_severity_histogram_v2`)
+// ============================================================================
+
+/// Selected execution target for `LogItemV3`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogProjectionTarget {
+    /// `proj_severity_histogram_v2` projection (`projectId`, minute, `primaryEntityId`, `severityText`).
+    ProjSeverityHistogramV2 {
+        /// `true` if routed via 3-way `UNION ALL` split.
+        split_union: bool,
+    },
+    /// Raw `LogItemV3` fallback.
+    Raw,
+}
+
+/// Compiled `LogItemV3` count/aggregate plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogQueryPlan {
+    /// Selected projection or raw table.
+    pub target: LogProjectionTarget,
+    /// Executable query with `optimize_use_projections` set appropriately.
+    pub compiled: CompiledQuery,
+}
+
+/// Routes eligible `LogItemV3` count & aggregate queries through `proj_severity_histogram_v2`.
+#[derive(Debug, Clone)]
+pub struct LogProjectionRouter {
+    database: String,
+}
+
+impl LogProjectionRouter {
+    /// Creates a `LogProjectionRouter` for `database`.
+    pub fn new(database: impl Into<String>) -> Self {
+        Self {
+            database: database.into(),
+        }
+    }
+
+    /// Routes eligible non-exact `LogItemV3` counts onto `proj_severity_histogram_v2`.
+    pub fn route_count(&self, req: &CountRequest) -> Result<LogQueryPlan, ClickHouseError> {
+        let log_table = find_ch_table("LogItemV3").ok_or_else(|| {
+            ClickHouseError::Protocol("LogItemV3 missing from Schema-IR".to_string())
+        })?;
+        let gen = StatementGenerator::new(log_table, &self.database);
+
+        if req.exact || !req.group_by.is_empty() {
+            return Ok(LogQueryPlan {
+                target: LogProjectionTarget::Raw,
+                compiled: gen.to_count_statement(req)?,
+            });
+        }
+
+        const ELIGIBLE: &[&str] = &["projectId", "time", "primaryEntityId", "severityText"];
+        if req.query.keys().any(|k| !ELIGIBLE.contains(&k.as_str()))
+            || !req.query.contains_key("projectId")
+        {
+            return Ok(LogQueryPlan {
+                target: LogProjectionTarget::Raw,
+                compiled: gen.to_count_statement(req)?,
+            });
+        }
+
+        let Some((start, end, includes_end)) = extract_in_between_range(&req.query, "time") else {
+            return Ok(LogQueryPlan {
+                target: LogProjectionTarget::Raw,
+                compiled: gen.to_count_statement(req)?,
+            });
+        };
+
+        let plan = MinuteRollupRange::plan(start, end, includes_end);
+        if matches!(plan, RollupWindowPlan::RawOnly) {
+            return Ok(LogQueryPlan {
+                target: LogProjectionTarget::Raw,
+                compiled: gen.to_count_statement(req)?,
+            });
+        }
+
+        let mut non_time_query = req.query.clone();
+        non_time_query.remove("time");
+        let non_time_where = gen.to_where_statement(&non_time_query, None)?;
+        let settings = QuerySettings::for_count(false).with_projections(true);
+
+        let (stmt, split_union) = match plan {
+            RollupWindowPlan::Direct { end_op } => {
+                let mut s = Statement::from_sql("SELECT count() AS count FROM ");
+                s.push_identifier(&self.database);
+                s.push_sql(".LogItemV3 WHERE TRUE");
+                s.append(&non_time_where);
+                s.push_sql(
+                    " AND toStartOfInterval(time, INTERVAL 1 MINUTE) >= toStartOfInterval(toDateTime(",
+                );
+                s.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+                s.push_sql(&format!(
+                    "), INTERVAL 1 MINUTE) AND toStartOfInterval(time, INTERVAL 1 MINUTE) {end_op} toStartOfInterval(toDateTime("
+                ));
+                s.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+                s.push_sql("), INTERVAL 1 MINUTE)");
+                s.push_sql(&settings.to_sql_clause());
+                (s, false)
+            }
+            RollupWindowPlan::SplitUnion { split, edges } => {
+                let mut s =
+                    Statement::from_sql("SELECT sum(c) AS count FROM (SELECT count() AS c FROM ");
+                s.push_identifier(&self.database);
+                s.push_sql(".LogItemV3 WHERE TRUE");
+                s.append(&non_time_where);
+                s.push_sql(" AND toStartOfInterval(time, INTERVAL 1 MINUTE) >= ");
+                s.push_param(
+                    ChParamType::DateTime,
+                    format_clickhouse_datetime(split.whole_from),
+                );
+                s.push_sql(" AND toStartOfInterval(time, INTERVAL 1 MINUTE) < ");
+                s.push_param(
+                    ChParamType::DateTime,
+                    format_clickhouse_datetime(split.whole_to),
+                );
+                for edge in edges {
+                    s.push_sql(" UNION ALL SELECT count() AS c FROM ");
+                    s.push_identifier(&self.database);
+                    s.push_sql(".LogItemV3 WHERE TRUE");
+                    s.append(&non_time_where);
+                    s.push_sql(" AND time >= ");
+                    s.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.from));
+                    s.push_sql(" AND time < ");
+                    s.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.to));
+                    s.push_sql(" AND retentionDate >= now()");
+                }
+                s.push_sql(")");
+                s.push_sql(&settings.to_sql_clause());
+                (s, true)
+            }
+            RollupWindowPlan::RawOnly => {
+                return Ok(LogQueryPlan {
+                    target: LogProjectionTarget::Raw,
+                    compiled: gen.to_count_statement(req)?,
+                });
+            }
+        };
+
+        Ok(LogQueryPlan {
+            target: LogProjectionTarget::ProjSeverityHistogramV2 { split_union },
+            compiled: CompiledQuery {
+                statement: stmt,
+                columns: vec!["count".to_string()],
+                settings,
+            },
+        })
+    }
+
+    /// Routes eligible `LogItemV3` count aggregations through `proj_severity_histogram_v2`.
+    pub fn route_aggregate(&self, req: &AggregateRequest) -> Result<LogQueryPlan, ClickHouseError> {
+        let log_table = find_ch_table("LogItemV3").ok_or_else(|| {
+            ClickHouseError::Protocol("LogItemV3 missing from Schema-IR".to_string())
+        })?;
+        let gen = StatementGenerator::new(log_table, &self.database);
+
+        const ELIGIBLE: &[&str] = &["projectId", "time", "primaryEntityId", "severityText"];
+        if req.aggregation_type != AggregationType::Count
+            || req.aggregation_timestamp_column_name != "time"
+            || !req.group_by_attribute_keys.is_empty()
+            || !req.query.contains_key("projectId")
+            || req.query.keys().any(|k| !ELIGIBLE.contains(&k.as_str()))
+            || req
+                .group_by
+                .iter()
+                .any(|g| !matches!(g.as_str(), "severityText" | "primaryEntityId"))
+        {
+            return Ok(LogQueryPlan {
+                target: LogProjectionTarget::Raw,
+                compiled: gen.to_aggregate_statement(req)?,
+            });
+        }
+
+        let Some((start, end, includes_end)) = extract_in_between_range(&req.query, "time") else {
+            return Ok(LogQueryPlan {
+                target: LogProjectionTarget::Raw,
+                compiled: gen.to_aggregate_statement(req)?,
+            });
+        };
+
+        if !MinuteRollupRange::can_serve(start, end, includes_end) {
+            return Ok(LogQueryPlan {
+                target: LogProjectionTarget::Raw,
+                compiled: gen.to_aggregate_statement(req)?,
+            });
+        }
+
+        let interval = AggregationInterval::for_window(
+            req.start_timestamp,
+            req.end_timestamp,
+            req.aggregation_interval,
+        );
+        let bucket_by_time = !interval.is_total();
+        let bucket_select = build_bucket_timestamp_select_statement(
+            interval,
+            "toStartOfInterval(l.time, INTERVAL 1 MINUTE)",
+            "time",
+            req.timezone.as_deref(),
+        )?;
+
+        let mut non_time_query = req.query.clone();
+        non_time_query.remove("time");
+        let non_time_where = gen.to_where_statement(&non_time_query, Some("l"))?;
+        let end_op = MinuteRollupRange::end_operator(includes_end);
+        let limit = if req.limit == 0 { 1000 } else { req.limit };
+        let settings = QuerySettings::for_aggregate().with_projections(true);
+
+        let mut stmt =
+            Statement::from_sql(format!("SELECT count() as {}, ", req.aggregate_column_name));
+        stmt.append(&bucket_select);
+        for g in &req.group_by {
+            stmt.push_sql(", ");
+            stmt.push_identifier(g);
+        }
+        stmt.push_sql(" FROM ");
+        stmt.push_identifier(&self.database);
+        stmt.push_sql(".LogItemV3 AS l WHERE TRUE");
+        stmt.append(&non_time_where);
+        stmt.push_sql(
+            " AND toStartOfInterval(l.time, INTERVAL 1 MINUTE) >= toStartOfInterval(toDateTime(",
+        );
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
+        stmt.push_sql(&format!(
+            "), INTERVAL 1 MINUTE) AND toStartOfInterval(l.time, INTERVAL 1 MINUTE) {end_op} toStartOfInterval(toDateTime("
+        ));
+        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
+        stmt.push_sql("), INTERVAL 1 MINUTE)");
+
+        if bucket_by_time || !req.group_by.is_empty() {
+            stmt.push_sql(" GROUP BY ");
+            let mut first = true;
+            if bucket_by_time {
+                stmt.push_sql("time");
+                first = false;
+            }
+            for g in &req.group_by {
+                if !first {
+                    stmt.push_sql(", ");
+                }
+                stmt.push_identifier(g);
+                first = false;
+            }
+        } else {
+            stmt.push_sql(" HAVING count() > 0");
+        }
+        stmt.push_sql(" ORDER BY time ASC LIMIT ");
+        stmt.push_param(ChParamType::Int32, limit.to_string());
+        stmt.push_sql(" OFFSET ");
+        stmt.push_param(ChParamType::Int64, req.skip.to_string());
+        stmt.push_sql(&settings.to_sql_clause());
+
+        let mut columns = vec![req.aggregate_column_name.clone(), "time".to_string()];
+        columns.extend(req.group_by.iter().cloned());
+
+        Ok(LogQueryPlan {
+            target: LogProjectionTarget::ProjSeverityHistogramV2 { split_union: false },
+            compiled: CompiledQuery {
+                statement: stmt,
+                columns,
+                settings,
+            },
+        })
+    }
+}
+
+// ============================================================================
+// Private Helpers
+// ============================================================================
+
+fn extract_in_between_range(
+    query: &Map<String, Value>,
+    column: &str,
+) -> Option<(DateTime<Utc>, DateTime<Utc>, bool)> {
+    let obj = query.get(column)?.as_object()?;
+    if obj.get("_type").and_then(Value::as_str) != Some("InBetween") {
+        return None;
+    }
+    let start = parse_datetime_value(obj.get("startValue")?).ok()?;
+    let end = parse_datetime_value(obj.get("endValue")?).ok()?;
+    let includes_end = obj
+        .get("includesEnd")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    Some((start, end, includes_end))
+}
+
+fn is_non_empty_entity_filter(val: &Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let op = obj.get("_type").and_then(Value::as_str);
+    if op == Some("NotNull") {
+        return true;
+    }
+    op == Some("NotEqual") && obj.get("value").and_then(Value::as_str) == Some("")
+}
+
+fn extract_string_values_from_eq_or_includes(val: &Value) -> Option<Vec<String>> {
+    if let Some(s) = val.as_str() {
+        return if s.is_empty() {
+            None
+        } else {
+            Some(vec![s.to_string()])
+        };
+    }
+    let obj = val.as_object()?;
+    match obj.get("_type").and_then(Value::as_str) {
+        Some("EqualTo") => {
+            let s = obj.get("value").and_then(Value::as_str)?;
+            if s.is_empty() {
+                None
+            } else {
+                Some(vec![s.to_string()])
+            }
+        }
+        Some("Includes") => {
+            let arr = obj.get("value").and_then(Value::as_array)?;
+            let mut out = Vec::new();
+            for item in arr {
+                let s = item.as_str()?;
+                if s.is_empty() {
+                    return None;
+                }
+                if !out.iter().any(|x| x == s) {
+                    out.push(s.to_string());
+                }
+            }
+            if out.is_empty() {
+                None
+            } else {
+                Some(out)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn extract_entity_keys_from_attr(
+    project_id: &str,
+    attr_val: &Value,
+    derive: fn(&str, &str) -> String,
+) -> Option<Vec<String>> {
+    let vals = extract_string_values_from_eq_or_includes(attr_val)?;
+    let mut keys = Vec::with_capacity(vals.len());
+    for v in vals {
+        let k = derive(project_id, &v);
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    Some(keys)
+}
+
+fn resolve_entity_mv_spec(
+    query: &Map<String, Value>,
+    project_id: &str,
+    service_entity_keys: &[String],
+) -> Option<(&'static EntityMvSpec, Option<Vec<String>>)> {
+    let attrs = query.get("attributes").and_then(Value::as_object);
+    let scope = query.get("entityScope").and_then(Value::as_object);
+
+    if let Some(attr_map) = attrs {
+        if attr_map.len() > 1 {
+            return None;
+        }
+        if let Some((attr_key, attr_val)) = attr_map.iter().next() {
+            let spec = ENTITY_MV_SPECS
+                .iter()
+                .find(|s| s.attribute_key == attr_key.as_str())?;
+            if is_non_empty_entity_filter(attr_val) {
+                return if scope.is_some() {
+                    None
+                } else {
+                    Some((spec, None))
+                };
+            }
+            let Some(derive) = spec.derive_fn else {
+                // Service MV relies on registry-provided keys
+                if scope.is_some() {
+                    return None;
+                }
+                extract_string_values_from_eq_or_includes(attr_val)?;
+                if service_entity_keys.is_empty() {
+                    return None;
+                }
+                return Some((spec, Some(service_entity_keys.to_vec())));
+            };
+            let keys = extract_entity_keys_from_attr(project_id, attr_val, derive)?;
+            if let Some(sc) = scope {
+                // Only route if entityScope matches the exact same single attribute equality
+                let single_val = attr_val.as_str().or_else(|| {
+                    attr_val
+                        .as_object()
+                        .filter(|o| o.get("_type").and_then(Value::as_str) == Some("EqualTo"))
+                        .and_then(|o| o.get("value"))
+                        .and_then(Value::as_str)
+                })?;
+                if sc.get("attributeKey").and_then(Value::as_str) != Some(attr_key.as_str())
+                    || sc.get("attributeValue").and_then(Value::as_str) != Some(single_val)
+                {
+                    return None;
+                }
+            }
+            return Some((spec, Some(keys)));
+        }
+    }
+
+    // entityScope-only shape
+    let sc = scope?;
+    let attr_key = sc.get("attributeKey").and_then(Value::as_str)?;
+    let attr_val = sc.get("attributeValue").and_then(Value::as_str)?;
+    if attr_val.is_empty() {
+        return None;
+    }
+    let spec = ENTITY_MV_SPECS
+        .iter()
+        .find(|s| s.attribute_key == attr_key)?;
+    let derive = spec.derive_fn?;
+    let expected = derive(project_id, attr_val);
+    let scope_keys: Vec<&str> = sc
+        .get("entityKeys")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    if scope_keys.len() == 1 && scope_keys[0] == expected {
+        return Some((spec, Some(vec![expected])));
+    }
+    None
+}
+
+fn append_name_filter(stmt: &mut Statement, val: &Value) -> Result<(), ClickHouseError> {
+    if let Some(obj) = val.as_object() {
+        if obj.get("_type").and_then(Value::as_str) == Some("Includes") {
+            if let Some(arr) = obj.get("value").and_then(Value::as_array) {
+                let mut names = Vec::with_capacity(arr.len());
+                for item in arr {
+                    names.push(wire_value_to_string(item)?);
+                }
+                if !names.is_empty() {
+                    stmt.push_sql(" AND name IN ");
+                    stmt.push_text_array_param(&names, ParamOptions::plain());
+                }
+                return Ok(());
+            }
+        }
+        if obj.get("_type").and_then(Value::as_str) == Some("EqualTo") {
+            if let Some(v) = obj.get("value") {
+                let s = wire_value_to_string(v)?;
+                stmt.push_sql(" AND name = ");
+                stmt.push_text_param(&s, ParamOptions::plain());
+                return Ok(());
+            }
+        }
+    }
+    let s = wire_value_to_string(val)?;
+    stmt.push_sql(" AND name = ");
+    stmt.push_text_param(&s, ParamOptions::plain());
+    Ok(())
+}
+
+fn append_id_filter(
+    stmt: &mut Statement,
+    column: &str,
+    val: &Value,
+) -> Result<(), ClickHouseError> {
+    if let Some(obj) = val.as_object() {
+        if obj.get("_type").and_then(Value::as_str) == Some("Includes") {
+            if let Some(arr) = obj.get("value").and_then(Value::as_array) {
+                let mut ids = Vec::with_capacity(arr.len());
+                for item in arr {
+                    ids.push(wire_value_to_string(item)?);
+                }
+                if !ids.is_empty() {
+                    stmt.push_sql(&format!(" AND {column} IN "));
+                    stmt.push_text_array_param(&ids, ParamOptions::plain());
+                }
+                return Ok(());
+            }
+        }
+    }
+    let s = wire_value_to_string(val)?;
+    stmt.push_sql(&format!(" AND {column} = "));
+    stmt.push_param(ChParamType::String, s);
+    Ok(())
+}

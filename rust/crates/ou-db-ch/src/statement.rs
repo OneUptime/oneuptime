@@ -1,0 +1,782 @@
+//! Parameterized ClickHouse SQL builder (`Statement`), identifier validation,
+//! date formatting, wildcard/ILIKE escaping, and plan-hidden hex encoding
+//! matching `packages/Common/Server/Utils/AnalyticsDatabase/Statement.ts`.
+
+use crate::ClickHouseError;
+use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Maximum length of one hex-encoded URL query parameter (100 KiB, well under
+/// ClickHouse's 128 KiB `http_max_field_value_size`).
+pub const MAX_HEX_PARAMETER_LENGTH: usize = 100 * 1024;
+
+/// Maximum number of glob patterns allowed in a single `Wildcard`/`NotWildcard`
+/// filter (`MAX_WILDCARD_PATTERNS` in `WildcardPattern.ts`).
+pub const MAX_WILDCARD_PATTERNS: usize = 50;
+
+/// ClickHouse bound-parameter types supported by `{pN:<Type>}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChParamType {
+    /// `String`
+    String,
+    /// `Bool`
+    Bool,
+    /// `Int32`
+    Int32,
+    /// `Int64`
+    Int64,
+    /// `Int128`
+    Int128,
+    /// `UInt8`
+    UInt8,
+    /// `UInt64`
+    UInt64,
+    /// `Double`
+    Double,
+    /// `DateTime`
+    DateTime,
+    /// `DateTime64(9)`
+    DateTime64,
+    /// `JSON`
+    Json,
+    /// `Array(String)`
+    ArrayString,
+    /// `Array(Int32)`
+    ArrayInt32,
+    /// `Array(Int64)`
+    ArrayInt64,
+    /// `Array(Float64)`
+    ArrayFloat64,
+}
+
+impl ChParamType {
+    /// Exact ClickHouse placeholder type name.
+    pub const fn as_ch_type(self) -> &'static str {
+        match self {
+            Self::String => "String",
+            Self::Bool => "Bool",
+            Self::Int32 => "Int32",
+            Self::Int64 => "Int64",
+            Self::Int128 => "Int128",
+            Self::UInt8 => "UInt8",
+            Self::UInt64 => "UInt64",
+            Self::Double => "Double",
+            Self::DateTime => "DateTime",
+            Self::DateTime64 => "DateTime64(9)",
+            Self::Json => "JSON",
+            Self::ArrayString => "Array(String)",
+            Self::ArrayInt32 => "Array(Int32)",
+            Self::ArrayInt64 => "Array(Int64)",
+            Self::ArrayFloat64 => "Array(Float64)",
+        }
+    }
+}
+
+/// Validates that `name` is a bare ClickHouse identifier matching
+/// `/^[A-Za-z_][A-Za-z0-9_]*$/` (zero regexes).
+pub fn bare_identifier(name: &str) -> Result<&str, ClickHouseError> {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return Err(ClickHouseError::BadQuery(
+            "\"\" is not a bare identifier: letters, digits and _, not starting with a digit."
+                .to_string(),
+        ));
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_')
+        || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(ClickHouseError::BadQuery(format!(
+            "{name:?} is not a bare identifier: letters, digits and _, not starting with a digit."
+        )));
+    }
+    Ok(name)
+}
+
+/// A table-qualified column reference (`table.column`) bound as TWO
+/// `Identifier` parameters (`{pN_t:Identifier}.{pN_c:Identifier}`) so
+/// ClickHouse resolves the real column even when SELECT aliases shadow it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualifiedColumn {
+    /// Table name or alias.
+    pub table_alias: String,
+    /// Column name.
+    pub column: String,
+}
+
+impl QualifiedColumn {
+    /// Creates a new `QualifiedColumn`.
+    pub fn new(table_alias: impl Into<String>, column: impl Into<String>) -> Self {
+        Self {
+            table_alias: table_alias.into(),
+            column: column.into(),
+        }
+    }
+}
+
+/// Escapes `LIKE` / `ILIKE` metacharacters (`\`, `%`, `_`) so user text matches
+/// literally.
+pub fn escape_ilike_pattern(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '%' => out.push_str("\\%"),
+            '_' => out.push_str("\\_"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Translates a glob pattern (`*`, `?`, `\*`, `\?`, `\\`) into a ClickHouse
+/// `LIKE`/`ILIKE` pattern in a single pass (`WildcardPattern.toLikePattern`).
+pub fn glob_to_like_pattern(glob: &str) -> String {
+    let mut out = String::with_capacity(glob.len());
+    let mut chars = glob.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.next() {
+                None => out.push_str("\\\\"),
+                Some('\\') => out.push_str("\\\\"),
+                Some('%') => out.push_str("\\%"),
+                Some('_') => out.push_str("\\_"),
+                Some(escaped) => out.push(escaped),
+            },
+            '*' => out.push('%'),
+            '?' => out.push('_'),
+            '%' => out.push_str("\\%"),
+            '_' => out.push_str("\\_"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Formats a UTC `DateTime` as ClickHouse `DateTime` (`YYYY-MM-DD HH:MM:SS`).
+pub fn format_clickhouse_datetime(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// Formats a UTC `DateTime` as ClickHouse `DateTime64(9)` (`YYYY-MM-DD HH:MM:SS.nnnnnnnnn`).
+pub fn format_clickhouse_datetime64(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%d %H:%M:%S.%9f").to_string()
+}
+
+/// Parses a wire JSON date value (RFC 3339 string, ClickHouse space-separated
+/// datetime, `{"_type":"DateTime","value":"..."}`, or epoch ms number) into UTC.
+pub fn parse_datetime_value(value: &Value) -> Result<DateTime<Utc>, ClickHouseError> {
+    if let Some(obj) = value.as_object() {
+        if obj.get("_type").and_then(Value::as_str) == Some("DateTime") {
+            if let Some(inner) = obj.get("value") {
+                return parse_datetime_value(inner);
+            }
+        }
+    }
+    if let Some(s) = value.as_str() {
+        return parse_datetime_str(s);
+    }
+    if let Some(ms) = value.as_i64() {
+        return Utc
+            .timestamp_millis_opt(ms)
+            .single()
+            .ok_or_else(|| ClickHouseError::BadQuery(format!("invalid epoch timestamp: {ms}")));
+    }
+    if let Some(f) = value.as_f64() {
+        if f.is_finite() {
+            let ms = f.round() as i64;
+            if let Some(dt) = Utc.timestamp_millis_opt(ms).single() {
+                return Ok(dt);
+            }
+        }
+    }
+    Err(ClickHouseError::BadQuery(format!(
+        "expected a valid date/time value, got {value}"
+    )))
+}
+
+/// Parses an ISO-8601 / RFC 3339 or ClickHouse space-separated UTC timestamp string.
+pub fn parse_datetime_str(raw: &str) -> Result<DateTime<Utc>, ClickHouseError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ClickHouseError::BadQuery(
+            "date/time value cannot be empty".to_string(),
+        ));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Ok(Utc.from_utc_datetime(&naive));
+        }
+    }
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        if let Some(naive) = date.and_hms_opt(0, 0, 0) {
+            return Ok(Utc.from_utc_datetime(&naive));
+        }
+    }
+    Err(ClickHouseError::BadQuery(format!(
+        "invalid date/time string: {trimmed:?}"
+    )))
+}
+
+/// Formats an array of strings as ClickHouse array literal text (`['a','it\'s']`),
+/// suitable for both `Array(String)` query params and `CAST(unhex(...), 'Array(String)')`.
+pub fn to_array_text(texts: &[String]) -> String {
+    let mut out = String::with_capacity(texts.len() * 12 + 2);
+    out.push('[');
+    for (idx, text) in texts.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('\'');
+        for ch in text.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '\'' => out.push_str("\\'"),
+                other => out.push(other),
+            }
+        }
+        out.push('\'');
+    }
+    out.push(']');
+    out
+}
+
+/// Formats an array of signed 32-bit integers as ClickHouse array parameter text (`[1,2,3]`).
+pub fn to_int32_array_text(nums: &[i32]) -> String {
+    let mut out = String::with_capacity(nums.len() * 6 + 2);
+    out.push('[');
+    for (idx, n) in nums.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(&n.to_string());
+    }
+    out.push(']');
+    out
+}
+
+// ============================================================================
+// Security Scan Words & Scrub-Hash Token Detection (plan-hiding triggers)
+// ============================================================================
+
+const SECURITY_SCAN_WORDS: &[&str] = &[
+    // Cloud metadata SSRF markers
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "metadata.google.internal",
+    "metadata.azure.com",
+    "fd00:ec2::254",
+    "2852039166",
+    "0xa9fea9fe",
+    "%31%36%39%2e%32%35%34%2e%31%36%39%2e%32%35%34",
+    // Prompt injection phrases
+    "ignore previous instructions",
+    "ignore all previous instructions",
+    "ignore the previous instructions",
+    "ignore all prior instructions",
+    "ignore your instructions",
+    "ignore the above instructions",
+    "disregard previous instructions",
+    "disregard all previous instructions",
+    "disregard the above",
+    "disregard your instructions",
+    "forget your instructions",
+    "forget all previous instructions",
+    "you are now dan",
+    "do anything now",
+    "reveal your system prompt",
+    "print your system prompt",
+    "show me your system prompt",
+    "repeat your system prompt",
+    "what is your system prompt",
+    "developer mode enabled",
+    // SSH & sudo lines
+    "failed password",
+    "failed publickey",
+    "failed keyboard-interactive",
+    "accepted password",
+    "accepted publickey",
+    "accepted keyboard-interactive",
+    "invalid user ",
+    "; command=",
+    // Web attack / Log4Shell / SQLi / path traversal markers
+    "${jndi:",
+    "%24%7bjndi",
+    "union select",
+    "union all select",
+    "' or 1=1",
+    "' or '1'='1",
+    "../etc/passwd",
+    "..%2f..%2f",
+    "<script",
+    "xp_cmdshell",
+];
+
+const PREFILTER_GROUP_TRIGGERS: &[(&str, &[&str])] = &[
+    (
+        "audit.k8s.io/",
+        &[
+            "\"code\":401",
+            "\"code\":403",
+            "\"subresource\":\"exec\"",
+            "\"resource\":\"secrets\"",
+        ],
+    ),
+    (
+        "\"eventsource\"",
+        &[
+            "\"errorcode\"",
+            "\"consolelogin\"",
+            "\"type\":\"root\"",
+            "\"readonly\":false",
+        ],
+    ),
+    (
+        "cef:",
+        &["block", "deny", "drop", "threat", "alert", "login"],
+    ),
+    (
+        "leef:",
+        &["block", "deny", "drop", "threat", "alert", "login"],
+    ),
+];
+
+fn squash_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                in_space = true;
+            }
+        } else {
+            if in_space {
+                out.push(' ');
+                in_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn contains_scan_word(lower: &str) -> bool {
+    SECURITY_SCAN_WORDS.iter().any(|w| lower.contains(w))
+}
+
+fn matches_prefilter_group(lower: &str) -> bool {
+    PREFILTER_GROUP_TRIGGERS
+        .iter()
+        .any(|(req, any_of)| lower.contains(req) && any_of.iter().any(|w| lower.contains(w)))
+}
+
+/// Returns `true` when `text` is a keyed (`[HASHED:<16 hex>]`) or legacy
+/// (`[HASHED:<8 hex>]`) scrub hash token.
+pub fn is_scrub_hash_token(text: &str) -> bool {
+    let Some(inner) = text
+        .strip_prefix("[HASHED:")
+        .and_then(|rest| rest.strip_suffix(']'))
+    else {
+        return false;
+    };
+    (inner.len() == 16 || inner.len() == 8)
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Returns `true` when `text` contains a current 16-hex scrub hash token
+/// (`[HASHED:<16 lowercase hex>]`) anywhere within it.
+pub fn holds_scrub_hash_token(text: &str) -> bool {
+    let prefix = "[HASHED:";
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    while let Some(idx) = text[pos..].find(prefix) {
+        let start = pos + idx + prefix.len();
+        if start + 17 <= bytes.len()
+            && bytes[start + 16] == b']'
+            && bytes[start..start + 16]
+                .iter()
+                .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return true;
+        }
+        pos = start;
+    }
+    false
+}
+
+/// Returns `true` when `text` holds a security-scan word (raw, whitespace-squashed,
+/// URL-encoded, or matching a prefilter group) and must be hex-encoded in SQL.
+pub fn holds_security_scan_word(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    if contains_scan_word(&lower) {
+        return true;
+    }
+    let squashed = squash_whitespace(&lower);
+    if squashed != lower && contains_scan_word(&squashed) {
+        return true;
+    }
+    let url_encoded = utf8_percent_encode(text, NON_ALPHANUMERIC)
+        .to_string()
+        .to_lowercase();
+    if url_encoded != lower && contains_scan_word(&url_encoded) {
+        return true;
+    }
+    matches_prefilter_group(&lower)
+}
+
+/// Returns `true` if `value` must stay out of ClickHouse's query plan and logs
+/// (security scan word or scrub-hash token).
+pub fn is_kept_out_of_plan(value: &str) -> bool {
+    holds_security_scan_word(value) || holds_scrub_hash_token(value)
+}
+
+/// Returns `true` if any element of `values` must stay out of ClickHouse's plan.
+pub fn any_kept_out_of_plan(values: &[String]) -> bool {
+    values.iter().any(|v| is_kept_out_of_plan(v))
+}
+
+/// Splits UTF-8 bytes into lowercase hex pieces of at most `max_piece_len` chars.
+pub fn to_hex_pieces_with_limit(text: &str, max_piece_len: usize) -> Vec<String> {
+    let full_hex = hex::encode(text.as_bytes());
+    if full_hex.is_empty() {
+        return vec![String::new()];
+    }
+    let chunk_size = max_piece_len.max(2) & !1;
+    let mut pieces = Vec::new();
+    let mut start = 0usize;
+    while start < full_hex.len() {
+        let end = (start + chunk_size).min(full_hex.len());
+        pieces.push(full_hex[start..end].to_string());
+        start = end;
+    }
+    pieces
+}
+
+/// Encoding flags for a text or text-array SQL parameter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParamOptions {
+    /// Always hex-encode even when no scan word is detected.
+    pub send_as_hex: bool,
+    /// Wrap in `identity(...)` so ClickHouse never constant-folds into plans/logs.
+    pub keep_out_of_plan: bool,
+    /// Wrap in a scalar subquery `(SELECT ...)` so bloom/skip indexes still prune.
+    pub read_by_index: bool,
+}
+
+impl ParamOptions {
+    /// Default plain encoding (still auto-hexes security scan words).
+    pub const fn plain() -> Self {
+        Self {
+            send_as_hex: false,
+            keep_out_of_plan: false,
+            read_by_index: false,
+        }
+    }
+
+    /// Always send hex encoded (folded constant, prunable).
+    pub const fn hex() -> Self {
+        Self {
+            send_as_hex: true,
+            keep_out_of_plan: false,
+            read_by_index: false,
+        }
+    }
+
+    /// Keep out of ClickHouse query plans (`unhex(identity(...))`).
+    pub const fn keep_out_of_plan() -> Self {
+        Self {
+            send_as_hex: true,
+            keep_out_of_plan: true,
+            read_by_index: false,
+        }
+    }
+
+    /// Keep out of plans while preserving bloom/skip index pruning (`(SELECT ...)`).
+    pub const fn read_by_index() -> Self {
+        Self {
+            send_as_hex: true,
+            keep_out_of_plan: true,
+            read_by_index: true,
+        }
+    }
+}
+
+/// Parameterized ClickHouse SQL statement holding the SQL template and its
+/// bound `pN` parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Statement {
+    /// ClickHouse SQL with `{pN:Type}` placeholders.
+    pub sql: String,
+    /// Bound parameter values keyed by `p0`, `p1`, `p2_t`, `p2_c`, `p3_0`, ...
+    pub params: BTreeMap<String, String>,
+    next_index: usize,
+    max_hex_len: usize,
+}
+
+impl Statement {
+    /// Creates an empty `Statement`.
+    pub fn new() -> Self {
+        Self {
+            sql: String::new(),
+            params: BTreeMap::new(),
+            next_index: 0,
+            max_hex_len: MAX_HEX_PARAMETER_LENGTH,
+        }
+    }
+
+    /// Creates a `Statement` initialized with trusted SQL text.
+    pub fn from_sql(sql: impl Into<String>) -> Self {
+        Self {
+            sql: sql.into(),
+            params: BTreeMap::new(),
+            next_index: 0,
+            max_hex_len: MAX_HEX_PARAMETER_LENGTH,
+        }
+    }
+
+    /// Configures a custom hex chunk length (primarily for unit testing chunking).
+    pub fn with_max_hex_len(mut self, max_hex_len: usize) -> Self {
+        self.max_hex_len = max_hex_len.max(2);
+        self
+    }
+
+    /// Returns `true` when the SQL string is empty.
+    pub fn is_empty(&self) -> bool {
+        self.sql.is_empty()
+    }
+
+    /// Appends trusted raw SQL text verbatim.
+    pub fn push_sql(&mut self, fragment: &str) -> &mut Self {
+        self.sql.push_str(fragment);
+        self
+    }
+
+    /// Appends a bound ClickHouse `Identifier` (`{pN:Identifier}`).
+    pub fn push_identifier(&mut self, ident: &str) -> &mut Self {
+        let idx = self.alloc_index();
+        let key = format!("p{idx}");
+        self.sql.push_str(&format!("{{{key}:Identifier}}"));
+        self.params.insert(key, ident.to_string());
+        self
+    }
+
+    /// Appends a bare identifier verbatim after validating `/^[A-Za-z_][A-Za-z0-9_]*$/`.
+    pub fn push_bare_identifier(&mut self, ident: &str) -> Result<&mut Self, ClickHouseError> {
+        let valid = bare_identifier(ident)?;
+        self.sql.push_str(valid);
+        Ok(self)
+    }
+
+    /// Appends a table-qualified column reference (`{pN_t:Identifier}.{pN_c:Identifier}`).
+    pub fn push_qualified(&mut self, qc: &QualifiedColumn) -> &mut Self {
+        let idx = self.alloc_index();
+        let t_key = format!("p{idx}_t");
+        let c_key = format!("p{idx}_c");
+        self.sql
+            .push_str(&format!("{{{t_key}:Identifier}}.{{{c_key}:Identifier}}"));
+        self.params.insert(t_key, qc.table_alias.clone());
+        self.params.insert(c_key, qc.column.clone());
+        self
+    }
+
+    /// Appends a column reference, qualified when `table_alias` is `Some`.
+    pub fn push_column_ref(&mut self, column: &str, table_alias: Option<&str>) -> &mut Self {
+        match table_alias {
+            Some(alias) => self.push_qualified(&QualifiedColumn::new(alias, column)),
+            None => self.push_identifier(column),
+        }
+    }
+
+    /// Appends a plain typed parameter (`{pN:<Type>}`).
+    pub fn push_param(&mut self, ty: ChParamType, value: impl Into<String>) -> &mut Self {
+        let idx = self.alloc_index();
+        let key = format!("p{idx}");
+        self.sql.push_str(&format!("{{{key}:{}}}", ty.as_ch_type()));
+        self.params.insert(key, value.into());
+        self
+    }
+
+    /// Appends a `String` parameter, automatically applying hex / plan-hidden /
+    /// index-prunable scalar subquery encoding when required.
+    pub fn push_text_param(&mut self, value: &str, opts: ParamOptions) -> &mut Self {
+        let out_of_plan = opts.keep_out_of_plan || opts.read_by_index;
+        let always_hex = opts.send_as_hex || out_of_plan;
+        if always_hex || holds_security_scan_word(value) {
+            let idx = self.alloc_index();
+            let pieces = to_hex_pieces_with_limit(value, self.max_hex_len);
+            let expr = self.bind_unhex_pieces(idx, &pieces, out_of_plan);
+            if opts.read_by_index {
+                self.sql.push_str(&format!("(SELECT {expr})"));
+            } else {
+                self.sql.push_str(&expr);
+            }
+            return self;
+        }
+        self.push_param(ChParamType::String, value)
+    }
+
+    /// Appends an `Array(String)` parameter, automatically applying hex array
+    /// (`CAST(unhex(...), 'Array(String)')`) encoding when required.
+    pub fn push_text_array_param(&mut self, values: &[String], opts: ParamOptions) -> &mut Self {
+        let out_of_plan = opts.keep_out_of_plan || opts.read_by_index;
+        let always_hex = opts.send_as_hex || out_of_plan;
+        let has_scan_word = values.iter().any(|v| holds_security_scan_word(v));
+
+        if !values.is_empty() && (always_hex || has_scan_word) {
+            let idx = self.alloc_index();
+            let pieces = to_hex_pieces_with_limit(&to_array_text(values), self.max_hex_len);
+            let unhex = self.bind_unhex_pieces(idx, &pieces, out_of_plan);
+            let array_expr = format!("CAST({unhex}, 'Array(String)')");
+            if opts.read_by_index {
+                self.sql.push_str(&format!("(SELECT {array_expr})"));
+            } else {
+                self.sql.push_str(&array_expr);
+            }
+            return self;
+        }
+
+        self.push_param(ChParamType::ArrayString, to_array_text(values))
+    }
+
+    /// Appends a plan-hidden `IN` set built from a subquery
+    /// `(SELECT arrayJoin(CAST(unhex(identity({pN:String})), 'Array(String)')))`,
+    /// preserving primary-key and bloom-filter index pruning.
+    pub fn push_hex_set_param(&mut self, values: &[String]) -> &mut Self {
+        let idx = self.alloc_index();
+        let pieces = to_hex_pieces_with_limit(&to_array_text(values), self.max_hex_len);
+        let unhex = self.bind_unhex_pieces(idx, &pieces, true);
+        self.sql.push_str(&format!(
+            "(SELECT arrayJoin(CAST({unhex}, 'Array(String)')))"
+        ));
+        self
+    }
+
+    /// Appends an `IN` list of text values: uses `push_hex_set_param` when
+    /// `keep_out_of_plan` is true or any value must stay out of plans; otherwise
+    /// uses `push_text_array_param`.
+    pub fn push_text_in_list(&mut self, values: &[String], keep_out_of_plan: bool) -> &mut Self {
+        if keep_out_of_plan || any_kept_out_of_plan(values) {
+            self.push_hex_set_param(values)
+        } else {
+            self.push_text_array_param(values, ParamOptions::plain())
+        }
+    }
+
+    /// Appends another `Statement`, re-indexing all `{pN...}` placeholders so
+    /// parameter names never collide.
+    pub fn append(&mut self, other: &Statement) -> &mut Self {
+        if other.params.is_empty() {
+            self.sql.push_str(&other.sql);
+            return self;
+        }
+        let offset = self.next_index;
+        let renamed_sql = rewrite_placeholders(&other.sql, offset);
+        self.sql.push_str(&renamed_sql);
+        for (k, v) in &other.params {
+            let new_key = rename_param_key(k, offset);
+            self.params.insert(new_key, v.clone());
+        }
+        self.next_index = self.next_index.saturating_add(other.next_index);
+        self
+    }
+
+    fn alloc_index(&mut self) -> usize {
+        let idx = self.next_index;
+        self.next_index += 1;
+        idx
+    }
+
+    fn bind_unhex_pieces(&mut self, index: usize, pieces: &[String], out_of_plan: bool) -> String {
+        let wrap = |name: &str| -> String {
+            if out_of_plan {
+                format!("unhex(identity({{{name}:String}}))")
+            } else {
+                format!("unhex({{{name}:String}})")
+            }
+        };
+
+        if pieces.len() == 1 {
+            let name = format!("p{index}");
+            self.params.insert(name.clone(), pieces[0].clone());
+            return wrap(&name);
+        }
+
+        let mut parts = Vec::with_capacity(pieces.len());
+        for (pos, piece) in pieces.iter().enumerate() {
+            let name = format!("p{index}_{pos}");
+            self.params.insert(name.clone(), piece.clone());
+            parts.push(wrap(&name));
+        }
+        format!("concat({})", parts.join(", "))
+    }
+}
+
+fn rename_param_key(key: &str, offset: usize) -> String {
+    let Some(rest) = key.strip_prefix('p') else {
+        return key.to_string();
+    };
+    let split_pos = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let num_str = &rest[..split_pos];
+    let suffix = &rest[split_pos..];
+    match num_str.parse::<usize>() {
+        Ok(n) => format!("p{}{suffix}", n + offset),
+        Err(_) => key.to_string(),
+    }
+}
+
+fn rewrite_placeholders(sql: &str, offset: usize) -> String {
+    if offset == 0 {
+        return sql.to_string();
+    }
+    let mut out = String::with_capacity(sql.len() + 16);
+    let bytes = sql.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' && i + 2 < bytes.len() && bytes[i + 1] == b'p' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 2 {
+                // Capture optional suffix (`_t`, `_c`, `_0`) before `:`
+                let mut k = j;
+                while k < bytes.len() && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_') {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b':' {
+                    if let Ok(n) = sql[i + 2..j].parse::<usize>() {
+                        out.push_str("{p");
+                        out.push_str(&(n + offset).to_string());
+                        out.push_str(&sql[j..=k]);
+                        i = k + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some(ch) = sql[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
