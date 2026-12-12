@@ -497,10 +497,15 @@ impl MonitorExecutor {
             }
             "SNMP" => {
                 let cfg = step.get("snmpMonitor").unwrap_or(step);
-                let host = cfg
+                // Monitor.ts: `if (!snmpConfig.hostname)`, before anything is polled.
+                let Some(host) = cfg
                     .get("hostname")
                     .and_then(Value::as_str)
-                    .unwrap_or("127.0.0.1");
+                    .filter(|host| !host.is_empty())
+                else {
+                    resp.failure_cause = "SNMP hostname not specified".to_string();
+                    return resp;
+                };
                 let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(161) as u16;
                 let community = cfg
                     .get("community")
@@ -1577,6 +1582,22 @@ mod tests {
         .await;
         assert_eq!(db.is_online, Some(false));
         assert!(db.database_monitor_response.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_snmp_step_without_a_hostname_polls_nothing() -> TestResult {
+        let exec = executor()?;
+        for cfg in [
+            json!({ "port": 161 }),
+            json!({ "hostname": "", "port": 161 }),
+        ] {
+            let res = run_step(&exec, "SNMP", json!({ "snmpMonitor": cfg })).await;
+            // What the TypeScript probe reports, without asking any agent.
+            assert_eq!(res.failure_cause, "SNMP hostname not specified", "{cfg}");
+            assert_eq!(res.is_online, None);
+            assert!(res.snmp_response.is_none());
+        }
         Ok(())
     }
 
