@@ -1562,40 +1562,52 @@ fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
+/// `GET /mcp` (createMCPHandler): a browser or probe gets a discovery payload naming the protocol
+/// versions this build speaks; a client asking for a standalone SSE stream is told there is none
+/// in stateless mode (`405`), which compliant clients take in their stride.
 async fn mcp_get_handler(State(state): State<Arc<McpState>>, headers: HeaderMap) -> Response {
-    let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
-    if negotiate_response_format(accept) == ResponseFormat::ServerSentEvents {
-        return (
-            StatusCode::METHOD_NOT_ALLOWED,
-            [(header::ALLOW, "POST, DELETE")],
-            Json(json!({
-                "error": "Stateless MCP server does not support GET SSE streams on /mcp; use POST /mcp or GET /mcp/events."
-            })),
-        )
-            .into_response();
+    // Node reads the header as one string, repeated headers joined with ", ".
+    let accept: Vec<&str> = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    if accept.join(", ").contains("text/event-stream") {
+        let body = json!({
+            "jsonrpc": "2.0",
+            "error": {
+                "code": -32000,
+                "message": "Method Not Allowed: this server does not offer a standalone SSE stream (stateless mode).",
+            },
+            "id": null,
+        });
+        return (StatusCode::METHOD_NOT_ALLOWED, Json(body)).into_response();
     }
-    Json(json!({
-        "name": "OneUptime MCP Server",
-        "version": env!("CARGO_PKG_VERSION"),
-        "protocolVersion": LATEST_PROTOCOL_VERSION,
-        "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
-        "stateless": true,
-        "oauthEnabled": !state.oauth.config.disabled,
-        "protectedResourceMetadata": state.oauth.config.protected_resource_metadata_url()
-    }))
-    .into_response()
+    let mut body = json!({
+        "name": "oneuptime-mcp",
+        "status": "running",
+        "message": "This is a Model Context Protocol (MCP) server endpoint. Use an MCP client to connect.",
+        "protocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+        "latestProtocolVersion": LATEST_PROTOCOL_VERSION,
+    });
+    if !state.oauth.config.disabled {
+        body["oauth"] = json!({
+            "protectedResourceMetadata": state.oauth.config.protected_resource_metadata_url(),
+        });
+    }
+    Json(body).into_response()
 }
 
-async fn mcp_delete_handler(State(state): State<Arc<McpState>>, headers: HeaderMap) -> Response {
+/// `DELETE /mcp`: there is no server-side session to end in Node's stateless mode, so it answers
+/// `200` with nothing. A session id this port issued is forgotten.
+async fn mcp_delete_handler(State(state): State<Arc<McpState>>, headers: HeaderMap) -> StatusCode {
     if let Some(sid) = headers
         .get(HEADER_MCP_SESSION_ID)
         .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
     {
-        state.sessions.write().remove(sid);
+        state.sessions.write().remove(sid.trim());
     }
-    (StatusCode::OK, Json(json!({ "closed": true }))).into_response()
+    StatusCode::OK
 }
 
 async fn mcp_tools_rest_handler(

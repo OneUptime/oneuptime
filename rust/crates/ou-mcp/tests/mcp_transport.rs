@@ -123,3 +123,85 @@ async fn every_protocol_version_the_sdk_speaks_is_spoken() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn get_and_delete_answer_as_nodes_stateless_handler_does() -> TestResult {
+    let (state, app) = app();
+    // A browser or probe: the discovery payload (createMCPHandler).
+    for accept in [
+        None,
+        Some("text/html"),
+        Some("text/*"),
+        Some("application/json"),
+    ] {
+        let headers: Vec<(&str, &str)> = accept.map(|a| ("accept", a)).into_iter().collect();
+        let reply = call(&app, Method::GET, "/mcp", &headers, Body::empty()).await?;
+        assert_eq!(reply.status, StatusCode::OK, "{accept:?}");
+        assert_eq!(
+            reply.json(),
+            json!({
+                "name": "oneuptime-mcp",
+                "status": "running",
+                "message": "This is a Model Context Protocol (MCP) server endpoint. Use an MCP client to connect.",
+                "protocolVersions": ["2024-10-07", "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"],
+                "latestProtocolVersion": "2025-11-25",
+                "oauth": {
+                    "protectedResourceMetadata": "https://mcp.oneuptime.test/mcp/.well-known/oauth-protected-resource"
+                }
+            })
+        );
+    }
+    // A client asking for a standalone stream, in either of two Accept headers.
+    let reply = call(
+        &app,
+        Method::GET,
+        "/mcp",
+        &[
+            ("accept", "application/json"),
+            ("accept", "text/event-stream"),
+        ],
+        Body::empty(),
+    )
+    .await?;
+    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        reply.json(),
+        json!({
+            "jsonrpc": "2.0",
+            "error": {
+                "code": -32000,
+                "message": "Method Not Allowed: this server does not offer a standalone SSE stream (stateless mode)."
+            },
+            "id": null
+        })
+    );
+
+    // With OAuth off there is nothing to point at.
+    let (_, off) = app_with(true, WritePolicy::default());
+    let reply = call(&off, Method::GET, "/mcp", &[], Body::empty()).await?;
+    assert!(reply.json().get("oauth").is_none());
+
+    // DELETE: 200 and nothing else; a session this port issued is forgotten.
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &[
+            ("content-type", "application/json"),
+            ("accept", "application/json"),
+        ],
+        rpc("initialize", json!({"protocolVersion": "2025-06-18"})),
+    )
+    .await?;
+    let session = reply
+        .header("mcp-session-id")
+        .ok_or("session id")?
+        .to_string();
+    assert!(state.is_session_active(&session));
+    for headers in [vec![], vec![("mcp-session-id", session.as_str())]] {
+        let reply = call(&app, Method::DELETE, "/mcp", &headers, Body::empty()).await?;
+        assert_eq!((reply.status, reply.text.as_str()), (StatusCode::OK, ""));
+    }
+    assert!(!state.is_session_active(&session));
+    Ok(())
+}
