@@ -1124,3 +1124,74 @@ async fn a_failed_tools_error_is_said_as_node_says_it() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_secret_at_the_cut_is_hidden_before_the_result_is_cut() -> TestResult {
+    // Redacted first, then cut: a token straddling the 40,000th code unit leaves no part of
+    // itself behind (Node's "even past truncation boundary"). Cut first, its first 12
+    // characters would be too short to be read as a token, and would be shown.
+    let token = format!("ghp_{}", "Z".repeat(36));
+    let mut tools = InMemoryObservabilityExecutor::with_defaults();
+    tools.set_response(
+        "search_logs",
+        ToolExecutionOutcome {
+            success: true,
+            text: format!(
+                "{} {token} and more",
+                "x".repeat(MAX_TOOL_RESULT_CHARS - 13)
+            ),
+            row_count: Some(1),
+            error_message: None,
+        },
+    );
+    let script = Arc::new(Script::default());
+    script
+        .replies
+        .lock()
+        .extend([calling("search_logs", json!({}), None), answer("done")]);
+    let run = AgenticStepRunner::new(
+        Arc::clone(&script) as Arc<dyn LlmCompletionBackend>,
+        Arc::new(tools),
+    );
+    let result = run.run(&toolbox_step()).await?;
+    let shown = script.asked.lock()[1]
+        .messages
+        .last()
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    assert!(shown.ends_with("x [redacted-gi\n... [truncated]\n</untrusted_context>"));
+    assert!(!shown.contains("ghp_"));
+    assert_eq!(result.redaction_count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_structured_answer_under_a_step_limit_stays_pure_json() -> TestResult {
+    // Node's "structured output combined with step limit never corrupts JSON with a Markdown
+    // stop note": the note is beside the answer, never in it.
+    let (run, _) = runner(vec![
+        calling("search_logs", json!({}), None),
+        answer("{\"status\": \"degraded\"}"),
+    ]);
+    let mut request = toolbox_step();
+    request.max_steps = Some(2);
+    request.max_tool_calls = Some(1);
+    request.output_schema = Some(json!({
+        "type": "object",
+        "properties": { "status": { "type": "string" } },
+        "required": ["status"]
+    }));
+    let result = run.run(&request).await?;
+    assert!(result.success);
+    assert_eq!(result.stop_reason, Some(AIRunStopReason::ModelCalls));
+    assert!(result.stop_note.is_some());
+    assert_eq!(
+        result.structured_output,
+        Some(json!({"status": "degraded"}))
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.content)?,
+        json!({"status": "degraded"})
+    );
+    Ok(())
+}
