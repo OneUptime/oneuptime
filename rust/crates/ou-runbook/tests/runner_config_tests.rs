@@ -154,3 +154,78 @@ fn kubectl_switches_are_read_by_node_names_and_rules() -> TestResult {
     assert_eq!(unprefixed.runner_pod_namespace, None);
     Ok(())
 }
+
+const RUNNER_ID: (&str, &str) = (
+    "ONEUPTIME_RUNNER_ID",
+    "22222222-2222-2222-2222-222222222222",
+);
+const RUNNER_KEY: (&str, &str) = ("ONEUPTIME_RUNNER_KEY", "runner-key");
+
+#[test]
+fn a_runner_without_a_usable_id_and_key_does_not_start() -> TestResult {
+    assert!(config(&[RUNNER_ID, RUNNER_KEY])?.validate_for_run().is_ok());
+    for (vars, reason) in [
+        (vec![RUNNER_KEY], "ONEUPTIME_RUNNER_ID is required to run"),
+        (
+            vec![("ONEUPTIME_RUNNER_ID", "runner-1"), RUNNER_KEY],
+            "ONEUPTIME_RUNNER_ID `runner-1` is not a valid UUID",
+        ),
+        (vec![RUNNER_ID], "ONEUPTIME_RUNNER_KEY is required to run"),
+    ] {
+        let refused = config(&vars)?.validate_for_run();
+        assert!(
+            refused.is_err_and(|err| err.to_string().contains(reason)),
+            "{reason}"
+        );
+    }
+    let mut empty_key = config(&[RUNNER_ID])?;
+    empty_key.runner_key = Some(String::new());
+    assert!(empty_key.validate_for_run().is_err());
+    Ok(())
+}
+
+#[test]
+fn a_global_runner_runs_code_fixes_only_in_an_isolated_sandbox() -> TestResult {
+    let global = config(&[
+        ("ONEUPTIME_RUNNER_IS_GLOBAL", "true"),
+        ("ONEUPTIME_RUNNER_SANDBOX_MODE", "gvisor"),
+    ])?
+    .sandbox_config();
+    assert!(global.require_isolated_sandbox);
+    assert_eq!(global.mode, ou_runbook::SandboxRuntimeMode::GVisor);
+    assert!(!config(&[])?.sandbox_config().require_isolated_sandbox);
+    Ok(())
+}
+
+#[test]
+fn rust_only_switches_are_on_only_when_they_say_so() -> TestResult {
+    for (value, on) in [
+        ("true", true),
+        ("1", true),
+        ("YES", true),
+        ("false", false),
+        ("0", false),
+        ("no", false),
+        ("maybe", false),
+    ] {
+        assert_eq!(
+            config(&[("ONEUPTIME_RUNNER_IS_GLOBAL", value)])?.is_global_runner,
+            on,
+            "{value}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_kubernetes_agent_runner_has_no_code_fix_queue_to_ask_about() -> TestResult {
+    let agent = ou_runbook::RunnerRuntime::from_config(config(&[
+        RUNNER_ID,
+        RUNNER_KEY,
+        ("ONEUPTIME_KUBERNETES_AGENT_MODE", "true"),
+    ])?)?;
+    assert!(agent.metrics().code_fix_client.is_none());
+    let ordinary = ou_runbook::RunnerRuntime::from_config(config(&[RUNNER_ID, RUNNER_KEY])?)?;
+    assert!(ordinary.metrics().code_fix_client.is_some());
+    Ok(())
+}

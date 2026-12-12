@@ -218,3 +218,13 @@ async fn a_bash_step_sent_without_inputs_gets_no_input_variables() -> TestResult
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_bash_script_the_system_cannot_hand_to_bash_says_why() -> TestResult {
+    // A NUL byte cannot be passed in an argument.
+    assert_eq!(
+        run("echo a\0b", 10_000).await?,
+        failed("", None, "spawn bash nul byte found in provided data")
+    );
+    Ok(())
+}

@@ -154,3 +154,13 @@ async fn requests_that_arrive_together_share_one_question_to_oneuptime() -> Test
     assert_eq!(*asked.1.lock(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_runner_with_no_code_fix_client_reports_an_empty_queue() -> TestResult {
+    let router = build_metrics_router(Arc::new(RunnerMetricsState::new(TAKES_CODE_FIXES, None)));
+    assert_eq!(
+        queue_size(&router).await?,
+        (StatusCode::OK, json!({"queueSize": 0}))
+    );
+    Ok(())
+}
