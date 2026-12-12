@@ -180,3 +180,41 @@ async fn a_container_out_of_time_is_removed() -> TestResult {
     assert_eq!(lines.get(1), Some(&format!("rm -f {name}").as_str()));
     Ok(())
 }
+
+#[tokio::test]
+async fn the_container_engine_runs_without_the_runners_own_settings() -> TestResult {
+    // Node runs the engine with withoutRunnerOwnEnvironment(process.env): its key and
+    // settings are nothing the engine, its plugins or credential helpers need. Each
+    // test runs in a process of its own, so these stay here.
+    std::env::set_var("ONEUPTIME_RUNNER_PROBE_KEY", "runner-secret");
+    std::env::set_var("CODE_AGENT_PROBE", "visible");
+    let dir = TempDir::new()?;
+    let engine = dir.path().join("engine");
+    let calls = dir.path().join("calls.log");
+    fs::write(
+        &engine,
+        format!(
+            "#!/bin/sh\nseen=\"key=$ONEUPTIME_RUNNER_PROBE_KEY probe=$CODE_AGENT_PROBE\"\n\
+             echo \"$1 $seen\" >> '{}'\n\
+             case \"$1\" in\n--version) echo \"engine 1.0 $seen\";;\nrun) echo \"$seen\"; exec sleep 30;;\nesac\n",
+            calls.display()
+        ),
+    )?;
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755))?;
+    let workspace = dir.path().join("workspace");
+    fs::create_dir(&workspace)?;
+    let driver = RunnerSandboxDriver::new(RunnerSandboxConfig {
+        mode: SandboxRuntimeMode::Podman,
+        engine_binary: Some(engine.display().to_string()),
+        ..RunnerSandboxConfig::default()
+    });
+
+    assert_eq!(driver.verify().await?, "engine 1.0 key= probe=visible");
+    let result = run(&driver, &workspace, "npm test", Duration::from_millis(500)).await?;
+    assert_eq!(result.output, "key= probe=visible\n");
+    assert_eq!(
+        fs::read_to_string(&calls)?,
+        "--version key= probe=visible\nrun key= probe=visible\nrm key= probe=visible\n"
+    );
+    Ok(())
+}

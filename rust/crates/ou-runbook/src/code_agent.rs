@@ -1817,7 +1817,7 @@ impl RunnerSandboxDriver {
                 CodeAgentError::SandboxRefused("no container engine binary".to_string())
             })?;
 
-        let out = Command::new(&engine)
+        let out = engine_command(&engine)
             .arg("--version")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1869,12 +1869,25 @@ impl RunnerSandboxDriver {
         let (engine, args) =
             self.build_container_argv(workspace_dir, command, caller_env, &container_name)?;
 
-        let mut cmd = Command::new(&engine);
+        let mut cmd = engine_command(&engine);
         cmd.args(&args);
-        let mut removal = Command::new(&engine);
+        let mut removal = engine_command(&engine);
         removal.args(["rm", "-f", &container_name]);
         run_command_with_timeout(cmd, timeout, redactor, Some(removal)).await
     }
+}
+
+/// A container engine command, run as Node runs one: without the Runner's own settings
+/// in its environment (`withoutRunnerOwnEnvironment(process.env)`), which the engine,
+/// its plugins and credential helpers have no use for.
+fn engine_command(engine: &str) -> Command {
+    let mut cmd = Command::new(engine);
+    for (name, _) in std::env::vars_os() {
+        if is_runner_own_env_name(&name.to_string_lossy()) {
+            cmd.env_remove(name);
+        }
+    }
+    cmd
 }
 
 fn format_cpus(cpus: f64) -> String {
