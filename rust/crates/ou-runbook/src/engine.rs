@@ -447,7 +447,10 @@ impl PgRunbookQueueDispatcher {
         );
         enq.delay = job.delay;
         enq.idempotency_key = job.idempotency_key.clone();
-        enq.max_attempts = 3;
+        // Tried once, as Node's `attempts: 1` (RunbookExecutionJob.ts) and the
+        // Runbook queue's no-retry policy: the execution is queued again by
+        // its Runner's result, its next look or the stuck-execution sweep.
+        enq.max_attempts = 1;
         enq
     }
 }

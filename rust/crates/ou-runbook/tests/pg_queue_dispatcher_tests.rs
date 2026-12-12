@@ -3,7 +3,7 @@
 //! (Node: `packages/App/FeatureSet/Runbook/Services/QueueRunbook.ts`).
 
 use chrono::{TimeZone as _, Utc};
-use ou_jobs::PgJobQueue;
+use ou_jobs::{NackOutcome, PgJobQueue};
 use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatcher as _};
 use ou_testkit::TestPgDatabase;
 use std::time::Duration;
@@ -116,6 +116,40 @@ async fn a_delayed_run_waits_and_a_repeated_key_adds_nothing() -> TestResult {
         .await?;
     assert!(queue.claim_next("Runbook", "w", LEASE).await?.is_some());
     assert!(queue.claim_next("Runbook", "w", LEASE).await?.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_fails_is_not_tried_again() -> TestResult {
+    let (_db, queue) = ou_testkit::or_skip!(job_queue().await?);
+    queue.ensure_schema().await?;
+    let dispatcher = PgRunbookQueueDispatcher::new(queue.clone());
+    dispatcher
+        .enqueue(queued(
+            Uuid::new_v4(),
+            Duration::ZERO,
+            Some("runbook-wake-1"),
+        ))
+        .await?;
+
+    let claimed = queue
+        .claim_next("Runbook", "w", LEASE)
+        .await?
+        .ok_or("the run is not on the Runbook queue")?;
+    assert_eq!(claimed.max_attempts, 1);
+    // Node queues every run with `attempts: 1` (RunbookExecutionJob.ts): a
+    // failed run is not retried; the execution is queued again by its
+    // Runner's result, its next look or the stuck-execution sweep.
+    let outcome = queue
+        .nack(
+            claimed.id,
+            "w",
+            "worker crashed",
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        )
+        .await?;
+    assert_eq!(outcome, NackOutcome::DeadLettered);
     Ok(())
 }
 
