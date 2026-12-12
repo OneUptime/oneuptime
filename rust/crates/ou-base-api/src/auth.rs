@@ -385,11 +385,10 @@ async fn authenticate_mcp_delegation(
     if resolver.is_user_blocked(&claims.user_id).await? {
         return Err(user_blocked());
     }
-    let project = resolver
-        .get_project(&claims.project_id)
-        .await?
-        .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
-    if project.is_blocked {
+    // Node asks only whether the project is blocked, and one it cannot find is not: the
+    // membership check below answers for it.
+    let project = resolver.get_project(&claims.project_id).await?;
+    if project.as_ref().is_some_and(|p| p.is_blocked) {
         return Err(project_blocked());
     }
 
@@ -421,8 +420,10 @@ async fn authenticate_mcp_delegation(
         .user_tenant_access_permission
         .insert(claims.project_id.to_ascii_lowercase(), tenant_perms);
     props.user_team_ids = team_ids;
-    props.current_plan = project.current_plan;
-    props.is_subscription_unpaid = project.is_subscription_unpaid;
+    if let Some(project) = project {
+        props.current_plan = project.current_plan;
+        props.is_subscription_unpaid = project.is_subscription_unpaid;
+    }
     Ok(props)
 }
 
@@ -459,11 +460,9 @@ async fn authenticate_api_key(
             permissions,
             is_read_only,
         } => {
-            let project = resolver
-                .get_project(&project_id)
-                .await?
-                .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
-            if project.is_blocked {
+            // As for an MCP client: a project that cannot be found is not blocked.
+            let project = resolver.get_project(&project_id).await?;
+            if project.as_ref().is_some_and(|p| p.is_blocked) {
                 return Err(project_blocked());
             }
             let mut props =
@@ -473,8 +472,10 @@ async fn authenticate_api_key(
             props
                 .user_tenant_access_permission
                 .insert(project_id.to_ascii_lowercase(), permissions);
-            props.current_plan = project.current_plan;
-            props.is_subscription_unpaid = project.is_subscription_unpaid;
+            if let Some(project) = project {
+                props.current_plan = project.current_plan;
+                props.is_subscription_unpaid = project.is_subscription_unpaid;
+            }
             Ok(props)
         }
     }

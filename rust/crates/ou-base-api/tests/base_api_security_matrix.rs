@@ -525,7 +525,8 @@ async fn auth_edge_cases_cookies_request_id_missing_projects_and_multi_tenant_ss
     assert_eq!(pub_props.request_id, None);
     assert!(!pub_props.is_enterprise_edition);
 
-    // MCP delegation pointing to a missing project -> 405 TenantNotFound
+    // MCP delegation pointing to a project that cannot be found: not blocked, so the membership
+    // check answers (Node: "You are no longer a member ...", 401), never 405.
     let missing_proj = Uuid::new_v4().to_string();
     resolver.add_mcp_token(
         "mcp-missing-proj",
@@ -553,9 +554,17 @@ async fn auth_edge_cases_cookies_request_id_missing_projects_and_multi_tenant_ss
         },
     )
     .await;
-    assert!(matches!(mcp_err, Err(ou_db_pg::DbError::TenantNotFound(_))));
+    let mcp_err = mcp_err
+        .err()
+        .ok_or("an MCP client of a missing project was let in")?;
+    assert_eq!(mcp_err.http_status(), 401);
+    assert_eq!(
+        mcp_err.to_string(),
+        "You are no longer a member of the project this MCP client is connected to."
+    );
 
-    // Project API key whose project does not exist -> 405 TenantNotFound
+    // Project API key whose project cannot be found: not blocked, so the key is let in, pinned
+    // to its project, with no plan to read (Node does not refuse it either).
     let orphan_key = Uuid::new_v4();
     resolver.add_project_api_key(
         orphan_key,
@@ -567,7 +576,7 @@ async fn auth_edge_cases_cookies_request_id_missing_projects_and_multi_tenant_ss
     );
     let mut ak_h = HeaderMap::new();
     ak_h.insert("apikey", HeaderValue::from_str(&orphan_key.to_string())?);
-    let ak_err = authenticate_request(
+    let ak_props = authenticate_request(
         &resolver,
         &AuthRequestInput {
             path_params: HashMap::new(),
@@ -576,8 +585,10 @@ async fn auth_edge_cases_cookies_request_id_missing_projects_and_multi_tenant_ss
             body: None,
         },
     )
-    .await;
-    assert!(matches!(ak_err, Err(ou_db_pg::DbError::TenantNotFound(_))));
+    .await?;
+    assert_eq!(ak_props.tenant_id.as_deref(), Some(missing_proj.as_str()));
+    assert_eq!(ak_props.api_key_name.as_deref(), Some("Orphan"));
+    assert_eq!(ak_props.current_plan, None);
 
     // User JWT with valid project where user has NO tenant permissions row, and tenantless non-MT request
     let p_blocked = Uuid::new_v4().to_string();
