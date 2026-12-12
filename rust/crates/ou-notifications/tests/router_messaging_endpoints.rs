@@ -4,7 +4,7 @@
 mod router_support;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
 use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{
@@ -13,11 +13,12 @@ use ou_notifications::messaging_push::{
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::voice_sms::TwilioClient;
 use router_support::{
-    post_json, router, send, FakeProvider, RecordingMailTransport, Reply, TestResult,
+    post_json, router, send, serve, FakeProvider, RecordingMailTransport, Reply, TestResult,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
 // ----------------------------------------------------------------------------
 // Telegram
@@ -397,42 +398,195 @@ async fn whatsapp_event_of_another_object_or_shape_changes_nothing() -> TestResu
     Ok(())
 }
 
+/// A fake Meta that holds every send until `release` is notified, and notifies
+/// `received` when one comes: a send on its way for as long as a test needs.
+struct HeldMeta {
+    base_url: String,
+    received: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl HeldMeta {
+    async fn start(answer: &'static str) -> Result<Self, std::io::Error> {
+        let received = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let (on_receipt, on_release) = (Arc::clone(&received), Arc::clone(&release));
+        let app = axum::Router::new().fallback(move || {
+            let (on_receipt, on_release) = (Arc::clone(&on_receipt), Arc::clone(&on_release));
+            async move {
+                on_receipt.notify_one();
+                on_release.notified().await;
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    answer,
+                )
+            }
+        });
+        Ok(Self {
+            base_url: serve(app).await?,
+            received,
+            release,
+        })
+    }
+}
+
+/// A status event for `statuses`, each `(id, status)` dated now.
+fn statuses_now(statuses: &[(&str, &str)]) -> String {
+    let now = Utc::now().timestamp().to_string();
+    meta_status_event(Value::Array(
+        statuses
+            .iter()
+            .map(|(id, status)| json!({ "id": id, "status": status, "timestamp": now }))
+            .collect(),
+    ))
+}
+
 #[tokio::test]
-async fn whatsapp_event_asks_meta_again_for_a_recent_status_of_an_unknown_message() -> TestResult {
+async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_is_on_its_way(
+) -> TestResult {
+    let meta = HeldMeta::start(r#"{"messages":[{"id":"wamid.late"}]}"#).await?;
+    let state = Arc::new(NotificationRouterState {
+        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
+        ..NotificationRouterState::default()
+    });
+    state
+        .whatsapp_statuses
+        .lock()
+        .insert("wamid.known".to_owned(), WhatsAppDeliveryStatus::Sent);
+    let app = notification_router(Arc::clone(&state));
+    let sending = tokio::spawn(async move {
+        post_json(&app, "/whatsapp/send", &whatsapp_send_body())
+            .await
+            .map_err(|e| e.to_string())
+    });
+    meta.received.notified().await;
+
+    // Meta reports the message's status before it answers the send with its id.
+    let early = statuses_now(&[("wamid.late", "sent"), ("wamid.known", "delivered")]);
+    let reply = post_whatsapp_event(&state, &early, signed(&early)).await?;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.json()?, json!({ "retry": true, "updated": 1 }));
+    // The status Meta will send again changes nothing yet; the known one is applied now.
+    assert_eq!(
+        state.whatsapp_statuses.lock().get("wamid.known").copied(),
+        Some(WhatsAppDeliveryStatus::Delivered)
+    );
+
+    meta.release.notify_one();
+    let sent = sending.await??;
+    assert_eq!(sent.json()?, json!({ "message_id": "wamid.late" }));
+
+    // Sent again, the status finds the message's id.
+    let again = statuses_now(&[("wamid.late", "delivered")]);
+    let reply = post_whatsapp_event(&state, &again, signed(&again)).await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "ok": true, "updated": 1 }));
+    assert_eq!(
+        state.whatsapp_statuses.lock().get("wamid.late").copied(),
+        Some(WhatsAppDeliveryStatus::Delivered)
+    );
+    // The send is over: a status of a message no log has is not asked for again.
+    let other = statuses_now(&[("wamid.other-app", "sent")]);
+    let reply = post_whatsapp_event(&state, &other, signed(&other)).await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "ok": true, "updated": 0 }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn whatsapp_event_answers_200_for_a_recent_unknown_status_while_nothing_is_on_its_way(
+) -> TestResult {
+    // Every status up to 10 minutes old was asked for again, sends or none: with two
+    // replicas, Meta sent each status the other one's message got for 10 minutes.
+    let state = whatsapp_state(&[("wamid.known", WhatsAppDeliveryStatus::Sent)]);
+    let body = statuses_now(&[("wamid.not-ours", "sent"), ("wamid.known", "delivered")]);
+
+    let reply = post_whatsapp_event(&state, &body, signed(&body)).await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "ok": true, "updated": 1 }));
+    assert_eq!(
+        state.whatsapp_statuses.lock().get("wamid.known").copied(),
+        Some(WhatsAppDeliveryStatus::Delivered)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_whatsapp_send_meta_refused_is_no_longer_on_its_way() -> TestResult {
+    let meta = FakeProvider::start(
+        StatusCode::BAD_REQUEST,
+        r#"{"error":{"message":"(#131026) Message undeliverable"}}"#,
+    )
+    .await?;
+    let state = Arc::new(NotificationRouterState {
+        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
+        ..NotificationRouterState::default()
+    });
+    let app = notification_router(Arc::clone(&state));
+    let refused = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
+    assert_eq!(refused.status, StatusCode::BAD_GATEWAY);
+
+    let body = statuses_now(&[("wamid.unknown", "failed")]);
+    let reply = post_whatsapp_event(&state, &body, signed(&body)).await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()?, json!({ "ok": true, "updated": 0 }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn whatsapp_event_reads_a_status_time_as_nodes_number_does() -> TestResult {
     let now = Utc::now().timestamp();
-    // Meta sends the timestamp as a string; a number is read too.
-    for timestamp in [json!(now.to_string()), json!(now - 30)] {
-        let state = whatsapp_state(&[("wamid.known", WhatsAppDeliveryStatus::Sent)]);
+    // Meta sends a string of Unix seconds; Number() reads more than that.
+    let recent = [
+        json!(now.to_string()),
+        json!(format!(" {now}.5\n")),
+        json!(now - 30),
+        json!(format!("{now}e0")),
+        json!([now.to_string()]),
+        // Ten minutes ago, less ten seconds: ahead of the clock is recent too.
+        json!((now - 590).to_string()),
+        json!((now + 60).to_string()),
+    ];
+    for timestamp in recent {
+        let state = whatsapp_state(&[]);
+        let _on_its_way = state.whatsapp_sends.start();
         let body = meta_status_event(json!([
-            { "id": "wamid.not-yet-logged", "status": "sent", "timestamp": timestamp },
-            { "id": "wamid.known", "status": "delivered", "timestamp": timestamp }
+            { "id": "wamid.not-yet-logged", "status": "sent", "timestamp": timestamp }
         ]));
 
         let reply = post_whatsapp_event(&state, &body, signed(&body)).await?;
 
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{timestamp}");
-        assert_eq!(reply.json()?, json!({ "retry": true, "updated": 1 }));
-        // The statuses Meta will send again change nothing then; the known one is applied now.
-        assert_eq!(
-            state.whatsapp_statuses.lock().get("wamid.known").copied(),
-            Some(WhatsAppDeliveryStatus::Delivered)
-        );
+        assert_eq!(reply.json()?, json!({ "retry": true, "updated": 0 }));
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn whatsapp_event_does_not_ask_again_for_an_old_or_undated_unknown_status() -> TestResult {
-    let an_hour_ago = Utc::now().timestamp() - 3600;
-    let timestamps = [
-        Some(json!(an_hour_ago.to_string())),
-        Some(json!(an_hour_ago)),
+    let now = Utc::now().timestamp();
+    let not_recent = [
+        // Ten minutes ago, and ten seconds more.
+        Some(json!((now - 610).to_string())),
+        Some(json!(now - 3600)),
         Some(json!("soon")),
+        Some(json!("Infinity")),
+        Some(json!("  ")),
         Some(json!(1.5)),
+        Some(json!(true)),
+        Some(json!(null)),
+        Some(json!({ "seconds": now })),
+        Some(json!([now, now])),
         None,
     ];
-    for timestamp in timestamps {
+    for timestamp in not_recent {
         let state = whatsapp_state(&[]);
+        // A send on its way, so what decides is the status's time alone.
+        let _on_its_way = state.whatsapp_sends.start();
         let mut status = json!({ "id": "wamid.never-logged", "status": "delivered" });
         if let Some(ts) = &timestamp {
             status["timestamp"] = ts.clone();

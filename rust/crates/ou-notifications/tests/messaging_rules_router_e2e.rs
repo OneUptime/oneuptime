@@ -19,7 +19,7 @@ use ou_notifications::messaging_push::{
     scrub_telegram_bot_token, send_discord_webhook, send_signed_webhook, send_unified_push,
     send_web_push, verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient,
     ExpoPushTarget, ExpoRelayOutcome, PushDeliveryLevel, PushEndpointOutcome, TelegramClient,
-    UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus,
+    UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
 };
 use ou_notifications::router::{notification_router, EmailEventSecrets, NotificationRouterState};
 use ou_notifications::rules::{
@@ -96,16 +96,23 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         WhatsAppDeliveryStatus::Delivered
     ));
     assert_eq!(
-        whatsapp_unknown_id_http_status(60, false),
+        whatsapp_unknown_id_http_status(60, WhatsAppSending::OnItsWay),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    // Node asks Meta again for a status up to 10 minutes old (API/WhatsApp.ts STATUS_SENT_AGAIN_WITHIN_MS).
+    // Node asks Meta again for a status up to 10 minutes old (API/WhatsApp.ts
+    // STATUS_SENT_AGAIN_WITHIN_MS), and only while a message is on its way.
     assert_eq!(
-        whatsapp_unknown_id_http_status(400, false),
+        whatsapp_unknown_id_http_status(400, WhatsAppSending::OnItsWay),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    assert_eq!(whatsapp_unknown_id_http_status(400, true), StatusCode::OK);
-    assert_eq!(whatsapp_unknown_id_http_status(700, true), StatusCode::OK);
+    assert_eq!(
+        whatsapp_unknown_id_http_status(700, WhatsAppSending::OnItsWay),
+        StatusCode::OK
+    );
+    assert_eq!(
+        whatsapp_unknown_id_http_status(60, WhatsAppSending::NoneOnItsWay),
+        StatusCode::OK
+    );
 
     let wa_body = br#"{"statuses":[]}"#;
     let wa_sig = sign_oneuptime_webhook("wa-secret", wa_body);

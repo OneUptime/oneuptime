@@ -7,7 +7,9 @@ use crate::messaging_push::{
     can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
     verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget,
     ExpoRelayOutcome, TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus,
+    WhatsAppSendsOnTheirWay,
 };
+use crate::rules::js_number;
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
 use crate::voice_sms::{
@@ -31,7 +33,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 /// Provider secrets used by `POST /email/events/{provider}`.
@@ -64,6 +66,8 @@ pub struct NotificationRouterState {
     pub whatsapp_app_secret: Option<String>,
     pub whatsapp_verify_token: Option<String>,
     pub whatsapp_statuses: Mutex<HashMap<String, WhatsAppDeliveryStatus>>,
+    /// The `/whatsapp/send` requests Meta has not answered yet.
+    pub whatsapp_sends: WhatsAppSendsOnTheirWay,
     pub expo_client: Option<Arc<ExpoPushClient>>,
     pub slack_client: Option<Arc<SlackClient>>,
     pub slack_signing_secret: Option<String>,
@@ -109,6 +113,7 @@ impl Default for NotificationRouterState {
             whatsapp_app_secret: None,
             whatsapp_verify_token: None,
             whatsapp_statuses: Mutex::new(HashMap::new()),
+            whatsapp_sends: WhatsAppSendsOnTheirWay::default(),
             expo_client: None,
             slack_client: None,
             slack_signing_secret: None,
@@ -942,6 +947,9 @@ async fn handle_whatsapp_send(
             "whatsapp client not configured",
         );
     };
+    // On its way until Meta answers and the message's id is written: a status Meta
+    // sends before then is asked for again. Dropped at the end, after the id is in.
+    let _on_its_way = state.whatsapp_sends.start();
     match client
         .send_template_message(
             &req.access_token,
@@ -1019,22 +1027,38 @@ fn whatsapp_status_items(event: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// How long ago Meta says a status happened. Meta sends `timestamp` as a string of
-/// Unix seconds; a status without a readable one is never recent (Node's
-/// `isRecentStatus`, `API/WhatsApp.ts`).
-fn whatsapp_status_age_secs(item: &Value, now: i64) -> Option<i64> {
-    let ts = match item.get("timestamp")? {
-        Value::String(raw) => raw.trim().parse::<i64>().ok()?,
-        other => other.as_i64()?,
-    };
-    Some((now - ts).max(0))
+/// A status's `timestamp` in seconds, as Node's `Number()` reads it, or `None` where
+/// that is no finite number. Meta sends a string of Unix seconds. `true` and `false`
+/// would be 1 and 0, in 1970 and so never recent, as no time at all is; an array is
+/// read as its one item.
+fn whatsapp_status_seconds(timestamp: &Value) -> Option<f64> {
+    match timestamp {
+        Value::String(text) => js_number(text),
+        Value::Number(number) => number.as_f64(),
+        Value::Array(items) => match items.as_slice() {
+            [item] => whatsapp_status_seconds(item),
+            _ => None,
+        },
+        Value::Bool(_) | Value::Null | Value::Object(_) => None,
+    }
+    .filter(|seconds| seconds.is_finite())
+}
+
+/// How long before `now_ms` Meta says a status happened, in seconds rounded up, so that
+/// it is at most `WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS` exactly when Node's
+/// `isRecentStatus` (`API/WhatsApp.ts`) finds `timestamp * 1000 >= now - 10m` in
+/// milliseconds. A status without a timestamp that is a number is never recent.
+fn whatsapp_status_age_secs(item: &Value, now_ms: i64) -> Option<i64> {
+    let seconds = whatsapp_status_seconds(item.get("timestamp")?)?;
+    Some(((now_ms as f64 - seconds * 1_000.0) / 1_000.0).ceil() as i64)
 }
 
 /// Meta's delivery statuses, authenticated as Node's `WhatsAppAuthorization` does it
 /// (the signature is the only authentication, so an unset app secret refuses every
 /// event, with `400` as every refusal there). Every status is applied before the
 /// answer, and `503` asks Meta to send the event again when a recent status names a
-/// message not known yet.
+/// message not known yet while a message is on its way to Meta
+/// ([`whatsapp_unknown_id_http_status`]).
 async fn handle_whatsapp_webhook_event(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -1058,7 +1082,7 @@ async fn handle_whatsapp_webhook_event(
     let Ok(event) = serde_json::from_slice::<Value>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid json");
     };
-    let now = Utc::now().timestamp();
+    let now_ms = Utc::now().timestamp_millis();
     let mut updated = 0usize;
     let mut send_again = false;
     {
@@ -1079,8 +1103,11 @@ async fn handle_whatsapp_webhook_event(
                     }
                 }
                 None => {
-                    send_again |= whatsapp_status_age_secs(item, now).is_some_and(|age| {
-                        whatsapp_unknown_id_http_status(age, false)
+                    // Looked at while the statuses are locked: a send that ends now
+                    // writes its message's id first, so a status finds one or the other.
+                    send_again |= whatsapp_status_age_secs(item, now_ms).is_some_and(|age| {
+                        let sending = state.whatsapp_sends.at(Instant::now());
+                        whatsapp_unknown_id_http_status(age, sending)
                             == StatusCode::SERVICE_UNAVAILABLE
                     });
                 }

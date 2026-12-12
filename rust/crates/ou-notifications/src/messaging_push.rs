@@ -21,11 +21,13 @@ use ou_markdown::{
     fit_push_texts, fit_telegram_message, fit_text_to_length, fit_whatsapp_template_variables,
     utf16_len, MAX_DISCORD_MESSAGE_LENGTH, MAX_PUSH_TEXT_BYTES, TRUNCATED_TEXT_NOTE,
 };
+use parking_lot::Mutex;
 use reqwest::{redirect, Client, RequestBuilder, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -40,7 +42,7 @@ pub const WHATSAPP_GRAPH_API_VERSION: &str = "v23.0";
 /// How long a WhatsApp send counts as on its way once its log is written (Node
 /// `App/FeatureSet/Notification/API/WhatsApp.ts` `SEND_ON_ITS_WAY_FOR_MS`, `5m`): the log
 /// is written just before the message goes to Meta, and gets the message's id with Meta's
-/// answer, a moment later.
+/// answer, a moment later. A send on its way longer than this is one that never finished.
 pub const WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS: i64 = 5 * 60;
 /// How recent a status of a message no log has the id of yet must be — by the time Meta
 /// says it happened — for Meta to be asked to send it again (Node `API/WhatsApp.ts`
@@ -331,21 +333,85 @@ pub const fn can_transition_whatsapp_status(
     )
 }
 
+/// Whether a WhatsApp message is being handed to Meta, as Node's `isSendOnItsWay`
+/// (`App/FeatureSet/Notification/API/WhatsApp.ts`) finds it: one went to Meta less than
+/// [`WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS`] ago and Meta's answer — with the message's
+/// id, which its statuses name — is not in yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhatsAppSending {
+    /// A message is on its way to Meta.
+    OnItsWay,
+    /// No message is on its way to Meta.
+    NoneOnItsWay,
+}
+
 /// The answer to a status of a message no log has the id of yet, as Node's
-/// `API/WhatsApp.ts` gives it: `503`, which has Meta send the status again, when the
-/// status happened at most 10 minutes ago (`isRecentStatus`; a time ahead of the clock,
-/// a negative age, is recent) and a send may still be on its way, its message's id not
-/// yet written (`isSendOnItsWay`: [`WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS`]) — unless
-/// `nothing_being_sent`; else `200`, and a status of a message no log will ever have is
-/// not asked for again.
+/// `API/WhatsApp.ts` gives it: `503`, which has Meta send the status again, only when
+/// the status happened at most [`WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS`] ago
+/// (`isRecentStatus`; a time ahead of the clock, a negative age, is recent) while a
+/// message is on its way to Meta (`isSendOnItsWay`), whose id may be the one the status
+/// names; else `200`, and a status of a message no log will ever have — one another app
+/// on the business account sent, say — is not asked for again.
 pub const fn whatsapp_unknown_id_http_status(
     event_age_secs: i64,
-    nothing_being_sent: bool,
+    sending: WhatsAppSending,
 ) -> StatusCode {
-    if !nothing_being_sent && event_age_secs <= WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS {
+    if matches!(sending, WhatsAppSending::OnItsWay)
+        && event_age_secs <= WHATSAPP_UNKNOWN_ID_HARD_WINDOW_SECS
+    {
         StatusCode::SERVICE_UNAVAILABLE
     } else {
         StatusCode::OK
+    }
+}
+
+/// The WhatsApp messages handed to Meta whose answer is not in yet, each by when it was
+/// handed over: what Node's `isSendOnItsWay` finds as WhatsApp logs written `Queued`
+/// that have no message id yet.
+#[derive(Debug, Default)]
+pub struct WhatsAppSendsOnTheirWay {
+    next_send: AtomicU64,
+    started_at: Mutex<HashMap<u64, Instant>>,
+}
+
+impl WhatsAppSendsOnTheirWay {
+    /// Counts a message as on its way until the returned guard is dropped, which is once
+    /// Meta's answer is in and the message's id, if it got one, is written.
+    #[must_use = "a send counts as on its way only while its guard is held"]
+    pub fn start(&self) -> WhatsAppSendOnItsWay<'_> {
+        let send = self.next_send.fetch_add(1, Ordering::Relaxed);
+        self.started_at.lock().insert(send, Instant::now());
+        WhatsAppSendOnItsWay { sends: self, send }
+    }
+
+    /// Whether, at `now`, a message handed to Meta less than
+    /// [`WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS`] before is still on its way.
+    pub fn at(&self, now: Instant) -> WhatsAppSending {
+        let window = Duration::from_secs(WHATSAPP_UNKNOWN_ID_SOFT_WINDOW_SECS.unsigned_abs());
+        if self
+            .started_at
+            .lock()
+            .values()
+            .any(|started| now.saturating_duration_since(*started) < window)
+        {
+            WhatsAppSending::OnItsWay
+        } else {
+            WhatsAppSending::NoneOnItsWay
+        }
+    }
+}
+
+/// A WhatsApp message on its way to Meta, until this is dropped
+/// ([`WhatsAppSendsOnTheirWay::start`]).
+#[derive(Debug)]
+pub struct WhatsAppSendOnItsWay<'a> {
+    sends: &'a WhatsAppSendsOnTheirWay,
+    send: u64,
+}
+
+impl Drop for WhatsAppSendOnItsWay<'_> {
+    fn drop(&mut self) {
+        self.sends.started_at.lock().remove(&self.send);
     }
 }
 

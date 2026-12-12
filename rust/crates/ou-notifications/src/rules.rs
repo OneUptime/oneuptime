@@ -1579,7 +1579,7 @@ pub struct PlannedWorkspaceAction {
 /// A text as Node's `Number(text)` reads it, `None` where that is `NaN`, so that the two
 /// compare as numbers exactly where `doesConditionMatch` does: a blank text is 0,
 /// `Infinity` is a number, and so are `0x`, `0o` and `0b` integers.
-fn js_number(text: &str) -> Option<f64> {
+pub(crate) fn js_number(text: &str) -> Option<f64> {
     // JavaScript's white space and line ends: Unicode's, less U+0085 and with U+FEFF.
     let trimmed =
         text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
