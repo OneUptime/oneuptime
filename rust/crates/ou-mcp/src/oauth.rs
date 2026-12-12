@@ -61,8 +61,17 @@ pub const REFRESH_REUSE_GRACE_SECS: i64 = 60;
 pub const AUTH_REQUEST_TTL_SECS: i64 = 10 * 60;
 /// Internal `McpDelegationToken` TTL (`60 seconds`).
 pub const DELEGATION_TOKEN_TTL_SECS: i64 = 60;
-/// Expired token retention window (`1 day`, retained to detect post-expiry refresh replay).
+/// How long an expired refresh token is kept before it is let go (`1 day`).
 pub const EXPIRED_TOKEN_RETENTION_SECS: i64 = 24 * 60 * 60;
+
+/// One answer for every way an authorization code can be no good (`TokenEndpoint.ts`): the
+/// client's remedy is the same in each case - start authorization again - and naming the check
+/// that failed would tell someone probing with a stolen code how far it got.
+pub const INVALID_CODE_DESCRIPTION: &str =
+    "The authorization code is invalid, expired or has already been used.";
+/// The same for refresh tokens.
+pub const INVALID_REFRESH_TOKEN_DESCRIPTION: &str =
+    "The refresh token is invalid, expired or has been revoked.";
 
 /// Maximum OAuth HTTP request body size (`64 KiB`).
 pub const OAUTH_MAX_BODY_BYTES: usize = 64 * 1024;
@@ -310,6 +319,25 @@ impl McpOAuthScope {
     /// Returns `true` if `scopes` authorizes read tools (`mcp:write` implies `mcp:read`).
     pub fn grants_read(scopes: &[Self]) -> bool {
         scopes.contains(&Self::Read) || scopes.contains(&Self::Write)
+    }
+
+    /// Whether every space-separated token of `value` is syntactically a scope token
+    /// (RFC 6749 section 3.3: `1*( %x21 / %x23-5B / %x5D-7E )`), as `isWellFormed` checks.
+    pub fn is_well_formed(value: &str) -> bool {
+        value.split(' ').all(|token| {
+            !token.is_empty()
+                && token
+                    .bytes()
+                    .all(|b| matches!(b, 0x21 | 0x23..=0x5B | 0x5D..=0x7E))
+        })
+    }
+
+    /// Whether `granted` covers everything in `required`, write implying read (`satisfies`).
+    pub fn satisfies(granted: &[Self], required: &[Self]) -> bool {
+        required.iter().all(|scope| match scope {
+            Self::Read => Self::grants_read(granted),
+            other => granted.contains(other),
+        })
     }
 }
 
@@ -1148,6 +1176,19 @@ pub struct LiveUserAccess {
     pub permissions: Vec<String>,
 }
 
+impl LiveUserAccess {
+    /// Whether this standing lets the member use MCP at all (`McpOAuthGrantAccess.evaluate`):
+    /// an active account, a member of an active project, `AuthorizeMcpClient` not blocked, and a
+    /// current SSO sign-in where the project requires one.
+    pub fn allows_mcp(&self) -> bool {
+        self.user_active
+            && self.project_active
+            && self.is_project_member
+            && self.has_authorize_mcp_permission
+            && self.sso_fresh
+    }
+}
+
 /// Uncached live access oracle consulted on every OAuth tool call.
 #[async_trait]
 pub trait LiveAccessChecker: Send + Sync + std::fmt::Debug {
@@ -1306,7 +1347,6 @@ struct OAuthGrant {
 struct StoredToken {
     token_type: McpOAuthTokenType,
     grant_id: String,
-    client_id: String,
     redirect_uri: Option<String>,
     code_challenge: Option<String>,
     expires_at: DateTime<Utc>,
@@ -1367,15 +1407,17 @@ pub struct AuthorizeParams {
     pub resource: Option<String>,
 }
 
-/// Parameters for `POST /mcp/oauth/token`.
-#[derive(Debug, Clone, Deserialize)]
+/// Parameters for `POST /mcp/oauth/token`. A parameter sent empty counts as not sent
+/// (`OAuthHttp.getString`).
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TokenEndpointParams {
     /// `"authorization_code"` or `"refresh_token"`.
+    #[serde(default)]
     pub grant_type: String,
     /// Authorization code (`oumcp_ac_*`).
     #[serde(default)]
     pub code: Option<String>,
-    /// Must match the authorization request's `redirect_uri`.
+    /// Optional (OAuth 2.1); when sent, must be the `redirect_uri` the code was delivered to.
     #[serde(default)]
     pub redirect_uri: Option<String>,
     /// PKCE code verifier.
@@ -1393,6 +1435,9 @@ pub struct TokenEndpointParams {
     /// Optional RFC 8707 resource check.
     #[serde(default)]
     pub resource: Option<String>,
+    /// Refresh only: the scopes wanted, which may narrow but never widen the grant's.
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// Response returned by `POST /mcp/oauth/token`.
@@ -1755,12 +1800,7 @@ impl McpOAuthServer {
                     "User does not have access to this project",
                 )
             })?;
-        if !access.user_active
-            || !access.project_active
-            || !access.is_project_member
-            || !access.has_authorize_mcp_permission
-            || !access.sso_fresh
-        {
+        if !access.allows_mcp() {
             return Err(OAuthError::new(
                 StatusCode::FORBIDDEN,
                 "access_denied",
@@ -1808,7 +1848,6 @@ impl McpOAuthServer {
         let redirect_uri = req.redirect_uri.clone();
         let state_param = req.state.clone();
         let challenge = req.code_challenge.clone();
-        let client_id = req.client_id.clone();
 
         let code = McpOAuthSecret::mint(McpOAuthTokenType::AuthorizationCode);
         let code_hash = McpOAuthSecret::hash(&code);
@@ -1818,7 +1857,6 @@ impl McpOAuthServer {
             StoredToken {
                 token_type: McpOAuthTokenType::AuthorizationCode,
                 grant_id,
-                client_id,
                 redirect_uri: Some(redirect_uri.clone()),
                 code_challenge: Some(challenge),
                 expires_at: now + ChronoDuration::seconds(AUTH_CODE_TTL_SECS),
@@ -1878,6 +1916,28 @@ impl McpOAuthServer {
         now: DateTime<Utc>,
     ) -> Result<TokenEndpointResponse, OAuthError> {
         self.ensure_enabled()?;
+        let is_authorization_code = match present(Some(params.grant_type.as_str())) {
+            None => return Err(invalid_request("grant_type is required.")),
+            Some("authorization_code") => true,
+            Some("refresh_token") => false,
+            Some(_) => {
+                return Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "unsupported_grant_type",
+                    "grant_type must be \"authorization_code\" or \"refresh_token\".",
+                ))
+            }
+        };
+        // RFC 8707: a client may repeat the resource it wants the token for; it must be this one.
+        if let Some(resource) = present(params.resource.as_deref()) {
+            if resource.trim() != self.config.resource() {
+                return Err(OAuthError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_target",
+                    format!("The resource must be {}.", self.config.resource()),
+                ));
+            }
+        }
         let client = self
             .authenticate_client(
                 authorization,
@@ -1885,199 +1945,188 @@ impl McpOAuthServer {
                 params.client_secret.as_deref(),
             )
             .await?;
-
-        if let Some(ref res) = params.resource {
-            if res.trim() != self.config.resource() {
-                return Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_target",
-                    "resource parameter does not match this server",
-                ));
-            }
-        }
-
-        match params.grant_type.as_str() {
-            "authorization_code" => self.exchange_auth_code(&client, &params, now),
-            "refresh_token" => self.exchange_refresh_token(&client, &params, now),
-            _ => Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "unsupported_grant_type",
-                "Supported grant_type values are authorization_code and refresh_token",
-            )),
+        if is_authorization_code {
+            self.exchange_auth_code(&client, &params, now).await
+        } else {
+            self.exchange_refresh_token(&client, &params, now).await
         }
     }
 
-    fn exchange_auth_code(
+    async fn exchange_auth_code(
         &self,
         client: &RegisteredOAuthClient,
         params: &TokenEndpointParams,
         now: DateTime<Utc>,
     ) -> Result<TokenEndpointResponse, OAuthError> {
-        let code = params.code.as_deref().unwrap_or("");
-        if !McpOAuthSecret::is_valid_shape(code, McpOAuthTokenType::AuthorizationCode) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Invalid authorization code",
-            ));
-        }
-        let verifier = params.code_verifier.as_deref().unwrap_or("");
-        let redirect_uri = params.redirect_uri.as_deref().unwrap_or("");
-        let code_hash = McpOAuthSecret::hash(code);
-
-        let mut guard = self.store.write();
-        let Some(stored) = guard.tokens_by_hash.get_mut(&code_hash) else {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Authorization code not found",
+        let Some(code) = present(params.code.as_deref()) else {
+            return Err(invalid_request("code is required."));
+        };
+        let Some(verifier) = present(params.code_verifier.as_deref()) else {
+            return Err(invalid_request(
+                "code_verifier is required: this server requires PKCE.",
             ));
         };
-        let grant_id = stored.grant_id.clone();
-
-        // Single-use CAS: reusing a consumed code revokes the grant family immediately!
-        if stored.consumed_at.is_some() {
-            revoke_grant_family_locked(&mut guard, &grant_id);
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Authorization code was already used; grant revoked",
-            ));
+        let grant = self.spend_code(client, code, params, verifier, now)?;
+        // The member approved a moment ago, but a moment is long enough to be blocked or removed
+        // in, so they are asked again, the way every later use of the grant will be.
+        if let Err(err) = self
+            .check_grant_access(&grant, INVALID_CODE_DESCRIPTION)
+            .await
+        {
+            self.revoke_grant(&grant.grant_id);
+            return Err(err);
         }
-        if stored.revoked || now >= stored.expires_at || stored.client_id != client.client_id {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Authorization code is expired, revoked, or bound to another client",
-            ));
-        }
-        if stored.redirect_uri.as_deref() != Some(redirect_uri) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "redirect_uri mismatch",
-            ));
-        }
-        let challenge = stored.code_challenge.as_deref().unwrap_or("");
-        if !Pkce::verify(verifier, challenge) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "PKCE S256 verification failed",
-            ));
-        }
-        // Mark consumed atomically
-        stored.consumed_at = Some(now);
-
-        let Some(grant) = guard.grants.get(&grant_id).cloned() else {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Associated grant not found",
-            ));
-        };
-        if grant.revoked {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Grant has been revoked",
-            ));
-        }
-
-        Ok(issue_token_pair_locked(&mut guard, &grant, now))
+        self.issue_tokens(&grant.grant_id, None, INVALID_CODE_DESCRIPTION, now)
     }
 
-    fn exchange_refresh_token(
+    /// Claims an authorization code for `client`, as `TokenEndpoint.exchangeAuthorizationCode`
+    /// does before it issues anything.
+    ///
+    /// A code is good only for the client it was issued to, and that is checked before anything
+    /// else happens to it, so another client presenting it can neither spend it nor revoke what
+    /// it issued. A code presented twice was intercepted or repeated - the two cannot be told
+    /// apart - so whatever the first exchange issued is revoked (OAuth 2.1 section 4.1.3). Once
+    /// claimed, a code is spent whatever happens: it gets one attempt, and a failed attempt takes
+    /// the grant it would have activated with it.
+    fn spend_code(
+        &self,
+        client: &RegisteredOAuthClient,
+        code: &str,
+        params: &TokenEndpointParams,
+        verifier: &str,
+        now: DateTime<Utc>,
+    ) -> Result<OAuthGrant, OAuthError> {
+        let invalid = || invalid_grant(INVALID_CODE_DESCRIPTION);
+        let mut store = self.store.write();
+        let Some((hash, token, grant)) =
+            find_live_token(&store, code, McpOAuthTokenType::AuthorizationCode)
+        else {
+            return Err(invalid());
+        };
+        if grant.client_id != client.client_id {
+            return Err(invalid());
+        }
+        if token.consumed_at.is_some() {
+            revoke_grant_family_locked(&mut store, &grant.grant_id);
+            return Err(invalid());
+        }
+        if now >= token.expires_at {
+            return Err(invalid());
+        }
+        if let Some(stored) = store.tokens_by_hash.get_mut(&hash) {
+            stored.consumed_at = Some(now);
+        }
+        // OAuth 2.1 no longer asks for the redirect URI here (PKCE does its job), so it may be
+        // left out; one that is sent must be the one the code was delivered to.
+        let redirect_uri_matches = present(params.redirect_uri.as_deref())
+            .is_none_or(|uri| token.redirect_uri.as_deref() == Some(uri));
+        let challenge = token.code_challenge.as_deref().unwrap_or_default();
+        if !redirect_uri_matches || !Pkce::verify(verifier, challenge) {
+            revoke_grant_family_locked(&mut store, &grant.grant_id);
+            return Err(invalid());
+        }
+        Ok(grant)
+    }
+
+    async fn exchange_refresh_token(
         &self,
         client: &RegisteredOAuthClient,
         params: &TokenEndpointParams,
         now: DateTime<Utc>,
     ) -> Result<TokenEndpointResponse, OAuthError> {
-        let rt = params.refresh_token.as_deref().unwrap_or("");
-        if !McpOAuthSecret::is_valid_shape(rt, McpOAuthTokenType::RefreshToken) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Invalid refresh token",
-            ));
-        }
-        let rt_hash = McpOAuthSecret::hash(rt);
-        let mut guard = self.store.write();
-        let Some(stored) = guard.tokens_by_hash.get_mut(&rt_hash) else {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token not found",
-            ));
+        let Some(refresh_token) = present(params.refresh_token.as_deref()) else {
+            return Err(invalid_request("refresh_token is required."));
         };
-        let grant_id = stored.grant_id.clone();
-
-        if stored.client_id != client.client_id {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token does not belong to this client",
-            ));
-        }
-
-        // Single-use rotation + 60s reuse grace window + replay family revocation!
-        if let Some(consumed_at) = stored.consumed_at {
-            let elapsed = now.signed_duration_since(consumed_at).num_seconds();
-            if elapsed > REFRESH_REUSE_GRACE_SECS {
-                revoke_grant_family_locked(&mut guard, &grant_id);
-                return Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_grant",
-                    "Refresh token replay detected outside 60s grace window; entire grant family revoked",
-                ));
+        let invalid = || invalid_grant(INVALID_REFRESH_TOKEN_DESCRIPTION);
+        let (hash, grant) = {
+            let mut store = self.store.write();
+            let Some((hash, token, grant)) =
+                find_live_token(&store, refresh_token, McpOAuthTokenType::RefreshToken)
+            else {
+                return Err(invalid());
+            };
+            if grant.client_id != client.client_id {
+                return Err(invalid());
             }
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token was already rotated within the 60s grace window",
-            ));
-        }
-
-        if stored.revoked {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token has been revoked",
-            ));
-        }
-
-        if now >= stored.expires_at {
-            // Retain expired token up to 1d so replay detection still sees it.
-            let since_expiry = now.signed_duration_since(stored.expires_at).num_seconds();
-            if since_expiry > EXPIRED_TOKEN_RETENTION_SECS {
-                guard.tokens_by_hash.remove(&rt_hash);
+            if now >= token.expires_at {
+                // Nothing can come of an expired token, so a day on it is let go.
+                if now.signed_duration_since(token.expires_at).num_seconds()
+                    > EXPIRED_TOKEN_RETENTION_SECS
+                {
+                    store.tokens_by_hash.remove(&hash);
+                }
+                return Err(invalid());
             }
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Refresh token has expired",
-            ));
-        }
-
-        // Atomic CAS consume
-        stored.consumed_at = Some(now);
-
-        let Some(grant) = guard.grants.get(&grant_id).cloned() else {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Associated grant not found",
-            ));
+            assert_scope_not_widened(params.scope.as_deref(), &grant.scopes)?;
+            // Rotated out a while ago and presented again: somebody holds a copy, so the grant
+            // goes and both holders are signed out. Inside the grace period it is a retry of a
+            // refresh whose answer was lost, or a second worker of the same client, and it gets
+            // a pair of its own.
+            if let Some(consumed_at) = token.consumed_at {
+                if now.signed_duration_since(consumed_at).num_milliseconds()
+                    > REFRESH_REUSE_GRACE_SECS * 1000
+                {
+                    revoke_grant_family_locked(&mut store, &grant.grant_id);
+                    return Err(invalid());
+                }
+            }
+            (hash, grant)
         };
-        if grant.revoked {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "Grant has been revoked",
-            ));
-        }
+        // Asked before the token is spent, so a refusal leaves the client a refresh token that
+        // still works rather than one that would look like a replay next time.
+        self.check_grant_access(&grant, INVALID_REFRESH_TOKEN_DESCRIPTION)
+            .await?;
+        self.issue_tokens(
+            &grant.grant_id,
+            Some(&hash),
+            INVALID_REFRESH_TOKEN_DESCRIPTION,
+            now,
+        )
+    }
 
-        Ok(issue_token_pair_locked(&mut guard, &grant, now))
+    /// Whether the member behind `grant` may still use it: `invalid_grant` with
+    /// `invalid_description` when not, `server_error` when that could not be found out.
+    async fn check_grant_access(
+        &self,
+        grant: &OAuthGrant,
+        invalid_description: &str,
+    ) -> Result<(), OAuthError> {
+        match self
+            .live_access
+            .check_live_access(&grant.user_id, &grant.project_id)
+            .await
+        {
+            Ok(Some(access)) if access.allows_mcp() => Ok(()),
+            Ok(_) => Err(invalid_grant(invalid_description)),
+            Err(_) => Err(server_error()),
+        }
+    }
+
+    /// Issues a pair for a grant this request has been allowed to use, spending the refresh
+    /// token `claim` (by hash) if it is not spent yet.
+    ///
+    /// The grant can be revoked under the request - a replayed code or refresh token, while
+    /// this one was asking about the member - and a pair issued from it then has nothing to
+    /// belong to. That is the replay answer, `invalid_grant` (`TokenEndpoint.issueTokens`).
+    fn issue_tokens(
+        &self,
+        grant_id: &str,
+        claim: Option<&str>,
+        invalid_description: &str,
+        now: DateTime<Utc>,
+    ) -> Result<TokenEndpointResponse, OAuthError> {
+        let mut store = self.store.write();
+        let Some(grant) = store.grants.get(grant_id).filter(|g| !g.revoked).cloned() else {
+            return Err(invalid_grant(invalid_description));
+        };
+        if let Some(token) = claim.and_then(|hash| store.tokens_by_hash.get_mut(hash)) {
+            token.consumed_at.get_or_insert(now);
+        }
+        Ok(issue_token_pair_locked(&mut store, &grant, now))
+    }
+
+    fn revoke_grant(&self, grant_id: &str) {
+        revoke_grant_family_locked(&mut self.store.write(), grant_id);
     }
 
     /// Revokes an access token or refresh token and its entire grant family (RFC 7009).
@@ -2161,12 +2210,7 @@ impl McpOAuthServer {
                 )
             })?;
 
-        if !live.user_active
-            || !live.project_active
-            || !live.is_project_member
-            || !live.has_authorize_mcp_permission
-            || !live.sso_fresh
-        {
+        if !live.allows_mcp() {
             return Err(BearerChallenge::unauthorized(
                 &self.config,
                 "Access to this project is no longer active or SSO re-authentication is required.",
@@ -2247,7 +2291,6 @@ fn issue_token_pair_locked(
         StoredToken {
             token_type: McpOAuthTokenType::AccessToken,
             grant_id: grant.grant_id.clone(),
-            client_id: grant.client_id.clone(),
             redirect_uri: None,
             code_challenge: None,
             expires_at: now + ChronoDuration::seconds(ACCESS_TOKEN_TTL_SECS),
@@ -2260,7 +2303,6 @@ fn issue_token_pair_locked(
         StoredToken {
             token_type: McpOAuthTokenType::RefreshToken,
             grant_id: grant.grant_id.clone(),
-            client_id: grant.client_id.clone(),
             redirect_uri: None,
             code_challenge: None,
             expires_at: now + ChronoDuration::seconds(REFRESH_TOKEN_TTL_SECS),
@@ -2276,6 +2318,57 @@ fn issue_token_pair_locked(
         refresh_token: rt,
         scope: McpOAuthScope::format_list(&grant.scopes),
     }
+}
+
+/// The token `secret` names and its grant, both still standing, with the token's hash
+/// (`McpOAuthTokenService.findBySecret`: a secret of the wrong shape is never looked up).
+fn find_live_token(
+    store: &OAuthStore,
+    secret: &str,
+    token_type: McpOAuthTokenType,
+) -> Option<(String, StoredToken, OAuthGrant)> {
+    if !McpOAuthSecret::is_valid_shape(secret, token_type) {
+        return None;
+    }
+    let hash = McpOAuthSecret::hash(secret);
+    let token = store
+        .tokens_by_hash
+        .get(&hash)
+        .filter(|t| t.token_type == token_type && !t.revoked)?
+        .clone();
+    let grant = store
+        .grants
+        .get(&token.grant_id)
+        .filter(|g| !g.revoked)?
+        .clone();
+    Some((hash, token, grant))
+}
+
+/// A refresh may narrow the access it was issued with or keep it, never widen it
+/// (RFC 6749 section 6); asking for more goes through the consent screen again.
+fn assert_scope_not_widened(
+    scope: Option<&str>,
+    granted: &[McpOAuthScope],
+) -> Result<(), OAuthError> {
+    let Some(scope) = present(scope) else {
+        return Ok(());
+    };
+    if !McpOAuthScope::is_well_formed(scope) {
+        return Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "scope must be a space-delimited list of scope names.",
+        ));
+    }
+    let (requested, _unknown) = McpOAuthScope::parse_list(scope);
+    if !McpOAuthScope::satisfies(granted, &requested) {
+        return Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "A refresh token cannot be exchanged for more access than it was issued with. Start authorization again to request more.",
+        ));
+    }
+    Ok(())
 }
 
 fn revoke_grant_family_locked(store: &mut OAuthStore, grant_id: &str) {
@@ -2384,6 +2477,19 @@ fn present(value: Option<&str>) -> Option<&str> {
 
 fn invalid_request(description: impl Into<String>) -> OAuthError {
     OAuthError::new(StatusCode::BAD_REQUEST, "invalid_request", description)
+}
+
+fn invalid_grant(description: &str) -> OAuthError {
+    OAuthError::new(StatusCode::BAD_REQUEST, "invalid_grant", description)
+}
+
+/// A fault of ours; the cause goes to the log, never into the response.
+fn server_error() -> OAuthError {
+    OAuthError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "server_error",
+        "The authorization server encountered an unexpected error.",
+    )
 }
 
 fn invalid_client(description: impl Into<String>, used_basic: bool) -> OAuthError {

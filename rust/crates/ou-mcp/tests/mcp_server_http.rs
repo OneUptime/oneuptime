@@ -59,6 +59,7 @@ async fn mint_oauth_token(
                 client_id: Some(reg.client_id),
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
             None,
             now,

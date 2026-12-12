@@ -288,24 +288,49 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         STANDARD.encode(format!("{}:{client_secret}", reg.client_id))
     );
 
-    // Wrong PKCE verifier rejected
+    // Wrong PKCE verifier rejected, and the code is spent by the attempt: a code gets one
+    // (TokenEndpoint.exchangeAuthorizationCode).
+    let code_exchange = |code: &str, verifier: String| TokenEndpointParams {
+        grant_type: "authorization_code".to_string(),
+        code: Some(code.to_string()),
+        redirect_uri: Some("http://127.0.0.1:4567/callback".to_string()),
+        code_verifier: Some(verifier),
+        ..TokenEndpointParams::default()
+    };
     assert!(oauth
         .exchange_token(
-            TokenEndpointParams {
-                grant_type: "authorization_code".to_string(),
-                code: Some(code.clone()),
-                redirect_uri: Some("http://127.0.0.1:4567/callback".to_string()),
-                code_verifier: Some("b".repeat(64)),
-                refresh_token: None,
-                client_id: None,
-                client_secret: None,
-                resource: None,
-            },
+            code_exchange(&code, "b".repeat(64)),
             Some(basic.as_str()),
-            t0,
+            t0
         )
         .await
         .is_err());
+    assert!(oauth
+        .exchange_token(
+            code_exchange(&code, verifier.clone()),
+            Some(basic.as_str()),
+            t0
+        )
+        .await
+        .is_err());
+    let auth_req = oauth
+        .start_authorization(
+            AuthorizeParams {
+                response_type: "code".to_string(),
+                client_id: reg.client_id.clone(),
+                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
+                code_challenge: challenge.clone(),
+                code_challenge_method: "S256".to_string(),
+                scope: Some("mcp:read mcp:write offline_access".to_string()),
+                state: Some("st-ok".to_string()),
+                resource: None,
+            },
+            t0,
+        )
+        .await?;
+    let (code, _) = oauth
+        .approve_consent(&auth_req.request_id, "user-1", "proj-1", None, t0)
+        .await?;
 
     // Valid exchange
     let tok1 = oauth
@@ -319,6 +344,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
             Some(basic.as_str()),
             t0,
@@ -377,6 +403,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
             Some(basic.as_str()),
             t_rot,
@@ -384,8 +411,9 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .await?;
     assert_ne!(tok2.refresh_token, tok1.refresh_token);
 
-    // Replay old rt1 within 60s grace -> invalid_grant, but tok2 STILL valid!
-    assert!(oauth
+    // Replay old rt1 within 60s grace: a retry whose answer was lost gets a pair of its own
+    // (TokenEndpoint.exchangeRefreshToken), and tok2 STILL works.
+    let tok2b = oauth
         .exchange_token(
             TokenEndpointParams {
                 grant_type: "refresh_token".to_string(),
@@ -396,12 +424,13 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
             Some(basic.as_str()),
             t_rot + ChronoDuration::seconds(30),
         )
-        .await
-        .is_err());
+        .await?;
+    assert_ne!(tok2b.refresh_token, tok2.refresh_token);
     assert!(oauth
         .authenticate_access_token(&tok2.access_token, t_rot + ChronoDuration::seconds(31))
         .await
@@ -419,6 +448,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_id: None,
                 client_secret: None,
                 resource: None,
+                scope: None,
             },
             Some(basic.as_str()),
             t_rot + ChronoDuration::seconds(65),

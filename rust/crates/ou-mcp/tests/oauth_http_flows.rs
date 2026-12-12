@@ -19,6 +19,12 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const REDIRECT_URI: &str = "http://127.0.0.1:9000/cb";
 
+/// `INVALID_CODE_DESCRIPTION` and `INVALID_REFRESH_TOKEN_DESCRIPTION` in `TokenEndpoint.ts`.
+const INVALID_CODE_DESCRIPTION: &str =
+    "The authorization code is invalid, expired or has already been used.";
+const INVALID_REFRESH_TOKEN_DESCRIPTION: &str =
+    "The refresh token is invalid, expired or has been revoked.";
+
 fn member(user_id: &str) -> LiveUserAccess {
     LiveUserAccess {
         user_id: user_id.to_string(),
@@ -41,15 +47,24 @@ struct Harness {
 }
 
 fn harness() -> Harness {
-    let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
-    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let live = Arc::new(InMemoryLiveAccessChecker::new());
     live.upsert("proj-1", member("user-1"));
     live.upsert("proj-1", member("user-2"));
+    harness_with(live.clone(), live)
+}
+
+/// A harness whose OAuth server asks `checker` about members (`live` is kept for tests that
+/// change the in-memory standing).
+fn harness_with(
+    live: Arc<InMemoryLiveAccessChecker>,
+    checker: Arc<dyn LiveAccessChecker>,
+) -> Harness {
+    let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
+    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
         cfg,
         Arc::new(CimdResolver::new()),
-        live.clone(),
+        checker,
         Arc::new(McpRateLimiter::new(cache)),
     ));
     let api_keys = Arc::new(InMemoryApiKeyVerifier::new());
@@ -246,16 +261,13 @@ async fn consent_is_given_only_by_the_signed_in_member_never_by_the_request_body
         .state
         .oauth
         .exchange_token(
-            TokenEndpointParams {
-                grant_type: "authorization_code".to_string(),
-                code: Some(code),
-                redirect_uri: Some(REDIRECT_URI.to_string()),
-                code_verifier: Some(verifier),
-                refresh_token: None,
-                client_id: Some(client_id),
-                client_secret: None,
-                resource: None,
-            },
+            serde_json::from_value(json!({
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": REDIRECT_URI,
+                "code_verifier": verifier,
+                "client_id": client_id,
+            }))?,
             None,
             Utc::now(),
         )
@@ -856,6 +868,613 @@ fn basic_credentials_are_read_as_node_reads_them() -> TestResult {
             "{bad}"
         );
         assert_eq!(err.challenge.as_deref(), Some(BASIC_CHALLENGE));
+    }
+    Ok(())
+}
+
+async fn token(
+    app: &Router,
+    pairs: &[(&str, &str)],
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, _, body) = send(
+        app,
+        Method::POST,
+        "/mcp/oauth/token",
+        &form_headers(&[]),
+        form(pairs),
+    )
+    .await?;
+    Ok((status, body))
+}
+
+async fn register_public(app: &Router) -> Result<String, Box<dyn std::error::Error>> {
+    let (status, _, body) = send(
+        app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        Some(
+            json!({
+                "client_name": "Public",
+                "redirect_uris": [REDIRECT_URI],
+                "token_endpoint_auth_method": "none"
+            })
+            .to_string(),
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    Ok(body["client_id"].as_str().ok_or("client_id")?.to_string())
+}
+
+fn assert_oauth_error(
+    (status, body): &(StatusCode, Value),
+    expected_status: StatusCode,
+    error: &str,
+    description: &str,
+) {
+    assert_eq!(
+        (
+            *status,
+            body["error"].as_str(),
+            body["error_description"].as_str()
+        ),
+        (expected_status, Some(error), Some(description)),
+        "{body}"
+    );
+}
+
+async fn works(h: &Harness, access_token: &Value) -> bool {
+    h.state
+        .oauth
+        .authenticate_access_token(access_token.as_str().unwrap_or_default(), Utc::now())
+        .await
+        .is_ok()
+}
+
+#[tokio::test]
+async fn the_token_endpoint_checks_what_it_is_asked_before_who_asks() -> TestResult {
+    let h = harness();
+    let client = register_public(&h.app).await?;
+    let code = format!("oumcp_ac_{}", "A".repeat(43));
+    let rt = format!("oumcp_rt_{}", "A".repeat(43));
+    let bad = StatusCode::BAD_REQUEST;
+
+    // The grant type and resource are looked at before the client is (TokenEndpoint.handle),
+    // and a parameter sent empty is a parameter not sent (OAuthHttp.getString).
+    for pairs in [vec![], vec![("grant_type", "")]] {
+        assert_oauth_error(
+            &token(&h.app, &pairs).await?,
+            bad,
+            "invalid_request",
+            "grant_type is required.",
+        );
+    }
+    assert_oauth_error(
+        &token(&h.app, &[("grant_type", "password")]).await?,
+        bad,
+        "unsupported_grant_type",
+        "grant_type must be \"authorization_code\" or \"refresh_token\".",
+    );
+    assert_oauth_error(
+        &token(
+            &h.app,
+            &[
+                ("grant_type", "authorization_code"),
+                ("resource", "https://elsewhere.example/mcp"),
+            ],
+        )
+        .await?,
+        bad,
+        "invalid_target",
+        "The resource must be https://mcp.oneuptime.test/mcp.",
+    );
+
+    // Then what the grant needs, before anything is looked up.
+    for (pairs, description) in [
+        (
+            vec![("grant_type", "authorization_code"), ("code_verifier", "v")],
+            "code is required.",
+        ),
+        (
+            vec![
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+            ],
+            "code_verifier is required: this server requires PKCE.",
+        ),
+        (
+            vec![("grant_type", "refresh_token"), ("refresh_token", "")],
+            "refresh_token is required.",
+        ),
+    ] {
+        let mut pairs = pairs;
+        pairs.push(("client_id", client.as_str()));
+        assert_oauth_error(
+            &token(&h.app, &pairs).await?,
+            bad,
+            "invalid_request",
+            description,
+        );
+    }
+
+    // A code or refresh token that is not one is answered as one that was used up.
+    for presented in ["abc", code.as_str()] {
+        assert_oauth_error(
+            &token(
+                &h.app,
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", presented),
+                    ("code_verifier", &"v".repeat(50)),
+                    ("client_id", &client),
+                ],
+            )
+            .await?,
+            bad,
+            "invalid_grant",
+            INVALID_CODE_DESCRIPTION,
+        );
+    }
+    for presented in ["abc", rt.as_str()] {
+        assert_oauth_error(
+            &token(
+                &h.app,
+                &[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", presented),
+                    ("client_id", &client),
+                ],
+            )
+            .await?,
+            bad,
+            "invalid_grant",
+            INVALID_REFRESH_TOKEN_DESCRIPTION,
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_authorization_code_is_spent_once_and_only_by_its_own_client() -> TestResult {
+    let h = harness();
+    let mine = register_public(&h.app).await?;
+    let theirs = register_public(&h.app).await?;
+    let exchange = |code: &str, verifier: &str, client: &str, redirect: Option<&str>| {
+        let mut pairs: Vec<(String, String)> = vec![
+            ("grant_type".into(), "authorization_code".into()),
+            ("code".into(), code.into()),
+            ("code_verifier".into(), verifier.into()),
+            ("client_id".into(), client.into()),
+        ];
+        if let Some(redirect) = redirect {
+            pairs.push(("redirect_uri".into(), redirect.into()));
+        }
+        let app = h.app.clone();
+        async move {
+            let borrowed: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            token(&app, &borrowed).await
+        }
+    };
+    let spent = |result: &(StatusCode, Value)| {
+        assert_oauth_error(
+            result,
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            INVALID_CODE_DESCRIPTION,
+        )
+    };
+
+    // Another client cannot use the code, nor burn it.
+    let (code, verifier) = issue_code(&h, &mine, "mcp:read").await?;
+    spent(&exchange(&code, &verifier, &theirs, None).await?);
+    // The redirect URI may be left out (OAuth 2.1).
+    let (status, tokens) = exchange(&code, &verifier, &mine, None).await?;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    assert_eq!(tokens["scope"], json!("mcp:read"));
+    assert_eq!(tokens["expires_in"], json!(ACCESS_TOKEN_TTL_SECS));
+
+    // The spent code from another client: refused, and the holder's tokens are untouched.
+    spent(&exchange(&code, &verifier, &theirs, None).await?);
+    assert!(works(&h, &tokens["access_token"]).await);
+    // From its own client a second time: intercepted or repeated, so what it issued goes.
+    spent(&exchange(&code, &verifier, &mine, None).await?);
+    assert!(!works(&h, &tokens["access_token"]).await);
+
+    // A code gets one attempt: after a wrong redirect URI or verifier, the right ones fail too.
+    let (code, verifier) = issue_code(&h, &mine, "mcp:read").await?;
+    spent(&exchange(&code, &verifier, &mine, Some("http://127.0.0.1:9000/other")).await?);
+    spent(&exchange(&code, &verifier, &mine, Some(REDIRECT_URI)).await?);
+    let (code, verifier) = issue_code(&h, &mine, "mcp:read").await?;
+    spent(&exchange(&code, &"w".repeat(50), &mine, None).await?);
+    spent(&exchange(&code, &verifier, &mine, None).await?);
+
+    // The redirect URI, when sent, is the one the code was delivered to.
+    let (code, verifier) = issue_code(&h, &mine, "mcp:read mcp:write").await?;
+    let (status, tokens) = exchange(&code, &verifier, &mine, Some(REDIRECT_URI)).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tokens["scope"], json!("mcp:read mcp:write"));
+
+    // A code lasts five minutes.
+    let (code, verifier) = issue_code(&h, &mine, "mcp:read").await?;
+    let late = h
+        .state
+        .oauth
+        .exchange_token(
+            serde_json::from_value(json!({
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": verifier,
+                "client_id": mine,
+            }))?,
+            None,
+            Utc::now() + chrono::Duration::seconds(AUTH_CODE_TTL_SECS + 1),
+        )
+        .await
+        .err()
+        .ok_or("expired")?;
+    assert_eq!(
+        (late.code, late.description.as_str()),
+        ("invalid_grant", INVALID_CODE_DESCRIPTION)
+    );
+    Ok(())
+}
+
+/// Answers as the in-memory checker does, but can be told to fail, or to replay a token request
+/// while it is being asked (a second request arriving between a request's checks and its writes).
+#[derive(Debug)]
+struct ScriptedLiveAccess {
+    inner: Arc<InMemoryLiveAccessChecker>,
+    fail: std::sync::atomic::AtomicBool,
+    server: std::sync::OnceLock<std::sync::Weak<McpOAuthServer>>,
+    replay: parking_lot::Mutex<Option<Value>>,
+}
+
+#[async_trait::async_trait]
+impl LiveAccessChecker for ScriptedLiveAccess {
+    async fn check_live_access(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<LiveUserAccess>, String> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the database could not be reached".to_string());
+        }
+        let replay = self.replay.lock().take();
+        let server = self.server.get().and_then(std::sync::Weak::upgrade);
+        if let (Some(params), Some(server)) = (replay, server) {
+            let params: TokenEndpointParams =
+                serde_json::from_value(params).map_err(|e| e.to_string())?;
+            let replayed = server.exchange_token(params, None, Utc::now()).await;
+            assert!(replayed.is_err(), "the replay itself is refused");
+        }
+        self.inner.check_live_access(user_id, project_id).await
+    }
+}
+
+fn scripted_harness() -> (Harness, Arc<ScriptedLiveAccess>) {
+    let live = Arc::new(InMemoryLiveAccessChecker::new());
+    live.upsert("proj-1", member("user-1"));
+    let scripted = Arc::new(ScriptedLiveAccess {
+        inner: live.clone(),
+        fail: Default::default(),
+        server: Default::default(),
+        replay: Default::default(),
+    });
+    let h = harness_with(live, scripted.clone());
+    let _ = scripted.server.set(Arc::downgrade(&h.state.oauth));
+    (h, scripted)
+}
+
+fn code_params(code: &str, verifier: &str, client: &str) -> Value {
+    json!({
+        "grant_type": "authorization_code",
+        "code": code,
+        "code_verifier": verifier,
+        "client_id": client,
+    })
+}
+
+fn refresh_params(refresh_token: &Value, client: &str) -> Value {
+    json!({
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": client,
+    })
+}
+
+#[tokio::test]
+async fn a_member_who_lost_access_before_the_exchange_gets_no_tokens() -> TestResult {
+    let (h, scripted) = scripted_harness();
+    let client = register_public(&h.app).await?;
+    let exchange = |params: Value| {
+        let oauth = Arc::clone(&h.state.oauth);
+        async move {
+            let params: TokenEndpointParams = serde_json::from_value(params)?;
+            Ok::<_, Box<dyn std::error::Error>>(
+                oauth.exchange_token(params, None, Utc::now()).await,
+            )
+        }
+    };
+
+    // Removed from the project between approving and the client collecting its tokens: the
+    // code is refused and its grant goes with it (TokenEndpoint asks McpOAuthGrantAccess again).
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    h.live.upsert(
+        "proj-1",
+        LiveUserAccess {
+            is_project_member: false,
+            ..member("user-1")
+        },
+    );
+    let refused = exchange(code_params(&code, &verifier, &client)).await?;
+    assert_eq!(
+        refused.err().map(|e| (e.code, e.description)),
+        Some(("invalid_grant", INVALID_CODE_DESCRIPTION.to_string()))
+    );
+    h.live.upsert("proj-1", member("user-1"));
+    assert!(exchange(code_params(&code, &verifier, &client))
+        .await?
+        .is_err());
+
+    // When the question cannot be answered, that is our fault, and says nothing more.
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    scripted
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("client_id", &client),
+        ],
+    )
+    .await?;
+    scripted
+        .fail
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_oauth_error(
+        &(status, body),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "server_error",
+        "The authorization server encountered an unexpected error.",
+    );
+    assert!(exchange(code_params(&code, &verifier, &client))
+        .await?
+        .is_err());
+
+    // The same code presented again while the first exchange is asking: the replay revokes the
+    // grant under it, and the first exchange issues nothing either.
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    *scripted.replay.lock() = Some(code_params(&code, &verifier, &client));
+    let raced = exchange(code_params(&code, &verifier, &client)).await?;
+    assert_eq!(
+        raced.err().map(|e| e.code),
+        Some("invalid_grant"),
+        "a pair for a revoked grant is not an answer"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refresh_inside_the_grace_period_gets_its_own_pair_and_a_late_replay_ends_the_grant(
+) -> TestResult {
+    let h = harness();
+    let client = register_public(&h.app).await?;
+    let (code, verifier) = issue_code(&h, &client, "mcp:read mcp:write").await?;
+    let t0 = Utc::now();
+    let at = |params: Value, when: chrono::DateTime<Utc>| {
+        let oauth = Arc::clone(&h.state.oauth);
+        async move {
+            let params: TokenEndpointParams = serde_json::from_value(params)?;
+            Ok::<_, Box<dyn std::error::Error>>(oauth.exchange_token(params, None, when).await)
+        }
+    };
+    let first = at(code_params(&code, &verifier, &client), t0).await??;
+    let rt1 = json!(first.refresh_token);
+
+    let t1 = t0 + chrono::Duration::minutes(5);
+    let second = at(refresh_params(&rt1, &client), t1).await??;
+    assert_ne!(second.refresh_token, first.refresh_token);
+    assert_eq!(second.scope, "mcp:read mcp:write");
+
+    // Thirty seconds on, the old refresh token again: a retry whose answer was lost. It gets a
+    // pair of its own, and the pair already issued keeps working.
+    let retry = at(
+        refresh_params(&rt1, &client),
+        t1 + chrono::Duration::seconds(30),
+    )
+    .await??;
+    assert_ne!(retry.refresh_token, second.refresh_token);
+    for access in [&second.access_token, &retry.access_token] {
+        assert!(works(&h, &json!(access)).await);
+    }
+
+    // Half a second past the minute it is a copy somebody kept: the grant ends, for everyone.
+    let replay = at(
+        refresh_params(&rt1, &client),
+        t1 + chrono::Duration::milliseconds(60_500),
+    )
+    .await?;
+    assert_eq!(
+        replay.err().map(|e| (e.code, e.description)),
+        Some((
+            "invalid_grant",
+            INVALID_REFRESH_TOKEN_DESCRIPTION.to_string()
+        ))
+    );
+    for access in [&second.access_token, &retry.access_token] {
+        assert!(!works(&h, &json!(access)).await);
+    }
+    assert!(at(refresh_params(&json!(retry.refresh_token), &client), t1)
+        .await?
+        .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refresh_never_widens_the_grant_and_a_refusal_does_not_spend_the_token() -> TestResult {
+    let (h, scripted) = scripted_harness();
+    let client = register_public(&h.app).await?;
+    let other = register_public(&h.app).await?;
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    let (status, tokens) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("client_id", &client),
+        ],
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let rt = tokens["refresh_token"]
+        .as_str()
+        .ok_or("refresh_token")?
+        .to_string();
+    let refresh = |scope: Option<&str>, client: &str| {
+        let mut pairs: Vec<(String, String)> = vec![
+            ("grant_type".into(), "refresh_token".into()),
+            ("refresh_token".into(), rt.clone()),
+            ("client_id".into(), client.into()),
+        ];
+        if let Some(scope) = scope {
+            pairs.push(("scope".into(), scope.into()));
+        }
+        let app = h.app.clone();
+        async move {
+            let borrowed: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            token(&app, &borrowed).await
+        }
+    };
+
+    // More than it was issued with is refused; so is a scope that is not a scope list.
+    let wider = "A refresh token cannot be exchanged for more access than it was issued with. Start authorization again to request more.";
+    for scope in ["mcp:write", "mcp:read offline_access"] {
+        assert_oauth_error(
+            &refresh(Some(scope), &client).await?,
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            wider,
+        );
+    }
+    for scope in ["mcp:read  mcp:read", "mcp:read\tmcp:write", "mcp:\"read"] {
+        assert_oauth_error(
+            &refresh(Some(scope), &client).await?,
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "scope must be a space-delimited list of scope names.",
+        );
+    }
+    // Another client's request is refused without spending it.
+    assert_oauth_error(
+        &refresh(None, &other).await?,
+        StatusCode::BAD_REQUEST,
+        "invalid_grant",
+        INVALID_REFRESH_TOKEN_DESCRIPTION,
+    );
+    // A member who lost access is refused - and the token is not spent by the refusal, nor by
+    // a question that could not be answered.
+    h.live.upsert(
+        "proj-1",
+        LiveUserAccess {
+            sso_fresh: false,
+            ..member("user-1")
+        },
+    );
+    assert_oauth_error(
+        &refresh(None, &client).await?,
+        StatusCode::BAD_REQUEST,
+        "invalid_grant",
+        INVALID_REFRESH_TOKEN_DESCRIPTION,
+    );
+    h.live.upsert("proj-1", member("user-1"));
+    scripted
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        refresh(None, &client).await?.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    scripted
+        .fail
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // The same or narrower access, with scopes this server does not issue ignored: fine.
+    let (status, body) = refresh(Some("mcp:read something:else"), &client).await?;
+    assert_eq!(
+        (status, body["scope"].clone()),
+        (StatusCode::OK, json!("mcp:read"))
+    );
+
+    // A refresh token presented again past the grace period while a refresh is asking about
+    // the member revokes the grant under it, and that refresh issues nothing.
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    let first = h
+        .state
+        .oauth
+        .exchange_token(
+            serde_json::from_value(code_params(&code, &verifier, &client))?,
+            None,
+            Utc::now(),
+        )
+        .await?;
+    let rt1 = json!(first.refresh_token);
+    let rotated_at = Utc::now() - chrono::Duration::minutes(5);
+    h.state
+        .oauth
+        .exchange_token(
+            serde_json::from_value(refresh_params(&rt1, &client))?,
+            None,
+            rotated_at,
+        )
+        .await?;
+    *scripted.replay.lock() = Some(refresh_params(&rt1, &client));
+    let raced = h
+        .state
+        .oauth
+        .exchange_token(
+            serde_json::from_value(refresh_params(&rt1, &client))?,
+            None,
+            rotated_at + chrono::Duration::seconds(10),
+        )
+        .await;
+    assert_eq!(raced.err().map(|e| e.code), Some("invalid_grant"));
+
+    // A refresh token lasts thirty days, and is let go a day after that.
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    let fresh = h
+        .state
+        .oauth
+        .exchange_token(
+            serde_json::from_value(code_params(&code, &verifier, &client))?,
+            None,
+            Utc::now(),
+        )
+        .await?;
+    for days_later in [31, 32, 33] {
+        let expired = h
+            .state
+            .oauth
+            .exchange_token(
+                serde_json::from_value(refresh_params(&json!(fresh.refresh_token), &client))?,
+                None,
+                Utc::now() + chrono::Duration::days(days_later),
+            )
+            .await;
+        assert_eq!(
+            expired.err().map(|e| e.description),
+            Some(INVALID_REFRESH_TOKEN_DESCRIPTION.to_string())
+        );
     }
     Ok(())
 }
