@@ -314,11 +314,11 @@ pub struct UserOverrideRecord {
 }
 
 impl UserOverrideRecord {
-    /// Returns `true` when this override is a skip (no replacement user).
+    /// Returns `true` when this override is a skip (no replacement user): no id, or an
+    /// empty one, as Node's `UserOverrideUtil.isSkip` (`!routeAlertsToUserId`) reads it.
     pub fn is_skip(&self) -> bool {
         self.route_alerts_to_user_id
             .as_deref()
-            .map(str::trim)
             .is_none_or(str::is_empty)
     }
 
@@ -327,11 +327,12 @@ impl UserOverrideRecord {
     /// - `1`: Policy-scoped skip
     /// - `2`: Global cover
     /// - `3`: Global skip
+    ///
+    /// Policy-scoped when it has a policy id that is not empty, as Node reads it.
     pub fn precedence(&self) -> u8 {
         let is_policy = self
             .on_call_duty_policy_id
             .as_deref()
-            .map(str::trim)
             .is_some_and(|s| !s.is_empty());
         let is_skip = self.is_skip();
         match (is_policy, is_skip) {

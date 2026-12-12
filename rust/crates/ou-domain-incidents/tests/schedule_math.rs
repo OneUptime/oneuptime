@@ -859,3 +859,26 @@ fn next_in_rotation_passes_over_whoever_is_away_or_on_call_already() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn an_overrides_ids_are_read_as_node_reads_them_untrimmed() -> TestResult {
+    // UserOverrideUtil.isSkip is `!routeAlertsToUserId` and getPrecedence
+    // `onCallDutyPolicyId ? 0 : 2`: only an empty id is no id.
+    let blank = away(A, Some(" "), 10, 12, Some(" "))?;
+    assert!(!blank.is_skip());
+    assert_eq!(blank.precedence(), 0);
+    let empty = away(A, Some(""), 10, 12, Some(""))?;
+    assert!(empty.is_skip());
+    assert_eq!(empty.precedence(), 3);
+    let none = away(A, None, 10, 12, None)?;
+    assert!(none.is_skip());
+    assert_eq!(none.precedence(), 3);
+    assert_eq!(away(A, None, 10, 12, Some(POLICY))?.precedence(), 1);
+    assert_eq!(away(A, Some(B), 10, 12, None)?.precedence(), 2);
+
+    // A cover to " " is a cover: " " is on call in A's place.
+    let layers = [week_of_a()?];
+    let to_blank = away(A, Some(" "), 10, 12, None)?;
+    assert_eq!(on_call_hours(&layers, &[to_blank], &[11])?, people(&[" "]));
+    Ok(())
+}
