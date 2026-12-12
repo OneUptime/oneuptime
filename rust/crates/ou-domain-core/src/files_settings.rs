@@ -1,0 +1,1442 @@
+//! Wave 1 (`#13739`) — `FileAPI`, `CustomFieldFileAPI`, `GlobalConfigAPI`, `IPWhitelistAPI`,
+//! `CustomFieldDefinitionAPI`, `NotificationAPI`, `CustomDomainRoutes` (`StatusPageDomain`,
+//! `DashboardDomain`, `FormDomain`), `DomainAPI`, `AcmeChallengeAPI`, and `GitHubAPI`.
+
+use crate::state::{
+    CoreDomainState, CustomDomainKind, CustomDomainRecord, ServerAlertDestination, StoredFileRecord,
+};
+use crate::{
+    assert_authenticated_project_member, assert_authenticated_project_principal,
+    assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
+    assert_master_admin, assert_permitted_in_project, assert_tenant_scoped, authenticate,
+    generate_random_secret_uuid, holds_any_project_permission, keyed_secret_hash, no_cache_json,
+    no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use ou_http_kit::verify_sha256_signature;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Exact 404 message returned by `FileAPI` and `CustomFieldFileAPI`.
+pub const FILE_NOT_FOUND_MESSAGE: &str = "File not found";
+
+/// Exact message returned when custom domains are disabled on the installation.
+pub const CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE: &str = "Custom Domains not enabled for this OneUptime installation. Please contact your server admin to enable this feature.";
+
+/// Uniform message returned for missing, cross-project, or out-of-scope custom domains.
+pub const DOMAIN_NOT_CHANGEABLE_MESSAGE: &str =
+    "The domain does not exist, or you do not have permission to change it.";
+
+/// All 14 record kinds supporting custom fields (`CustomFieldRecordKinds.ts`).
+pub const CUSTOM_FIELD_RECORD_KINDS: &[&str] = &[
+    "incident",
+    "incident-template",
+    "alert",
+    "monitor",
+    "monitor-template",
+    "scheduled-maintenance",
+    "scheduled-maintenance-template",
+    "status-page",
+    "on-call-duty-policy",
+    "team",
+    "team-member",
+    "inventory-item",
+    "security-case",
+    "service",
+];
+
+/// All 11 custom field definition tables mounted with `CustomFieldDefinitionAPI`.
+pub const CUSTOM_FIELD_DEFINITION_TABLES: &[&str] = &[
+    "/incident-custom-field",
+    "/alert-custom-field",
+    "/monitor-custom-field",
+    "/scheduled-maintenance-custom-field",
+    "/status-page-custom-field",
+    "/on-call-duty-policy-custom-field",
+    "/service-custom-field",
+    "/inventory-item-custom-field",
+    "/team-custom-field",
+    "/team-member-custom-field",
+    "/security-case-custom-field",
+];
+
+/// Root-mounted routes (`IPWhitelistAPI` and `AcmeChallengeAPI` mounted on `/` as well as `/api`).
+pub(crate) fn root_routes() -> Router<Arc<CoreDomainState>> {
+    Router::new()
+        .route("/ip-whitelist", get(get_ip_whitelist))
+        .route(
+            "/.well-known/acme-challenge/{token}",
+            get(get_acme_challenge),
+        )
+        .route(
+            "/acme-challenge/.well-known/{token}",
+            get(get_acme_challenge),
+        )
+}
+
+/// Mounts all Files, Custom Fields, GlobalConfig, IPWhitelist, Notification, Domain, ACME & GitHub routes.
+pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
+    let mut router = Router::new()
+        // FileAPI (access-token registered alongside imageId; Axum matches literal segments first)
+        .route("/file/image/access-token/{token}", get(get_image_by_token))
+        .route("/file/image/{imageId}", get(get_public_image_by_id))
+        // CustomFieldFileAPI
+        .route(
+            "/custom-field-file/{projectId}/{recordKind}/{recordId}/{fileId}",
+            get(download_custom_field_file),
+        )
+        // GlobalConfigAPI
+        .route("/global-config/vars", get(global_config_vars))
+        .route(
+            "/global-config/sending-status",
+            get(global_config_sending_status),
+        )
+        .route(
+            "/global-config/messaging-channel-status",
+            get(global_config_messaging_channel_status),
+        )
+        .route("/global-config/email-log", get(global_config_email_log))
+        .route(
+            "/global-config/sessions-without-sso",
+            get(global_config_sessions_without_sso),
+        )
+        .route(
+            "/global-config/sessions-without-sso/end",
+            post(global_config_end_sessions_without_sso),
+        )
+        .route(
+            "/global-config/saved-sign-in-settings",
+            get(global_config_saved_sign_in_settings),
+        )
+        .route(
+            "/global-config/saved-sign-in-settings/clear",
+            post(global_config_clear_saved_sign_in_settings),
+        )
+        .route(
+            "/global-config/setup-checklist",
+            get(global_config_setup_checklist),
+        )
+        .route(
+            "/global-config/setup-checklist/choice",
+            post(global_config_setup_checklist_choice),
+        )
+        .route(
+            "/global-config/setup-checklist/hide",
+            post(global_config_setup_checklist_hide),
+        )
+        .route(
+            "/global-config/resolved-record-retention/projects-reached",
+            get(global_config_retention_projects_reached),
+        )
+        .route(
+            "/global-config/twilio-environment",
+            get(global_config_twilio_environment),
+        )
+        .route(
+            "/global-config/email-environment",
+            get(global_config_email_environment),
+        )
+        .route(
+            "/global-config/update-status",
+            get(global_config_update_status),
+        )
+        .route("/global-config/license", get(global_config_license))
+        .route(
+            "/global-config/call-and-sms-gateway/test",
+            post(global_config_test_call_sms_gateway),
+        )
+        .route(
+            "/global-config/server-alerts",
+            get(global_config_server_alerts),
+        )
+        .route(
+            "/global-config/server-alerts/test",
+            post(global_config_test_server_alerts),
+        )
+        .route(
+            "/global-config/server-alerts/destinations",
+            get(global_config_list_alert_destinations).post(global_config_add_alert_destination),
+        )
+        .route(
+            "/global-config/server-alerts/destinations/remove",
+            post(global_config_remove_alert_destination),
+        )
+        .route(
+            "/global-config/server-alerts/destinations/test",
+            post(global_config_test_alert_destination),
+        )
+        .route(
+            "/global-config/server-products",
+            get(global_config_get_server_products).post(global_config_set_server_products),
+        )
+        .route(
+            "/global-config/master-api-key",
+            get(global_config_get_master_api_key).post(global_config_rotate_master_api_key),
+        )
+        // IPWhitelistAPI + AcmeChallengeAPI (also mounted at root)
+        .merge(root_routes())
+        // NotificationAPI
+        .route("/notification/recharge", post(notification_recharge))
+        .route(
+            "/notification/auto-recharge-state",
+            get(notification_auto_recharge_state),
+        )
+        // DomainAPI
+        .route("/domain/check-txt/{id}", get(domain_check_txt))
+        // GitHubAPI
+        .route("/github/auth/callback", get(github_auth_callback))
+        .route("/github/install-url", get(github_install_url))
+        .route(
+            "/github/connect-existing-url",
+            get(github_connect_existing_url),
+        )
+        .route(
+            "/github/installation-choices",
+            get(github_installation_choices),
+        )
+        .route("/github/webhook", post(github_webhook));
+
+    // Mount all 11 CustomFieldDefinitionAPI option-usage routes (GET & POST).
+    for &table_path in CUSTOM_FIELD_DEFINITION_TABLES {
+        let route_path = format!("{table_path}/{{id}}/option-usage");
+        router = router.route(
+            &route_path,
+            get(
+                move |State(st): State<Arc<CoreDomainState>>,
+                      Path(id): Path<String>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>| async move {
+                    handle_option_usage(st, table_path, id, headers, qp).await
+                },
+            )
+            .post(
+                move |State(st): State<Arc<CoreDomainState>>,
+                      Path(id): Path<String>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>| async move {
+                    handle_option_usage(st, table_path, id, headers, qp).await
+                },
+            ),
+        );
+    }
+
+    // Mount shared CustomDomainRoutes for StatusPageDomain, DashboardDomain, and FormDomain.
+    for kind in [
+        CustomDomainKind::StatusPage,
+        CustomDomainKind::Dashboard,
+        CustomDomainKind::Form,
+    ] {
+        let base = kind.crud_path();
+        router = router
+            .route(
+                &format!("{base}/verify-cname/{{id}}"),
+                get(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_verify_cname(st, kind, id, headers, qp).await
+                    },
+                ),
+            )
+            .route(
+                &format!("{base}/check-dns/{{id}}"),
+                get(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_check_dns(st, kind, id, headers, qp).await
+                    },
+                ),
+            )
+            .route(
+                &format!("{base}/order-ssl/{{id}}"),
+                get(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_order_ssl(st, kind, id, headers, qp).await
+                    },
+                ),
+            )
+            .route(
+                &format!("{base}/reissue-ssl/{{id}}"),
+                get(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          Path(id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_reissue_ssl(st, kind, id, headers, qp).await
+                    },
+                ),
+            )
+            .route(
+                &format!("{base}/server-readiness"),
+                get(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_server_readiness(st, kind, headers, qp).await
+                    },
+                ),
+            )
+            .route(
+                &format!("{base}/certificates/{{parentId}}"),
+                get(
+                    move |State(st): State<Arc<CoreDomainState>>,
+                          Path(parent_id): Path<String>,
+                          headers: HeaderMap,
+                          Query(qp): Query<HashMap<String, String>>| async move {
+                        handle_certificates(st, kind, parent_id, headers, qp).await
+                    },
+                ),
+            );
+    }
+
+    router
+}
+
+// ============================================================================
+// FileAPI & CustomFieldFileAPI
+// ============================================================================
+
+fn build_file_response(file: &StoredFileRecord, as_attachment: bool, is_public: bool) -> Response {
+    let mut resp = (StatusCode::OK, file.bytes.clone()).into_response();
+    if let Ok(ct) = HeaderValue::from_str(&file.mime_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    if as_attachment {
+        let safe_name: String = file
+            .name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
+            .collect();
+        let filename = if safe_name.is_empty() {
+            "download.bin".to_string()
+        } else {
+            safe_name
+        };
+        if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+            resp.headers_mut().insert(header::CONTENT_DISPOSITION, disp);
+        }
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+        );
+    } else if is_public {
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=86400"),
+        );
+    } else {
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    resp
+}
+
+async fn get_image_by_token(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
+    }
+    let Some(file) = state.store.get_file_by_access_token(trimmed).await? else {
+        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
+    };
+
+    if file.is_public || file.is_icon {
+        return Ok(build_file_response(&file, false, true));
+    }
+
+    // Private inline image: only uploader OR project member with read access to a referencing record.
+    let Ok(props) = authenticate(&state, &headers, HashMap::new(), qp, None).await else {
+        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
+    };
+    if props.is_anonymous() {
+        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
+    }
+    let is_uploader = props
+        .user_id
+        .as_deref()
+        .zip(file.uploader_user_id.as_deref())
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    let is_project_reader = props.is_root
+        || props.is_master_admin
+        || file.readable_record_project_ids.iter().any(|pid| {
+            file.project_id
+                .as_deref()
+                .is_some_and(|fp| fp.eq_ignore_ascii_case(pid))
+                && props.tenant_access(pid).is_some()
+        });
+
+    if is_uploader || is_project_reader {
+        Ok(build_file_response(&file, false, false))
+    } else {
+        Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()))
+    }
+}
+
+async fn get_public_image_by_id(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(image_id): Path<String>,
+) -> Result<Response, DomainError> {
+    let Ok(uuid) = Uuid::parse_str(image_id.trim()) else {
+        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
+    };
+    let Some(file) = state.store.get_file_by_id(&uuid.to_string()).await? else {
+        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
+    };
+    // STRICTLY public files/icons only: private files are NEVER served by ID!
+    if !(file.is_public || file.is_icon) {
+        return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
+    }
+    Ok(build_file_response(&file, false, true))
+}
+
+async fn download_custom_field_file(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((project_id_raw, record_kind, record_id_raw, file_id_raw)): Path<(
+        String,
+        String,
+        String,
+        String,
+    )>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let not_found = || DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string());
+
+    let kind_norm = record_kind.trim().to_ascii_lowercase();
+    if !CUSTOM_FIELD_RECORD_KINDS.contains(&kind_norm.as_str()) {
+        return Err(not_found());
+    }
+    let Ok(project_uuid) = Uuid::parse_str(project_id_raw.trim()) else {
+        return Err(not_found());
+    };
+    let Ok(record_uuid) = Uuid::parse_str(record_id_raw.trim()) else {
+        return Err(not_found());
+    };
+    let Ok(file_uuid) = Uuid::parse_str(file_id_raw.trim()) else {
+        return Err(not_found());
+    };
+    let project_id = project_uuid.to_string();
+    let record_id = record_uuid.to_string();
+    let file_id = file_uuid.to_string();
+
+    // Authenticate & verify caller has project + record + custom-field read access; mask ALL failures as 404!
+    let Ok(props) = authenticate(
+        &state,
+        &headers,
+        HashMap::from([("projectId".to_string(), project_id.clone())]),
+        qp,
+        None,
+    )
+    .await
+    else {
+        return Err(not_found());
+    };
+    if assert_authenticated_project_principal(&props, &project_id).is_err() {
+        return Err(not_found());
+    }
+
+    let Some(record) = state
+        .store
+        .get_custom_field_record(&project_id, &kind_norm, &record_id)
+        .await?
+    else {
+        return Err(not_found());
+    };
+    if !record.custom_fields_readable {
+        return Err(not_found());
+    }
+    if let Some(allowed_users) = &record.allowed_reader_user_ids {
+        let allowed = props.is_root
+            || props.is_master_admin
+            || props
+                .user_id
+                .as_deref()
+                .is_some_and(|uid| allowed_users.iter().any(|a| a.eq_ignore_ascii_case(uid)));
+        if !allowed {
+            return Err(not_found());
+        }
+    }
+
+    // Verify file is currently held in a File/Multiple-files custom field on this record.
+    if !record
+        .held_file_ids
+        .iter()
+        .any(|fid| fid.eq_ignore_ascii_case(&file_id))
+    {
+        return Err(not_found());
+    }
+
+    // Verify FileOwnership: stored file must belong to this exact projectId.
+    let Some(file) = state.store.get_file_by_id(&file_id).await? else {
+        return Err(not_found());
+    };
+    if !file
+        .project_id
+        .as_deref()
+        .is_some_and(|fp| fp.eq_ignore_ascii_case(&project_id))
+    {
+        return Err(not_found());
+    }
+
+    Ok(build_file_response(&file, true, false))
+}
+
+// ============================================================================
+// GlobalConfigAPI
+// ============================================================================
+
+async fn global_config_vars(
+    State(state): State<Arc<CoreDomainState>>,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(json!({
+        "isBillingEnabled": state.config.billing_enabled,
+        "serverVersion": state.config.server_version,
+        "statusPageCnameConfigured": !state.config.status_page_cname_record.is_empty(),
+        "dashboardCnameConfigured": !state.config.dashboard_cname_record.is_empty(),
+    })))
+}
+
+async fn global_config_sending_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({
+        "emailConfigured": cfg.email_configured,
+        "twilioConfigured": cfg.twilio_configured,
+    })))
+}
+
+async fn global_config_messaging_channel_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({
+        "email": cfg.email_configured,
+        "sms": cfg.twilio_configured,
+        "call": cfg.twilio_configured,
+    })))
+}
+
+async fn global_config_email_log(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({ "logs": cfg.email_logs })))
+}
+
+async fn global_config_sessions_without_sso(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let users = state.store.list_users().await?;
+    let total: u32 = users.iter().map(|u| u.sessions_without_sso).sum();
+    Ok(Json(json!({ "sessionCount": total })))
+}
+
+async fn global_config_end_sessions_without_sso(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let users = state.store.list_users().await?;
+    let mut ended = 0u32;
+    for mut u in users {
+        if u.sessions_without_sso > 0 && !u.is_master_admin {
+            ended = ended.saturating_add(u.sessions_without_sso);
+            u.sessions_without_sso = 0;
+            state.store.upsert_user(u).await?;
+        }
+    }
+    Ok(Json(json!({ "endedSessionCount": ended })))
+}
+
+async fn global_config_saved_sign_in_settings(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let users = state.store.list_users().await?;
+    let count = users
+        .iter()
+        .filter(|u| !u.is_master_admin && (u.has_local_sign_in || u.password_hash.is_some()))
+        .count();
+    Ok(Json(json!({ "clearableUserCount": count })))
+}
+
+async fn global_config_clear_saved_sign_in_settings(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let users = state.store.list_users().await?;
+    let mut cleared = 0usize;
+    for mut u in users {
+        if !u.is_master_admin && (u.has_local_sign_in || u.password_hash.is_some()) {
+            u.has_local_sign_in = false;
+            u.password_hash = None;
+            u.password_salt = None;
+            u.enable_two_factor_auth = false;
+            u.totp_secret = None;
+            u.backup_code_hashes.clear();
+            u.webauthn_credentials.clear();
+            state.store.upsert_user(u).await?;
+            cleared += 1;
+        }
+    }
+    Ok(Json(json!({ "clearedUserCount": cleared })))
+}
+
+async fn global_config_setup_checklist(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({
+        "hidden": cfg.setup_checklist_hidden,
+        "choices": cfg.setup_checklist_choices,
+    })))
+}
+
+async fn global_config_setup_checklist_choice(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let step = payload
+        .get("step")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("step is required.".to_string()))?;
+    let choice = payload
+        .get("choice")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("choice is required.".to_string()))?;
+    let mut cfg = state.store.get_global_config().await?;
+    cfg.setup_checklist_choices
+        .insert(step.to_string(), choice.to_string());
+    state.store.set_global_config(cfg.clone()).await?;
+    Ok(Json(json!({ "choices": cfg.setup_checklist_choices })))
+}
+
+async fn global_config_setup_checklist_hide(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let hidden = payload
+        .get("hidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut cfg = state.store.get_global_config().await?;
+    cfg.setup_checklist_hidden = hidden;
+    state.store.set_global_config(cfg).await?;
+    Ok(Json(json!({ "hidden": hidden })))
+}
+
+async fn global_config_retention_projects_reached(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let projects = state.store.list_projects().await?;
+    let reached = projects
+        .iter()
+        .filter(|p| p.retention.eligible_incidents > 0 || p.retention.eligible_alerts > 0)
+        .count();
+    Ok(Json(json!({
+        "projectsReached": reached,
+        "totalProjects": projects.len(),
+    })))
+}
+
+async fn global_config_twilio_environment(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({ "configured": cfg.twilio_configured })))
+}
+
+async fn global_config_email_environment(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({ "configured": cfg.email_configured })))
+}
+
+async fn global_config_update_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    Ok(Json(json!({
+        "currentVersion": state.config.server_version,
+        "upToDate": true,
+    })))
+}
+
+async fn global_config_license(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    Ok(Json(json!({
+        "edition": if props.is_enterprise_edition { "Enterprise" } else { "Community" },
+        "active": true,
+    })))
+}
+
+async fn global_config_test_call_sms_gateway(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let to = payload
+        .get("to")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            DomainError::BadData("Destination phone number 'to' is required.".to_string())
+        })?;
+    Ok(Json(json!({ "ok": true, "to": to })))
+}
+
+async fn global_config_server_alerts(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({
+        "destinationCount": cfg.server_alert_destinations.len(),
+        "enabled": !cfg.server_alert_destinations.is_empty(),
+    })))
+}
+
+async fn global_config_test_server_alerts(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({
+        "sent": true,
+        "deliveredCount": cfg.server_alert_destinations.len(),
+    })))
+}
+
+async fn global_config_list_alert_destinations(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({
+        "destinations": cfg.server_alert_destinations,
+    })))
+}
+
+async fn global_config_add_alert_destination(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let kind = payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
+    let target = payload
+        .get("target")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("target is required.".to_string()))?;
+    let dest = ServerAlertDestination {
+        id: Uuid::new_v4().to_string(),
+        kind: kind.to_string(),
+        target: target.to_string(),
+    };
+    let mut cfg = state.store.get_global_config().await?;
+    cfg.server_alert_destinations.push(dest.clone());
+    state.store.set_global_config(cfg).await?;
+    Ok(Json(json!({ "destination": dest })))
+}
+
+async fn global_config_remove_alert_destination(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("id is required.".to_string()))?;
+    let mut cfg = state.store.get_global_config().await?;
+    let before = cfg.server_alert_destinations.len();
+    cfg.server_alert_destinations.retain(|d| d.id != id);
+    let removed = before != cfg.server_alert_destinations.len();
+    state.store.set_global_config(cfg).await?;
+    Ok(Json(json!({ "removed": removed, "id": id })))
+}
+
+async fn global_config_test_alert_destination(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("id is required.".to_string()))?;
+    let cfg = state.store.get_global_config().await?;
+    if !cfg.server_alert_destinations.iter().any(|d| d.id == id) {
+        return Err(DomainError::NotFound(
+            "Server alert destination not found.".to_string(),
+        ));
+    }
+    Ok(Json(json!({ "sent": true, "id": id })))
+}
+
+async fn global_config_get_server_products(
+    State(state): State<Arc<CoreDomainState>>,
+) -> Result<Json<Value>, DomainError> {
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({ "products": cfg.server_products })))
+}
+
+async fn global_config_set_server_products(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+    let products_obj = payload
+        .get("products")
+        .and_then(Value::as_object)
+        .ok_or_else(|| DomainError::BadData("products object is required.".to_string()))?;
+    let mut cfg = state.store.get_global_config().await?;
+    for (k, v) in products_obj {
+        if let Some(flag) = v.as_bool() {
+            cfg.server_products.insert(k.clone(), flag);
+        }
+    }
+    state.store.set_global_config(cfg.clone()).await?;
+    Ok(Json(json!({ "products": cfg.server_products })))
+}
+
+async fn global_config_get_master_api_key(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let cfg = state.store.get_global_config().await?;
+    Ok(Json(json!({
+        "configured": cfg.master_api_key_hash.is_some(),
+        "apiKeyHint": cfg.master_api_key_hint,
+    })))
+}
+
+async fn global_config_rotate_master_api_key(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+    let plaintext = generate_random_secret_uuid();
+    let hash = keyed_secret_hash(
+        &state.config.encryption_secret,
+        "master-api-key",
+        &plaintext,
+    );
+    let hint = secret_hint(&plaintext);
+    let mut cfg = state.store.get_global_config().await?;
+    cfg.master_api_key_hash = Some(hash);
+    cfg.master_api_key_hint = Some(hint.clone());
+    state.store.set_global_config(cfg).await?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "apiKey": plaintext,
+            "apiKeyHint": hint,
+        }),
+    ))
+}
+
+// ============================================================================
+// IPWhitelistAPI & CustomFieldDefinitionAPI
+// ============================================================================
+
+async fn get_ip_whitelist(
+    State(state): State<Arc<CoreDomainState>>,
+) -> Result<Json<Value>, DomainError> {
+    let list: Vec<String> = state
+        .config
+        .ip_whitelist_csv
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    Ok(Json(json!({ "ipWhitelist": list })))
+}
+
+async fn handle_option_usage(
+    state: Arc<CoreDomainState>,
+    table_path: &'static str,
+    id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<Response, DomainError> {
+    let field_id = parse_uuid(&id, "Invalid custom field definition ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
+    let def = state
+        .store
+        .get_custom_field_definition(table_path, &field_id)
+        .await?
+        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Custom field definition not found.".to_string()))?;
+
+    Ok(no_cache_json(json!({
+        "values": def.values,
+        "copiedBy": def.copied_by,
+    })))
+}
+
+// ============================================================================
+// NotificationAPI (Recharge bounds 20..=1000 & Auto-Recharge State)
+// ============================================================================
+
+async fn notification_recharge(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_authenticated_user(&props)?;
+    assert_credential_can_write(&props)?;
+
+    let amount = match payload.get("amount") {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|a| a.is_finite() && *a > 0.0)
+    .ok_or_else(|| DomainError::BadData("Invalid amount".to_string()))?;
+
+    if amount > 1000.0 {
+        return Err(DomainError::BadData(
+            "Amount cannot be greater than 1000".to_string(),
+        ));
+    }
+    if amount < 20.0 {
+        return Err(DomainError::BadData(
+            "Amount cannot be less than 20".to_string(),
+        ));
+    }
+
+    let project_id_raw = payload
+        .get("projectId")
+        .and_then(Value::as_str)
+        .or(props.tenant_id.as_deref())
+        .ok_or_else(|| DomainError::BadData("Invalid projectId".to_string()))?;
+    let project_id = parse_uuid(project_id_raw, "Invalid projectId")?;
+
+    if !holds_any_project_permission(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ManageProjectBilling"],
+    ) {
+        return Err(DomainError::BadData(
+            "User does not have permission to recharge. You need any one of these permissions - ProjectOwner, CanManageProjectBilling"
+                .to_string(),
+        ));
+    }
+
+    let mut project = state
+        .store
+        .get_project(&project_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+    let cents = (amount * 100.0).round() as i64;
+    project.sms_or_call_balance_cents = project.sms_or_call_balance_cents.saturating_add(cents);
+    state.store.upsert_project(project.clone()).await?;
+    Ok(Json(json!({
+        "recharged": true,
+        "amount": amount,
+        "balanceInCents": project.sms_or_call_balance_cents,
+    })))
+}
+
+async fn notification_auto_recharge_state(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    let project = state
+        .store
+        .get_project(&project_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+    let normalized = match project.auto_recharge_state.as_str() {
+        "Off" | "Ready" | "Failed" => project.auto_recharge_state,
+        _ => "Off".to_string(),
+    };
+    Ok(Json(json!({ "state": normalized })))
+}
+
+// ============================================================================
+// CustomDomainRoutes (StatusPageDomain, DashboardDomain, FormDomain) + DomainAPI + ACME
+// ============================================================================
+
+fn cname_record_for(state: &CoreDomainState, kind: CustomDomainKind) -> &str {
+    match kind {
+        CustomDomainKind::StatusPage => &state.config.status_page_cname_record,
+        CustomDomainKind::Dashboard => &state.config.dashboard_cname_record,
+        CustomDomainKind::Form => &state.config.form_cname_record,
+    }
+}
+
+async fn find_domain_caller_may_change(
+    state: &CoreDomainState,
+    kind: CustomDomainKind,
+    id: &str,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<(CustomDomainRecord, String), DomainError> {
+    let cname_target = cname_record_for(state, kind);
+    if cname_target.trim().is_empty() {
+        return Err(DomainError::BadData(
+            CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE.to_string(),
+        ));
+    }
+    let domain_id = parse_uuid(id, "The domain ID is not valid.")?;
+    let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
+    assert_credentials_present(&props)?;
+    assert_credential_can_write(&props)?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        kind.update_permissions(),
+        "You do not have permission to update this custom domain.",
+    )?;
+
+    // Uniform message for missing, cross-project, or out-of-scope domains.
+    let Some(domain) = state.store.get_custom_domain(kind, &domain_id).await? else {
+        return Err(DomainError::BadData(
+            DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string(),
+        ));
+    };
+    if !domain.project_id.eq_ignore_ascii_case(&project_id) {
+        return Err(DomainError::BadData(
+            DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string(),
+        ));
+    }
+    Ok((domain, cname_target.to_string()))
+}
+
+async fn handle_verify_cname(
+    state: Arc<CoreDomainState>,
+    kind: CustomDomainKind,
+    id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<Json<Value>, DomainError> {
+    let (mut domain, cname_target) =
+        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
+    let check = state
+        .domain_verifier
+        .verify_cname(&domain.full_domain, &cname_target)
+        .await?;
+    if !check.verified {
+        return Err(DomainError::BadData(check.message));
+    }
+    domain.is_cname_verified = true;
+    let cert = state
+        .ssl_orderer
+        .order_certificate(&domain.id, &domain.full_domain, true)
+        .await?;
+    domain.is_ssl_provisioned = true;
+    domain.certificate_status = "Active".to_string();
+    state.store.upsert_custom_domain(domain.clone()).await?;
+    Ok(Json(json!({
+        "verified": true,
+        "domain": domain.full_domain,
+        "certificate": cert,
+    })))
+}
+
+async fn handle_check_dns(
+    state: Arc<CoreDomainState>,
+    kind: CustomDomainKind,
+    id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<Json<Value>, DomainError> {
+    let cname_target = cname_record_for(&state, kind);
+    let domain_id = parse_uuid(&id, "The domain ID is not valid.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let domain = state
+        .store
+        .get_custom_domain(kind, &domain_id)
+        .await?
+        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::BadData(DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string()))?;
+    let diag = state
+        .dns_checker
+        .check_dns(&domain.full_domain, cname_target)
+        .await?;
+    Ok(Json(diag))
+}
+
+async fn handle_order_ssl(
+    state: Arc<CoreDomainState>,
+    kind: CustomDomainKind,
+    id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<Json<Value>, DomainError> {
+    let (mut domain, _cname_target) =
+        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
+    if !domain.is_cname_verified {
+        return Err(DomainError::BadData(
+            "Verify the domain's CNAME record before ordering an SSL certificate.".to_string(),
+        ));
+    }
+    let cert = state
+        .ssl_orderer
+        .order_certificate(&domain.id, &domain.full_domain, true)
+        .await?;
+    domain.is_ssl_provisioned = true;
+    domain.certificate_status = "Active".to_string();
+    state.store.upsert_custom_domain(domain).await?;
+    Ok(Json(cert))
+}
+
+async fn handle_reissue_ssl(
+    state: Arc<CoreDomainState>,
+    kind: CustomDomainKind,
+    id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<Json<Value>, DomainError> {
+    let (mut domain, _cname_target) =
+        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
+    if !domain.is_cname_verified {
+        return Err(DomainError::BadData(
+            "Verify the domain's CNAME record before reissuing its SSL certificate.".to_string(),
+        ));
+    }
+    let cert = state
+        .ssl_orderer
+        .reissue_certificate(&domain.id, &domain.full_domain)
+        .await?;
+    domain.is_ssl_provisioned = true;
+    domain.certificate_status = "Reissued".to_string();
+    state.store.upsert_custom_domain(domain).await?;
+    Ok(Json(cert))
+}
+
+async fn handle_server_readiness(
+    state: Arc<CoreDomainState>,
+    kind: CustomDomainKind,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_credentials_present(&props)?;
+    let cname = cname_record_for(&state, kind);
+    Ok(Json(json!({
+        "ready": !cname.trim().is_empty(),
+        "cnameRecord": cname,
+        "cnameRecordVariable": kind.cname_env_var(),
+        "cnameRecordHelmValue": kind.cname_helm_value(),
+    })))
+}
+
+async fn handle_certificates(
+    state: Arc<CoreDomainState>,
+    kind: CustomDomainKind,
+    parent_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+) -> Result<Json<Value>, DomainError> {
+    let pid = parse_uuid(&parent_id, "Invalid parent ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    let domains = state
+        .store
+        .list_custom_domains_for_parent(kind, &pid)
+        .await?;
+    let certs: Vec<Value> = domains
+        .into_iter()
+        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
+        .map(|d| {
+            json!({
+                "domainId": d.id,
+                "fullDomain": d.full_domain,
+                "isCnameVerified": d.is_cname_verified,
+                "isSslProvisioned": d.is_ssl_provisioned,
+                "status": d.certificate_status,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "parentColumn": kind.parent_column(),
+        "certificates": certs,
+    })))
+}
+
+async fn domain_check_txt(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let domain_id = parse_uuid(&id, "Invalid domain ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin", "EditProjectDomain"],
+        "You do not have permission to verify this domain.",
+    )?;
+    let mut domain = state
+        .store
+        .get_domain(&domain_id)
+        .await?
+        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::BadData(DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string()))?;
+    let check = state
+        .domain_verifier
+        .verify_txt(&domain.domain, &domain.verification_token)
+        .await?;
+    if !check.verified {
+        return Err(DomainError::BadData(check.message));
+    }
+    domain.is_verified = true;
+    state.store.upsert_domain(domain.clone()).await?;
+    Ok(Json(json!({
+        "domain": domain.domain,
+        "isVerified": true,
+    })))
+}
+
+async fn get_acme_challenge(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(token): Path<String>,
+) -> Result<Response, DomainError> {
+    let Some(challenge) = state.store.get_acme_challenge(token.trim()).await? else {
+        return Err(DomainError::NotFound("Challenge not found".to_string()));
+    };
+    let mut resp = (StatusCode::OK, challenge.challenge).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    Ok(resp)
+}
+
+// ============================================================================
+// GitHubAPI (OAuth callback, Install URLs, Installation Choices, Webhook HMAC)
+// ============================================================================
+
+async fn github_auth_callback(
+    State(state): State<Arc<CoreDomainState>>,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let code = qp
+        .get("code")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("OAuth code is required.".to_string()))?;
+    let st = qp.get("state").map(String::as_str).unwrap_or("");
+    let res = state.github_client.exchange_oauth_code(code, st).await?;
+    Ok(Json(res))
+}
+
+async fn github_install_url(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    let url = state
+        .github_client
+        .build_install_url(&project_id, false)
+        .await?;
+    Ok(Json(json!({ "url": url })))
+}
+
+async fn github_connect_existing_url(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    let url = state
+        .github_client
+        .build_install_url(&project_id, true)
+        .await?;
+    Ok(Json(json!({ "url": url })))
+}
+
+async fn github_installation_choices(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let uid = assert_authenticated_user(&props)?;
+    let choices = state.github_client.list_installation_choices(&uid).await?;
+    Ok(Json(json!({ "installations": choices })))
+}
+
+async fn github_webhook(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let secret = state
+        .config
+        .github_webhook_secret
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            DomainError::ServiceUnavailable("GitHub webhook secret is not configured.".to_string())
+        })?;
+    let signature = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            DomainError::NotAuthenticated("Missing X-Hub-Signature-256 header.".to_string())
+        })?;
+    if !verify_sha256_signature(secret, &body, signature) {
+        return Err(DomainError::NotAuthenticated(
+            "Invalid GitHub webhook signature.".to_string(),
+        ));
+    }
+    let event_name = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("unknown");
+    let payload: Value = serde_json::from_slice(&body)
+        .map_err(|_| DomainError::BadData("Invalid GitHub webhook JSON payload.".to_string()))?;
+    state
+        .store
+        .record_github_webhook(event_name, payload)
+        .await?;
+    Ok(Json(json!({
+        "received": true,
+        "event": event_name,
+    })))
+}

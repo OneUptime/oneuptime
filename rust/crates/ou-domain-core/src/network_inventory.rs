@@ -1,0 +1,2488 @@
+//! Wave 2 (`#13740`) — Network Devices, Sites, Discovery, Naming, Controllers, Traffic & Rules;
+//! Inventory overview; `HostAPI` & `HostLogSessionAPI`; `KubernetesResourceAPI` &
+//! `KubernetesClusterAiAccessAPI`; `OpenStackResourceAPI` & `OpenStackProjectNoticeAPI`;
+//! Docker Swarm, Proxmox, VMware, Ceph, Storage Array, XCP-ng & IoT Device inventory summaries;
+//! `CloudResourceAPI`, `CloudConnectionAPI`, and `ResourceAiAccessAPI`.
+
+use crate::state::{
+    CoreDomainState, NetworkDeviceRecord, NetworkDiscoveryImportRecord, ResourceAiAgentRecord,
+};
+use crate::{
+    assert_authenticated_project_principal, assert_credential_can_write,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
+    keyed_secret_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Cloud-scoped OpenStack resource actions (`POST /openstack-resource/<action>/{cloudId}`).
+pub const OPENSTACK_CLOUD_ACTIONS: &[&str] = &[
+    "inventory-summary",
+    "bare-metal-classes",
+    "bare-metal-failed-nodes",
+    "needs-attention",
+    "blast-radius",
+    "services",
+    "rows",
+    "counts",
+    "region-summaries",
+    "top-consumers",
+    "project-summaries",
+    "project-overview",
+    "domain-summaries",
+    "domain-projects",
+    "topology",
+    "reach-of-instance",
+    "storage-pool-ceph",
+    "storage-pool-ceph-confirm",
+    "host-of-machine",
+    "kubernetes-cluster-of-magnum-cluster",
+];
+
+/// Resource-scoped OpenStack resource actions (`POST /openstack-resource/<action>/{resourceId}`).
+pub const OPENSTACK_RESOURCE_ACTIONS: &[&str] = &[
+    "magnum-cluster-of-kubernetes-cluster",
+    "placement-of-host",
+    "placement-of-service",
+    "placement-of-kubernetes-node",
+];
+
+/// OpenStack project notice cloud-level actions (`POST /openstack-project-notice/<action>/{cloudId}`).
+pub const OPENSTACK_NOTICE_CLOUD_ACTIONS: &[&str] = &[
+    "who-would-be-told",
+    "status-page-plan",
+    "make-status-page",
+    "make-objectives",
+    "project-page-plan",
+    "make-project-page",
+    "maintenance-covering",
+];
+
+/// Mounts all Wave 2 Network, Infrastructure, Hypervisor, Cloud & AI Access routes.
+pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
+    let mut router = Router::new()
+        // Network Devices
+        .route(
+            "/network-device/{networkDeviceId}/refresh",
+            post(network_device_refresh),
+        )
+        .route(
+            "/network-device/{networkDeviceId}/untied-monitors",
+            post(network_device_untied_monitors),
+        )
+        .route(
+            "/network-device/{networkDeviceId}/watching-monitors",
+            post(network_device_watching_monitors),
+        )
+        .route("/network-device/topology", post(network_device_topology))
+        .route(
+            "/network-device/latency-matrix",
+            post(network_device_latency_matrix),
+        )
+        .route("/network-device/summary", post(network_device_summary))
+        .route("/network-device/overview", post(network_device_overview))
+        // Network Sites
+        .route("/network-site/children", post(network_site_children))
+        .route("/network-site/map", post(network_site_map))
+        .route("/network-site/search", post(network_site_search))
+        .route(
+            "/network-site/maintenance-windows",
+            post(network_site_maintenance_windows),
+        )
+        .route("/network-site/summary", post(network_site_summary))
+        .route(
+            "/network-site/device-counts",
+            post(network_site_device_counts),
+        )
+        .route("/network-site/empty-sites", post(network_site_empty_sites))
+        .route(
+            "/network-site/delete-empty-sites",
+            post(network_site_delete_empty_sites),
+        )
+        // Discovery Scans & Imports
+        .route(
+            "/network-device-discovery-scan/{scanId}/run",
+            post(network_discovery_scan_run),
+        )
+        .route(
+            "/network-device-discovery-import/start",
+            post(discovery_import_start),
+        )
+        .route(
+            "/network-device-discovery-import/start-from-discovered-devices",
+            post(discovery_import_start_from_discovered),
+        )
+        .route(
+            "/network-device-discovery-import/start-from-devices",
+            post(discovery_import_start_from_devices),
+        )
+        .route(
+            "/network-device-discovery-import/import/{importId}",
+            get(discovery_import_get),
+        )
+        .route(
+            "/network-device-discovery-import/scan/{scanId}/latest",
+            get(discovery_import_scan_latest),
+        )
+        .route(
+            "/network-device-discovery-import/active",
+            get(discovery_import_active),
+        )
+        .route(
+            "/network-device-discovery-import/import/{importId}/stop",
+            post(discovery_import_stop),
+        )
+        .route(
+            "/network-device-discovery-import/import/{importId}/retry",
+            post(discovery_import_retry),
+        )
+        // Naming
+        .route(
+            "/network-device-naming/preview-scan",
+            post(network_naming_preview_scan),
+        )
+        .route(
+            "/network-device-naming/preview-discovered-devices",
+            post(network_naming_preview_discovered),
+        )
+        .route("/network-device-naming/plan", post(network_naming_plan))
+        .route("/network-device-naming/apply", post(network_naming_apply))
+        // Discovered Devices
+        .route(
+            "/network-discovered-device/list",
+            post(discovered_device_list),
+        )
+        .route(
+            "/network-discovered-device/ids",
+            post(discovered_device_ids),
+        )
+        .route(
+            "/network-discovered-device/hide-from-map",
+            post(discovered_device_hide),
+        )
+        .route(
+            "/network-discovered-device/show-on-map",
+            post(discovered_device_show),
+        )
+        .route(
+            "/network-discovered-device/show-everything-on-map",
+            post(discovered_device_show_all),
+        )
+        // Controller Connections
+        .route(
+            "/network-controller-connection/test",
+            post(controller_connection_test),
+        )
+        .route(
+            "/network-controller-connection/{connectionId}/read-now",
+            post(controller_connection_read_now),
+        )
+        .route(
+            "/network-controller-connection/{connectionId}/add-devices",
+            post(controller_connection_add_devices),
+        )
+        // Traffic
+        .route("/network-traffic/summary", post(traffic_summary))
+        .route("/network-traffic/find-address", post(traffic_find_address))
+        .route(
+            "/network-traffic/usage-summary",
+            post(traffic_usage_summary),
+        )
+        .route("/network-traffic/usage-list", post(traffic_usage_list))
+        .route(
+            "/network-traffic/usage-appliances",
+            post(traffic_usage_appliances),
+        )
+        .route(
+            "/network-traffic/link-appliance",
+            post(traffic_link_appliance),
+        )
+        .route(
+            "/network-traffic/unlink-appliance",
+            post(traffic_unlink_appliance),
+        )
+        // Network Rules
+        .route(
+            "/network-site-assignment-rule/{ruleId}/run",
+            post(run_site_assignment_rule),
+        )
+        .route(
+            "/network-device-auto-import-rule/{ruleId}/run",
+            post(run_auto_import_rule),
+        )
+        .route(
+            "/network-device-label-rule/{ruleId}/run",
+            post(run_label_rule),
+        )
+        // Inventory overview
+        .route("/inventory-item/overview", post(inventory_overview))
+        .route(
+            "/inventory-item/placement-options",
+            post(inventory_placement_options),
+        )
+        // HostAPI & HostLogSessionAPI
+        .route("/host/needs-attention", post(host_needs_attention))
+        .route("/host/{id}/cloud-machine", post(host_cloud_machine))
+        .route(
+            "/host/{id}/try-collector-config-again",
+            post(host_try_collector_config_again),
+        )
+        .route(
+            "/host/{id}/retry-probe-collection",
+            post(host_retry_probe_collection),
+        )
+        .route(
+            "/host/of-cloud-resource/{cloudResourceId}",
+            post(host_of_cloud_resource),
+        )
+        .route("/host-log-session/{id}/lines", get(host_log_session_lines))
+        // KubernetesResourceAPI & KubernetesClusterAiAccessAPI
+        .route(
+            "/kubernetes-resource/inventory-summary/{clusterId}",
+            post(k8s_inventory_summary),
+        )
+        .route(
+            "/kubernetes-resource/needs-attention/{clusterId}",
+            post(k8s_needs_attention),
+        )
+        .route("/kubernetes-resource/part/{clusterId}", post(k8s_part))
+        .route(
+            "/kubernetes-resource/compliance/{clusterId}",
+            post(k8s_compliance),
+        )
+        .route(
+            "/kubernetes-resource/latest-pod-metrics-by-namespace/{clusterId}",
+            post(k8s_latest_pod_metrics_by_namespace),
+        )
+        .route(
+            "/kubernetes-resource/latest-pod-metrics-by-owner/{clusterId}/{ownerKind}",
+            post(k8s_latest_pod_metrics_by_owner),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/status",
+            post(k8s_ai_access_status),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/test",
+            post(k8s_ai_access_test),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/reset-agent",
+            post(k8s_ai_access_reset_agent),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/logs",
+            post(k8s_ai_access_logs),
+        )
+        .route(
+            "/kubernetes-cluster/ai-access/insights",
+            post(k8s_ai_access_insights),
+        )
+        // OpenStackProjectNoticeAPI notice-scoped routes
+        .route(
+            "/openstack-project-notice/preview/{noticeId}",
+            post(openstack_notice_preview),
+        )
+        .route(
+            "/openstack-project-notice/turn-on/{noticeId}",
+            post(openstack_notice_turn_on),
+        )
+        .route(
+            "/openstack-project-notice/turn-off/{noticeId}",
+            post(openstack_notice_turn_off),
+        )
+        // Other hypervisors / storage / IoT
+        .route(
+            "/docker-swarm-resource/inventory-summary/{clusterId}",
+            post(docker_swarm_summary),
+        )
+        .route(
+            "/proxmox-resource/inventory-summary/{clusterId}",
+            post(proxmox_summary),
+        )
+        .route(
+            "/proxmox-resource/remove-node/{clusterId}",
+            post(proxmox_remove_node),
+        )
+        .route(
+            "/vmware-resource/inventory-summary/{vcenterId}",
+            post(vmware_summary),
+        )
+        .route(
+            "/ceph-resource/inventory-summary/{clusterId}",
+            post(ceph_summary),
+        )
+        .route(
+            "/storage-array-resource/inventory-summary/{storageArrayId}",
+            post(storage_array_summary),
+        )
+        .route(
+            "/xcp-ng-resource/inventory-summary/{poolId}",
+            post(xcp_ng_summary),
+        )
+        .route(
+            "/iot-device/inventory-summary/{fleetId}",
+            post(iot_device_summary),
+        )
+        // CloudResourceAPI & CloudConnectionAPI
+        .route(
+            "/cloud-resource/app-platforms-summary",
+            post(cloud_app_platforms_summary),
+        )
+        .route("/cloud-connection/test", post(cloud_connection_test))
+        .route(
+            "/cloud-connection/{connectionId}/read-now",
+            post(cloud_connection_read_now),
+        )
+        .route(
+            "/cloud-connection/{connectionId}/stream-key",
+            post(cloud_connection_stream_key),
+        )
+        .route(
+            "/cloud-connection/{connectionId}/start-streaming",
+            post(cloud_connection_start_streaming),
+        )
+        .route(
+            "/cloud-connection/{connectionId}/stop-streaming",
+            post(cloud_connection_stop_streaming),
+        )
+        .route(
+            "/cloud-connection/resource-metrics/{cloudResourceId}/published",
+            post(cloud_metrics_published),
+        )
+        .route(
+            "/cloud-connection/resource-metrics/{cloudResourceId}/add",
+            post(cloud_metrics_add),
+        )
+        .route(
+            "/cloud-connection/resource-metrics/{cloudResourceId}/remove",
+            post(cloud_metrics_remove),
+        )
+        .route(
+            "/cloud-connection/resource-metrics/{cloudResourceId}/keep-for",
+            post(cloud_metrics_keep_for),
+        )
+        .route(
+            "/cloud-connection/resource-metrics/{cloudResourceId}/readers",
+            post(cloud_metrics_readers),
+        )
+        .route(
+            "/cloud-connection/resource-metrics/{cloudResourceId}/unreported",
+            post(cloud_metrics_unreported),
+        )
+        .route(
+            "/cloud-connection/resource-metrics/{cloudResourceId}/collection",
+            post(cloud_metrics_collection),
+        )
+        .route(
+            "/cloud-connection/aws-role-setup",
+            get(cloud_aws_role_setup),
+        )
+        .route(
+            "/cloud-connection/app-service-site/{cloudResourceId}/activity",
+            get(cloud_app_service_site_activity),
+        )
+        // ResourceAiAccessAPI
+        .route("/resource-ai-access/status", post(resource_ai_status))
+        .route("/resource-ai-access/test", post(resource_ai_test))
+        .route(
+            "/resource-ai-access/reset-agent",
+            post(resource_ai_reset_agent),
+        )
+        .route("/resource-ai-access/agent-key", post(resource_ai_agent_key))
+        .route(
+            "/resource-ai-access/organization",
+            post(resource_ai_organization),
+        )
+        .route(
+            "/resource-ai-access/organization-agent-keys",
+            post(resource_ai_organization_keys),
+        )
+        .route(
+            "/resource-ai-access/organization-keys",
+            post(resource_ai_organization_keys),
+        )
+        .route("/resource-ai-access/logs", post(resource_ai_logs))
+        .route("/resource-ai-access/insights", post(resource_ai_insights));
+
+    // Mount all 20 OpenStack cloud-scoped actions.
+    for &action in OPENSTACK_CLOUD_ACTIONS {
+        let route_path = format!("/openstack-resource/{action}/{{cloudId}}");
+        router = router.route(
+            &route_path,
+            post(
+                move |State(st): State<Arc<CoreDomainState>>,
+                      Path(cloud_id): Path<String>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>,
+                      body: Bytes| async move {
+                    handle_openstack_cloud_action(st, action, cloud_id, headers, qp, body).await
+                },
+            ),
+        );
+    }
+
+    // Mount all 4 OpenStack resource-scoped actions.
+    for &action in OPENSTACK_RESOURCE_ACTIONS {
+        let route_path = format!("/openstack-resource/{action}/{{resourceId}}");
+        router = router.route(
+            &route_path,
+            post(
+                move |State(st): State<Arc<CoreDomainState>>,
+                      Path(resource_id): Path<String>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>,
+                      body: Bytes| async move {
+                    handle_openstack_resource_action(st, action, resource_id, headers, qp, body)
+                        .await
+                },
+            ),
+        );
+    }
+
+    // Mount all 7 OpenStack project notice cloud-level actions.
+    for &action in OPENSTACK_NOTICE_CLOUD_ACTIONS {
+        let route_path = format!("/openstack-project-notice/{action}/{{cloudId}}");
+        router = router.route(
+            &route_path,
+            post(
+                move |State(st): State<Arc<CoreDomainState>>,
+                      Path(cloud_id): Path<String>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>,
+                      body: Bytes| async move {
+                    handle_openstack_notice_cloud_action(st, action, cloud_id, headers, qp, body)
+                        .await
+                },
+            ),
+        );
+    }
+
+    router
+}
+
+/// Helper authenticating a project-scoped request and optionally asserting write capability.
+async fn auth_project_request(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    body: &Bytes,
+    require_write: bool,
+) -> Result<
+    (
+        String,
+        ou_db_pg::InteractionProps,
+        serde_json::Map<String, Value>,
+    ),
+    DomainError,
+> {
+    let payload = parse_json_object(body)?;
+    let props = authenticate(state, headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+    if require_write {
+        assert_credential_can_write(&props)?;
+    }
+    Ok((project_id, props, payload))
+}
+
+// ============================================================================
+// Network Devices, Sites, Discovery, Naming, Controllers, Traffic & Rules
+// ============================================================================
+
+async fn network_device_refresh(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let device = state
+        .store
+        .get_network_device(&project_id, &did)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Network device not found.".to_string()))?;
+    Ok(Json(json!({
+        "networkDeviceId": device.id,
+        "refreshed": true,
+        "status": device.status,
+    })))
+}
+
+async fn network_device_untied_monitors(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let _device = state
+        .store
+        .get_network_device(&project_id, &did)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Network device not found.".to_string()))?;
+    let monitors = state.store.list_monitors_in_project(&project_id).await?;
+    let untied: Vec<Value> = monitors
+        .into_iter()
+        .filter(|m| m.network_device_id.is_none())
+        .map(|m| json!({ "id": m.id, "name": m.name }))
+        .collect();
+    Ok(Json(json!({ "monitors": untied })))
+}
+
+async fn network_device_watching_monitors(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let _device = state
+        .store
+        .get_network_device(&project_id, &did)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Network device not found.".to_string()))?;
+    let monitors = state.store.list_monitors_in_project(&project_id).await?;
+    let watching: Vec<Value> = monitors
+        .into_iter()
+        .filter(|m| {
+            m.network_device_id
+                .as_deref()
+                .is_some_and(|nd| nd.eq_ignore_ascii_case(&did))
+        })
+        .map(|m| json!({ "id": m.id, "name": m.name }))
+        .collect();
+    Ok(Json(json!({ "monitors": watching })))
+}
+
+async fn network_device_topology(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let mut edges = Vec::new();
+    for d in &devices {
+        for n in &d.neighbor_device_ids {
+            edges.push(json!({ "source": d.id, "target": n }));
+        }
+    }
+    let nodes: Vec<Value> = devices
+        .into_iter()
+        .map(|d| json!({ "id": d.id, "name": d.name, "status": d.status, "siteId": d.site_id }))
+        .collect();
+    Ok(Json(json!({ "nodes": nodes, "edges": edges })))
+}
+
+async fn network_device_latency_matrix(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let rows: Vec<Value> = devices
+        .into_iter()
+        .map(|d| json!({ "deviceId": d.id, "name": d.name, "latencyMs": d.latency_ms }))
+        .collect();
+    Ok(Json(json!({ "matrix": rows })))
+}
+
+async fn network_device_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let up = devices.iter().filter(|d| d.status == "Up").count();
+    let down = devices.iter().filter(|d| d.status == "Down").count();
+    Ok(Json(json!({
+        "total": devices.len(),
+        "up": up,
+        "down": down,
+    })))
+}
+
+async fn network_device_overview(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let sites = state.store.list_network_sites(&project_id).await?;
+    Ok(Json(json!({
+        "deviceCount": devices.len(),
+        "siteCount": sites.len(),
+    })))
+}
+
+async fn network_site_children(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let parent_id = payload.get("parentSiteId").and_then(Value::as_str);
+    let sites = state.store.list_network_sites(&project_id).await?;
+    let children: Vec<Value> = sites
+        .into_iter()
+        .filter(|s| s.parent_site_id.as_deref() == parent_id)
+        .map(|s| json!({ "id": s.id, "name": s.name }))
+        .collect();
+    Ok(Json(json!({ "children": children })))
+}
+
+async fn network_site_map(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let sites = state.store.list_network_sites(&project_id).await?;
+    let pins: Vec<Value> = sites
+        .into_iter()
+        .filter_map(|s| {
+            Some(json!({
+                "id": s.id,
+                "name": s.name,
+                "latitude": s.latitude?,
+                "longitude": s.longitude?,
+            }))
+        })
+        .collect();
+    Ok(Json(json!({ "sites": pins })))
+}
+
+async fn network_site_search(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let q = payload
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let sites = state.store.list_network_sites(&project_id).await?;
+    let hits: Vec<Value> = sites
+        .into_iter()
+        .filter(|s| q.is_empty() || s.name.to_ascii_lowercase().contains(&q))
+        .map(|s| json!({ "id": s.id, "name": s.name }))
+        .collect();
+    Ok(Json(json!({ "sites": hits })))
+}
+
+async fn network_site_maintenance_windows(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let sites = state.store.list_network_sites(&project_id).await?;
+    let active: Vec<Value> = sites
+        .into_iter()
+        .filter(|s| s.active_maintenance_windows > 0)
+        .map(|s| json!({ "siteId": s.id, "activeWindows": s.active_maintenance_windows }))
+        .collect();
+    Ok(Json(json!({ "maintenanceWindows": active })))
+}
+
+async fn network_site_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let sites = state.store.list_network_sites(&project_id).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    Ok(Json(json!({
+        "siteCount": sites.len(),
+        "deviceCount": devices.len(),
+    })))
+}
+
+async fn network_site_device_counts(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for d in devices {
+        if let Some(sid) = d.site_id {
+            *counts.entry(sid).or_insert(0) += 1;
+        }
+    }
+    Ok(Json(json!({ "counts": counts })))
+}
+
+async fn network_site_empty_sites(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let sites = state.store.list_network_sites(&project_id).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let occupied: HashSet<String> = devices
+        .into_iter()
+        .filter_map(|d| d.site_id.map(|s| s.to_ascii_lowercase()))
+        .collect();
+    let empty: Vec<Value> = sites
+        .into_iter()
+        .filter(|s| !occupied.contains(&s.id.to_ascii_lowercase()))
+        .map(|s| json!({ "id": s.id, "name": s.name }))
+        .collect();
+    Ok(Json(json!({ "emptySites": empty })))
+}
+
+async fn network_site_delete_empty_sites(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let site_ids: Vec<String> = payload
+        .get("siteIds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| DomainError::BadData("siteIds array is required.".to_string()))?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let occupied: HashSet<String> = devices
+        .into_iter()
+        .filter_map(|d| d.site_id.map(|s| s.to_ascii_lowercase()))
+        .collect();
+    let mut deleted = 0usize;
+    for sid in site_ids {
+        if !occupied.contains(&sid) && state.store.delete_network_site(&sid).await? {
+            deleted += 1;
+        }
+    }
+    Ok(Json(json!({ "deletedCount": deleted })))
+}
+
+async fn network_discovery_scan_run(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(scan_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let sid = parse_uuid(&scan_id, "Invalid scanId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "scanId": sid,
+        "status": "Queued",
+    })))
+}
+
+async fn create_discovery_import(
+    state: Arc<CoreDomainState>,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+    source: &str,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let scan_id = payload
+        .get("scanId")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let job = NetworkDiscoveryImportRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        scan_id,
+        status: "Running".to_string(),
+        imported_count: 0,
+        retry_count: 0,
+    };
+    state.store.upsert_discovery_import(job.clone()).await?;
+    Ok(Json(json!({ "source": source, "import": job })))
+}
+
+async fn discovery_import_start(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    create_discovery_import(st, headers, qp, body, "scan").await
+}
+
+async fn discovery_import_start_from_discovered(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    create_discovery_import(st, headers, qp, body, "discovered-devices").await
+}
+
+async fn discovery_import_start_from_devices(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    create_discovery_import(st, headers, qp, body, "devices").await
+}
+
+async fn discovery_import_get(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(import_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let iid = parse_uuid(&import_id, "Invalid importId.")?;
+    let (project_id, _, _) =
+        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let job = state
+        .store
+        .get_discovery_import(&iid)
+        .await?
+        .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    Ok(Json(json!({ "import": job })))
+}
+
+async fn discovery_import_scan_latest(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(scan_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let sid = parse_uuid(&scan_id, "Invalid scanId.")?;
+    let (project_id, _, _) =
+        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let imports = state.store.list_discovery_imports(&project_id).await?;
+    let latest = imports.into_iter().rfind(|j| {
+        j.scan_id
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(&sid))
+    });
+    Ok(Json(json!({ "scanId": sid, "latest": latest })))
+}
+
+async fn discovery_import_active(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) =
+        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let active: Vec<NetworkDiscoveryImportRecord> = state
+        .store
+        .list_discovery_imports(&project_id)
+        .await?
+        .into_iter()
+        .filter(|j| j.status == "Running")
+        .collect();
+    Ok(Json(json!({ "active": active })))
+}
+
+async fn discovery_import_stop(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(import_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let iid = parse_uuid(&import_id, "Invalid importId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let mut job = state
+        .store
+        .get_discovery_import(&iid)
+        .await?
+        .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    job.status = "Stopped".to_string();
+    state.store.upsert_discovery_import(job.clone()).await?;
+    Ok(Json(json!({ "import": job })))
+}
+
+async fn discovery_import_retry(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(import_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let iid = parse_uuid(&import_id, "Invalid importId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let mut job = state
+        .store
+        .get_discovery_import(&iid)
+        .await?
+        .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    job.status = "Running".to_string();
+    job.retry_count = job.retry_count.saturating_add(1);
+    state.store.upsert_discovery_import(job.clone()).await?;
+    Ok(Json(json!({ "import": job })))
+}
+
+async fn network_naming_op(
+    state: Arc<CoreDomainState>,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+    action: &str,
+    require_write: bool,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) =
+        auth_project_request(&state, &headers, qp, &body, require_write).await?;
+    let template = payload
+        .get("template")
+        .and_then(Value::as_str)
+        .unwrap_or("{hostname}");
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let changes: Vec<Value> = devices
+        .iter()
+        .map(|d| {
+            json!({
+                "deviceId": d.id,
+                "before": d.name,
+                "after": template.replace("{hostname}", &d.name),
+            })
+        })
+        .collect();
+    if action == "apply" {
+        for mut d in devices {
+            d.name = template.replace("{hostname}", &d.name);
+            state.store.upsert_network_device(d).await?;
+        }
+    }
+    Ok(Json(json!({
+        "action": action,
+        "changes": changes,
+    })))
+}
+
+async fn network_naming_preview_scan(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    network_naming_op(st, headers, qp, body, "preview-scan", false).await
+}
+
+async fn network_naming_preview_discovered(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    network_naming_op(st, headers, qp, body, "preview-discovered-devices", false).await
+}
+
+async fn network_naming_plan(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    network_naming_op(st, headers, qp, body, "plan", false).await
+}
+
+async fn network_naming_apply(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    network_naming_op(st, headers, qp, body, "apply", true).await
+}
+
+async fn discovered_device_list(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let devices = state.store.list_discovered_devices(&project_id).await?;
+    Ok(Json(json!({ "devices": devices })))
+}
+
+async fn discovered_device_ids(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let ids: Vec<String> = state
+        .store
+        .list_discovered_devices(&project_id)
+        .await?
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    Ok(Json(json!({ "ids": ids })))
+}
+
+async fn discovered_device_set_hidden(
+    state: Arc<CoreDomainState>,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+    hidden: bool,
+    all: bool,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let target_ids: HashSet<String> = payload
+        .get("ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let devices = state.store.list_discovered_devices(&project_id).await?;
+    let mut updated = 0usize;
+    for mut d in devices {
+        if all || target_ids.contains(&d.id.to_ascii_lowercase()) {
+            d.hidden_from_map = hidden;
+            state.store.upsert_discovered_device(d).await?;
+            updated += 1;
+        }
+    }
+    Ok(Json(
+        json!({ "updatedCount": updated, "hiddenFromMap": hidden }),
+    ))
+}
+
+async fn discovered_device_hide(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    discovered_device_set_hidden(st, headers, qp, body, true, false).await
+}
+
+async fn discovered_device_show(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    discovered_device_set_hidden(st, headers, qp, body, false, false).await
+}
+
+async fn discovered_device_show_all(
+    State(st): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    discovered_device_set_hidden(st, headers, qp, body, false, true).await
+}
+
+async fn controller_connection_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let res = state
+        .controller_prober
+        .test_connection(&Value::Object(payload))
+        .await?;
+    Ok(Json(res))
+}
+
+async fn controller_connection_read_now(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let res = state.controller_prober.read_now(&project_id, &cid).await?;
+    Ok(Json(res))
+}
+
+async fn controller_connection_add_devices(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let names: Vec<String> = payload
+        .get("deviceNames")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    for name in &names {
+        state
+            .store
+            .upsert_network_device(NetworkDeviceRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.clone(),
+                name: name.clone(),
+                ip_address: "10.0.0.1".to_string(),
+                site_id: None,
+                status: "Up".to_string(),
+                latency_ms: 1.5,
+                neighbor_device_ids: Vec::new(),
+            })
+            .await?;
+    }
+    Ok(Json(json!({
+        "connectionId": cid,
+        "addedCount": names.len(),
+    })))
+}
+
+async fn traffic_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "deviceCount": devices.len(),
+        "totalBytesIn": 0,
+        "totalBytesOut": 0,
+    })))
+}
+
+async fn traffic_find_address(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let addr = payload
+        .get("address")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let matches: Vec<Value> = devices
+        .into_iter()
+        .filter(|d| addr.is_empty() || d.ip_address.contains(addr))
+        .map(|d| json!({ "deviceId": d.id, "ipAddress": d.ip_address }))
+        .collect();
+    Ok(Json(json!({ "matches": matches })))
+}
+
+async fn traffic_usage_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let linked = state.store.list_linked_appliances(&project_id).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "linkedApplianceCount": linked.len(),
+    })))
+}
+
+async fn traffic_usage_list(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let linked = state.store.list_linked_appliances(&project_id).await?;
+    Ok(Json(json!({ "items": linked })))
+}
+
+async fn traffic_usage_appliances(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let appliances = state.store.list_linked_appliances(&project_id).await?;
+    Ok(Json(json!({ "appliances": appliances })))
+}
+
+async fn traffic_link_appliance(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let appliance_id = payload
+        .get("applianceId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("applianceId is required.".to_string()))?;
+    let device_id = parse_uuid(
+        payload
+            .get("networkDeviceId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("networkDeviceId is required.".to_string()))?,
+        "Invalid networkDeviceId.",
+    )?;
+    state
+        .store
+        .set_linked_appliance(&project_id, appliance_id, Some(device_id.clone()))
+        .await?;
+    Ok(Json(json!({
+        "linked": true,
+        "applianceId": appliance_id,
+        "networkDeviceId": device_id,
+    })))
+}
+
+async fn traffic_unlink_appliance(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let appliance_id = payload
+        .get("applianceId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("applianceId is required.".to_string()))?;
+    state
+        .store
+        .set_linked_appliance(&project_id, appliance_id, None)
+        .await?;
+    Ok(Json(
+        json!({ "unlinked": true, "applianceId": appliance_id }),
+    ))
+}
+
+async fn run_network_rule(
+    state: Arc<CoreDomainState>,
+    rule_kind: &str,
+    rule_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let dry_run = payload
+        .get("dryRun")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let devices = state.store.list_network_devices(&project_id).await?;
+    Ok(Json(json!({
+        "ruleKind": rule_kind,
+        "ruleId": rid,
+        "dryRun": dry_run,
+        "evaluatedDevices": devices.len(),
+    })))
+}
+
+async fn run_site_assignment_rule(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    run_network_rule(st, "site-assignment", id, headers, qp, body).await
+}
+
+async fn run_auto_import_rule(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    run_network_rule(st, "auto-import", id, headers, qp, body).await
+}
+
+async fn run_label_rule(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    run_network_rule(st, "label", id, headers, qp, body).await
+}
+
+// ============================================================================
+// Inventory Overview, HostAPI & HostLogSessionAPI
+// ============================================================================
+
+async fn inventory_overview(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let hosts = state.store.list_hosts(&project_id).await?;
+    let devices = state.store.list_network_devices(&project_id).await?;
+    let sites = state.store.list_network_sites(&project_id).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "hosts": hosts.len(),
+        "networkDevices": devices.len(),
+        "networkSites": sites.len(),
+    })))
+}
+
+async fn inventory_placement_options(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let sites = state.store.list_network_sites(&project_id).await?;
+    let options: Vec<Value> = sites
+        .into_iter()
+        .map(|s| json!({ "id": s.id, "name": s.name }))
+        .collect();
+    Ok(Json(json!({ "sites": options })))
+}
+
+async fn host_needs_attention(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let hosts: Vec<Value> = state
+        .store
+        .list_hosts(&project_id)
+        .await?
+        .into_iter()
+        .filter(|h| h.needs_attention)
+        .map(|h| json!({ "id": h.id, "hostname": h.hostname, "reason": h.attention_reason }))
+        .collect();
+    Ok(Json(json!({ "hosts": hosts, "count": hosts.len() })))
+}
+
+async fn host_cloud_machine(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let hid = parse_uuid(&id, "Invalid host ID.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let host = state
+        .store
+        .get_host(&project_id, &hid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Host not found.".to_string()))?;
+    Ok(Json(json!({
+        "hostId": host.id,
+        "cloudResourceId": host.cloud_resource_id,
+    })))
+}
+
+async fn host_try_collector_config_again(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let hid = parse_uuid(&id, "Invalid host ID.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let host = state
+        .store
+        .get_host(&project_id, &hid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Host not found.".to_string()))?;
+    Ok(Json(json!({ "hostId": host.id, "retried": true })))
+}
+
+async fn host_retry_probe_collection(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let hid = parse_uuid(&id, "Invalid host ID.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let host = state
+        .store
+        .get_host(&project_id, &hid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Host not found.".to_string()))?;
+    Ok(Json(
+        json!({ "hostId": host.id, "probeCollectionRetried": true }),
+    ))
+}
+
+async fn host_of_cloud_resource(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(cloud_resource_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let crid = parse_uuid(&cloud_resource_id, "Invalid cloudResourceId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let host = state
+        .store
+        .list_hosts(&project_id)
+        .await?
+        .into_iter()
+        .find(|h| {
+            h.cloud_resource_id
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(&crid))
+        });
+    Ok(Json(json!({ "cloudResourceId": crid, "host": host })))
+}
+
+async fn host_log_session_lines(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let sid = parse_uuid(&id, "Invalid host log session ID.")?;
+    let (project_id, _, _) =
+        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    let session = state
+        .store
+        .get_host_log_session(&project_id, &sid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Host log session not found.".to_string()))?;
+    Ok(Json(json!({
+        "sessionId": session.id,
+        "hostId": session.host_id,
+        "lines": session.lines,
+    })))
+}
+
+// ============================================================================
+// KubernetesResourceAPI & KubernetesClusterAiAccessAPI
+// ============================================================================
+
+async fn k8s_cluster_action(
+    state: Arc<CoreDomainState>,
+    action: &str,
+    cluster_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&cluster_id, "Invalid clusterId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "clusterId": cid,
+        "action": action,
+        "items": [],
+    })))
+}
+
+async fn k8s_inventory_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    k8s_cluster_action(st, "inventory-summary", cid, headers, qp, body).await
+}
+
+async fn k8s_needs_attention(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    k8s_cluster_action(st, "needs-attention", cid, headers, qp, body).await
+}
+
+async fn k8s_part(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    k8s_cluster_action(st, "part", cid, headers, qp, body).await
+}
+
+async fn k8s_compliance(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    k8s_cluster_action(st, "compliance", cid, headers, qp, body).await
+}
+
+async fn k8s_latest_pod_metrics_by_namespace(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(cid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    k8s_cluster_action(
+        st,
+        "latest-pod-metrics-by-namespace",
+        cid,
+        headers,
+        qp,
+        body,
+    )
+    .await
+}
+
+async fn k8s_latest_pod_metrics_by_owner(
+    State(state): State<Arc<CoreDomainState>>,
+    Path((cluster_id, owner_kind)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&cluster_id, "Invalid clusterId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "clusterId": cid,
+        "ownerKind": owner_kind,
+        "metrics": [],
+    })))
+}
+
+async fn k8s_ai_access_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let cluster_id = parse_uuid(
+        payload
+            .get("clusterId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
+        "Invalid clusterId.",
+    )?;
+    let agent = state
+        .store
+        .get_resource_ai_agent(&project_id, "kubernetes-cluster", &cluster_id)
+        .await?;
+    Ok(Json(json!({
+        "clusterId": cluster_id,
+        "connected": agent.as_ref().is_some_and(|a| a.connected),
+        "resetCount": agent.as_ref().map_or(0, |a| a.reset_count),
+    })))
+}
+
+async fn k8s_ai_access_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let cluster_id = parse_uuid(
+        payload
+            .get("clusterId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
+        "Invalid clusterId.",
+    )?;
+    let results = state
+        .cloud_client
+        .run_ai_access_test("kubernetes-cluster", &cluster_id)
+        .await?;
+    Ok(Json(json!({ "clusterId": cluster_id, "results": results })))
+}
+
+async fn k8s_ai_access_reset_agent(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can reset the Kubernetes AI agent.",
+    )?;
+    let cluster_id = parse_uuid(
+        payload
+            .get("clusterId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
+        "Invalid clusterId.",
+    )?;
+    let mut agent = state
+        .store
+        .get_resource_ai_agent(&project_id, "kubernetes-cluster", &cluster_id)
+        .await?
+        .unwrap_or(ResourceAiAgentRecord {
+            project_id: project_id.clone(),
+            resource_type: "kubernetes-cluster".to_string(),
+            resource_id: cluster_id.clone(),
+            connected: false,
+            agent_key_hash: None,
+            agent_key_hint: None,
+            reset_count: 0,
+        });
+    agent.connected = false;
+    agent.agent_key_hash = None;
+    agent.agent_key_hint = None;
+    agent.reset_count = agent.reset_count.saturating_add(1);
+    state.store.upsert_resource_ai_agent(agent.clone()).await?;
+    Ok(Json(json!({
+        "clusterId": cluster_id,
+        "reset": true,
+        "resetCount": agent.reset_count,
+    })))
+}
+
+async fn k8s_ai_access_logs(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let cluster_id = parse_uuid(
+        payload
+            .get("clusterId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
+        "Invalid clusterId.",
+    )?;
+    Ok(Json(
+        json!({ "clusterId": cluster_id, "investigations": [], "fixes": [] }),
+    ))
+}
+
+async fn k8s_ai_access_insights(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let cluster_id = parse_uuid(
+        payload
+            .get("clusterId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
+        "Invalid clusterId.",
+    )?;
+    Ok(Json(json!({ "clusterId": cluster_id, "insights": [] })))
+}
+
+// ============================================================================
+// OpenStackResourceAPI & OpenStackProjectNoticeAPI
+// ============================================================================
+
+async fn handle_openstack_cloud_action(
+    state: Arc<CoreDomainState>,
+    action: &'static str,
+    cloud_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&cloud_id, "Invalid cloudId.")?;
+    let is_write = action == "storage-pool-ceph-confirm";
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, is_write).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "cloudId": cid,
+        "action": action,
+        "data": {},
+    })))
+}
+
+async fn handle_openstack_resource_action(
+    state: Arc<CoreDomainState>,
+    action: &'static str,
+    resource_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&resource_id, "Invalid resourceId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "resourceId": rid,
+        "action": action,
+        "placement": null,
+    })))
+}
+
+async fn openstack_notice_preview(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(notice_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let notice = state
+        .store
+        .get_openstack_notice(&project_id, &nid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("OpenStack project notice not found.".to_string()))?;
+    Ok(Json(json!({
+        "noticeId": notice.id,
+        "title": notice.title,
+        "enabled": notice.enabled,
+        "preview": format!("Preview for {}", notice.title),
+    })))
+}
+
+async fn openstack_notice_toggle(
+    state: Arc<CoreDomainState>,
+    notice_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+    enabled: bool,
+) -> Result<Json<Value>, DomainError> {
+    let nid = parse_uuid(&notice_id, "Invalid noticeId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let mut notice = state
+        .store
+        .get_openstack_notice(&project_id, &nid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("OpenStack project notice not found.".to_string()))?;
+    notice.enabled = enabled;
+    state.store.upsert_openstack_notice(notice.clone()).await?;
+    Ok(Json(json!({
+        "noticeId": notice.id,
+        "enabled": notice.enabled,
+    })))
+}
+
+async fn openstack_notice_turn_on(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    openstack_notice_toggle(st, id, headers, qp, body, true).await
+}
+
+async fn openstack_notice_turn_off(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    openstack_notice_toggle(st, id, headers, qp, body, false).await
+}
+
+async fn handle_openstack_notice_cloud_action(
+    state: Arc<CoreDomainState>,
+    action: &'static str,
+    cloud_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&cloud_id, "Invalid cloudId.")?;
+    let is_write = action.starts_with("make-");
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, is_write).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "cloudId": cid,
+        "action": action,
+        "ok": true,
+    })))
+}
+
+// ============================================================================
+// Other Hypervisors, Storage & IoT Summaries
+// ============================================================================
+
+async fn infra_inventory_summary(
+    state: Arc<CoreDomainState>,
+    kind: &str,
+    scope_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let sid = parse_uuid(&scope_id, "Invalid resource scope ID.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "kind": kind,
+        "scopeId": sid,
+        "totalResources": 0,
+    })))
+}
+
+async fn docker_swarm_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, "docker-swarm", id, headers, qp, body).await
+}
+
+async fn proxmox_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, "proxmox", id, headers, qp, body).await
+}
+
+async fn proxmox_remove_node(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(cluster_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&cluster_id, "Invalid clusterId.")?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let node_name = payload
+        .get("nodeName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("nodeName is required.".to_string()))?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "clusterId": cid,
+        "nodeName": node_name,
+        "removed": true,
+    })))
+}
+
+async fn vmware_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, "vmware", id, headers, qp, body).await
+}
+
+async fn ceph_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, "ceph", id, headers, qp, body).await
+}
+
+async fn storage_array_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, "storage-array", id, headers, qp, body).await
+}
+
+async fn xcp_ng_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, "xcp-ng", id, headers, qp, body).await
+}
+
+async fn iot_device_summary(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    infra_inventory_summary(st, "iot-device", id, headers, qp, body).await
+}
+
+// ============================================================================
+// CloudResourceAPI, CloudConnectionAPI & ResourceAiAccessAPI
+// ============================================================================
+
+async fn cloud_app_platforms_summary(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "platforms": [],
+    })))
+}
+
+async fn cloud_connection_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let res = state
+        .cloud_client
+        .test_connection(&Value::Object(payload))
+        .await?;
+    Ok(Json(res))
+}
+
+async fn cloud_connection_read_now(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let _conn = state
+        .store
+        .get_cloud_connection(&project_id, &cid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+    let res = state.cloud_client.read_now(&project_id, &cid).await?;
+    Ok(Json(res))
+}
+
+async fn cloud_connection_stream_key(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let mut conn = state
+        .store
+        .get_cloud_connection(&project_id, &cid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+    let plaintext = generate_random_secret_uuid();
+    let hash = keyed_secret_hash(
+        &state.config.encryption_secret,
+        "cloud-stream-key",
+        &plaintext,
+    );
+    let hint = secret_hint(&plaintext);
+    conn.stream_key_hash = Some(hash);
+    conn.stream_key_hint = Some(hint.clone());
+    state.store.upsert_cloud_connection(conn).await?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "connectionId": cid,
+            "streamKey": plaintext,
+            "streamKeyHint": hint,
+        }),
+    ))
+}
+
+async fn cloud_connection_set_streaming(
+    state: Arc<CoreDomainState>,
+    connection_id: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+    streaming: bool,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let mut conn = state
+        .store
+        .get_cloud_connection(&project_id, &cid)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+    conn.is_streaming = streaming;
+    state.store.upsert_cloud_connection(conn).await?;
+    Ok(Json(json!({
+        "connectionId": cid,
+        "isStreaming": streaming,
+    })))
+}
+
+async fn cloud_connection_start_streaming(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    cloud_connection_set_streaming(st, id, headers, qp, body, true).await
+}
+
+async fn cloud_connection_stop_streaming(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    cloud_connection_set_streaming(st, id, headers, qp, body, false).await
+}
+
+async fn cloud_metrics_published(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rid_raw): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
+    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let metrics = state
+        .store
+        .get_cloud_resource_metrics(&project_id, &rid)
+        .await?;
+    Ok(Json(json!({ "cloudResourceId": rid, "metrics": metrics })))
+}
+
+async fn cloud_metrics_add(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rid_raw): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let metric = payload
+        .get("metricName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("metricName is required.".to_string()))?;
+    let mut metrics = state
+        .store
+        .get_cloud_resource_metrics(&project_id, &rid)
+        .await?;
+    if !metrics.iter().any(|m| m == metric) {
+        metrics.push(metric.to_string());
+    }
+    state
+        .store
+        .set_cloud_resource_metrics(&project_id, &rid, metrics.clone())
+        .await?;
+    Ok(Json(json!({ "cloudResourceId": rid, "metrics": metrics })))
+}
+
+async fn cloud_metrics_remove(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rid_raw): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let metric = payload
+        .get("metricName")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("metricName is required.".to_string()))?;
+    let mut metrics = state
+        .store
+        .get_cloud_resource_metrics(&project_id, &rid)
+        .await?;
+    metrics.retain(|m| m != metric);
+    state
+        .store
+        .set_cloud_resource_metrics(&project_id, &rid, metrics.clone())
+        .await?;
+    Ok(Json(json!({ "cloudResourceId": rid, "metrics": metrics })))
+}
+
+async fn cloud_metrics_query_action(
+    state: Arc<CoreDomainState>,
+    rid_raw: String,
+    action: &str,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    body: Bytes,
+    require_write: bool,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
+    let (project_id, _, _) =
+        auth_project_request(&state, &headers, qp, &body, require_write).await?;
+    let metrics = state
+        .store
+        .get_cloud_resource_metrics(&project_id, &rid)
+        .await?;
+    Ok(Json(json!({
+        "cloudResourceId": rid,
+        "action": action,
+        "metrics": metrics,
+    })))
+}
+
+async fn cloud_metrics_keep_for(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(rid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    cloud_metrics_query_action(st, rid, "keep-for", headers, qp, body, true).await
+}
+
+async fn cloud_metrics_readers(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(rid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    cloud_metrics_query_action(st, rid, "readers", headers, qp, body, false).await
+}
+
+async fn cloud_metrics_unreported(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(rid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    cloud_metrics_query_action(st, rid, "unreported", headers, qp, body, false).await
+}
+
+async fn cloud_metrics_collection(
+    State(st): State<Arc<CoreDomainState>>,
+    Path(rid): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    cloud_metrics_query_action(st, rid, "collection", headers, qp, body, false).await
+}
+
+async fn cloud_aws_role_setup(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, _) =
+        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "externalId": format!("oneuptime-{project_id}"),
+        "trustPolicyPrincipal": "arn:aws:iam::123456789012:root",
+    })))
+}
+
+async fn cloud_app_service_site_activity(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rid_raw): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
+    let (project_id, _, _) =
+        auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    Ok(Json(json!({
+        "projectId": project_id,
+        "cloudResourceId": rid,
+        "instances": [],
+        "deployments": [],
+    })))
+}
+
+fn extract_resource_ai_target(
+    payload: &serde_json::Map<String, Value>,
+) -> Result<(String, String), DomainError> {
+    let resource_type = payload
+        .get("resourceType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("resourceType is required.".to_string()))?
+        .to_ascii_lowercase();
+    let resource_id = parse_uuid(
+        payload
+            .get("resourceId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("resourceId is required.".to_string()))?,
+        "Invalid resourceId.",
+    )?;
+    Ok((resource_type, resource_id))
+}
+
+async fn resource_ai_status(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let agent = state
+        .store
+        .get_resource_ai_agent(&project_id, &rtype, &rid)
+        .await?;
+    Ok(Json(json!({
+        "resourceType": rtype,
+        "resourceId": rid,
+        "connected": agent.as_ref().is_some_and(|a| a.connected),
+        "agentKeyHint": agent.as_ref().and_then(|a| a.agent_key_hint.clone()),
+    })))
+}
+
+async fn resource_ai_test(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let results = state.cloud_client.run_ai_access_test(&rtype, &rid).await?;
+    Ok(Json(json!({
+        "resourceType": rtype,
+        "resourceId": rid,
+        "results": results,
+    })))
+}
+
+async fn resource_ai_reset_agent(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can reset a Resource AI agent.",
+    )?;
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let mut agent = state
+        .store
+        .get_resource_ai_agent(&project_id, &rtype, &rid)
+        .await?
+        .unwrap_or(ResourceAiAgentRecord {
+            project_id: project_id.clone(),
+            resource_type: rtype.clone(),
+            resource_id: rid.clone(),
+            connected: false,
+            agent_key_hash: None,
+            agent_key_hint: None,
+            reset_count: 0,
+        });
+    agent.connected = false;
+    agent.agent_key_hash = None;
+    agent.agent_key_hint = None;
+    agent.reset_count = agent.reset_count.saturating_add(1);
+    state.store.upsert_resource_ai_agent(agent.clone()).await?;
+    Ok(Json(json!({
+        "resourceType": rtype,
+        "resourceId": rid,
+        "reset": true,
+        "resetCount": agent.reset_count,
+    })))
+}
+
+async fn resource_ai_agent_key(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can issue a Cloud AI agent key.",
+    )?;
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let plaintext = generate_random_secret_uuid();
+    let hash = keyed_secret_hash(
+        &state.config.encryption_secret,
+        "resource-ai-agent-key",
+        &plaintext,
+    );
+    let hint = secret_hint(&plaintext);
+    let mut agent = state
+        .store
+        .get_resource_ai_agent(&project_id, &rtype, &rid)
+        .await?
+        .unwrap_or(ResourceAiAgentRecord {
+            project_id: project_id.clone(),
+            resource_type: rtype.clone(),
+            resource_id: rid.clone(),
+            connected: false,
+            agent_key_hash: None,
+            agent_key_hint: None,
+            reset_count: 0,
+        });
+    agent.agent_key_hash = Some(hash);
+    agent.agent_key_hint = Some(hint.clone());
+    state.store.upsert_resource_ai_agent(agent).await?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "resourceType": rtype,
+            "resourceId": rid,
+            "agentKey": plaintext,
+            "agentKeyHint": hint,
+        }),
+    ))
+}
+
+async fn resource_ai_organization(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    Ok(Json(json!({
+        "resourceType": rtype,
+        "resourceId": rid,
+        "accounts": [],
+    })))
+}
+
+async fn resource_ai_organization_keys(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only Project Owners or Admins can generate organization AI agent keys.",
+    )?;
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    let key = generate_random_secret_uuid();
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "resourceType": rtype,
+            "resourceId": rid,
+            "keys": [{ "accountId": rid, "agentKey": key, "agentKeyHint": secret_hint(&key) }],
+        }),
+    ))
+}
+
+async fn resource_ai_logs(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    Ok(Json(json!({
+        "resourceType": rtype,
+        "resourceId": rid,
+        "investigations": [],
+        "fixes": [],
+    })))
+}
+
+async fn resource_ai_insights(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let (_, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    Ok(Json(json!({
+        "resourceType": rtype,
+        "resourceId": rid,
+        "insights": [],
+    })))
+}

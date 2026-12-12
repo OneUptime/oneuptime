@@ -34,6 +34,7 @@ members = [
     "crates/ou-mcp",
     "crates/ou-markdown",
     "crates/ou-notifications",
+    "crates/ou-domain-core",
     "crates/ou-domain-incidents",
     "crates/ou-domain-platform",
     "bins/oneuptime",
@@ -116,6 +117,7 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 webpki-roots = "0.26"
 
 ou-agent = { version = "18.7.0", path = "crates/ou-agent" }
+ou-auth = { version = "18.7.0", path = "crates/ou-auth" }
 ou-base-api = { version = "18.7.0", path = "crates/ou-base-api" }
 ou-blob = { version = "18.7.0", path = "crates/ou-blob" }
 ou-cache = { version = "18.7.0", path = "crates/ou-cache" }

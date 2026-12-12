@@ -1,0 +1,403 @@
+//! Phase 5 Wave 1 (`#13739` — Projects, Teams, Users, Files, Settings) and
+//! Wave 2 (`#13740` — Monitors, Probes, PacketCapture, Network Devices/Sites/Traffic,
+//! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
+
+pub mod files_settings;
+pub mod monitors_probes;
+pub mod network_inventory;
+pub mod projects;
+pub mod state;
+pub mod users;
+
+pub use state::{
+    AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, CloudConnectionClient,
+    CloudConnectionRecord, ControllerProber, CoreDomainConfig, CoreDomainState, CoreStore,
+    CustomDomainKind, CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry,
+    CustomFieldOptionCount, CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsChecker,
+    DnsVerificationOutcome, DomainRecord, DomainVerifier, FailedAttemptIncrement, GitHubClient,
+    GlobalConfigState, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
+    InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore, InMemoryDnsChecker,
+    InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, InMemorySslOrderer,
+    MemberOnboardingState, MonitorGroupRecord, MonitorLockRegistry, MonitorRecord,
+    MonitorStatusTimelineRow, MonitorTemplateChangeRecord, MonitorTemplateRecord,
+    NetworkDeviceRecord, NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord,
+    NetworkSiteRecord, NotificationChannelRecord, OpenStackNoticeRecord, PacketCaptureRecord,
+    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectRecord,
+    ProjectRetentionConfig, ProjectTelemetryLimits, PushDeviceRecord, ResourceAiAgentRecord,
+    ServerAlertDestination, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
+    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserWebAuthnCredential,
+    VerificationChannelKind,
+};
+
+use axum::body::Bytes;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use ou_base_api::{authenticate_request, AuthRequestInput};
+use ou_crypto::derive_purpose_key;
+use ou_db_pg::{DbError, InteractionProps, UserType};
+use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Unified domain & HTTP error type mapped to OneUptime's exact `ExceptionCode`.
+#[derive(Debug, Error)]
+pub enum DomainError {
+    /// HTTP 400 Bad Data.
+    #[error("{0}")]
+    BadData(String),
+    /// HTTP 401 Not Authenticated.
+    #[error("{0}")]
+    NotAuthenticated(String),
+    /// HTTP 402 Payment Required.
+    #[error("{0}")]
+    PaymentRequired(String),
+    /// HTTP 403 Forbidden.
+    #[error("{0}")]
+    Forbidden(String),
+    /// HTTP 404 Not Found.
+    #[error("{0}")]
+    NotFound(String),
+    /// HTTP 405 Tenant Not Found.
+    #[error("{0}")]
+    TenantNotFound(String),
+    /// HTTP 406 SSO Authorization Required.
+    #[error("{0}")]
+    SsoRequired(String),
+    /// HTTP 409 Conflict.
+    #[error("{0}")]
+    Conflict(String),
+    /// HTTP 422 Not Authorized (OneUptime convention).
+    #[error("{0}")]
+    NotAuthorized(String),
+    /// HTTP 429 Too Many Requests.
+    #[error("{0}")]
+    TooManyRequests(String),
+    /// HTTP 500 Internal Server Error.
+    #[error("{0}")]
+    Internal(String),
+    /// HTTP 503 Service Unavailable.
+    #[error("{0}")]
+    ServiceUnavailable(String),
+}
+
+impl DomainError {
+    /// Returns the exact OneUptime `ExceptionCode`.
+    pub const fn exception_code(&self) -> ExceptionCode {
+        match self {
+            Self::BadData(_) => ExceptionCode::BadDataException,
+            Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
+            Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
+            Self::Forbidden(_) => ExceptionCode::ForbiddenException,
+            Self::NotFound(_) => ExceptionCode::NotFoundException,
+            Self::TenantNotFound(_) => ExceptionCode::TenantNotFoundException,
+            Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
+            Self::Conflict(_) => ExceptionCode::ConflictException,
+            Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
+            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::Internal(_) => ExceptionCode::ServerException,
+            Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+        }
+    }
+
+    /// Returns the HTTP status code.
+    pub fn status_code(&self) -> StatusCode {
+        StatusCode::from_u16(self.exception_code().http_status())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+impl IntoResponse for DomainError {
+    fn into_response(self) -> Response {
+        let wire = build_error_response(
+            self.exception_code(),
+            &self.to_string(),
+            ErrorField::Message,
+            None,
+            None,
+            None,
+        );
+        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let mut response = (status, Json(Value::Object(wire.body))).into_response();
+        if let Some(retry_after) = wire.retry_after {
+            if let Ok(val) = HeaderValue::from_str(&retry_after) {
+                response.headers_mut().insert(header::RETRY_AFTER, val);
+            }
+        }
+        response
+    }
+}
+
+impl From<DbError> for DomainError {
+    fn from(err: DbError) -> Self {
+        match err {
+            DbError::BadData(m)
+            | DbError::NameTaken { message: m, .. }
+            | DbError::ValueTaken { message: m, .. } => Self::BadData(m),
+            DbError::NotAuthenticated(m) => Self::NotAuthenticated(m),
+            DbError::PaymentRequired(m) => Self::PaymentRequired(m),
+            DbError::Forbidden(m) => Self::Forbidden(m),
+            DbError::NotFound(m) => Self::NotFound(m),
+            DbError::TenantNotFound(m) => Self::TenantNotFound(m),
+            DbError::SsoRequired(m) => Self::SsoRequired(m),
+            DbError::Conflict(m) => Self::Conflict(m),
+            DbError::NotAuthorized(m) => Self::NotAuthorized(m),
+            DbError::TooManyRequests(m) => Self::TooManyRequests(m),
+            DbError::Database(m) => Self::Internal(m),
+            DbError::ServiceUnavailable(m) | DbError::QueryTimeout(m) => {
+                Self::ServiceUnavailable(m)
+            }
+        }
+    }
+}
+
+/// Builds the `/api`-relative router containing all Wave 1 & Wave 2 custom HTTP routes.
+pub fn build_api_router(state: Arc<CoreDomainState>) -> Router {
+    build_api_subrouter().with_state(state)
+}
+
+/// Builds the complete Axum `Router`:
+/// - All Wave 1 & Wave 2 routes mounted under `/api`
+/// - Root mounts for `IPWhitelistAPI` (`/ip-whitelist`) and `AcmeChallengeAPI`
+///   (`/.well-known/acme-challenge/{token}` & `/acme-challenge/.well-known/{token}`).
+pub fn build_router(state: Arc<CoreDomainState>) -> Router {
+    Router::new()
+        .nest("/api", build_api_subrouter())
+        .merge(files_settings::root_routes())
+        .with_state(state)
+}
+
+fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
+    Router::new()
+        .merge(projects::routes())
+        .merge(users::routes())
+        .merge(files_settings::routes())
+        .merge(monitors_probes::routes())
+        .merge(network_inventory::routes())
+}
+
+// ============================================================================
+// Common Auth / RBAC / Wire Helpers (matching CommonAPI.ts)
+// ============================================================================
+
+/// Authenticates an incoming HTTP request through `ou-base-api`'s exact precedence pipeline.
+pub(crate) async fn authenticate(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    path_params: HashMap<String, String>,
+    query_params: HashMap<String, String>,
+    body: Option<Map<String, Value>>,
+) -> Result<InteractionProps, DomainError> {
+    let input = AuthRequestInput {
+        path_params,
+        query_params,
+        headers: headers.clone(),
+        body,
+    };
+    Ok(authenticate_request(state.auth.as_ref(), &input).await?)
+}
+
+/// Rejects anonymous callers with HTTP 401.
+pub(crate) fn assert_credentials_present(props: &InteractionProps) -> Result<(), DomainError> {
+    if props.is_anonymous() {
+        return Err(DomainError::NotAuthenticated(
+            "Authentication required.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Requires a non-anonymous caller scoped to a project (`tenant_id`), returning normalized project ID.
+pub(crate) fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    props
+        .normalized_tenant_id()
+        .ok_or_else(|| DomainError::BadData("Project ID is required.".to_string()))
+}
+
+/// Requires an interactive authenticated human user (rejects anonymous with 401 and API keys with 422).
+pub(crate) fn assert_authenticated_user(props: &InteractionProps) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    if props.user_type == UserType::Api {
+        return Err(DomainError::NotAuthorized(
+            "This endpoint requires a signed-in user session and cannot be called with an API key."
+                .to_string(),
+        ));
+    }
+    props
+        .user_id
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| {
+            DomainError::NotAuthorized("This endpoint requires a signed-in user.".to_string())
+        })
+}
+
+/// Requires a signed-in human member of `project_id` (master admins/root allowed).
+pub(crate) fn assert_authenticated_project_member(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<String, DomainError> {
+    let uid = assert_authenticated_user(props)?;
+    if props.is_root || props.is_master_admin {
+        return Ok(uid);
+    }
+    if props.tenant_access(project_id).is_none() {
+        return Err(DomainError::NotAuthorized(
+            "You are not a member of this project.".to_string(),
+        ));
+    }
+    Ok(uid)
+}
+
+/// Requires an authenticated project principal (human member OR project API key scoped to `project_id`).
+pub(crate) fn assert_authenticated_project_principal(
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    assert_credentials_present(props)?;
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    if props.tenant_access(project_id).is_none() {
+        return Err(DomainError::NotAuthorized(
+            "You do not have access to this project.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Requires a master admin (or internal root). Anonymous gets 401; non-admin gets 422.
+pub(crate) fn assert_master_admin(props: &InteractionProps) -> Result<(), DomainError> {
+    assert_credentials_present(props)?;
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(
+        "Master administrator access is required.".to_string(),
+    ))
+}
+
+/// Refuses write operations when the caller holds a read-only credential (e.g. read-only API key or MCP grant).
+pub(crate) fn assert_credential_can_write(props: &InteractionProps) -> Result<(), DomainError> {
+    if props.is_read_only_credential {
+        return Err(DomainError::NotAuthorized(
+            "This credential is read-only and cannot perform write operations.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Checks whether the caller holds any of `allowed_permissions` in `project_id`,
+/// strictly honoring team `BLOCK` rows (`is_block_permission = true`).
+pub(crate) fn holds_any_project_permission(
+    props: &InteractionProps,
+    project_id: &str,
+    allowed_permissions: &[&str],
+) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let Some(access) = props.tenant_access(project_id) else {
+        return false;
+    };
+    for wanted in allowed_permissions {
+        let is_blocked_wide = access
+            .permissions
+            .iter()
+            .any(|p| p.is_block_row() && !p.has_labels() && p.permission == *wanted);
+        if is_blocked_wide {
+            continue;
+        }
+        let is_allowed = access
+            .permissions
+            .iter()
+            .any(|p| p.is_allow_row() && p.permission == *wanted);
+        if is_allowed {
+            return true;
+        }
+    }
+    false
+}
+
+/// Enforces `holds_any_project_permission`, returning `422 NotAuthorized` with `message` on refusal.
+pub(crate) fn assert_permitted_in_project(
+    props: &InteractionProps,
+    project_id: &str,
+    allowed_permissions: &[&str],
+    message: &str,
+) -> Result<(), DomainError> {
+    assert_credentials_present(props)?;
+    if holds_any_project_permission(props, project_id, allowed_permissions) {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(message.to_string()))
+}
+
+/// Parses and canonicalizes a UUID parameter.
+pub(crate) fn parse_uuid(raw: &str, err_msg: &str) -> Result<String, DomainError> {
+    Uuid::parse_str(raw.trim())
+        .map(|u| u.to_string())
+        .map_err(|_| DomainError::BadData(err_msg.to_string()))
+}
+
+/// Parses an optional JSON object body (`{}` if body is empty).
+pub(crate) fn parse_json_object(body: &Bytes) -> Result<Map<String, Value>, DomainError> {
+    if body.is_empty() {
+        return Ok(Map::new());
+    }
+    let val: Value = serde_json::from_slice(body)
+        .map_err(|_| DomainError::BadData("Invalid JSON request body.".to_string()))?;
+    match val {
+        Value::Object(map) => Ok(map),
+        _ => Err(DomainError::BadData(
+            "Request body must be a JSON object.".to_string(),
+        )),
+    }
+}
+
+/// Builds a JSON response with `Cache-Control: no-store`.
+pub(crate) fn no_store_json(status: StatusCode, value: Value) -> Response {
+    let mut resp = (status, Json(value)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// Builds a JSON response with full no-cache headers.
+pub(crate) fn no_cache_json(value: Value) -> Response {
+    let mut resp = (StatusCode::OK, Json(value)).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    resp
+}
+
+/// Computes a keyed HMAC-SHA256 hex digest using `encryption_secret` + domain `purpose`.
+pub(crate) fn keyed_secret_hash(
+    encryption_secret: &str,
+    purpose: &str,
+    secret_value: &str,
+) -> String {
+    let label = format!("{purpose}:{secret_value}");
+    hex::encode(derive_purpose_key(encryption_secret, &label))
+}
+
+/// Extracts the last 4 characters of a generated secret as its non-sensitive display hint.
+pub(crate) fn secret_hint(secret_value: &str) -> String {
+    let chars: Vec<char> = secret_value.chars().collect();
+    if chars.len() <= 4 {
+        secret_value.to_string()
+    } else {
+        chars[chars.len() - 4..].iter().collect()
+    }
+}
+
+/// Generates a fresh random UUID string suitable for API keys or tokens.
+pub(crate) fn generate_random_secret_uuid() -> String {
+    Uuid::new_v4().to_string()
+}

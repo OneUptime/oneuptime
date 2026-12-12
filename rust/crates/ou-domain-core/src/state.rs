@@ -1,0 +1,3353 @@
+//! Storage traits, external provider traits, domain models, and complete
+//! in-memory reference implementations for `ou-domain-core`.
+
+use crate::DomainError;
+use async_trait::async_trait;
+use ou_base_api::AuthResolver;
+use ou_db_pg::PlanType;
+use ou_security::{Clock, SystemClock};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// Runtime configuration for `ou-domain-core`.
+#[derive(Debug, Clone)]
+pub struct CoreDomainConfig {
+    /// Encryption secret used to derive keyed HMAC digests (verification codes, API keys, etc.).
+    pub encryption_secret: String,
+    /// Optional GitHub App webhook HMAC-SHA256 secret.
+    pub github_webhook_secret: Option<String>,
+    /// Comma-separated IP whitelist from `IP_WHITELIST`.
+    pub ip_whitelist_csv: String,
+    /// CNAME target for StatusPage custom domains (empty disables custom domains).
+    pub status_page_cname_record: String,
+    /// CNAME target for Dashboard custom domains (empty disables custom domains).
+    pub dashboard_cname_record: String,
+    /// CNAME target for Form custom domains (empty disables custom domains).
+    pub form_cname_record: String,
+    /// Expiry window in minutes for 6-digit notification verification codes (default 15).
+    pub verification_code_expiry_minutes: i64,
+    /// Maximum wrong attempts before burning a verification challenge (default 5).
+    pub verification_max_attempts: u32,
+    /// Resend cooldown in seconds for notification verification codes (default 60).
+    pub verification_resend_cooldown_seconds: i64,
+    /// Maximum active monitors allowed per project (default 100).
+    pub active_monitor_limit: u64,
+    /// Whether billing is enabled on this installation.
+    pub billing_enabled: bool,
+    /// Current OneUptime server version.
+    pub server_version: String,
+    /// Master admin global 2FA requirement toggle.
+    pub require_two_factor_for_master_admins: bool,
+}
+
+impl Default for CoreDomainConfig {
+    fn default() -> Self {
+        Self {
+            encryption_secret: "test-domain-core-encryption-secret-32-bytes".to_string(),
+            github_webhook_secret: Some("test-github-webhook-secret".to_string()),
+            ip_whitelist_csv: String::new(),
+            status_page_cname_record: "statuspage.oneuptime.test".to_string(),
+            dashboard_cname_record: "dashboard.oneuptime.test".to_string(),
+            form_cname_record: "form.oneuptime.test".to_string(),
+            verification_code_expiry_minutes: 15,
+            verification_max_attempts: 5,
+            verification_resend_cooldown_seconds: 60,
+            active_monitor_limit: 100,
+            billing_enabled: true,
+            server_version: "18.7.0".to_string(),
+            require_two_factor_for_master_admins: false,
+        }
+    }
+}
+
+// ============================================================================
+// Domain Models
+// ============================================================================
+
+/// Numbering counters and prefixes for a project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectNumbering {
+    /// Incident counter.
+    pub incident_counter: u64,
+    /// Incident prefix.
+    pub incident_prefix: String,
+    /// Alert counter.
+    pub alert_counter: u64,
+    /// Alert prefix.
+    pub alert_prefix: String,
+    /// Scheduled maintenance counter.
+    pub scheduled_maintenance_counter: u64,
+    /// Scheduled maintenance prefix.
+    pub scheduled_maintenance_prefix: String,
+    /// Incident episode counter.
+    pub incident_episode_counter: u64,
+    /// Alert episode counter.
+    pub alert_episode_counter: u64,
+    /// Security case counter.
+    pub security_case_counter: u64,
+}
+
+impl Default for ProjectNumbering {
+    fn default() -> Self {
+        Self {
+            incident_counter: 1,
+            incident_prefix: "INC-".to_string(),
+            alert_counter: 1,
+            alert_prefix: "ALT-".to_string(),
+            scheduled_maintenance_counter: 1,
+            scheduled_maintenance_prefix: "SM-".to_string(),
+            incident_episode_counter: 1,
+            alert_episode_counter: 1,
+            security_case_counter: 1,
+        }
+    }
+}
+
+/// Billing invoice associated with a project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInvoice {
+    /// Invoice ID.
+    pub id: String,
+    /// Amount in cents.
+    pub amount_cents: i64,
+    /// Status (`paid`, `open`, `void`).
+    pub status: String,
+}
+
+/// Resolved record retention configuration for a project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRetentionConfig {
+    /// Retention in days for resolved incidents.
+    pub incident_days: u32,
+    /// Retention in days for resolved alerts.
+    pub alert_days: u32,
+    /// Retention in days for ended maintenance events.
+    pub scheduled_maintenance_days: u32,
+    /// Server-enforced maximum retention days, if any.
+    pub server_max_days: Option<u32>,
+    /// Count of resolved incidents eligible for cleanup.
+    pub eligible_incidents: u64,
+    /// Count of resolved alerts eligible for cleanup.
+    pub eligible_alerts: u64,
+}
+
+impl Default for ProjectRetentionConfig {
+    fn default() -> Self {
+        Self {
+            incident_days: 365,
+            alert_days: 180,
+            scheduled_maintenance_days: 365,
+            server_max_days: None,
+            eligible_incidents: 0,
+            eligible_alerts: 0,
+        }
+    }
+}
+
+/// Telemetry retention limits for a project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTelemetryLimits {
+    /// Max log retention days.
+    pub logs_max_days: u32,
+    /// Max metrics retention days.
+    pub metrics_max_days: u32,
+    /// Max traces retention days.
+    pub traces_max_days: u32,
+    /// Max exceptions retention days.
+    pub exceptions_max_days: u32,
+}
+
+impl Default for ProjectTelemetryLimits {
+    fn default() -> Self {
+        Self {
+            logs_max_days: 30,
+            metrics_max_days: 90,
+            traces_max_days: 30,
+            exceptions_max_days: 90,
+        }
+    }
+}
+
+/// Project entity stored by `CoreStore`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRecord {
+    /// Project UUID.
+    pub id: String,
+    /// Project name.
+    pub name: String,
+    /// Current billing plan.
+    pub plan: PlanType,
+    /// Yearly vs monthly billing interval.
+    pub is_yearly: bool,
+    /// Optional trial end epoch ms.
+    pub trial_ends_at_ms: Option<i64>,
+    /// SMS/Call balance in USD cents.
+    pub sms_or_call_balance_cents: i64,
+    /// Auto-recharge state (`Off`, `Ready`, `Failed`).
+    pub auto_recharge_state: String,
+    /// Whether SSO sign-in is required.
+    pub require_sso_for_login: bool,
+    /// Whether the project manages its members' sign-in with SSO.
+    pub manage_sign_in_with_sso: bool,
+    /// Whether the project has been deleted.
+    pub is_deleted: bool,
+    /// Whether email/SMS/call/WhatsApp sending is enabled.
+    pub can_send_email: bool,
+    /// Whether SMS sending is enabled.
+    pub can_send_sms: bool,
+    /// Whether voice call sending is enabled.
+    pub can_send_call: bool,
+    /// Whether WhatsApp sending is enabled.
+    pub can_send_whatsapp: bool,
+    /// Numbering settings.
+    pub numbering: ProjectNumbering,
+    /// Resolved record retention config.
+    pub retention: ProjectRetentionConfig,
+    /// Telemetry retention limits.
+    pub telemetry_limits: ProjectTelemetryLimits,
+    /// Invoices.
+    pub invoices: Vec<ProjectInvoice>,
+    /// Enabled/visible product keys.
+    pub visible_products: Vec<String>,
+    /// Per-user pinned product keys.
+    pub user_pinned_products: HashMap<String, Vec<String>>,
+    /// Project SAML SSO providers.
+    pub sso_providers: Vec<Value>,
+    /// Project OIDC providers.
+    pub oidc_providers: Vec<Value>,
+    /// Project onboarding configuration.
+    pub onboarding_config: Value,
+}
+
+impl ProjectRecord {
+    /// Creates a new project record with sensible defaults.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into().to_ascii_lowercase(),
+            name: name.into(),
+            plan: PlanType::Growth,
+            is_yearly: false,
+            trial_ends_at_ms: None,
+            sms_or_call_balance_cents: 5000,
+            auto_recharge_state: "Ready".to_string(),
+            require_sso_for_login: false,
+            manage_sign_in_with_sso: false,
+            is_deleted: false,
+            can_send_email: true,
+            can_send_sms: true,
+            can_send_call: true,
+            can_send_whatsapp: false,
+            numbering: ProjectNumbering::default(),
+            retention: ProjectRetentionConfig::default(),
+            telemetry_limits: ProjectTelemetryLimits::default(),
+            invoices: Vec::new(),
+            visible_products: vec![
+                "incidents".to_string(),
+                "monitors".to_string(),
+                "on-call".to_string(),
+                "status-pages".to_string(),
+            ],
+            user_pinned_products: HashMap::new(),
+            sso_providers: Vec::new(),
+            oidc_providers: Vec::new(),
+            onboarding_config: json!({ "enabled": true, "steps": ["profile", "notifications"] }),
+        }
+    }
+}
+
+/// Per-member onboarding progress.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberOnboardingState {
+    /// Whether onboarding has been completed.
+    pub completed: bool,
+    /// Whether onboarding has been deferred.
+    pub deferred: bool,
+    /// Timestamp ms when completed or deferred.
+    pub updated_at_ms: Option<i64>,
+}
+
+/// Team record within a project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRecord {
+    /// Team UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Team display name.
+    pub name: String,
+    /// When `true` (e.g. Owners), the last accepted member cannot leave or be removed.
+    pub should_have_at_least_one_member: bool,
+}
+
+/// Team membership row (accepted or pending invite).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamMemberRecord {
+    /// TeamMember UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Team UUID.
+    pub team_id: String,
+    /// Member user UUID (if user exists).
+    pub user_id: Option<String>,
+    /// Member email.
+    pub email: String,
+    /// Member display name.
+    pub name: String,
+    /// Whether invitation has been accepted.
+    pub has_accepted_invitation: bool,
+    /// Whether user has completed signup.
+    pub has_signed_up: bool,
+    /// Whether the invitation email was delivered.
+    pub invitation_email_sent: bool,
+    /// Invitation token for generating invite links.
+    pub invitation_token: String,
+}
+
+/// Stored WebAuthn credential metadata.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserWebAuthnCredential {
+    /// Credential ID.
+    pub id: String,
+    /// Human-readable label.
+    pub name: String,
+    /// Created timestamp ms.
+    pub created_at_ms: i64,
+}
+
+/// User account record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserRecord {
+    /// User UUID.
+    pub id: String,
+    /// Email address.
+    pub email: String,
+    /// Display name.
+    pub name: String,
+    /// Optional timezone.
+    pub timezone: Option<String>,
+    /// Optional company name.
+    pub company_name: Option<String>,
+    /// Whether user is a master administrator.
+    pub is_master_admin: bool,
+    /// Stored password hash (scrypt).
+    pub password_hash: Option<String>,
+    /// Password salt.
+    pub password_salt: Option<String>,
+    /// Whether user has local sign-in credentials saved.
+    pub has_local_sign_in: bool,
+    /// Whether 2FA is currently enabled by the user.
+    pub enable_two_factor_auth: bool,
+    /// Whether an admin marked 2FA required for this user.
+    pub is_two_factor_auth_required: bool,
+    /// Base32 TOTP secret (when enrolled).
+    pub totp_secret: Option<String>,
+    /// Whether TOTP device has been validated.
+    pub totp_verified: bool,
+    /// Hashed 2FA backup codes.
+    pub backup_code_hashes: Vec<String>,
+    /// Timestamp ms when backup codes were generated.
+    pub backup_codes_generated_at_ms: Option<i64>,
+    /// Registered WebAuthn credentials.
+    pub webauthn_credentials: Vec<UserWebAuthnCredential>,
+    /// Pending WebAuthn registration challenge.
+    pub pending_webauthn_challenge: Option<String>,
+    /// Timestamp ms of last successful reauthentication.
+    pub last_reauth_at_ms: Option<i64>,
+    /// Profile picture raw bytes.
+    pub profile_picture_bytes: Option<Vec<u8>>,
+    /// Profile picture MIME type.
+    pub profile_picture_mime: Option<String>,
+    /// Whether routine notification emails are reduced.
+    pub reduce_routine_emails: bool,
+    /// Active session count (non-SSO).
+    pub sessions_without_sso: u32,
+}
+
+impl UserRecord {
+    /// Creates a new user record with sensible defaults.
+    pub fn new(id: impl Into<String>, email: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into().to_ascii_lowercase(),
+            email: email.into(),
+            name: name.into(),
+            timezone: Some("UTC".to_string()),
+            company_name: None,
+            is_master_admin: false,
+            password_hash: None,
+            password_salt: None,
+            has_local_sign_in: true,
+            enable_two_factor_auth: false,
+            is_two_factor_auth_required: false,
+            totp_secret: None,
+            totp_verified: false,
+            backup_code_hashes: Vec::new(),
+            backup_codes_generated_at_ms: None,
+            webauthn_credentials: Vec::new(),
+            pending_webauthn_challenge: None,
+            last_reauth_at_ms: None,
+            profile_picture_bytes: None,
+            profile_picture_mime: None,
+            reduce_routine_emails: false,
+            sessions_without_sso: 1,
+        }
+    }
+}
+
+/// Project API key stored as hash + last-4 hint ONLY (never plaintext).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiKeyRecord {
+    /// API key UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Display name.
+    pub name: String,
+    /// Keyed HMAC-SHA256 hex digest of the plaintext API key secret.
+    pub key_hash: String,
+    /// Last 4 characters of the plaintext secret (`"ends in xxxx"`).
+    pub api_key_hint: String,
+    /// Expiration timestamp ms, if any.
+    pub expires_at_ms: Option<i64>,
+}
+
+/// The five verifiable notification channel types sharing `ChannelVerification`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VerificationChannelKind {
+    /// `/user-email`
+    Email,
+    /// `/user-sms`
+    Sms,
+    /// `/user-call`
+    Call,
+    /// `/user-whatsapp`
+    WhatsApp,
+    /// `/user-incoming-call-number`
+    IncomingCallNumber,
+}
+
+impl VerificationChannelKind {
+    /// Route prefix for this channel.
+    pub const fn route_prefix(self) -> &'static str {
+        match self {
+            Self::Email => "/user-email",
+            Self::Sms => "/user-sms",
+            Self::Call => "/user-call",
+            Self::WhatsApp => "/user-whatsapp",
+            Self::IncomingCallNumber => "/user-incoming-call-number",
+        }
+    }
+
+    /// Parses a `methodType` URL path segment from `UserNotificationMethodAdminAPI`.
+    pub fn parse_method_type(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "email" | "user-email" => Some(Self::Email),
+            "sms" | "user-sms" => Some(Self::Sms),
+            "call" | "user-call" => Some(Self::Call),
+            "whatsapp" | "user-whatsapp" => Some(Self::WhatsApp),
+            "incoming-call-number" | "user-incoming-call-number" => Some(Self::IncomingCallNumber),
+            _ => None,
+        }
+    }
+}
+
+/// Notification channel row subject to `ChannelVerification` invariants.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationChannelRecord {
+    /// Row UUID.
+    pub id: String,
+    /// Channel kind.
+    pub kind: VerificationChannelKind,
+    /// Project UUID.
+    pub project_id: String,
+    /// Owner user UUID.
+    pub user_id: String,
+    /// Destination address or phone number.
+    pub address: String,
+    /// Whether this channel is verified.
+    pub is_verified: bool,
+    /// Keyed HMAC-SHA256 digest of the 6-digit code (`None` when burned or verified).
+    pub verification_code_digest: Option<String>,
+    /// Expiration timestamp ms (`None` treated as expired).
+    pub verification_code_expires_at_ms: Option<i64>,
+    /// Count of failed verification attempts against the current challenge.
+    pub verification_failed_attempts: u32,
+    /// Timestamp ms when the latest verification code was sent.
+    pub verification_code_sent_at_ms: Option<i64>,
+    /// Optional last delivery failure reason.
+    pub last_send_error: Option<String>,
+    /// Count of notification/on-call rules referencing this channel (for deletion impact).
+    pub referenced_by_rules_count: u32,
+}
+
+/// Telegram notification channel record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramChannelRecord {
+    /// Row UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Owner user UUID.
+    pub user_id: String,
+    /// Chat ID or username.
+    pub chat_id: String,
+    /// Verification token/link info.
+    pub verification_token: String,
+    /// Whether verified.
+    pub is_verified: bool,
+    /// Timestamp ms when last sent.
+    pub sent_at_ms: Option<i64>,
+}
+
+/// Testable workspace/webhook notification channel (`Slack`, `MicrosoftTeams`, `Mattermost`, `Webhook`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestableChannelRecord {
+    /// Row UUID.
+    pub id: String,
+    /// Channel kind (`slack`, `microsoft-teams`, `mattermost`, `webhook`).
+    pub kind: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Owner user UUID.
+    pub user_id: String,
+    /// Target URL or workspace channel identifier.
+    pub target: String,
+}
+
+/// Registered mobile/web push device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushDeviceRecord {
+    /// Device UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Owner user UUID.
+    pub user_id: String,
+    /// Push token / endpoint.
+    pub device_token: String,
+    /// Platform (`ios`, `android`, `web`).
+    pub platform: String,
+    /// Whether verified.
+    pub is_verified: bool,
+    /// Whether critical alerts are enabled.
+    pub critical_alerts_enabled: bool,
+    /// Critical alert preferences payload.
+    pub critical_alert_preferences: Value,
+}
+
+/// Custom notification channel record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomNotificationChannelRecord {
+    /// Channel UUID.
+    pub id: String,
+    /// Project UUID (or `None` for instance-level).
+    pub project_id: Option<String>,
+    /// Display name.
+    pub name: String,
+    /// Channel type.
+    pub channel_type: String,
+    /// Whether enabled.
+    pub enabled: bool,
+}
+
+/// Stored file record for `FileAPI`, `CustomFieldFileAPI`, and `PacketCaptureAPI`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredFileRecord {
+    /// File UUID.
+    pub id: String,
+    /// Owning project UUID (`FileOwnership`).
+    pub project_id: Option<String>,
+    /// Uploader user UUID.
+    pub uploader_user_id: Option<String>,
+    /// Non-enumerable inline image access token.
+    pub image_access_token: Option<String>,
+    /// Whether file is intentionally public (e.g. published image or icon).
+    pub is_public: bool,
+    /// Whether file is a public icon.
+    pub is_icon: bool,
+    /// Original file name.
+    pub name: String,
+    /// MIME content type.
+    pub mime_type: String,
+    /// Raw file bytes.
+    pub bytes: Vec<u8>,
+    /// Project IDs where a caller-readable record references this inline image.
+    pub readable_record_project_ids: Vec<String>,
+}
+
+/// Record holding custom field values for `CustomFieldFileAPI`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomFieldRecordEntry {
+    /// Project UUID.
+    pub project_id: String,
+    /// Route name (`incident`, `monitor`, etc.).
+    pub record_kind: String,
+    /// Record UUID.
+    pub record_id: String,
+    /// Users allowed to read this record and its custom fields (empty = any project member with read permission).
+    pub allowed_reader_user_ids: Option<Vec<String>>,
+    /// Whether caller can read custom fields on this record.
+    pub custom_fields_readable: bool,
+    /// File UUIDs currently held in File / Multiple-files custom fields of this record.
+    pub held_file_ids: Vec<String>,
+}
+
+/// Option usage entry for `CustomFieldDefinitionAPI`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomFieldOptionCount {
+    /// Option value.
+    pub value: String,
+    /// Number of records holding this value.
+    pub count: u64,
+}
+
+/// Copier reference for `CustomFieldDefinitionAPI`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomFieldCopier {
+    /// Copying resource name.
+    pub resource: String,
+    /// Copying field name.
+    pub field_name: String,
+}
+
+/// Custom field definition entry for `option-usage`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomFieldDefinitionEntry {
+    /// Definition UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// CRUD table path (e.g. `"/incident-custom-field"`).
+    pub table_path: String,
+    /// Option value counts.
+    pub values: Vec<CustomFieldOptionCount>,
+    /// Other resource fields copying this field.
+    pub copied_by: Vec<CustomFieldCopier>,
+}
+
+/// Server alert destination in `GlobalConfig`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerAlertDestination {
+    /// Destination UUID.
+    pub id: String,
+    /// Kind (`email`, `webhook`, `slack`).
+    pub kind: String,
+    /// Target address or URL.
+    pub target: String,
+}
+
+/// Global installation configuration state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalConfigState {
+    /// Whether SMTP/email is configured.
+    pub email_configured: bool,
+    /// Whether Twilio SMS/call is configured.
+    pub twilio_configured: bool,
+    /// Setup checklist choices by step key.
+    pub setup_checklist_choices: BTreeMap<String, String>,
+    /// Whether setup checklist is hidden.
+    pub setup_checklist_hidden: bool,
+    /// Server alert destinations.
+    pub server_alert_destinations: Vec<ServerAlertDestination>,
+    /// Server-wide enabled product flags.
+    pub server_products: BTreeMap<String, bool>,
+    /// Hash of the active Master API Key (NEVER plaintext).
+    pub master_api_key_hash: Option<String>,
+    /// Last-4 hint of Master API Key.
+    pub master_api_key_hint: Option<String>,
+    /// Recent email log entries.
+    pub email_logs: Vec<Value>,
+}
+
+impl Default for GlobalConfigState {
+    fn default() -> Self {
+        let mut server_products = BTreeMap::new();
+        for key in [
+            "incidents",
+            "alerts",
+            "monitors",
+            "on-call",
+            "status-pages",
+            "network",
+            "kubernetes",
+            "cloud",
+        ] {
+            server_products.insert(key.to_string(), true);
+        }
+        Self {
+            email_configured: true,
+            twilio_configured: true,
+            setup_checklist_choices: BTreeMap::new(),
+            setup_checklist_hidden: false,
+            server_alert_destinations: Vec::new(),
+            server_products,
+            master_api_key_hash: None,
+            master_api_key_hint: None,
+            email_logs: Vec::new(),
+        }
+    }
+}
+
+/// Kind of custom domain sharing `CustomDomainRoutes`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CustomDomainKind {
+    /// `/status-page-domain`
+    StatusPage,
+    /// `/dashboard-domain`
+    Dashboard,
+    /// `/form-domain`
+    Form,
+}
+
+impl CustomDomainKind {
+    /// CRUD route prefix.
+    pub const fn crud_path(self) -> &'static str {
+        match self {
+            Self::StatusPage => "/status-page-domain",
+            Self::Dashboard => "/dashboard-domain",
+            Self::Form => "/form-domain",
+        }
+    }
+
+    /// Parent ID parameter name.
+    pub const fn parent_column(self) -> &'static str {
+        match self {
+            Self::StatusPage => "statusPageId",
+            Self::Dashboard => "dashboardId",
+            Self::Form => "formId",
+        }
+    }
+
+    /// Environment variable naming the CNAME record.
+    pub const fn cname_env_var(self) -> &'static str {
+        match self {
+            Self::StatusPage | Self::Form => "STATUS_PAGE_CNAME_RECORD",
+            Self::Dashboard => "DASHBOARD_CNAME_RECORD",
+        }
+    }
+
+    /// Helm value naming the CNAME record.
+    pub const fn cname_helm_value(self) -> &'static str {
+        match self {
+            Self::StatusPage | Self::Form => "statusPage.cnameRecord",
+            Self::Dashboard => "dashboard.cnameRecord",
+        }
+    }
+
+    /// Required update permissions in addition to ProjectOwner / ProjectAdmin.
+    pub const fn update_permissions(self) -> &'static [&'static str] {
+        match self {
+            Self::StatusPage => &["ProjectOwner", "ProjectAdmin", "EditStatusPageDomain"],
+            Self::Dashboard => &["ProjectOwner", "ProjectAdmin", "EditDashboardDomain"],
+            Self::Form => &["ProjectOwner", "ProjectAdmin", "EditFormDomain"],
+        }
+    }
+}
+
+/// Custom domain record for StatusPage, Dashboard, or Form.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomDomainRecord {
+    /// Domain UUID.
+    pub id: String,
+    /// Kind (`StatusPage`, `Dashboard`, `Form`).
+    pub kind: CustomDomainKind,
+    /// Project UUID.
+    pub project_id: String,
+    /// Parent entity UUID (`statusPageId`, `dashboardId`, or `formId`).
+    pub parent_id: String,
+    /// Full FQDN (e.g. `status.acme.com`).
+    pub full_domain: String,
+    /// CNAME verification token.
+    pub cname_verification_token: String,
+    /// Whether CNAME has been verified.
+    pub is_cname_verified: bool,
+    /// Whether SSL has been provisioned.
+    pub is_ssl_provisioned: bool,
+    /// Whether a custom certificate is uploaded.
+    pub is_custom_certificate: bool,
+    /// Optional label IDs restricting update scope.
+    pub label_ids: Vec<String>,
+    /// Certificate summary metadata.
+    pub certificate_status: String,
+}
+
+/// Apex verified domain record for `DomainAPI`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomainRecord {
+    /// Domain UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Apex domain name.
+    pub domain: String,
+    /// TXT verification token.
+    pub verification_token: String,
+    /// Whether TXT record is verified.
+    pub is_verified: bool,
+}
+
+/// ACME HTTP-01 challenge record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcmeChallengeRecord {
+    /// Challenge token.
+    pub token: String,
+    /// Key authorization challenge string.
+    pub challenge: String,
+}
+
+// ============================================================================
+// Wave 2 Domain Models: Monitors, Probes, Packet Captures, Network, Inventory
+// ============================================================================
+
+/// Monitor entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorRecord {
+    /// Monitor UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Monitor display name.
+    pub name: String,
+    /// Monitor type (`Website`, `API`, `SyntheticMonitor`, `CustomJavaScriptCode`, `Server`, etc.).
+    pub monitor_type: String,
+    /// Current status ID.
+    pub current_monitor_status_id: String,
+    /// Whether monitoring is active (not disabled).
+    pub is_active: bool,
+    /// Whether monitoring is temporarily turned off.
+    pub is_monitoring_off: bool,
+    /// Linked monitor template ID, if any.
+    pub monitor_template_id: Option<String>,
+    /// Linked network device ID, if any.
+    pub network_device_id: Option<String>,
+    /// Assigned probe IDs.
+    pub probe_ids: Vec<String>,
+    /// Suggested cloud resource IDs.
+    pub suggested_cloud_resources: Vec<String>,
+}
+
+/// Single status transition row for `MonitorStatusTimelineEngine`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorStatusTimelineRow {
+    /// Timeline row UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Monitor UUID.
+    pub monitor_id: String,
+    /// Monitor status UUID.
+    pub monitor_status_id: String,
+    /// Whether this status counts as operational/up.
+    pub is_operational: bool,
+    /// When `true`, excluded from uptime/SLO denominators!
+    pub is_monitoring_off: bool,
+    /// Start epoch ms (inclusive).
+    pub starts_at_ms: i64,
+    /// End epoch ms (exclusive; `None` means currently active).
+    pub ends_at_ms: Option<i64>,
+    /// State change log (Synthetic monitor screenshots stripped before storage).
+    pub state_change_log: Option<Value>,
+}
+
+/// Monitor template record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTemplateRecord {
+    /// Template UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Template name.
+    pub name: String,
+    /// Linked monitor UUIDs.
+    pub linked_monitor_ids: Vec<String>,
+    /// Last synced epoch ms.
+    pub last_synced_at_ms: Option<i64>,
+}
+
+/// Monitor template rollout change job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTemplateChangeRecord {
+    /// Change job UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Template UUID.
+    pub monitor_template_id: String,
+    /// Status (`Running`, `Completed`, `Stopped`, `Failed`).
+    pub status: String,
+    /// Monitor IDs updated.
+    pub target_monitor_ids: Vec<String>,
+    /// Retry counter.
+    pub retry_count: u32,
+}
+
+/// Monitor group record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorGroupRecord {
+    /// MonitorGroup UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Display name.
+    pub name: String,
+    /// Member monitor UUIDs.
+    pub monitor_ids: Vec<String>,
+}
+
+/// Probe entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeRecord {
+    /// Probe UUID.
+    pub id: String,
+    /// Owning project UUID (`None` for global probes).
+    pub project_id: Option<String>,
+    /// Probe display name.
+    pub name: String,
+    /// Whether this is a global probe.
+    pub is_global_probe: bool,
+    /// Connection status (`Connected`, `Disconnected`).
+    pub connection_status: String,
+    /// Device poll capacity ceiling.
+    pub device_poll_capacity: u32,
+    /// Active polled device count.
+    pub active_device_polls: u32,
+    /// Self-check results.
+    pub self_checks: Vec<Value>,
+    /// Latest key refusal record, if any.
+    pub key_refusal: Option<Value>,
+    /// Recent problem entries.
+    pub recent_problems: Vec<Value>,
+}
+
+/// Packet capture record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PacketCaptureRecord {
+    /// PacketCapture UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Capture name.
+    pub name: String,
+    /// Network interface name.
+    pub interface_name: String,
+    /// BPF filter expression.
+    pub bpf_filter: String,
+    /// Probe UUID running the capture.
+    pub probe_id: String,
+    /// Optional network device UUID.
+    pub network_device_id: Option<String>,
+    /// Status (`Pending`, `Running`, `Stopping`, `Completed`, `Failed`).
+    pub status: String,
+    /// Number of captured packets.
+    pub packet_count: u64,
+    /// Stored pcap File UUID (must satisfy `FileOwnership`).
+    pub file_id: Option<String>,
+}
+
+/// Audit log entry written by domain operations (e.g. packet capture download).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogEntry {
+    /// Monotonic sequence number (proves ordering, e.g. audit written before bytes returned).
+    pub sequence: u64,
+    /// Project UUID.
+    pub project_id: String,
+    /// Action name (e.g. `"PacketCapture.Download"`, `"PacketCapture.Stop"`).
+    pub action: String,
+    /// Target record UUID.
+    pub item_id: String,
+    /// Actor attribution (`User`, `APIKey`, etc.).
+    pub actor_type: String,
+    /// Optional actor UUID.
+    pub actor_id: Option<String>,
+    /// Timestamp ms.
+    pub recorded_at_ms: i64,
+}
+
+/// Network site record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkSiteRecord {
+    /// Site UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Site name.
+    pub name: String,
+    /// Optional parent site UUID.
+    pub parent_site_id: Option<String>,
+    /// Latitude for map view.
+    pub latitude: Option<f64>,
+    /// Longitude for map view.
+    pub longitude: Option<f64>,
+    /// Active maintenance window count.
+    pub active_maintenance_windows: u32,
+}
+
+/// Network device record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDeviceRecord {
+    /// Device UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Device name.
+    pub name: String,
+    /// Management IP address.
+    pub ip_address: String,
+    /// Optional site UUID.
+    pub site_id: Option<String>,
+    /// Status (`Up`, `Down`, `Degraded`).
+    pub status: String,
+    /// Latency in ms.
+    pub latency_ms: f64,
+    /// Connected neighbor device IDs for topology.
+    pub neighbor_device_ids: Vec<String>,
+}
+
+/// Discovered network device record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDiscoveredDeviceRecord {
+    /// Discovered device UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Discovery scan UUID.
+    pub scan_id: String,
+    /// Hostname or IP.
+    pub hostname: String,
+    /// IP address.
+    pub ip_address: String,
+    /// Whether hidden from topology map.
+    pub hidden_from_map: bool,
+}
+
+/// Network discovery import job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDiscoveryImportRecord {
+    /// Import job UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Optional scan UUID.
+    pub scan_id: Option<String>,
+    /// Status (`Running`, `Completed`, `Stopped`).
+    pub status: String,
+    /// Imported device count.
+    pub imported_count: u32,
+    /// Retry counter.
+    pub retry_count: u32,
+}
+
+/// Host record for `HostAPI`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostRecord {
+    /// Host UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Hostname.
+    pub hostname: String,
+    /// Linked cloud resource UUID, if any.
+    pub cloud_resource_id: Option<String>,
+    /// Whether the host currently needs attention.
+    pub needs_attention: bool,
+    /// Reason for attention, if any.
+    pub attention_reason: Option<String>,
+}
+
+/// Host log session lines.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostLogSessionRecord {
+    /// Session UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Host UUID.
+    pub host_id: String,
+    /// Log lines.
+    pub lines: Vec<String>,
+}
+
+/// OpenStack project notice record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenStackNoticeRecord {
+    /// Notice UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// OpenStack cloud UUID.
+    pub cloud_id: String,
+    /// Notice title.
+    pub title: String,
+    /// Whether enabled.
+    pub enabled: bool,
+}
+
+/// Cloud connection record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudConnectionRecord {
+    /// Connection UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Cloud provider (`aws`, `gcp`, `azure`).
+    pub provider: String,
+    /// Whether streaming is currently enabled.
+    pub is_streaming: bool,
+    /// Hashed stream key (NEVER plaintext).
+    pub stream_key_hash: Option<String>,
+    /// Last-4 stream key hint.
+    pub stream_key_hint: Option<String>,
+}
+
+/// Resource AI agent state shared by `KubernetesClusterAiAccessAPI` & `ResourceAiAccessAPI`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceAiAgentRecord {
+    /// Project UUID.
+    pub project_id: String,
+    /// Resource type (e.g. `"kubernetes-cluster"`, `"host"`, `"aws-account"`).
+    pub resource_type: String,
+    /// Resource UUID.
+    pub resource_id: String,
+    /// Whether agent is connected.
+    pub connected: bool,
+    /// Hashed agent key (NEVER plaintext).
+    pub agent_key_hash: Option<String>,
+    /// Agent key hint.
+    pub agent_key_hint: Option<String>,
+    /// Number of resets performed.
+    pub reset_count: u32,
+}
+
+// ============================================================================
+// External Provider Traits & Reference In-Memory Implementations
+// ============================================================================
+
+/// Outcome of a DNS CNAME or TXT verification check.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsVerificationOutcome {
+    /// Whether the expected DNS record was found.
+    pub verified: bool,
+    /// Observed DNS values.
+    pub observed_records: Vec<String>,
+    /// Human-readable message describing the check.
+    pub message: String,
+}
+
+/// Pluggable DNS CNAME/TXT verification service.
+#[async_trait]
+pub trait DomainVerifier: Send + Sync + std::fmt::Debug {
+    /// Verifies that `full_domain` CNAMEs to `expected_cname`.
+    async fn verify_cname(
+        &self,
+        full_domain: &str,
+        expected_cname: &str,
+    ) -> Result<DnsVerificationOutcome, DomainError>;
+
+    /// Verifies that `domain` publishes TXT `token`.
+    async fn verify_txt(
+        &self,
+        domain: &str,
+        token: &str,
+    ) -> Result<DnsVerificationOutcome, DomainError>;
+}
+
+/// Reference in-memory `DomainVerifier`.
+#[derive(Debug, Default)]
+pub struct InMemoryDomainVerifier {
+    /// Domains explicitly configured as failing CNAME verification.
+    pub failing_domains: RwLock<HashSet<String>>,
+}
+
+#[async_trait]
+impl DomainVerifier for InMemoryDomainVerifier {
+    async fn verify_cname(
+        &self,
+        full_domain: &str,
+        expected_cname: &str,
+    ) -> Result<DnsVerificationOutcome, DomainError> {
+        if self.failing_domains.read().contains(full_domain) {
+            return Ok(DnsVerificationOutcome {
+                verified: false,
+                observed_records: Vec::new(),
+                message: format!(
+                    "CNAME record for {full_domain} does not point to {expected_cname}."
+                ),
+            });
+        }
+        Ok(DnsVerificationOutcome {
+            verified: true,
+            observed_records: vec![expected_cname.to_string()],
+            message: format!("CNAME record for {full_domain} points to {expected_cname}."),
+        })
+    }
+
+    async fn verify_txt(
+        &self,
+        domain: &str,
+        token: &str,
+    ) -> Result<DnsVerificationOutcome, DomainError> {
+        if self.failing_domains.read().contains(domain) {
+            return Ok(DnsVerificationOutcome {
+                verified: false,
+                observed_records: Vec::new(),
+                message: format!("TXT record for {domain} did not match."),
+            });
+        }
+        Ok(DnsVerificationOutcome {
+            verified: true,
+            observed_records: vec![token.to_string()],
+            message: format!("TXT record for {domain} verified."),
+        })
+    }
+}
+
+/// Pluggable live DNS diagnostics checker.
+#[async_trait]
+pub trait DnsChecker: Send + Sync + std::fmt::Debug {
+    /// Returns structured DNS diagnostics for `full_domain`.
+    async fn check_dns(
+        &self,
+        full_domain: &str,
+        expected_cname: &str,
+    ) -> Result<Value, DomainError>;
+}
+
+/// Reference in-memory `DnsChecker`.
+#[derive(Debug, Default)]
+pub struct InMemoryDnsChecker;
+
+#[async_trait]
+impl DnsChecker for InMemoryDnsChecker {
+    async fn check_dns(
+        &self,
+        full_domain: &str,
+        expected_cname: &str,
+    ) -> Result<Value, DomainError> {
+        Ok(json!({
+            "domain": full_domain,
+            "expectedCname": expected_cname,
+            "found": true,
+            "records": [expected_cname],
+        }))
+    }
+}
+
+/// Pluggable SSL certificate ordering / reissuance provider.
+#[async_trait]
+pub trait SslOrderer: Send + Sync + std::fmt::Debug {
+    /// Orders an ACME certificate for `full_domain`.
+    async fn order_certificate(
+        &self,
+        domain_id: &str,
+        full_domain: &str,
+        on_demand: bool,
+    ) -> Result<Value, DomainError>;
+
+    /// Reissues an existing ACME certificate for `full_domain`.
+    async fn reissue_certificate(
+        &self,
+        domain_id: &str,
+        full_domain: &str,
+    ) -> Result<Value, DomainError>;
+}
+
+/// Reference in-memory `SslOrderer`.
+#[derive(Debug, Default)]
+pub struct InMemorySslOrderer {
+    /// Ordered domain IDs recorded for assertions.
+    pub ordered_ids: RwLock<Vec<String>>,
+}
+
+#[async_trait]
+impl SslOrderer for InMemorySslOrderer {
+    async fn order_certificate(
+        &self,
+        domain_id: &str,
+        full_domain: &str,
+        on_demand: bool,
+    ) -> Result<Value, DomainError> {
+        self.ordered_ids.write().push(domain_id.to_string());
+        Ok(json!({
+            "domainId": domain_id,
+            "domain": full_domain,
+            "status": "ordered",
+            "onDemand": on_demand,
+        }))
+    }
+
+    async fn reissue_certificate(
+        &self,
+        domain_id: &str,
+        full_domain: &str,
+    ) -> Result<Value, DomainError> {
+        self.ordered_ids.write().push(domain_id.to_string());
+        Ok(json!({
+            "domainId": domain_id,
+            "domain": full_domain,
+            "status": "reissued",
+        }))
+    }
+}
+
+/// Pluggable AI natural-language-to-query converter for `MonitorAPI`.
+#[async_trait]
+pub trait AiQueryConverter: Send + Sync + std::fmt::Debug {
+    /// Converts a prompt or foreign monitor query into a OneUptime monitor query.
+    async fn convert_query(
+        &self,
+        project_id: &str,
+        source_query: &str,
+        source_format: &str,
+    ) -> Result<Value, DomainError>;
+}
+
+/// Reference in-memory `AiQueryConverter`.
+#[derive(Debug, Default)]
+pub struct InMemoryAiQueryConverter;
+
+#[async_trait]
+impl AiQueryConverter for InMemoryAiQueryConverter {
+    async fn convert_query(
+        &self,
+        project_id: &str,
+        source_query: &str,
+        source_format: &str,
+    ) -> Result<Value, DomainError> {
+        Ok(json!({
+            "projectId": project_id,
+            "sourceFormat": source_format,
+            "convertedQuery": format!("oneuptime_metric({source_query})"),
+            "confidence": 0.95,
+        }))
+    }
+}
+
+/// Pluggable probe notification dispatcher (packet capture stops, monitor refreshes).
+#[async_trait]
+pub trait ProbeNotifier: Send + Sync + std::fmt::Debug {
+    /// Requests a probe to stop an in-flight packet capture.
+    async fn request_packet_capture_stop(
+        &self,
+        project_id: &str,
+        probe_id: &str,
+        capture_id: &str,
+    ) -> Result<(), DomainError>;
+
+    /// Triggers an immediate monitor check refresh.
+    async fn trigger_monitor_refresh(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+    ) -> Result<Value, DomainError>;
+}
+
+/// Reference in-memory `ProbeNotifier`.
+#[derive(Debug, Default)]
+pub struct InMemoryProbeNotifier {
+    /// Stopped capture IDs recorded for assertions.
+    pub stopped_captures: RwLock<Vec<String>>,
+}
+
+#[async_trait]
+impl ProbeNotifier for InMemoryProbeNotifier {
+    async fn request_packet_capture_stop(
+        &self,
+        _project_id: &str,
+        _probe_id: &str,
+        capture_id: &str,
+    ) -> Result<(), DomainError> {
+        self.stopped_captures.write().push(capture_id.to_string());
+        Ok(())
+    }
+
+    async fn trigger_monitor_refresh(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+    ) -> Result<Value, DomainError> {
+        Ok(json!({
+            "projectId": project_id,
+            "monitorId": monitor_id,
+            "refreshed": true,
+        }))
+    }
+}
+
+/// Pluggable GitHub App OAuth & installation client.
+#[async_trait]
+pub trait GitHubClient: Send + Sync + std::fmt::Debug {
+    /// Exchanges an OAuth callback `code` for installation metadata.
+    async fn exchange_oauth_code(&self, code: &str, state: &str) -> Result<Value, DomainError>;
+    /// Builds the GitHub App installation URL.
+    async fn build_install_url(
+        &self,
+        project_id: &str,
+        connect_existing: bool,
+    ) -> Result<String, DomainError>;
+    /// Lists GitHub installations available to `user_id`.
+    async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError>;
+}
+
+/// Reference in-memory `GitHubClient`.
+#[derive(Debug, Default)]
+pub struct InMemoryGitHubClient;
+
+#[async_trait]
+impl GitHubClient for InMemoryGitHubClient {
+    async fn exchange_oauth_code(&self, code: &str, state: &str) -> Result<Value, DomainError> {
+        Ok(json!({
+            "connected": true,
+            "code": code,
+            "state": state,
+            "installationId": "10042",
+        }))
+    }
+
+    async fn build_install_url(
+        &self,
+        project_id: &str,
+        connect_existing: bool,
+    ) -> Result<String, DomainError> {
+        let mode = if connect_existing {
+            "connect-existing"
+        } else {
+            "install"
+        };
+        Ok(format!(
+            "https://github.com/apps/oneuptime/installations/new?state={project_id}:{mode}"
+        ))
+    }
+
+    async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError> {
+        Ok(vec![json!({
+            "installationId": "10042",
+            "accountLogin": "acme-org",
+            "requestedBy": user_id,
+        })])
+    }
+}
+
+/// Pluggable network controller prober (Meraki / UniFi / Cisco Catalyst).
+#[async_trait]
+pub trait ControllerProber: Send + Sync + std::fmt::Debug {
+    /// Tests credentials against a network controller.
+    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError>;
+    /// Reads current inventory from a network controller connection.
+    async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError>;
+}
+
+/// Reference in-memory `ControllerProber`.
+#[derive(Debug, Default)]
+pub struct InMemoryControllerProber;
+
+#[async_trait]
+impl ControllerProber for InMemoryControllerProber {
+    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError> {
+        let controller_type = payload
+            .get("controllerType")
+            .and_then(Value::as_str)
+            .unwrap_or("meraki");
+        Ok(json!({
+            "ok": true,
+            "controllerType": controller_type,
+            "reachable": true,
+        }))
+    }
+
+    async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError> {
+        Ok(json!({
+            "projectId": project_id,
+            "connectionId": connection_id,
+            "devicesDiscovered": 4,
+            "status": "ok",
+        }))
+    }
+}
+
+/// Pluggable cloud connection and Resource AI Agent client.
+#[async_trait]
+pub trait CloudConnectionClient: Send + Sync + std::fmt::Debug {
+    /// Tests cloud account credentials.
+    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError>;
+    /// Triggers immediate sync for a cloud connection.
+    async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError>;
+    /// Runs read-only diagnostic test commands through a Resource AI Agent.
+    async fn run_ai_access_test(
+        &self,
+        resource_type: &str,
+        resource_id: &str,
+    ) -> Result<Vec<Value>, DomainError>;
+}
+
+/// Reference in-memory `CloudConnectionClient`.
+#[derive(Debug, Default)]
+pub struct InMemoryCloudConnectionClient;
+
+#[async_trait]
+impl CloudConnectionClient for InMemoryCloudConnectionClient {
+    async fn test_connection(&self, payload: &Value) -> Result<Value, DomainError> {
+        let provider = payload
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("aws");
+        Ok(json!({
+            "ok": true,
+            "provider": provider,
+            "accountVerified": true,
+        }))
+    }
+
+    async fn read_now(&self, project_id: &str, connection_id: &str) -> Result<Value, DomainError> {
+        Ok(json!({
+            "projectId": project_id,
+            "connectionId": connection_id,
+            "resourcesSynced": 12,
+        }))
+    }
+
+    async fn run_ai_access_test(
+        &self,
+        resource_type: &str,
+        resource_id: &str,
+    ) -> Result<Vec<Value>, DomainError> {
+        Ok(vec![json!({
+            "resourceType": resource_type,
+            "resourceId": resource_id,
+            "command": "status-check",
+            "exitCode": 0,
+            "output": "ok",
+        })])
+    }
+}
+
+// ============================================================================
+// Per-Monitor State Change Mutex Registry
+// ============================================================================
+
+/// Per-monitor asynchronous mutex registry (`StateChangeLock`).
+#[derive(Debug, Default)]
+pub struct MonitorLockRegistry {
+    locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl MonitorLockRegistry {
+    /// Returns the dedicated async mutex for `monitor_id`.
+    pub fn lock_for(&self, monitor_id: &str) -> Arc<Mutex<()>> {
+        let key = monitor_id.trim().to_ascii_lowercase();
+        if let Some(existing) = self.locks.read().get(&key) {
+            return Arc::clone(existing);
+        }
+        let mut guard = self.locks.write();
+        Arc::clone(guard.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
+    }
+}
+
+// ============================================================================
+// CoreStore Trait + InMemoryCoreStore
+// ============================================================================
+
+/// Result of atomically incrementing failed verification attempts on a channel row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedAttemptIncrement {
+    /// New failed attempt count after increment.
+    pub failed_attempts: u32,
+    /// `true` when crossing `max_attempts` burned the stored challenge digest.
+    pub challenge_burned: bool,
+}
+
+/// Pluggable persistence backend for all Wave 1 & Wave 2 domain entities.
+#[async_trait]
+pub trait CoreStore: Send + Sync + std::fmt::Debug {
+    // --- Projects & Onboarding ---
+    /// Fetches a project by ID.
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError>;
+    /// Saves (inserts or updates) a project record.
+    async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError>;
+    /// Lists all non-deleted projects.
+    async fn list_projects(&self) -> Result<Vec<ProjectRecord>, DomainError>;
+    /// Fetches a user's onboarding state in a project.
+    async fn get_member_onboarding(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<MemberOnboardingState, DomainError>;
+    /// Saves a user's onboarding state in a project.
+    async fn set_member_onboarding(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        state: MemberOnboardingState,
+    ) -> Result<(), DomainError>;
+
+    // --- Teams & Team Members ---
+    /// Fetches a team by ID.
+    async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError>;
+    /// Lists all teams in a project.
+    async fn list_teams_in_project(&self, project_id: &str)
+        -> Result<Vec<TeamRecord>, DomainError>;
+    /// Fetches a team member row by ID.
+    async fn get_team_member(&self, id: &str) -> Result<Option<TeamMemberRecord>, DomainError>;
+    /// Lists all team member rows in a project.
+    async fn list_team_members_in_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<TeamMemberRecord>, DomainError>;
+    /// Lists all team member rows for a given user across all projects.
+    async fn list_team_members_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<TeamMemberRecord>, DomainError>;
+    /// Lists all team member rows across all projects.
+    async fn list_all_team_members(&self) -> Result<Vec<TeamMemberRecord>, DomainError>;
+    /// Inserts or updates a team member row.
+    async fn upsert_team_member(&self, member: TeamMemberRecord) -> Result<(), DomainError>;
+    /// Deletes a team member row by ID.
+    async fn delete_team_member(&self, id: &str) -> Result<bool, DomainError>;
+    /// Checks whether `user_id` is an accepted active member of `project_id`.
+    async fn is_active_project_member(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, DomainError>;
+
+    // --- Users, API Keys & Notification Channels ---
+    /// Fetches a user by ID.
+    async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError>;
+    /// Lists all users.
+    async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError>;
+    /// Inserts or updates a user.
+    async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError>;
+    /// Fetches an API key by ID.
+    async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError>;
+    /// Inserts or updates an API key (hash-only!).
+    async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError>;
+    /// Fetches a verifiable notification channel row by ID & kind.
+    async fn get_notification_channel(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+    ) -> Result<Option<NotificationChannelRecord>, DomainError>;
+    /// Lists verifiable notification channels for a user in a project.
+    async fn list_notification_channels_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<NotificationChannelRecord>, DomainError>;
+    /// Inserts or updates a verifiable notification channel row.
+    async fn upsert_notification_channel(
+        &self,
+        record: NotificationChannelRecord,
+    ) -> Result<(), DomainError>;
+    /// Deletes a verifiable notification channel row by ID & kind.
+    async fn delete_notification_channel(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+    ) -> Result<bool, DomainError>;
+    /// Atomically increments `verification_failed_attempts` and burns challenge digest if `>= max_attempts`.
+    async fn atomic_record_failed_verification_attempt(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+        max_attempts: u32,
+    ) -> Result<FailedAttemptIncrement, DomainError>;
+    /// Fetches a Telegram channel row.
+    async fn get_telegram_channel(
+        &self,
+        id: &str,
+    ) -> Result<Option<TelegramChannelRecord>, DomainError>;
+    /// Inserts or updates a Telegram channel row.
+    async fn upsert_telegram_channel(
+        &self,
+        record: TelegramChannelRecord,
+    ) -> Result<(), DomainError>;
+    /// Fetches a testable workspace/webhook channel row.
+    async fn get_testable_channel(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<TestableChannelRecord>, DomainError>;
+    /// Fetches a push device row.
+    async fn get_push_device(&self, id: &str) -> Result<Option<PushDeviceRecord>, DomainError>;
+    /// Lists push devices for a user.
+    async fn list_push_devices_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<PushDeviceRecord>, DomainError>;
+    /// Inserts or updates a push device.
+    async fn upsert_push_device(&self, device: PushDeviceRecord) -> Result<(), DomainError>;
+    /// Deletes a push device by ID.
+    async fn delete_push_device(&self, id: &str) -> Result<bool, DomainError>;
+    /// Lists custom notification channels for a project (or instance-level when `None`).
+    async fn list_custom_notification_channels(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError>;
+
+    // --- Files, Custom Fields, Global Config, Domains & GitHub ---
+    /// Fetches a stored file by ID.
+    async fn get_file_by_id(&self, id: &str) -> Result<Option<StoredFileRecord>, DomainError>;
+    /// Fetches a stored file by inline image access token.
+    async fn get_file_by_access_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<StoredFileRecord>, DomainError>;
+    /// Fetches a custom field record entry for `CustomFieldFileAPI`.
+    async fn get_custom_field_record(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+    ) -> Result<Option<CustomFieldRecordEntry>, DomainError>;
+    /// Fetches a custom field definition entry for `option-usage`.
+    async fn get_custom_field_definition(
+        &self,
+        table_path: &str,
+        field_id: &str,
+    ) -> Result<Option<CustomFieldDefinitionEntry>, DomainError>;
+    /// Reads global config state.
+    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError>;
+    /// Saves global config state.
+    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError>;
+    /// Fetches a custom domain by kind and ID.
+    async fn get_custom_domain(
+        &self,
+        kind: CustomDomainKind,
+        id: &str,
+    ) -> Result<Option<CustomDomainRecord>, DomainError>;
+    /// Lists custom domains for a parent entity.
+    async fn list_custom_domains_for_parent(
+        &self,
+        kind: CustomDomainKind,
+        parent_id: &str,
+    ) -> Result<Vec<CustomDomainRecord>, DomainError>;
+    /// Updates a custom domain record.
+    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError>;
+    /// Fetches an apex domain record.
+    async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError>;
+    /// Updates an apex domain record.
+    async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError>;
+    /// Fetches an ACME challenge by token.
+    async fn get_acme_challenge(
+        &self,
+        token: &str,
+    ) -> Result<Option<AcmeChallengeRecord>, DomainError>;
+    /// Records an inbound verified GitHub webhook event.
+    async fn record_github_webhook(
+        &self,
+        event_name: &str,
+        payload: Value,
+    ) -> Result<(), DomainError>;
+
+    // --- Wave 2: Monitors, Probes, Packet Captures, Audit ---
+    /// Fetches a monitor by ID.
+    async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError>;
+    /// Lists all monitors in a project.
+    async fn list_monitors_in_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorRecord>, DomainError>;
+    /// Lists all monitors across all projects.
+    async fn list_all_monitors(&self) -> Result<Vec<MonitorRecord>, DomainError>;
+    /// Inserts or updates a monitor.
+    async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError>;
+    /// Lists status timeline rows for a monitor sorted ascending by `starts_at_ms`.
+    async fn list_monitor_timeline(
+        &self,
+        monitor_id: &str,
+    ) -> Result<Vec<MonitorStatusTimelineRow>, DomainError>;
+    /// Replaces or inserts timeline rows for a monitor.
+    async fn save_monitor_timeline(
+        &self,
+        monitor_id: &str,
+        rows: Vec<MonitorStatusTimelineRow>,
+    ) -> Result<(), DomainError>;
+    /// Fetches a monitor template by ID.
+    async fn get_monitor_template(
+        &self,
+        id: &str,
+    ) -> Result<Option<MonitorTemplateRecord>, DomainError>;
+    /// Saves a monitor template.
+    async fn upsert_monitor_template(
+        &self,
+        template: MonitorTemplateRecord,
+    ) -> Result<(), DomainError>;
+    /// Fetches a monitor template change job.
+    async fn get_monitor_template_change(
+        &self,
+        id: &str,
+    ) -> Result<Option<MonitorTemplateChangeRecord>, DomainError>;
+    /// Lists monitor template change jobs in a project.
+    async fn list_monitor_template_changes(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorTemplateChangeRecord>, DomainError>;
+    /// Saves a monitor template change job.
+    async fn upsert_monitor_template_change(
+        &self,
+        change: MonitorTemplateChangeRecord,
+    ) -> Result<(), DomainError>;
+    /// Fetches a monitor group.
+    async fn get_monitor_group(&self, id: &str) -> Result<Option<MonitorGroupRecord>, DomainError>;
+    /// Fetches a probe by ID.
+    async fn get_probe(&self, id: &str) -> Result<Option<ProbeRecord>, DomainError>;
+    /// Lists all probes.
+    async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError>;
+    /// Fetches a packet capture scoped strictly to `project_id`.
+    async fn get_packet_capture(
+        &self,
+        project_id: &str,
+        capture_id: &str,
+    ) -> Result<Option<PacketCaptureRecord>, DomainError>;
+    /// Saves a packet capture record.
+    async fn upsert_packet_capture(&self, capture: PacketCaptureRecord) -> Result<(), DomainError>;
+    /// Appends an audit log entry and returns its monotonic sequence number.
+    async fn record_audit_log(&self, entry: AuditLogEntry) -> Result<u64, DomainError>;
+    /// Lists recorded audit log entries.
+    async fn list_audit_logs(&self) -> Result<Vec<AuditLogEntry>, DomainError>;
+
+    // --- Wave 2: Network, Hosts, OpenStack, Cloud, AI Agents ---
+    /// Lists network devices in a project.
+    async fn list_network_devices(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDeviceRecord>, DomainError>;
+    /// Fetches a network device by ID in a project.
+    async fn get_network_device(
+        &self,
+        project_id: &str,
+        device_id: &str,
+    ) -> Result<Option<NetworkDeviceRecord>, DomainError>;
+    /// Saves a network device.
+    async fn upsert_network_device(&self, device: NetworkDeviceRecord) -> Result<(), DomainError>;
+    /// Lists network sites in a project.
+    async fn list_network_sites(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkSiteRecord>, DomainError>;
+    /// Deletes a network site by ID.
+    async fn delete_network_site(&self, site_id: &str) -> Result<bool, DomainError>;
+    /// Lists discovered devices in a project.
+    async fn list_discovered_devices(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDiscoveredDeviceRecord>, DomainError>;
+    /// Saves a discovered device.
+    async fn upsert_discovered_device(
+        &self,
+        device: NetworkDiscoveredDeviceRecord,
+    ) -> Result<(), DomainError>;
+    /// Fetches a discovery import job.
+    async fn get_discovery_import(
+        &self,
+        import_id: &str,
+    ) -> Result<Option<NetworkDiscoveryImportRecord>, DomainError>;
+    /// Lists discovery import jobs in a project.
+    async fn list_discovery_imports(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDiscoveryImportRecord>, DomainError>;
+    /// Saves a discovery import job.
+    async fn upsert_discovery_import(
+        &self,
+        job: NetworkDiscoveryImportRecord,
+    ) -> Result<(), DomainError>;
+    /// Lists linked traffic appliances in a project.
+    async fn list_linked_appliances(&self, project_id: &str) -> Result<Vec<Value>, DomainError>;
+    /// Links or unlinks a traffic appliance in a project.
+    async fn set_linked_appliance(
+        &self,
+        project_id: &str,
+        appliance_id: &str,
+        device_id: Option<String>,
+    ) -> Result<(), DomainError>;
+    /// Lists hosts in a project.
+    async fn list_hosts(&self, project_id: &str) -> Result<Vec<HostRecord>, DomainError>;
+    /// Fetches a host by ID.
+    async fn get_host(
+        &self,
+        project_id: &str,
+        host_id: &str,
+    ) -> Result<Option<HostRecord>, DomainError>;
+    /// Fetches a host log session by ID.
+    async fn get_host_log_session(
+        &self,
+        project_id: &str,
+        session_id: &str,
+    ) -> Result<Option<HostLogSessionRecord>, DomainError>;
+    /// Fetches an OpenStack project notice.
+    async fn get_openstack_notice(
+        &self,
+        project_id: &str,
+        notice_id: &str,
+    ) -> Result<Option<OpenStackNoticeRecord>, DomainError>;
+    /// Saves an OpenStack project notice.
+    async fn upsert_openstack_notice(
+        &self,
+        notice: OpenStackNoticeRecord,
+    ) -> Result<(), DomainError>;
+    /// Fetches a cloud connection.
+    async fn get_cloud_connection(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+    ) -> Result<Option<CloudConnectionRecord>, DomainError>;
+    /// Saves a cloud connection.
+    async fn upsert_cloud_connection(&self, conn: CloudConnectionRecord)
+        -> Result<(), DomainError>;
+    /// Reads/mutates cloud resource metric configuration.
+    async fn get_cloud_resource_metrics(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+    ) -> Result<Vec<String>, DomainError>;
+    /// Saves cloud resource metric list.
+    async fn set_cloud_resource_metrics(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        metrics: Vec<String>,
+    ) -> Result<(), DomainError>;
+    /// Fetches a Resource AI Agent record.
+    async fn get_resource_ai_agent(
+        &self,
+        project_id: &str,
+        resource_type: &str,
+        resource_id: &str,
+    ) -> Result<Option<ResourceAiAgentRecord>, DomainError>;
+    /// Saves a Resource AI Agent record.
+    async fn upsert_resource_ai_agent(
+        &self,
+        record: ResourceAiAgentRecord,
+    ) -> Result<(), DomainError>;
+}
+
+#[derive(Debug, Default)]
+struct InMemoryData {
+    projects: HashMap<String, ProjectRecord>,
+    onboarding: HashMap<(String, String), MemberOnboardingState>,
+    teams: HashMap<String, TeamRecord>,
+    team_members: HashMap<String, TeamMemberRecord>,
+    users: HashMap<String, UserRecord>,
+    api_keys: HashMap<String, ApiKeyRecord>,
+    notification_channels: HashMap<(VerificationChannelKind, String), NotificationChannelRecord>,
+    telegram_channels: HashMap<String, TelegramChannelRecord>,
+    testable_channels: HashMap<(String, String), TestableChannelRecord>,
+    push_devices: HashMap<String, PushDeviceRecord>,
+    custom_notification_channels: Vec<CustomNotificationChannelRecord>,
+    files: HashMap<String, StoredFileRecord>,
+    custom_field_records: HashMap<(String, String, String), CustomFieldRecordEntry>,
+    custom_field_definitions: HashMap<(String, String), CustomFieldDefinitionEntry>,
+    global_config: GlobalConfigState,
+    custom_domains: HashMap<(CustomDomainKind, String), CustomDomainRecord>,
+    domains: HashMap<String, DomainRecord>,
+    acme_challenges: HashMap<String, AcmeChallengeRecord>,
+    github_webhooks: Vec<(String, Value)>,
+    monitors: HashMap<String, MonitorRecord>,
+    monitor_timelines: HashMap<String, Vec<MonitorStatusTimelineRow>>,
+    monitor_templates: HashMap<String, MonitorTemplateRecord>,
+    monitor_template_changes: HashMap<String, MonitorTemplateChangeRecord>,
+    monitor_groups: HashMap<String, MonitorGroupRecord>,
+    probes: HashMap<String, ProbeRecord>,
+    packet_captures: HashMap<String, PacketCaptureRecord>,
+    audit_logs: Vec<AuditLogEntry>,
+    audit_seq: u64,
+    network_devices: HashMap<String, NetworkDeviceRecord>,
+    network_sites: HashMap<String, NetworkSiteRecord>,
+    discovered_devices: HashMap<String, NetworkDiscoveredDeviceRecord>,
+    discovery_imports: HashMap<String, NetworkDiscoveryImportRecord>,
+    linked_appliances: HashMap<(String, String), String>,
+    hosts: HashMap<String, HostRecord>,
+    host_log_sessions: HashMap<String, HostLogSessionRecord>,
+    openstack_notices: HashMap<String, OpenStackNoticeRecord>,
+    cloud_connections: HashMap<String, CloudConnectionRecord>,
+    cloud_resource_metrics: HashMap<(String, String), Vec<String>>,
+    resource_ai_agents: HashMap<(String, String, String), ResourceAiAgentRecord>,
+}
+
+/// Complete thread-safe in-memory reference implementation of `CoreStore`.
+#[derive(Debug, Default)]
+pub struct InMemoryCoreStore {
+    inner: RwLock<InMemoryData>,
+}
+
+impl InMemoryCoreStore {
+    /// Creates an empty in-memory store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Seeds a project synchronously (convenient for test setup).
+    pub fn insert_project(&self, project: ProjectRecord) {
+        self.inner
+            .write()
+            .projects
+            .insert(project.id.to_ascii_lowercase(), project);
+    }
+
+    /// Seeds a team synchronously.
+    pub fn insert_team(&self, team: TeamRecord) {
+        self.inner
+            .write()
+            .teams
+            .insert(team.id.to_ascii_lowercase(), team);
+    }
+
+    /// Seeds a team member synchronously.
+    pub fn insert_team_member(&self, member: TeamMemberRecord) {
+        self.inner
+            .write()
+            .team_members
+            .insert(member.id.to_ascii_lowercase(), member);
+    }
+
+    /// Seeds a user synchronously.
+    pub fn insert_user(&self, user: UserRecord) {
+        self.inner
+            .write()
+            .users
+            .insert(user.id.to_ascii_lowercase(), user);
+    }
+
+    /// Seeds an API key synchronously.
+    pub fn insert_api_key(&self, key: ApiKeyRecord) {
+        self.inner
+            .write()
+            .api_keys
+            .insert(key.id.to_ascii_lowercase(), key);
+    }
+
+    /// Seeds a verifiable notification channel synchronously.
+    pub fn insert_notification_channel(&self, record: NotificationChannelRecord) {
+        self.inner
+            .write()
+            .notification_channels
+            .insert((record.kind, record.id.to_ascii_lowercase()), record);
+    }
+
+    /// Seeds a Telegram channel synchronously.
+    pub fn insert_telegram_channel(&self, record: TelegramChannelRecord) {
+        self.inner
+            .write()
+            .telegram_channels
+            .insert(record.id.to_ascii_lowercase(), record);
+    }
+
+    /// Seeds a testable channel (`slack`, `microsoft-teams`, `mattermost`, `webhook`) synchronously.
+    pub fn insert_testable_channel(&self, record: TestableChannelRecord) {
+        self.inner.write().testable_channels.insert(
+            (
+                record.kind.to_ascii_lowercase(),
+                record.id.to_ascii_lowercase(),
+            ),
+            record,
+        );
+    }
+
+    /// Seeds a custom notification channel synchronously.
+    pub fn insert_custom_notification_channel(&self, record: CustomNotificationChannelRecord) {
+        self.inner.write().custom_notification_channels.push(record);
+    }
+
+    /// Seeds a stored file synchronously.
+    pub fn insert_file(&self, file: StoredFileRecord) {
+        self.inner
+            .write()
+            .files
+            .insert(file.id.to_ascii_lowercase(), file);
+    }
+
+    /// Seeds a custom field record synchronously.
+    pub fn insert_custom_field_record(&self, entry: CustomFieldRecordEntry) {
+        self.inner.write().custom_field_records.insert(
+            (
+                entry.project_id.to_ascii_lowercase(),
+                entry.record_kind.to_ascii_lowercase(),
+                entry.record_id.to_ascii_lowercase(),
+            ),
+            entry,
+        );
+    }
+
+    /// Seeds a custom field definition synchronously.
+    pub fn insert_custom_field_definition(&self, entry: CustomFieldDefinitionEntry) {
+        self.inner.write().custom_field_definitions.insert(
+            (
+                entry.table_path.to_ascii_lowercase(),
+                entry.id.to_ascii_lowercase(),
+            ),
+            entry,
+        );
+    }
+
+    /// Seeds a custom domain synchronously.
+    pub fn insert_custom_domain(&self, domain: CustomDomainRecord) {
+        self.inner
+            .write()
+            .custom_domains
+            .insert((domain.kind, domain.id.to_ascii_lowercase()), domain);
+    }
+
+    /// Seeds an apex domain synchronously.
+    pub fn insert_domain(&self, domain: DomainRecord) {
+        self.inner
+            .write()
+            .domains
+            .insert(domain.id.to_ascii_lowercase(), domain);
+    }
+
+    /// Seeds an ACME challenge synchronously.
+    pub fn insert_acme_challenge(&self, challenge: AcmeChallengeRecord) {
+        self.inner
+            .write()
+            .acme_challenges
+            .insert(challenge.token.clone(), challenge);
+    }
+
+    /// Seeds a monitor synchronously.
+    pub fn insert_monitor(&self, monitor: MonitorRecord) {
+        self.inner
+            .write()
+            .monitors
+            .insert(monitor.id.to_ascii_lowercase(), monitor);
+    }
+
+    /// Seeds a monitor template synchronously.
+    pub fn insert_monitor_template(&self, template: MonitorTemplateRecord) {
+        self.inner
+            .write()
+            .monitor_templates
+            .insert(template.id.to_ascii_lowercase(), template);
+    }
+
+    /// Seeds a monitor group synchronously.
+    pub fn insert_monitor_group(&self, group: MonitorGroupRecord) {
+        self.inner
+            .write()
+            .monitor_groups
+            .insert(group.id.to_ascii_lowercase(), group);
+    }
+
+    /// Seeds a probe synchronously.
+    pub fn insert_probe(&self, probe: ProbeRecord) {
+        self.inner
+            .write()
+            .probes
+            .insert(probe.id.to_ascii_lowercase(), probe);
+    }
+
+    /// Seeds a packet capture synchronously.
+    pub fn insert_packet_capture(&self, capture: PacketCaptureRecord) {
+        self.inner
+            .write()
+            .packet_captures
+            .insert(capture.id.to_ascii_lowercase(), capture);
+    }
+
+    /// Seeds a network device synchronously.
+    pub fn insert_network_device(&self, device: NetworkDeviceRecord) {
+        self.inner
+            .write()
+            .network_devices
+            .insert(device.id.to_ascii_lowercase(), device);
+    }
+
+    /// Seeds a network site synchronously.
+    pub fn insert_network_site(&self, site: NetworkSiteRecord) {
+        self.inner
+            .write()
+            .network_sites
+            .insert(site.id.to_ascii_lowercase(), site);
+    }
+
+    /// Seeds a discovered network device synchronously.
+    pub fn insert_discovered_device(&self, device: NetworkDiscoveredDeviceRecord) {
+        self.inner
+            .write()
+            .discovered_devices
+            .insert(device.id.to_ascii_lowercase(), device);
+    }
+
+    /// Seeds a host synchronously.
+    pub fn insert_host(&self, host: HostRecord) {
+        self.inner
+            .write()
+            .hosts
+            .insert(host.id.to_ascii_lowercase(), host);
+    }
+
+    /// Seeds a host log session synchronously.
+    pub fn insert_host_log_session(&self, session: HostLogSessionRecord) {
+        self.inner
+            .write()
+            .host_log_sessions
+            .insert(session.id.to_ascii_lowercase(), session);
+    }
+
+    /// Seeds an OpenStack notice synchronously.
+    pub fn insert_openstack_notice(&self, notice: OpenStackNoticeRecord) {
+        self.inner
+            .write()
+            .openstack_notices
+            .insert(notice.id.to_ascii_lowercase(), notice);
+    }
+
+    /// Seeds a cloud connection synchronously.
+    pub fn insert_cloud_connection(&self, conn: CloudConnectionRecord) {
+        self.inner
+            .write()
+            .cloud_connections
+            .insert(conn.id.to_ascii_lowercase(), conn);
+    }
+
+    /// Seeds a Resource AI Agent synchronously.
+    pub fn insert_resource_ai_agent(&self, agent: ResourceAiAgentRecord) {
+        self.inner.write().resource_ai_agents.insert(
+            (
+                agent.project_id.to_ascii_lowercase(),
+                agent.resource_type.to_ascii_lowercase(),
+                agent.resource_id.to_ascii_lowercase(),
+            ),
+            agent,
+        );
+    }
+
+    /// Returns recorded GitHub webhook events.
+    pub fn github_webhooks(&self) -> Vec<(String, Value)> {
+        self.inner.read().github_webhooks.clone()
+    }
+}
+
+#[async_trait]
+impl CoreStore for InMemoryCoreStore {
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .projects
+            .get(&project_id.to_ascii_lowercase())
+            .filter(|p| !p.is_deleted)
+            .cloned())
+    }
+
+    async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .projects
+            .insert(project.id.to_ascii_lowercase(), project);
+        Ok(())
+    }
+
+    async fn list_projects(&self) -> Result<Vec<ProjectRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .projects
+            .values()
+            .filter(|p| !p.is_deleted)
+            .cloned()
+            .collect())
+    }
+
+    async fn get_member_onboarding(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<MemberOnboardingState, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .onboarding
+            .get(&(
+                project_id.to_ascii_lowercase(),
+                user_id.to_ascii_lowercase(),
+            ))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn set_member_onboarding(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        state: MemberOnboardingState,
+    ) -> Result<(), DomainError> {
+        self.inner.write().onboarding.insert(
+            (
+                project_id.to_ascii_lowercase(),
+                user_id.to_ascii_lowercase(),
+            ),
+            state,
+        );
+        Ok(())
+    }
+
+    async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .teams
+            .get(&team_id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn list_teams_in_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<TeamRecord>, DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .teams
+            .values()
+            .filter(|t| t.project_id.eq_ignore_ascii_case(&pid))
+            .cloned()
+            .collect())
+    }
+
+    async fn get_team_member(&self, id: &str) -> Result<Option<TeamMemberRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .team_members
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn list_team_members_in_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<TeamMemberRecord>, DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .team_members
+            .values()
+            .filter(|m| m.project_id.eq_ignore_ascii_case(&pid))
+            .cloned()
+            .collect())
+    }
+
+    async fn list_team_members_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<TeamMemberRecord>, DomainError> {
+        let uid = user_id.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .team_members
+            .values()
+            .filter(|m| {
+                m.user_id
+                    .as_deref()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(&uid))
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn list_all_team_members(&self) -> Result<Vec<TeamMemberRecord>, DomainError> {
+        Ok(self.inner.read().team_members.values().cloned().collect())
+    }
+
+    async fn upsert_team_member(&self, member: TeamMemberRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .team_members
+            .insert(member.id.to_ascii_lowercase(), member);
+        Ok(())
+    }
+
+    async fn delete_team_member(&self, id: &str) -> Result<bool, DomainError> {
+        Ok(self
+            .inner
+            .write()
+            .team_members
+            .remove(&id.to_ascii_lowercase())
+            .is_some())
+    }
+
+    async fn is_active_project_member(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        let uid = user_id.to_ascii_lowercase();
+        Ok(self.inner.read().team_members.values().any(|m| {
+            m.project_id.eq_ignore_ascii_case(&pid)
+                && m.has_accepted_invitation
+                && m.user_id
+                    .as_deref()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(&uid))
+        }))
+    }
+
+    async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .users
+            .get(&user_id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
+        Ok(self.inner.read().users.values().cloned().collect())
+    }
+
+    async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .users
+            .insert(user.id.to_ascii_lowercase(), user);
+        Ok(())
+    }
+
+    async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .api_keys
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .api_keys
+            .insert(key.id.to_ascii_lowercase(), key);
+        Ok(())
+    }
+
+    async fn get_notification_channel(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+    ) -> Result<Option<NotificationChannelRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .notification_channels
+            .get(&(kind, id.to_ascii_lowercase()))
+            .cloned())
+    }
+
+    async fn list_notification_channels_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<NotificationChannelRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .notification_channels
+            .values()
+            .filter(|c| {
+                c.project_id.eq_ignore_ascii_case(project_id)
+                    && c.user_id.eq_ignore_ascii_case(user_id)
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_notification_channel(
+        &self,
+        record: NotificationChannelRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .notification_channels
+            .insert((record.kind, record.id.to_ascii_lowercase()), record);
+        Ok(())
+    }
+
+    async fn delete_notification_channel(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(self
+            .inner
+            .write()
+            .notification_channels
+            .remove(&(kind, id.to_ascii_lowercase()))
+            .is_some())
+    }
+
+    async fn atomic_record_failed_verification_attempt(
+        &self,
+        kind: VerificationChannelKind,
+        id: &str,
+        max_attempts: u32,
+    ) -> Result<FailedAttemptIncrement, DomainError> {
+        let mut guard = self.inner.write();
+        let entry = guard
+            .notification_channels
+            .get_mut(&(kind, id.to_ascii_lowercase()))
+            .ok_or_else(|| DomainError::NotFound("Channel not found.".to_string()))?;
+        entry.verification_failed_attempts = entry.verification_failed_attempts.saturating_add(1);
+        let burned = entry.verification_failed_attempts >= max_attempts;
+        if burned {
+            entry.verification_code_digest = None;
+            entry.verification_code_expires_at_ms = None;
+        }
+        Ok(FailedAttemptIncrement {
+            failed_attempts: entry.verification_failed_attempts,
+            challenge_burned: burned,
+        })
+    }
+
+    async fn get_telegram_channel(
+        &self,
+        id: &str,
+    ) -> Result<Option<TelegramChannelRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .telegram_channels
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_telegram_channel(
+        &self,
+        record: TelegramChannelRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .telegram_channels
+            .insert(record.id.to_ascii_lowercase(), record);
+        Ok(())
+    }
+
+    async fn get_testable_channel(
+        &self,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<TestableChannelRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .testable_channels
+            .get(&(kind.to_ascii_lowercase(), id.to_ascii_lowercase()))
+            .cloned())
+    }
+
+    async fn get_push_device(&self, id: &str) -> Result<Option<PushDeviceRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .push_devices
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn list_push_devices_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<PushDeviceRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .push_devices
+            .values()
+            .filter(|d| d.user_id.eq_ignore_ascii_case(user_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_push_device(&self, device: PushDeviceRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .push_devices
+            .insert(device.id.to_ascii_lowercase(), device);
+        Ok(())
+    }
+
+    async fn delete_push_device(&self, id: &str) -> Result<bool, DomainError> {
+        Ok(self
+            .inner
+            .write()
+            .push_devices
+            .remove(&id.to_ascii_lowercase())
+            .is_some())
+    }
+
+    async fn list_custom_notification_channels(
+        &self,
+        project_id: Option<&str>,
+    ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .custom_notification_channels
+            .iter()
+            .filter(|c| match (project_id, c.project_id.as_deref()) {
+                (Some(pid), Some(cid)) => cid.eq_ignore_ascii_case(pid),
+                (None, None) => true,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn get_file_by_id(&self, id: &str) -> Result<Option<StoredFileRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .files
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn get_file_by_access_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<StoredFileRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .files
+            .values()
+            .find(|f| f.image_access_token.as_deref() == Some(token))
+            .cloned())
+    }
+
+    async fn get_custom_field_record(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+    ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .custom_field_records
+            .get(&(
+                project_id.to_ascii_lowercase(),
+                record_kind.to_ascii_lowercase(),
+                record_id.to_ascii_lowercase(),
+            ))
+            .cloned())
+    }
+
+    async fn get_custom_field_definition(
+        &self,
+        table_path: &str,
+        field_id: &str,
+    ) -> Result<Option<CustomFieldDefinitionEntry>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .custom_field_definitions
+            .get(&(
+                table_path.to_ascii_lowercase(),
+                field_id.to_ascii_lowercase(),
+            ))
+            .cloned())
+    }
+
+    async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError> {
+        Ok(self.inner.read().global_config.clone())
+    }
+
+    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
+        self.inner.write().global_config = cfg;
+        Ok(())
+    }
+
+    async fn get_custom_domain(
+        &self,
+        kind: CustomDomainKind,
+        id: &str,
+    ) -> Result<Option<CustomDomainRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .custom_domains
+            .get(&(kind, id.to_ascii_lowercase()))
+            .cloned())
+    }
+
+    async fn list_custom_domains_for_parent(
+        &self,
+        kind: CustomDomainKind,
+        parent_id: &str,
+    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .custom_domains
+            .values()
+            .filter(|d| d.kind == kind && d.parent_id.eq_ignore_ascii_case(parent_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .custom_domains
+            .insert((domain.kind, domain.id.to_ascii_lowercase()), domain);
+        Ok(())
+    }
+
+    async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .domains
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_domain(&self, domain: DomainRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .domains
+            .insert(domain.id.to_ascii_lowercase(), domain);
+        Ok(())
+    }
+
+    async fn get_acme_challenge(
+        &self,
+        token: &str,
+    ) -> Result<Option<AcmeChallengeRecord>, DomainError> {
+        Ok(self.inner.read().acme_challenges.get(token).cloned())
+    }
+
+    async fn record_github_webhook(
+        &self,
+        event_name: &str,
+        payload: Value,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .github_webhooks
+            .push((event_name.to_string(), payload));
+        Ok(())
+    }
+
+    async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .monitors
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn list_monitors_in_project(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .monitors
+            .values()
+            .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn list_all_monitors(&self) -> Result<Vec<MonitorRecord>, DomainError> {
+        Ok(self.inner.read().monitors.values().cloned().collect())
+    }
+
+    async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .monitors
+            .insert(monitor.id.to_ascii_lowercase(), monitor);
+        Ok(())
+    }
+
+    async fn list_monitor_timeline(
+        &self,
+        monitor_id: &str,
+    ) -> Result<Vec<MonitorStatusTimelineRow>, DomainError> {
+        let mut rows = self
+            .inner
+            .read()
+            .monitor_timelines
+            .get(&monitor_id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        rows.sort_by_key(|r| r.starts_at_ms);
+        Ok(rows)
+    }
+
+    async fn save_monitor_timeline(
+        &self,
+        monitor_id: &str,
+        rows: Vec<MonitorStatusTimelineRow>,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .monitor_timelines
+            .insert(monitor_id.to_ascii_lowercase(), rows);
+        Ok(())
+    }
+
+    async fn get_monitor_template(
+        &self,
+        id: &str,
+    ) -> Result<Option<MonitorTemplateRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .monitor_templates
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_monitor_template(
+        &self,
+        template: MonitorTemplateRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .monitor_templates
+            .insert(template.id.to_ascii_lowercase(), template);
+        Ok(())
+    }
+
+    async fn get_monitor_template_change(
+        &self,
+        id: &str,
+    ) -> Result<Option<MonitorTemplateChangeRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .monitor_template_changes
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn list_monitor_template_changes(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorTemplateChangeRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .monitor_template_changes
+            .values()
+            .filter(|c| c.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_monitor_template_change(
+        &self,
+        change: MonitorTemplateChangeRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .monitor_template_changes
+            .insert(change.id.to_ascii_lowercase(), change);
+        Ok(())
+    }
+
+    async fn get_monitor_group(&self, id: &str) -> Result<Option<MonitorGroupRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .monitor_groups
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn get_probe(&self, id: &str) -> Result<Option<ProbeRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .probes
+            .get(&id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError> {
+        Ok(self.inner.read().probes.values().cloned().collect())
+    }
+
+    async fn get_packet_capture(
+        &self,
+        project_id: &str,
+        capture_id: &str,
+    ) -> Result<Option<PacketCaptureRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .packet_captures
+            .get(&capture_id.to_ascii_lowercase())
+            .filter(|c| c.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
+    }
+
+    async fn upsert_packet_capture(&self, capture: PacketCaptureRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .packet_captures
+            .insert(capture.id.to_ascii_lowercase(), capture);
+        Ok(())
+    }
+
+    async fn record_audit_log(&self, mut entry: AuditLogEntry) -> Result<u64, DomainError> {
+        let mut guard = self.inner.write();
+        guard.audit_seq = guard.audit_seq.saturating_add(1);
+        entry.sequence = guard.audit_seq;
+        guard.audit_logs.push(entry);
+        Ok(guard.audit_seq)
+    }
+
+    async fn list_audit_logs(&self) -> Result<Vec<AuditLogEntry>, DomainError> {
+        Ok(self.inner.read().audit_logs.clone())
+    }
+
+    async fn list_network_devices(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDeviceRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .network_devices
+            .values()
+            .filter(|d| d.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn get_network_device(
+        &self,
+        project_id: &str,
+        device_id: &str,
+    ) -> Result<Option<NetworkDeviceRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .network_devices
+            .get(&device_id.to_ascii_lowercase())
+            .filter(|d| d.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
+    }
+
+    async fn upsert_network_device(&self, device: NetworkDeviceRecord) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .network_devices
+            .insert(device.id.to_ascii_lowercase(), device);
+        Ok(())
+    }
+
+    async fn list_network_sites(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkSiteRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .network_sites
+            .values()
+            .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn delete_network_site(&self, site_id: &str) -> Result<bool, DomainError> {
+        Ok(self
+            .inner
+            .write()
+            .network_sites
+            .remove(&site_id.to_ascii_lowercase())
+            .is_some())
+    }
+
+    async fn list_discovered_devices(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDiscoveredDeviceRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .discovered_devices
+            .values()
+            .filter(|d| d.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_discovered_device(
+        &self,
+        device: NetworkDiscoveredDeviceRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .discovered_devices
+            .insert(device.id.to_ascii_lowercase(), device);
+        Ok(())
+    }
+
+    async fn get_discovery_import(
+        &self,
+        import_id: &str,
+    ) -> Result<Option<NetworkDiscoveryImportRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .discovery_imports
+            .get(&import_id.to_ascii_lowercase())
+            .cloned())
+    }
+
+    async fn list_discovery_imports(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<NetworkDiscoveryImportRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .discovery_imports
+            .values()
+            .filter(|j| j.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_discovery_import(
+        &self,
+        job: NetworkDiscoveryImportRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .discovery_imports
+            .insert(job.id.to_ascii_lowercase(), job);
+        Ok(())
+    }
+
+    async fn list_linked_appliances(&self, project_id: &str) -> Result<Vec<Value>, DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .linked_appliances
+            .iter()
+            .filter(|((p, _), _)| p == &pid)
+            .map(|((_, app_id), dev_id)| {
+                json!({
+                    "applianceId": app_id,
+                    "networkDeviceId": dev_id,
+                })
+            })
+            .collect())
+    }
+
+    async fn set_linked_appliance(
+        &self,
+        project_id: &str,
+        appliance_id: &str,
+        device_id: Option<String>,
+    ) -> Result<(), DomainError> {
+        let key = (
+            project_id.to_ascii_lowercase(),
+            appliance_id.to_ascii_lowercase(),
+        );
+        let mut guard = self.inner.write();
+        match device_id {
+            Some(did) => {
+                guard.linked_appliances.insert(key, did);
+            }
+            None => {
+                guard.linked_appliances.remove(&key);
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_hosts(&self, project_id: &str) -> Result<Vec<HostRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .hosts
+            .values()
+            .filter(|h| h.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn get_host(
+        &self,
+        project_id: &str,
+        host_id: &str,
+    ) -> Result<Option<HostRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .hosts
+            .get(&host_id.to_ascii_lowercase())
+            .filter(|h| h.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
+    }
+
+    async fn get_host_log_session(
+        &self,
+        project_id: &str,
+        session_id: &str,
+    ) -> Result<Option<HostLogSessionRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .host_log_sessions
+            .get(&session_id.to_ascii_lowercase())
+            .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
+    }
+
+    async fn get_openstack_notice(
+        &self,
+        project_id: &str,
+        notice_id: &str,
+    ) -> Result<Option<OpenStackNoticeRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .openstack_notices
+            .get(&notice_id.to_ascii_lowercase())
+            .filter(|n| n.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
+    }
+
+    async fn upsert_openstack_notice(
+        &self,
+        notice: OpenStackNoticeRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .openstack_notices
+            .insert(notice.id.to_ascii_lowercase(), notice);
+        Ok(())
+    }
+
+    async fn get_cloud_connection(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+    ) -> Result<Option<CloudConnectionRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .cloud_connections
+            .get(&connection_id.to_ascii_lowercase())
+            .filter(|c| c.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
+    }
+
+    async fn upsert_cloud_connection(
+        &self,
+        conn: CloudConnectionRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .cloud_connections
+            .insert(conn.id.to_ascii_lowercase(), conn);
+        Ok(())
+    }
+
+    async fn get_cloud_resource_metrics(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .cloud_resource_metrics
+            .get(&(
+                project_id.to_ascii_lowercase(),
+                resource_id.to_ascii_lowercase(),
+            ))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn set_cloud_resource_metrics(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        metrics: Vec<String>,
+    ) -> Result<(), DomainError> {
+        self.inner.write().cloud_resource_metrics.insert(
+            (
+                project_id.to_ascii_lowercase(),
+                resource_id.to_ascii_lowercase(),
+            ),
+            metrics,
+        );
+        Ok(())
+    }
+
+    async fn get_resource_ai_agent(
+        &self,
+        project_id: &str,
+        resource_type: &str,
+        resource_id: &str,
+    ) -> Result<Option<ResourceAiAgentRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .resource_ai_agents
+            .get(&(
+                project_id.to_ascii_lowercase(),
+                resource_type.to_ascii_lowercase(),
+                resource_id.to_ascii_lowercase(),
+            ))
+            .cloned())
+    }
+
+    async fn upsert_resource_ai_agent(
+        &self,
+        record: ResourceAiAgentRecord,
+    ) -> Result<(), DomainError> {
+        self.inner.write().resource_ai_agents.insert(
+            (
+                record.project_id.to_ascii_lowercase(),
+                record.resource_type.to_ascii_lowercase(),
+                record.resource_id.to_ascii_lowercase(),
+            ),
+            record,
+        );
+        Ok(())
+    }
+}
+
+/// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
+pub struct CoreDomainState {
+    /// Core runtime configuration.
+    pub config: CoreDomainConfig,
+    /// Authentication & tenant resolver (`ou-base-api`).
+    pub auth: Arc<dyn AuthResolver>,
+    /// Persistence backend (`CoreStore`).
+    pub store: Arc<dyn CoreStore>,
+    /// Clock for verification expiries, cooldowns, and timestamps.
+    pub clock: Arc<dyn Clock>,
+    /// DNS CNAME & TXT verification provider.
+    pub domain_verifier: Arc<dyn DomainVerifier>,
+    /// Live DNS diagnostics provider.
+    pub dns_checker: Arc<dyn DnsChecker>,
+    /// SSL certificate ordering / reissuance provider.
+    pub ssl_orderer: Arc<dyn SslOrderer>,
+    /// AI monitor query converter.
+    pub ai_converter: Arc<dyn AiQueryConverter>,
+    /// Probe notification dispatcher.
+    pub probe_notifier: Arc<dyn ProbeNotifier>,
+    /// GitHub App OAuth & installation client.
+    pub github_client: Arc<dyn GitHubClient>,
+    /// Network controller prober.
+    pub controller_prober: Arc<dyn ControllerProber>,
+    /// Cloud connection & Resource AI Agent client.
+    pub cloud_client: Arc<dyn CloudConnectionClient>,
+    /// Per-monitor mutex lock registry for `MonitorStatusTimelineEngine`.
+    pub monitor_locks: Arc<MonitorLockRegistry>,
+}
+
+impl std::fmt::Debug for CoreDomainState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoreDomainState")
+            .field("config", &self.config)
+            .field("clock", &self.clock)
+            .finish()
+    }
+}
+
+impl CoreDomainState {
+    /// Builds a `CoreDomainState` wired with all reference in-memory providers.
+    pub fn with_in_memory_providers(
+        config: CoreDomainConfig,
+        auth: Arc<dyn AuthResolver>,
+        store: Arc<dyn CoreStore>,
+    ) -> Self {
+        Self {
+            config,
+            auth,
+            store,
+            clock: Arc::new(SystemClock),
+            domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
+            dns_checker: Arc::new(InMemoryDnsChecker),
+            ssl_orderer: Arc::new(InMemorySslOrderer::default()),
+            ai_converter: Arc::new(InMemoryAiQueryConverter),
+            probe_notifier: Arc::new(InMemoryProbeNotifier::default()),
+            github_client: Arc::new(InMemoryGitHubClient),
+            controller_prober: Arc::new(InMemoryControllerProber),
+            cloud_client: Arc::new(InMemoryCloudConnectionClient),
+            monitor_locks: Arc::new(MonitorLockRegistry::default()),
+        }
+    }
+
+    /// Current epoch timestamp in milliseconds as `i64`.
+    pub fn now_ms(&self) -> i64 {
+        i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX)
+    }
+
+    /// Helper returning an empty JSON map for optional request payloads.
+    pub fn empty_object() -> Map<String, Value> {
+        Map::new()
+    }
+}
