@@ -1200,22 +1200,41 @@ async fn status_page_oidc(
     })))
 }
 
+/// `StatusPageAPI`'s CNAME check, which the domain sweep reads as proof that
+/// a domain points here: it passes only the token issued for the domain the
+/// request was sent to, the Host header compared as sent.
 async fn status_page_cname_verification(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
     Path(token): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    if token.trim().is_empty() {
-        return Err(PlatformError::BadData("token is required.".to_string()));
-    }
-    Ok(Json(json!({ "status": "ok", "token": token })))
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .ok_or_else(|| PlatformError::BadData("Host not found".to_string()))?;
+    state
+        .store
+        .find_status_page(host)
+        .await
+        .filter(|page| {
+            page.custom_domain.as_deref() == Some(host)
+                && page.cname_verification_token.as_deref() == Some(token.as_str())
+        })
+        .map(|_| Json(json!({})))
+        .ok_or_else(|| PlatformError::BadData(CNAME_TOKEN_INVALID.to_string()))
 }
 
-async fn status_page_custom_domain_readiness(
-    Path(proof): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    if proof.trim().is_empty() {
-        return Err(PlatformError::BadData("proof is required.".to_string()));
-    }
-    Ok(Json(json!({ "ready": true, "proof": proof })))
+/// Node's answer to a CNAME token that is not the domain's
+/// (`FORM_CUSTOM_DOMAIN_TOKEN_MESSAGE`, and `StatusPageAPI`'s own).
+const CNAME_TOKEN_INVALID: &str = "Invalid token.";
+
+/// `StatusPageAPI`'s custom domain readiness check answers only a proof
+/// signed with the installation's own key (`CustomDomainServerReadiness`),
+/// so that it can tell a request that reached OneUptime from one a proxy in
+/// front answered itself. That key is not kept here: no proof can be checked,
+/// and each is refused as Node refuses one it cannot check.
+async fn status_page_custom_domain_readiness() -> PlatformError {
+    PlatformError::BadData("Invalid proof.".to_string())
 }
 
 async fn status_page_acme_challenge(
@@ -1237,9 +1256,7 @@ async fn status_page_acme_challenge(
                 .into_response());
         }
     }
-    Err(PlatformError::NotFound(
-        "ACME challenge not found.".to_string(),
-    ))
+    Err(PlatformError::NotFound("Challenge not found".to_string()))
 }
 
 async fn status_page_listing_monitors(
@@ -2228,13 +2245,26 @@ async fn form_custom_domain_follow_up_mine(
     Err(my_requests_not_available(&form))
 }
 
+/// `FormAPI`'s CNAME check (`FormDomainService.isVerificationTokenOfDomain`):
+/// it passes only the token issued for the form domain the request was sent
+/// to, both read in lower case, the token as a UUID and the host without its
+/// port or a final dot.
 async fn form_custom_domain_cname_verification(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
     Path(token): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    if token.trim().is_empty() {
-        return Err(PlatformError::BadData("token is required.".to_string()));
-    }
-    Ok(Json(json!({ "status": "ok", "token": token })))
+    let host = extract_host_without_port(&headers).to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let token = token.trim().to_ascii_lowercase();
+    let form = if token.len() == 36 && Uuid::parse_str(&token).is_ok() {
+        state.store.find_form_by_custom_domain(host).await
+    } else {
+        None
+    };
+    form.filter(|form| form.cname_verification_token.as_deref() == Some(token.as_str()))
+        .map(|_| Json(json!({})))
+        .ok_or_else(|| PlatformError::BadData(CNAME_TOKEN_INVALID.to_string()))
 }
 
 async fn submit_form_core(

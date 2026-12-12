@@ -318,30 +318,66 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .status,
         StatusCode::OK
     );
-    assert_eq!(
-        send(
+    // StatusPageAPI's CNAME check passes only the token issued for the
+    // domain the request was sent to.
+    for (host, token, status, answer) in [
+        (
+            None,
+            "cname-ok",
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "Host not found" }),
+        ),
+        (
+            Some("status.acme.test"),
+            "cname-ok",
+            StatusCode::OK,
+            json!({}),
+        ),
+        (
+            Some("status.acme.test"),
+            "tok123",
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "Invalid token." }),
+        ),
+        (
+            Some("private.acme.test"),
+            "cname-ok",
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "Invalid token." }),
+        ),
+        (
+            Some("elsewhere.test"),
+            "cname-ok",
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "Invalid token." }),
+        ),
+    ] {
+        let headers: Vec<(&str, &str)> = host.map(|host| ("host", host)).into_iter().collect();
+        let checked = send(
             &router,
             Method::GET,
-            "/api/status-page/cname-verification/tok123",
-            &[],
-            None
+            &format!("/api/status-page/cname-verification/{token}"),
+            &headers,
+            None,
         )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
+        .await?;
+        assert_eq!(checked.status, status, "{host:?} {token}");
+        assert_eq!(checked.json()?, answer, "{host:?} {token}");
+    }
+    // No proof of this installation's can be checked here, the page's own
+    // included: each is refused as Node refuses one it cannot check.
+    for method in [Method::GET, Method::POST] {
+        let readiness = send(
             &router,
-            Method::GET,
-            "/api/status-page/custom-domain-readiness/proof123",
+            method,
+            "/api/status-page/custom-domain-readiness/proof-ok",
             &[],
-            None
+            None,
         )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+        .await?;
+        assert_eq!(readiness.status, StatusCode::BAD_REQUEST);
+        assert_eq!(readiness.json()?["message"], "Invalid proof.");
+    }
     let acme_resp = send(
         &router,
         Method::GET,
@@ -904,6 +940,7 @@ async fn scheduled_maintenance_forward_only_stages_batched_pause_release_and_ove
 #[tokio::test]
 async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_and_staff_follow_up(
 ) -> TestResult {
+    let form_cname_token = Uuid::new_v4().to_string();
     // Configure tight separate read (2) and submit (1) rate limit buckets to prove bucket isolation!
     let rl_store = Arc::new(InMemoryRateLimitStore::new());
     let cfg = FormRateLimitConfig {
@@ -927,7 +964,7 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
             project_id: project_id.clone(),
             share_key: share_key.clone(),
             custom_domain: Some("forms.acme.test".to_string()),
-            cname_verification_token: Some("cname-form".to_string()),
+            cname_verification_token: Some(form_cname_token.clone()),
             title: "Support Intake".to_string(),
             description: "Report an issue".to_string(),
             fields: vec![json!({ "name": "title", "type": "text" })],
@@ -1141,18 +1178,40 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
     .await?;
     assert_eq!(mine.status, StatusCode::NOT_FOUND);
     assert_eq!(mine.json()?["message"], FOLLOW_UP_NOT_AVAILABLE);
-    assert_eq!(
-        send(
+    // FormAPI's CNAME check reads the token as a UUID and the host without
+    // its port or final dot, both in lower case.
+    let upper_token = form_cname_token.to_ascii_uppercase();
+    for (host, token, passes) in [
+        ("forms.acme.test", form_cname_token.as_str(), true),
+        ("FORMS.acme.test.:443", upper_token.as_str(), true),
+        ("forms.acme.test", "tok", false),
+        (
+            "forms.acme.test",
+            "00000000-0000-4000-8000-000000000000",
+            false,
+        ),
+        ("elsewhere.test", form_cname_token.as_str(), false),
+    ] {
+        let checked = send(
             &router,
             Method::GET,
-            "/api/form/custom-domain/cname-verification/tok",
-            &[],
-            None
+            &format!("/api/form/custom-domain/cname-verification/{token}"),
+            &[("host", host)],
+            None,
         )
-        .await?
-        .status,
-        StatusCode::OK
-    );
+        .await?;
+        if passes {
+            assert_eq!(checked.status, StatusCode::OK, "{host} {token}");
+            assert_eq!(checked.json()?, json!({}), "{host} {token}");
+        } else {
+            assert_eq!(checked.status, StatusCode::BAD_REQUEST, "{host} {token}");
+            assert_eq!(
+                checked.json()?["message"],
+                "Invalid token.",
+                "{host} {token}"
+            );
+        }
+    }
 
     // Staff FormFollowUpRecordAPI
     assert_eq!(
@@ -1440,18 +1499,16 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/api/status-page/.well-known/acme-challenge/missing",
-            &[("host", "noindex.acme.test")],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
+    let missing = send(
+        &router,
+        Method::GET,
+        "/api/status-page/.well-known/acme-challenge/missing",
+        &[("host", "noindex.acme.test")],
+        None,
+    )
+    .await?;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.json()?, json!({ "message": "Challenge not found" }));
     assert_eq!(
         send_json(
             &router,
