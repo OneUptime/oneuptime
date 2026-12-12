@@ -1928,6 +1928,17 @@ async fn report_license_user_count(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // A report registers its instance as validation does, under the same cap
+    // (`upsertLicenseInstance` serves both routes).
+    if !rec.instances.contains_key(&body.instance_id)
+        && rec.instances.len() >= MAX_INSTANCES_PER_LICENSE
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "Maximum instances per license reached"})),
+        )
+            .into_response();
+    }
     let entry = rec
         .instances
         .entry(body.instance_id.clone())

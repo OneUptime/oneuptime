@@ -4,14 +4,17 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
+use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
 use ou_ee::license::{
     build_license_server_router, InMemoryLicenseInputsLoader, LicenseApiState, LicenseInputs,
-    LicenseProvider, LicenseServerRateLimiter, ManagedLicenseRecord, TrustedLicenseKeyRing,
+    LicenseProvider, LicenseServerRateLimiter, ManagedLicenseRecord, StoredInstanceEntry,
+    TrustedLicenseKeyRing, MAX_INSTANCES_PER_LICENSE,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -19,6 +22,35 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A window long enough that no test straddles two of them.
 const WINDOW_SECS: u64 = 10_000_000;
+
+fn record(license_key: &str, instances: usize) -> ManagedLicenseRecord {
+    let now = Utc::now();
+    ManagedLicenseRecord {
+        id: format!("id-{license_key}"),
+        license_key: license_key.to_string(),
+        company_name: "Acme".to_string(),
+        user_limit: Some(10),
+        is_evaluation: false,
+        features: vec!["*".to_string()],
+        expires_at: now + ChronoDuration::days(30),
+        can_be_white_labelled: false,
+        instances: (0..instances)
+            .map(|i| {
+                let instance_id = format!("instance-{i}");
+                let entry = StoredInstanceEntry {
+                    instance_id: instance_id.clone(),
+                    user_count: 1,
+                    user_email_hashes: BTreeSet::new(),
+                    last_seen_at: now,
+                    is_counted_towards_usage: true,
+                };
+                (instance_id, entry)
+            })
+            .collect::<BTreeMap<_, _>>(),
+        portal_tokens: HashMap::new(),
+        activity_log: Vec::new(),
+    }
+}
 
 fn server(records: Vec<ManagedLicenseRecord>) -> (Arc<LicenseApiState>, Router) {
     let loader = Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default()));
@@ -143,5 +175,43 @@ async fn a_forged_forwarded_for_buys_no_fresh_budget() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_usage_report_registers_no_instance_past_the_cap() -> TestResult {
+    let (state, router) = server(vec![record("FULL", MAX_INSTANCES_PER_LICENSE)]);
+    let report =
+        |instance: &str| json!({"licenseKey": "FULL", "instanceId": instance, "userCount": 3});
+
+    let (status, body) = post(
+        &router,
+        "/enterprise-license/report-user-count",
+        &["198.51.100.20"],
+        report("one-too-many"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Maximum instances per license reached");
+    let count = |state: &LicenseApiState| {
+        state
+            .licenses
+            .read()
+            .get("id-FULL")
+            .map(|record| record.instances.len())
+    };
+    assert_eq!(count(&state), Some(MAX_INSTANCES_PER_LICENSE));
+
+    // An instance already registered keeps reporting.
+    let (status, body) = post(
+        &router,
+        "/enterprise-license/report-user-count",
+        &["198.51.100.20"],
+        report("instance-7"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["aggregatedUserCount"], 102);
+    assert_eq!(count(&state), Some(MAX_INSTANCES_PER_LICENSE));
     Ok(())
 }
