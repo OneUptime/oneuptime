@@ -732,7 +732,7 @@ pub async fn take_cron_lock(
                                 "Cron lease for '{job_name_s}' lost mid-run; ending job deadline immediately"
                             );
                             deadline_c.end(DeadlineReason::LeaseLost(format!(
-                                "{job_name_s} stopped: its lease lapsed, so another run may have started."
+                                "{job_name_s} stopped: its lock lapsed, so another run may have started."
                             )));
                             let _ = stop_tx_c.send(true);
                         }

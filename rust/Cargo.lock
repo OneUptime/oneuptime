@@ -2819,6 +2819,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-jobs",
+ "ou-testkit",
  "parking_lot",
  "serde",
  "serde_json",
