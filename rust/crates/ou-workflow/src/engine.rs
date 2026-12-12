@@ -840,15 +840,7 @@ impl WorkflowEngine {
                 break;
             };
 
-            // Prepare raw step arguments (merging trigger payload for trigger node).
-            let mut configured_args = node.arguments.clone();
-            if node.is_trigger {
-                if let Value::Object(trigger_map) = &req.data {
-                    for (k, v) in trigger_map {
-                        configured_args.insert(k.clone(), v.clone());
-                    }
-                }
-            }
+            let configured_args = &node.arguments;
 
             // JIT OAuth 2.0 variable refresh before step interpolation.
             let oauth_timeout = Duration::from_millis(
@@ -888,7 +880,7 @@ impl WorkflowEngine {
             let storage_obj = storage.to_json_object();
             let mut resolved_args = Map::new();
             let mut empty_opts = EmptyValueOptions::default();
-            for (arg_id, raw_val) in &configured_args {
+            for (arg_id, raw_val) in configured_args {
                 let is_json_arg = desc.json_argument_ids.iter().any(|id| id == arg_id);
                 let interpolated = TemplateEngine::render_value(
                     &storage_obj,
@@ -897,6 +889,15 @@ impl WorkflowEngine {
                     Some(&mut empty_opts),
                 );
                 resolved_args.insert(arg_id.clone(), interpolated);
+            }
+            // A trigger's values are handed to it as they came, over its own
+            // arguments: they are never read as templates (as in Node).
+            if node.is_trigger {
+                if let Value::Object(trigger_map) = &req.data {
+                    for (k, v) in trigger_map {
+                        resolved_args.insert(k.clone(), v.clone());
+                    }
+                }
             }
 
             let remaining_ms = deadline

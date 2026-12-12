@@ -866,3 +866,68 @@ async fn a_run_with_no_step_to_start_from_fails_as_node_does() -> TestResult {
     );
     Ok(())
 }
+
+fn text_variable(name: &str, workflow_id: Option<&str>, content: &str) -> WorkflowVariable {
+    WorkflowVariable {
+        id: name.to_string(),
+        project_id: "project".to_string(),
+        workflow_id: workflow_id.map(str::to_string),
+        name: name.to_string(),
+        content: content.to_string(),
+        is_secret: false,
+        variable_type: Default::default(),
+        oauth_access_token: None,
+        oauth_client_secret: None,
+        oauth_refresh_token: None,
+        oauth_token_expires_at: None,
+    }
+}
+
+#[tokio::test]
+async fn a_triggers_values_are_never_read_as_templates() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node(
+                "t",
+                "manual",
+                json!({ "kept": "{{local.variables.token}}", "note": "configured" }),
+            ),
+            node(
+                "l",
+                "log",
+                json!({
+                    "value": "{{local.components.t.returnValues.note}} / {{local.components.t.returnValues.kept}}"
+                }),
+            ),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    store.upsert_variable(text_variable("token", Some("wf"), "abc"));
+    let mut logged = Vec::new();
+    for data in [
+        json!({ "note": "{{local.variables.token}}" }),
+        json!("text"),
+    ] {
+        let mut run = request("wf");
+        run.data = data;
+        let log = engine.execute(run).await?;
+        logged.push((log.workflow_status, log.logs));
+    }
+    assert_eq!(
+        logged,
+        [
+            // What came in is passed on as it came, over the trigger's own value.
+            (
+                WorkflowStatus::Success,
+                "Value: \n{{local.variables.token}} / abc".to_string()
+            ),
+            // Values that are not an object add nothing.
+            (
+                WorkflowStatus::Success,
+                "Value: \nconfigured / abc".to_string()
+            ),
+        ]
+    );
+    Ok(())
+}
