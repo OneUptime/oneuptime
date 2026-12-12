@@ -395,13 +395,17 @@ pub(crate) fn no_store_json(status: StatusCode, value: Value) -> Response {
     resp
 }
 
-/// Builds a JSON response with full no-cache headers.
+/// Builds a JSON response with full no-cache headers, the three Node's
+/// `Response.setNoCacheHeaders` sends.
 pub(crate) fn no_cache_json(value: Value) -> Response {
     let mut resp = (StatusCode::OK, Json(value)).into_response();
-    resp.headers_mut().insert(
+    let headers = resp.headers_mut();
+    headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
     );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
     resp
 }
 

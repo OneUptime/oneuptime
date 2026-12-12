@@ -1640,9 +1640,18 @@ async fn a_fields_option_usage_is_read_by_whoever_may_open_its_project() -> Test
             let reply = call.send().await?;
             reply.assert_ok();
             assert_eq!(reply.json, usage, "{uri}");
+            // The three headers Node's Response.setNoCacheHeaders sends.
             assert_eq!(
-                reply.header("cache-control"),
-                Some("no-store, no-cache, must-revalidate")
+                (
+                    reply.header("cache-control"),
+                    reply.header("pragma"),
+                    reply.header("expires")
+                ),
+                (
+                    Some("no-store, no-cache, must-revalidate"),
+                    Some("no-cache"),
+                    Some("0")
+                )
             );
         }
     }
