@@ -1196,6 +1196,9 @@ async fn send_json(
     Ok((status, val))
 }
 
+/// A Telegram webhook secret as Node mints one: 32 to 100 characters of `[A-Za-z0-9_-]`.
+const TELEGRAM_SECRET: &str = "tg_secret_0123456789abcdefghijklmnop";
+
 #[tokio::test]
 async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() -> TestResult {
     // Local mock upstream provider HTTP server
@@ -1282,7 +1285,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         gateway_client: Some(Arc::new(gw)),
         gateway_callback_token: Some("gw-cb-tok".to_owned()),
         telegram_client: Some(Arc::new(TelegramClient::new(&base))),
-        telegram_webhook_secret: Some("tg-sec".to_owned()),
+        telegram_webhook_secret: Some(TELEGRAM_SECRET.to_owned()),
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&base))),
         whatsapp_app_secret: Some("wa-sec".to_owned()),
         whatsapp_verify_token: Some("wa-verify".to_owned()),
@@ -1518,7 +1521,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             .method("POST")
             .uri(format!("{prefix}/telegram/webhook"))
             .header("content-type", "application/json")
-            .header("x-telegram-bot-api-secret-token", "tg-sec")
+            .header("x-telegram-bot-api-secret-token", TELEGRAM_SECRET)
             .body(Body::from(r#"{"update_id":42}"#))?;
         assert_eq!(app.clone().oneshot(tg_wh).await?.status(), StatusCode::OK);
 

@@ -4,9 +4,9 @@ use crate::email::{
     verify_sendgrid_event, EmailMessage, EmailTemplateEngine, MailTransport,
 };
 use crate::messaging_push::{
-    can_transition_whatsapp_status, send_signed_webhook, verify_whatsapp_signature,
-    whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget, TelegramClient,
-    WhatsAppClient, WhatsAppDeliveryStatus,
+    can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
+    verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget,
+    TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus,
 };
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
@@ -874,18 +874,34 @@ async fn handle_telegram_send(
     }
 }
 
+/// Telegram's webhook, as Node's `API/Telegram.ts` serves it: a missing or weak
+/// configured secret disables the webhook (`503`) instead of turning authentication
+/// off, and an update not carrying the exact secret is refused (`403`) before its
+/// body is read.
 async fn handle_telegram_webhook(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
-    Json(payload): Json<Value>,
+    body: Bytes,
 ) -> Response {
-    if let Some(expected) = state.telegram_webhook_secret.as_deref() {
-        let got = header_str(&headers, "x-telegram-bot-api-secret-token").unwrap_or("");
-        if !constant_time_str_eq(got, expected) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid telegram secret token");
-        }
+    let Some(expected) = state
+        .telegram_webhook_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|secret| is_valid_telegram_secret_token(secret))
+    else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "telegram webhook secret not configured",
+        );
+    };
+    let got = header_str(&headers, "x-telegram-bot-api-secret-token").unwrap_or("");
+    if !constant_time_str_eq(got, expected) {
+        return json_error(StatusCode::FORBIDDEN, "invalid telegram secret token");
     }
-    let update_id = payload.get("update_id").and_then(Value::as_i64);
+    let Ok(update) = serde_json::from_slice::<Value>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid json");
+    };
+    let update_id = update.get("update_id").and_then(Value::as_i64);
     (
         StatusCode::OK,
         Json(json!({ "ok": true, "update_id": update_id })),
