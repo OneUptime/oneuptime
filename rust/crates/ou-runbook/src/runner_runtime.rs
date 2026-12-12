@@ -241,9 +241,15 @@ impl RunnerConfig {
             job_heartbeat_interval_ms,
             metrics_port,
             local_overrides: RunnerLocalCapabilityOverrides {
-                enable_runbooks: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_RUNBOOKS"),
-                enable_code_fixes: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_CODE_FIXES"),
-                enable_ai_commands: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS"),
+                enable_runbooks: parse_capability_override(env, "ONEUPTIME_RUNNER_ENABLE_RUNBOOKS"),
+                enable_code_fixes: parse_capability_override(
+                    env,
+                    "ONEUPTIME_RUNNER_ENABLE_CODE_FIXES",
+                ),
+                enable_ai_commands: parse_capability_override(
+                    env,
+                    "ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS",
+                ),
             },
             mcp_stdio_allowlist,
             sandbox_mode,
@@ -327,6 +333,18 @@ pub fn resolve_effective_capabilities(
     }
 }
 
+/// A local capability override, read as Node's `parseCapabilityOverride`
+/// (Runner/Config.ts): unset or empty says nothing; "false", "0", "no" and
+/// "off" (any case, surrounding whitespace ignored) turn the capability off;
+/// any other value leaves it on.
+fn parse_capability_override(env: &EnvSource, key: &str) -> Option<bool> {
+    let raw = env.get(key).filter(|value| !value.is_empty())?;
+    let spelling = raw.trim().to_ascii_lowercase();
+    Some(!["false", "0", "no", "off"].contains(&spelling.as_str()))
+}
+
+/// A Rust-only switch (`ONEUPTIME_RUNNER_IS_GLOBAL`,
+/// `ONEUPTIME_KUBERNETES_AGENT_MODE`): "true", "1" or "yes" turn it on.
 fn parse_opt_bool_env(env: &EnvSource, key: &str) -> Option<bool> {
     let raw = env.get_non_empty(key)?;
     match raw.trim().to_ascii_lowercase().as_str() {
