@@ -85,6 +85,15 @@ where
     FM: FnMut(&str, usize) -> usize,
     FN: FnMut(usize) -> &'static str,
 {
+    fit_texts_to_budget_with(texts, budget, &mut measure, &mut get_note)
+}
+
+fn fit_texts_to_budget_with(
+    texts: &[String],
+    budget: usize,
+    measure: &mut dyn FnMut(&str, usize) -> usize,
+    get_note: &mut dyn FnMut(usize) -> &'static str,
+) -> Vec<String> {
     let sizes: Vec<usize> = texts
         .iter()
         .enumerate()
@@ -105,11 +114,11 @@ where
             .enumerate()
             .map(|(i, t)| {
                 let sz = sizes[i];
-                if (sz as f64) <= level || sz == 0 {
+                if (sz as f64) <= level {
                     return t.clone();
                 }
-                let target = (((utf16_len(t) as f64) * level) / (sz as f64)).floor();
-                let max_len = if target <= 0.0 { 0 } else { target as usize };
+                // `level` is finite and not negative here, so the cast floors it.
+                let max_len = (((utf16_len(t) as f64) * level) / (sz as f64)) as usize;
                 fit_text_to_length(t, max_len, get_note(i))
             })
             .collect();
