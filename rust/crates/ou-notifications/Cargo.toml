@@ -15,7 +15,6 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 hex.workspace = true
-hmac.workspace = true
 http.workspace = true
 minijinja.workspace = true
 ou-cache.workspace = true
@@ -40,5 +39,6 @@ uuid.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+hmac.workspace = true
 http-body-util.workspace = true
 tower.workspace = true
