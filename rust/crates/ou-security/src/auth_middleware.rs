@@ -7,6 +7,7 @@
 //! - `TelemetryIngestionDisabled` (`200` short-circuit when ingestion is disabled)
 
 use crate::client_ip::ClientIpResolver;
+use crate::node_text::is_hyphenated_uuid;
 use crate::rate_limit::{
     build_rate_limit_response, Clock, RateLimitStore, SystemClock, WrongClusterKeyLimit,
 };
@@ -568,15 +569,6 @@ fn mcp_token_signature(token_signing_key: &str, payload_b64: &str) -> String {
 fn is_base64url(s: &str) -> bool {
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// `ObjectID.isValidUUID`: the hyphenated form only, hex digits in any case.
-fn is_hyphenated_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(at, b)| match at {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
 }
 
 /// `Email.isValid` (`Types/Email.ts`): at most 254 characters, and one address as its

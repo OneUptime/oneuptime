@@ -452,3 +452,58 @@ fn every_spelling_of_one_bearer_token_is_one_credential_key() -> TestResult {
     );
     Ok(())
 }
+
+/// `ObjectID.isValidUUID` takes only the hyphenated spelling, so Node counts a
+/// form, dashboard, status page, verification item or user under one key, and
+/// every other spelling in the one "invalid" bucket.
+#[test]
+fn a_resource_is_counted_under_its_hyphenated_id_alone() {
+    let id = uuid::Uuid::new_v4();
+    let hyphenated = id.hyphenated().to_string().to_uppercase();
+    let canonical = id.hyphenated().to_string();
+    assert_eq!(
+        FormRateLimit::resolve_form_key(Some(&hyphenated)),
+        format!("k:{canonical}")
+    );
+    assert_eq!(
+        PublicDashboardRateLimit::resolve_dashboard_key(Some(&hyphenated)),
+        format!("id:{canonical}")
+    );
+    assert_eq!(
+        PublicDashboardRateLimit::resolve_status_page_key(Some(&hyphenated)),
+        format!("id:{canonical}")
+    );
+    assert_eq!(
+        VerificationCodeRateLimit::resolve_item_key(Some(&hyphenated)),
+        canonical
+    );
+    assert_eq!(
+        resolve_subscriber_notification_user_key(Some(&canonical)),
+        canonical
+    );
+
+    for other in [
+        id.simple().to_string(),
+        id.braced().to_string(),
+        id.urn().to_string(),
+    ] {
+        assert_eq!(FormRateLimit::resolve_form_key(Some(&other)), "invalid");
+        // None of them holds a dot, so none is a dashboard's domain either.
+        assert_eq!(
+            PublicDashboardRateLimit::resolve_dashboard_key(Some(&other)),
+            "invalid"
+        );
+        assert_eq!(
+            PublicDashboardRateLimit::resolve_status_page_key(Some(&other)),
+            "invalid"
+        );
+        assert_eq!(
+            VerificationCodeRateLimit::resolve_item_key(Some(&other)),
+            "invalid"
+        );
+        assert_eq!(
+            resolve_subscriber_notification_user_key(Some(&other)),
+            "invalid"
+        );
+    }
+}

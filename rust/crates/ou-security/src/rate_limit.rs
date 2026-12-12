@@ -5,6 +5,7 @@
 use crate::client_ip::{
     get_ipv6_network_rate_limit, is_private_network_address, ClientIpResolver, RateLimitClient,
 };
+use crate::node_text::is_hyphenated_uuid;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode};
@@ -21,7 +22,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use uuid::Uuid;
 
 /// Fixed-window TTL multiplier so boundary requests never observe a prematurely evicted key.
 pub const RATE_LIMIT_TTL_MULTIPLIER: u64 = 2;
@@ -1497,7 +1497,7 @@ impl FormRateLimit {
         let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
-        if Uuid::parse_str(trimmed).is_ok() {
+        if is_hyphenated_uuid(trimmed) {
             format!("k:{}", trimmed.to_ascii_lowercase())
         } else {
             "invalid".to_string()
@@ -2220,7 +2220,7 @@ impl PublicDashboardRateLimit {
         let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
-        if Uuid::parse_str(trimmed).is_ok() {
+        if is_hyphenated_uuid(trimmed) {
             return format!("id:{}", trimmed.to_ascii_lowercase());
         }
         if is_valid_domain_name(trimmed) {
@@ -2234,7 +2234,7 @@ impl PublicDashboardRateLimit {
         let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
-        if Uuid::parse_str(trimmed).is_ok() {
+        if is_hyphenated_uuid(trimmed) {
             format!("id:{}", trimmed.to_ascii_lowercase())
         } else {
             "invalid".to_string()
@@ -2377,7 +2377,7 @@ pub fn resolve_subscriber_notification_user_key(user_id: Option<&str>) -> String
     let Some(trimmed) = user_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return "anonymous".to_string();
     };
-    if Uuid::parse_str(trimmed).is_ok() {
+    if is_hyphenated_uuid(trimmed) {
         trimmed.to_ascii_lowercase()
     } else {
         "invalid".to_string()
@@ -2717,7 +2717,7 @@ impl VerificationCodeRateLimit {
         let Some(trimmed) = item_id.map(str::trim).filter(|s| !s.is_empty()) else {
             return "none".to_string();
         };
-        if Uuid::parse_str(trimmed).is_ok() {
+        if is_hyphenated_uuid(trimmed) {
             trimmed.to_ascii_lowercase()
         } else {
             "invalid".to_string()

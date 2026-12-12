@@ -30,7 +30,7 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
+uuid.workspace = true
