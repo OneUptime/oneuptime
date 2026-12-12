@@ -54,6 +54,8 @@ pub const WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE: &str =
 /// archived (`WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE`).
 pub const WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE: &str =
     "Workflow was archived while it was waiting. Cancelling the run.";
+/// Written into the log of a run of a workflow with no trigger to start from.
+pub const NO_STEPS_TO_RUN_MESSAGE: &str = "This workflow has no components to execute. Please open the workflow and add a Trigger (e.g. a Manual trigger) along with at least one component connected to it.";
 /// Written into the log of a waiting run whose resume state is gone (Node's
 /// refusal to resume it).
 pub const RESUME_STATE_NOT_FOUND_MESSAGE: &str = "Cannot resume workflow run: execution state not found. The run may have already completed or been cleaned up.";
@@ -785,11 +787,20 @@ impl WorkflowEngine {
             for (k, v) in &req.pinned_step_outputs {
                 storage.components.insert(k.clone(), v.clone());
             }
-            pending_stack.push_back(only_node_id.clone());
+            if steps.contains_key(only_node_id.as_str()) {
+                pending_stack.push_back(only_node_id.clone());
+            } else {
+                raw_logs.push(format!(
+                    "Cannot run step {only_node_id}: there is no step with that id in this workflow."
+                ));
+                final_status = WorkflowStatus::Error;
+            }
         } else if let Some(trigger) = workflow.graph.trigger_node() {
             pending_stack.push_back(trigger.id.clone());
-        } else if let Some(first) = workflow.graph.nodes.first() {
-            pending_stack.push_back(first.id.clone());
+        } else {
+            // A run starts at its trigger; without one, nothing runs.
+            raw_logs.push(NO_STEPS_TO_RUN_MESSAGE.to_string());
+            final_status = WorkflowStatus::Error;
         }
 
         let mut next_call_chain = req.call_chain.clone();

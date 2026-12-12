@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_workflow::engine::{
-    RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
+    NO_STEPS_TO_RUN_MESSAGE, RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
     WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
     WORKFLOW_TURNED_OFF_MESSAGE,
 };
@@ -799,6 +799,49 @@ async fn a_stale_resume_job_leaves_the_run_alone_as_node_does() -> TestResult {
     assert_eq!(
         store.get_log("lost").await?.map(|kept| kept.logs),
         Some(log.logs)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_with_no_step_to_start_from_fails_as_node_does() -> TestResult {
+    let log_step = || node("l", "log", json!({ "value": "ran" }));
+    let (engine, _) = engine_with(vec![
+        workflow("no-trigger", vec![log_step()], Vec::new()),
+        workflow("empty", Vec::new(), Vec::new()),
+        workflow(
+            "wf",
+            vec![node("t", "manual", json!({})), log_step()],
+            vec![edge("t", "out", "l")],
+        ),
+    ]);
+    let mut ended = Vec::new();
+    for (workflow_id, only) in [
+        ("no-trigger", None),
+        ("empty", None),
+        ("wf", Some("ghost")),
+        // A test of one step needs no trigger.
+        ("no-trigger", Some("l")),
+    ] {
+        let mut run = request(workflow_id);
+        run.run_only_component_id = only.map(str::to_string);
+        let log = engine.execute(run).await?;
+        let ran: Vec<String> = steps(&log).into_iter().map(str::to_string).collect();
+        ended.push((log.workflow_status, log.logs, ran));
+    }
+    let failed = |text: &str| (WorkflowStatus::Error, text.to_string(), Vec::new());
+    assert_eq!(
+        ended,
+        [
+            failed(NO_STEPS_TO_RUN_MESSAGE),
+            failed(NO_STEPS_TO_RUN_MESSAGE),
+            failed("Cannot run step ghost: there is no step with that id in this workflow."),
+            (
+                WorkflowStatus::Success,
+                "Value: \nran".to_string(),
+                vec!["l".to_string()]
+            ),
+        ]
     );
     Ok(())
 }
