@@ -31,6 +31,11 @@ pub const CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE: &str =
 pub const LAST_TEAM_MEMBER_ERROR_MESSAGE: &str =
     "This team must have at least one accepted member. Add another member before removing the last one.";
 
+/// Exact message refusing a member search or invite suggestion of fewer than
+/// two letters (Node's `readProjectMemberSearchText`).
+pub const MEMBER_SEARCH_TOO_SHORT_MESSAGE: &str =
+    "Type at least 2 letters to search the project's members.";
+
 /// Mounts all Project, Project companion, Onboarding, and TeamMember routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
     Router::new()
@@ -1065,13 +1070,19 @@ async fn build_invite_suggestions(
     project_id: &str,
     query: &str,
 ) -> Result<Value, DomainError> {
-    let members = state.store.list_team_members_in_project(project_id).await?;
+    // Fewer than two letters are refused rather than answered with everyone
+    // (Node's readProjectMemberSearchText).
     let needle = query.trim().to_ascii_lowercase();
+    if needle.chars().count() < 2 {
+        return Err(DomainError::BadData(
+            MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
+        ));
+    }
+    let members = state.store.list_team_members_in_project(project_id).await?;
     let mut seen = HashSet::new();
     let mut suggestions = Vec::new();
     for m in members {
-        if (needle.is_empty()
-            || m.email.to_ascii_lowercase().contains(&needle)
+        if (m.email.to_ascii_lowercase().contains(&needle)
             || m.name.to_ascii_lowercase().contains(&needle))
             && seen.insert(m.email.to_ascii_lowercase())
         {

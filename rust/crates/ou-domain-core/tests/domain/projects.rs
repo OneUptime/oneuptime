@@ -19,6 +19,7 @@ const READ_ONLY: &str = "This credential is read-only and cannot perform write o
 const NO_ACCESS: &str = "You do not have access to this project.";
 const NOT_A_MEMBER: &str = "You are not a member of this project.";
 const MASTER_ONLY: &str = "Master administrator access is required.";
+const TOO_SHORT: &str = "Type at least 2 letters to search the project's members.";
 const NEEDS_SESSION: &str =
     "This endpoint requires a signed-in user session and cannot be called with an API key.";
 
@@ -1554,5 +1555,33 @@ async fn a_project_that_does_not_exist_lists_no_providers() -> TestResult {
             assert_eq!(reply.json, json!({ "data": [], "count": 0 }), "{uri}");
         }
     }
+    Ok(())
+}
+
+/// Invite suggestions, like the search, are refused for fewer than two
+/// letters rather than answered with every person of the project.
+#[tokio::test]
+async fn invite_suggestions_need_two_letters() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_support_team(&fx);
+    let in_project = format!("/api/team-member/invite-suggestions-in-project/{PROJECT}");
+    for body in [json!({}), json!({ "query": "" }), json!({ "query": " n " })] {
+        for call in [
+            fx.post("/api/team-member/invite-suggestions").as_owner(),
+            fx.post(&in_project).bearer(&fx.master),
+        ] {
+            call.json(body.clone())
+                .send()
+                .await?
+                .assert_error(StatusCode::BAD_REQUEST, TOO_SHORT);
+        }
+    }
+    let reply = fx
+        .post("/api/team-member/invite-suggestions")
+        .as_owner()
+        .json(json!({ "query": "ni" }))
+        .send()
+        .await?;
+    assert_eq!(reply.json["count"], 1);
     Ok(())
 }
