@@ -31,3 +31,8 @@ fn no_type_is_resolved_from_the_file_name() {
         Some("video/webm")
     );
 }
+
+#[test]
+fn file_name_with_no_extension_resolves_to_no_type() {
+    assert_eq!(resolve_video_mime_type(None, Some("clip")), None);
+}

@@ -178,7 +178,8 @@ pub fn parse_inline_image_data_uri(url: &str) -> Option<InlineImageDataUri> {
     if !is_valid_standard_base64(base64) {
         return None;
     }
-    let decoded_head = decode_leading_bytes(base64.as_bytes(), 12)?;
+    // Valid base64 decodes: no character is out of the alphabet.
+    let decoded_head = decode_leading_bytes(base64.as_bytes(), 12).unwrap_or_default();
     let mime_type = sniff_raster_image_magic(&decoded_head)?;
     let padding = if base64.ends_with("==") {
         2
@@ -2061,7 +2062,10 @@ pub fn parse_markdown_image_width(raw: &str) -> Option<u32> {
     if trimmed.is_empty() || trimmed.len() > 5 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let val: u32 = trimmed.parse().ok()?;
+    // At most five digits: the number always fits.
+    let val = trimmed
+        .bytes()
+        .fold(0u32, |val, digit| val * 10 + u32::from(digit - b'0'));
     if (MIN_MARKDOWN_IMAGE_WIDTH_PX..=MAX_MARKDOWN_IMAGE_WIDTH_PX).contains(&val) {
         Some(val)
     } else {
