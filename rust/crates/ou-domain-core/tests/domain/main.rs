@@ -4,6 +4,7 @@
 
 mod channel_verification;
 mod errors_and_guards;
+mod projects;
 mod support;
 mod users_accounts;
 mod users_methods;
