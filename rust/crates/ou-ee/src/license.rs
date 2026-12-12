@@ -16,9 +16,9 @@ use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_security::{
-    count_client_request, sanitize_key_segment, seconds_until_window_end, window_index_for,
-    CacheRateLimitStore, ClientCounterSpec, ClientIpResolver, RateLimitDecision, RateLimitStore,
-    RATE_LIMIT_TTL_MULTIPLIER,
+    build_rate_limit_response, count_client_request, sanitize_key_segment,
+    seconds_until_window_end, window_index_for, CacheRateLimitStore, ClientCounterSpec,
+    ClientIpResolver, RateLimitDecision, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1834,8 +1834,14 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
     }
 }
 
+/// What the license server answers a request over its limits with, as
+/// `LicenseServerRateLimit` throws it (`TooManyRequestsException`).
+pub const LICENSE_SERVER_RATE_LIMIT_MESSAGE: &str =
+    "Too many license requests from this address. Please try again later.";
+
 /// Counts a license-server request as `LicenseServerRateLimit.getMiddleware` does:
-/// `Some` refusal when it is over a limit; a store that fails lets it through.
+/// `Some` refusal when it is over a limit, Node's 429 with `Retry-After` (the
+/// seconds left in the window) and `{"message"}`; a store that fails lets it through.
 async fn license_server_refusal(
     state: &LicenseApiState,
     bucket: LicenseServerRateLimitBucket,
@@ -1849,9 +1855,14 @@ async fn license_server_refusal(
         .consume(bucket, credential, client_ip.as_deref())
         .await
     {
-        RateLimitDecision::RateLimited { .. } => {
-            Some(StatusCode::TOO_MANY_REQUESTS.into_response())
-        }
+        RateLimitDecision::RateLimited {
+            retry_after_seconds,
+            ..
+        } => Some(build_rate_limit_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            LICENSE_SERVER_RATE_LIMIT_MESSAGE,
+            Some(retry_after_seconds),
+        )),
         RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => None,
     }
 }

@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
+use http_body_util::BodyExt;
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_config::EnvSource;
 use ou_ee::license::{
@@ -415,4 +416,36 @@ fn from_env_reads_trusted_proxy_hops() {
     assert!(hops(Some("3")).ends_with("client_ip: ClientIpResolver { trusted_proxy_hops: 3 } }"));
     assert!(hops(Some("-1")).ends_with("client_ip: ClientIpResolver { trusted_proxy_hops: 1 } }"));
     assert!(hops(None).ends_with("client_ip: ClientIpResolver { trusted_proxy_hops: 1 } }"));
+}
+
+/// A refusal is Node's: 429 with `Retry-After`, the seconds left in the window
+/// rounded up, and `sendErrorResponse`'s `{"message"}`. It used to be a bare 429
+/// with no body and no `Retry-After`.
+#[tokio::test]
+async fn a_refusal_says_why_and_when_to_retry() -> TestResult {
+    let router = server(limiter_at_250_5_seconds_into_a_window());
+    assert_eq!(
+        refused_of(&router, 30, "203.0.113.7", "LICENSE-A").await?,
+        0
+    );
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/enterprise-license/validate")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "203.0.113.7")
+        .body(Body::from(
+            json!({ "licenseKey": "LICENSE-A", "instanceId": "instance-1" }).to_string(),
+        ))?;
+    let response = router.oneshot(request).await?;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        response.headers().get(header::RETRY_AFTER),
+        Some(&"650".parse()?)
+    );
+    let body = response.into_body().collect().await?.to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body)?,
+        json!({ "message": "Too many license requests from this address. Please try again later." })
+    );
+    Ok(())
 }
