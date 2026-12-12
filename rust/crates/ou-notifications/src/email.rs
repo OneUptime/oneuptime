@@ -751,14 +751,16 @@ impl HttpMailApi {
 // 4. RFC 5322 MIME Builder + Pure-Rust SMTP + XOAUTH2 OAuth Service
 // ============================================================================
 
+/// Wraps base64 text in CRLF-terminated lines of 76 characters (RFC 2045).
+///
+/// Counted in characters, so text that is not ASCII is wrapped as it is rather
+/// than losing the lines a byte count would split inside a character.
 fn wrap_base64_76(b64: &str) -> String {
     let mut out = String::with_capacity(b64.len() + (b64.len() / 76) * 2 + 2);
-    let bytes = b64.as_bytes();
-    for chunk in bytes.chunks(76) {
-        if let Ok(s) = std::str::from_utf8(chunk) {
-            out.push_str(s);
-            out.push_str("\r\n");
-        }
+    let mut chars = b64.chars().peekable();
+    while chars.peek().is_some() {
+        out.extend(chars.by_ref().take(76));
+        out.push_str("\r\n");
     }
     out
 }
@@ -1165,18 +1167,85 @@ pub struct SmtpTransport {
     pub oauth_service: Option<SmtpOAuthService>,
 }
 
-fn build_tls_connector() -> TlsConnector {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let cfg = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    TlsConnector::from(Arc::new(cfg))
+/// A connection an SMTP session runs over: plain TCP, or TLS over it.
+trait SmtpStream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> SmtpStream for T {}
+
+/// An SMTP connection, read a reply line at a time.
+type SmtpConnection = BufReader<Box<dyn SmtpStream>>;
+
+/// How an SMTP session is secured, with the TLS name checked before connecting.
+enum SmtpSecurity {
+    Plain,
+    ImplicitTls(ServerName<'static>),
+    StartTls(ServerName<'static>),
 }
 
-async fn smtp_read_reply<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-) -> Result<(u16, String), EmailError> {
+/// The login an SMTP session sends after `EHLO`, its token already fetched.
+enum SmtpLogin<'a> {
+    None,
+    Plain {
+        username: &'a str,
+        password: &'a str,
+    },
+    XOAuth2 {
+        username: &'a str,
+        token: String,
+    },
+}
+
+impl SmtpLogin<'_> {
+    /// The `AUTH` command of this login, if it has one.
+    fn auth_command(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Plain { username, password } => {
+                let raw = format!("\0{username}\0{password}");
+                Some(format!("AUTH PLAIN {}", STANDARD.encode(raw.as_bytes())))
+            }
+            Self::XOAuth2 { username, token } => {
+                let raw = format!("user={username}\x01auth=Bearer {token}\x01\x01");
+                Some(format!("AUTH XOAUTH2 {}", STANDARD.encode(raw.as_bytes())))
+            }
+        }
+    }
+}
+
+/// A TLS client trusting the web PKI roots, on aws-lc-rs named outright: with
+/// both of rustls' crypto providers built into the workspace (ring comes with
+/// reqwest), `ClientConfig::builder()` cannot pick one and panics.
+fn build_tls_connector() -> Result<TlsConnector, rustls::Error> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(cfg)))
+}
+
+/// Secures `stream` with TLS for `server_name`; `what` names the step in an error.
+async fn smtp_tls(
+    server_name: ServerName<'static>,
+    stream: Box<dyn SmtpStream>,
+    what: &str,
+) -> Result<SmtpConnection, EmailError> {
+    let handshake = async {
+        build_tls_connector()
+            .map_err(std::io::Error::other)?
+            .connect(server_name, stream)
+            .await
+    };
+    let tls = handshake
+        .await
+        .map_err(|e| EmailError::Transport(format!("{what}: {e}")))?;
+    Ok(BufReader::new(Box::new(tls)))
+}
+
+/// Reads one (possibly multi-line) SMTP reply: its code and its lines.
+async fn smtp_read_reply(reader: &mut SmtpConnection) -> Result<(u16, String), EmailError> {
     let mut full = String::new();
     let mut code = 0u16;
     loop {
@@ -1191,11 +1260,12 @@ async fn smtp_read_reply<R: AsyncRead + Unpin>(
             ));
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.len() >= 3 {
-            if let Ok(c) = trimmed[..3].parse::<u16>() {
-                code = c;
-            }
-        }
+        // `get`, not a slice: a reply whose third byte falls inside a character
+        // has no code, and must not panic the sender.
+        code = trimmed
+            .get(..3)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(code);
         if !full.is_empty() {
             full.push('\n');
         }
@@ -1207,38 +1277,62 @@ async fn smtp_read_reply<R: AsyncRead + Unpin>(
     Ok((code, full))
 }
 
-async fn smtp_command<S: AsyncRead + AsyncWrite + Unpin>(
-    reader: &mut BufReader<S>,
-    cmd: &str,
-    expected_prefix: u16,
-) -> Result<(u16, String), EmailError> {
-    reader
-        .get_mut()
-        .write_all(cmd.as_bytes())
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))?;
-    reader
-        .get_mut()
-        .write_all(b"\r\n")
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))?;
-    reader
-        .get_mut()
-        .flush()
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP flush error: {e}")))?;
+/// The error of an SMTP reply that was not the one expected.
+fn smtp_refusal(code: u16, reply: String) -> EmailError {
+    EmailError::Smtp {
+        response_code: Some(code),
+        refused_inline_images: InlineImageRefusal::is_smtp_refusal(Some(code), &reply),
+        response: reply.clone(),
+        message: reply,
+    }
+}
 
+/// Reads a reply and checks it is of `expected_class` (`2` for `2xx`).
+async fn smtp_expect(
+    reader: &mut SmtpConnection,
+    expected_class: u16,
+) -> Result<String, EmailError> {
     let (code, reply) = smtp_read_reply(reader).await?;
-    if code / 100 != expected_prefix {
-        let refused = InlineImageRefusal::is_smtp_refusal(Some(code), &reply);
+    if code / 100 != expected_class {
+        return Err(smtp_refusal(code, reply));
+    }
+    Ok(reply)
+}
+
+/// Writes `bytes` to the server and flushes them (a TLS stream holds them until then).
+async fn smtp_write(reader: &mut SmtpConnection, bytes: &[u8]) -> Result<(), EmailError> {
+    let stream = reader.get_mut();
+    let written = async {
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    }
+    .await;
+    written.map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))
+}
+
+/// Sends one command line and checks its reply is of `expected_class`.
+async fn smtp_command(
+    reader: &mut SmtpConnection,
+    cmd: &str,
+    expected_class: u16,
+) -> Result<String, EmailError> {
+    smtp_write(reader, format!("{cmd}\r\n").as_bytes()).await?;
+    smtp_expect(reader, expected_class).await
+}
+
+/// Reads the server's greeting. A server that will not talk refused the
+/// connection, never the email's images.
+async fn smtp_greeting(reader: &mut SmtpConnection) -> Result<(), EmailError> {
+    let (code, greeting) = smtp_read_reply(reader).await?;
+    if code / 100 != 2 {
         return Err(EmailError::Smtp {
             response_code: Some(code),
-            response: reply.clone(),
-            message: reply,
-            refused_inline_images: refused,
+            response: greeting.clone(),
+            message: greeting,
+            refused_inline_images: false,
         });
     }
-    Ok((code, reply))
+    Ok(())
 }
 
 fn dot_stuff_mime(mime: &str) -> String {
@@ -1254,68 +1348,69 @@ fn dot_stuff_mime(mime: &str) -> String {
     out
 }
 
-async fn run_smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
-    mut reader: BufReader<S>,
+async fn run_smtp_session(
+    mut reader: SmtpConnection,
     ehlo_domain: &str,
-    auth: &SmtpAuth,
-    oauth_token: Option<&str>,
+    login: &SmtpLogin<'_>,
     msg: &EmailMessage,
 ) -> Result<Option<String>, EmailError> {
-    let _ = smtp_command(&mut reader, &format!("EHLO {ehlo_domain}"), 2).await?;
-
-    match auth {
-        SmtpAuth::None => {}
-        SmtpAuth::Plain { username, password } => {
-            let mut raw = Vec::with_capacity(username.len() + password.len() + 2);
-            raw.push(0);
-            raw.extend_from_slice(username.as_bytes());
-            raw.push(0);
-            raw.extend_from_slice(password.as_bytes());
-            let b64 = STANDARD.encode(&raw);
-            let _ = smtp_command(&mut reader, &format!("AUTH PLAIN {b64}"), 2).await?;
-        }
-        SmtpAuth::XOAuth2 { username, .. } => {
-            let tok = oauth_token.ok_or_else(|| {
-                EmailError::OAuth("missing XOAUTH2 bearer access token".to_owned())
-            })?;
-            let xoauth_str = format!("user={username}\x01auth=Bearer {tok}\x01\x01");
-            let b64 = STANDARD.encode(xoauth_str.as_bytes());
-            let _ = smtp_command(&mut reader, &format!("AUTH XOAUTH2 {b64}"), 2).await?;
-        }
+    smtp_command(&mut reader, &format!("EHLO {ehlo_domain}"), 2).await?;
+    if let Some(auth) = login.auth_command() {
+        smtp_command(&mut reader, &auth, 2).await?;
     }
 
     let from_addr = sanitize_header_value(&msg.from_email);
     let to_addr = sanitize_header_value(&msg.to);
-    let _ = smtp_command(&mut reader, &format!("MAIL FROM:<{from_addr}>"), 2).await?;
-    let _ = smtp_command(&mut reader, &format!("RCPT TO:<{to_addr}>"), 2).await?;
-    let _ = smtp_command(&mut reader, "DATA", 3).await?;
+    smtp_command(&mut reader, &format!("MAIL FROM:<{from_addr}>"), 2).await?;
+    smtp_command(&mut reader, &format!("RCPT TO:<{to_addr}>"), 2).await?;
+    smtp_command(&mut reader, "DATA", 3).await?;
 
     let mime = build_mime_message(msg);
-    let stuffed = dot_stuff_mime(&mime);
-    reader
-        .get_mut()
-        .write_all(stuffed.as_bytes())
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP DATA write error: {e}")))?;
-    reader
-        .get_mut()
-        .flush()
-        .await
-        .map_err(|e| EmailError::Transport(format!("SMTP DATA flush error: {e}")))?;
-
-    let (code, reply) = smtp_read_reply(&mut reader).await?;
-    if code / 100 != 2 {
-        let refused = InlineImageRefusal::is_smtp_refusal(Some(code), &reply);
-        return Err(EmailError::Smtp {
-            response_code: Some(code),
-            response: reply.clone(),
-            message: reply,
-            refused_inline_images: refused,
-        });
-    }
+    smtp_write(&mut reader, dot_stuff_mime(&mime).as_bytes()).await?;
+    let reply = smtp_expect(&mut reader, 2).await?;
 
     let _ = smtp_command(&mut reader, "QUIT", 2).await;
     Ok(Some(reply))
+}
+
+impl SmtpTransport {
+    /// How the session is secured; a TLS host that is no TLS name is refused
+    /// before anything is sent.
+    fn security(&self) -> Result<SmtpSecurity, EmailError> {
+        let server_name = || {
+            ServerName::try_from(self.host.clone())
+                .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))
+        };
+        Ok(match self.tls_mode {
+            SmtpTlsMode::None => SmtpSecurity::Plain,
+            SmtpTlsMode::ImplicitTls => SmtpSecurity::ImplicitTls(server_name()?),
+            SmtpTlsMode::StartTls => SmtpSecurity::StartTls(server_name()?),
+        })
+    }
+
+    /// The login to send, fetching an XOAUTH2 token when the config asks for one.
+    async fn login(&self) -> Result<SmtpLogin<'_>, EmailError> {
+        Ok(match &self.auth {
+            SmtpAuth::None => SmtpLogin::None,
+            SmtpAuth::Plain { username, password } => SmtpLogin::Plain { username, password },
+            SmtpAuth::XOAuth2 {
+                username,
+                access_token,
+                oauth_config,
+            } => {
+                let token = if let Some(tok) = access_token {
+                    tok.clone()
+                } else if let (Some(svc), Some(cfg)) = (&self.oauth_service, oauth_config) {
+                    svc.get_access_token(cfg).await?
+                } else {
+                    return Err(EmailError::OAuth(
+                        "XOAUTH2 requires access_token or oauth_service + oauth_config".to_owned(),
+                    ));
+                };
+                SmtpLogin::XOAuth2 { username, token }
+            }
+        })
+    }
 }
 
 #[async_trait]
@@ -1325,107 +1420,28 @@ impl MailTransport for SmtpTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        let resolved_oauth = match &self.auth {
-            SmtpAuth::XOAuth2 {
-                access_token,
-                oauth_config,
-                ..
-            } => {
-                if let Some(tok) = access_token {
-                    Some(tok.clone())
-                } else if let (Some(svc), Some(cfg)) = (&self.oauth_service, oauth_config) {
-                    Some(svc.get_access_token(cfg).await?)
-                } else {
-                    return Err(EmailError::OAuth(
-                        "XOAUTH2 requires access_token or oauth_service + oauth_config".to_owned(),
-                    ));
-                }
-            }
-            _ => None,
-        };
+        let security = self.security()?;
+        let login = self.login().await?;
 
         let addr = format!("{}:{}", self.host, self.port);
-        let tcp = TcpStream::connect(&addr)
-            .await
-            .map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?;
-
-        match self.tls_mode {
-            SmtpTlsMode::None => {
-                let mut reader = BufReader::new(tcp);
-                let (code, greeting) = smtp_read_reply(&mut reader).await?;
-                if code / 100 != 2 {
-                    return Err(EmailError::Smtp {
-                        response_code: Some(code),
-                        response: greeting.clone(),
-                        message: greeting,
-                        refused_inline_images: false,
-                    });
-                }
-                run_smtp_session(
-                    reader,
-                    &self.ehlo_domain,
-                    &self.auth,
-                    resolved_oauth.as_deref(),
-                    message,
-                )
+        let tcp: Box<dyn SmtpStream> = Box::new(
+            TcpStream::connect(&addr)
                 .await
+                .map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?,
+        );
+        let mut reader = match &security {
+            SmtpSecurity::ImplicitTls(name) => {
+                smtp_tls(name.clone(), tcp, "SMTP TLS handshake").await?
             }
-            SmtpTlsMode::ImplicitTls => {
-                let server_name = ServerName::try_from(self.host.clone())
-                    .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))?;
-                let tls = build_tls_connector()
-                    .connect(server_name, tcp)
-                    .await
-                    .map_err(|e| EmailError::Transport(format!("SMTP TLS handshake: {e}")))?;
-                let mut reader = BufReader::new(tls);
-                let (code, greeting) = smtp_read_reply(&mut reader).await?;
-                if code / 100 != 2 {
-                    return Err(EmailError::Smtp {
-                        response_code: Some(code),
-                        response: greeting.clone(),
-                        message: greeting,
-                        refused_inline_images: false,
-                    });
-                }
-                run_smtp_session(
-                    reader,
-                    &self.ehlo_domain,
-                    &self.auth,
-                    resolved_oauth.as_deref(),
-                    message,
-                )
-                .await
-            }
-            SmtpTlsMode::StartTls => {
-                let mut reader = BufReader::new(tcp);
-                let (code, greeting) = smtp_read_reply(&mut reader).await?;
-                if code / 100 != 2 {
-                    return Err(EmailError::Smtp {
-                        response_code: Some(code),
-                        response: greeting.clone(),
-                        message: greeting,
-                        refused_inline_images: false,
-                    });
-                }
-                let _ = smtp_command(&mut reader, &format!("EHLO {}", self.ehlo_domain), 2).await?;
-                let _ = smtp_command(&mut reader, "STARTTLS", 2).await?;
-                let tcp_stream = reader.into_inner();
-                let server_name = ServerName::try_from(self.host.clone())
-                    .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))?;
-                let tls = build_tls_connector()
-                    .connect(server_name, tcp_stream)
-                    .await
-                    .map_err(|e| EmailError::Transport(format!("STARTTLS handshake: {e}")))?;
-                run_smtp_session(
-                    BufReader::new(tls),
-                    &self.ehlo_domain,
-                    &self.auth,
-                    resolved_oauth.as_deref(),
-                    message,
-                )
-                .await
-            }
+            SmtpSecurity::Plain | SmtpSecurity::StartTls(_) => BufReader::new(tcp),
+        };
+        smtp_greeting(&mut reader).await?;
+        if let SmtpSecurity::StartTls(name) = security {
+            smtp_command(&mut reader, &format!("EHLO {}", self.ehlo_domain), 2).await?;
+            smtp_command(&mut reader, "STARTTLS", 2).await?;
+            reader = smtp_tls(name, reader.into_inner(), "STARTTLS handshake").await?;
         }
+        run_smtp_session(reader, &self.ehlo_domain, &login, message).await
     }
 }
 

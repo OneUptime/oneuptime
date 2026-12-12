@@ -1,0 +1,260 @@
+//! The SMTP transport against scripted local SMTP servers: the session it holds,
+//! how it reads replies, and how it reports a server that refuses or breaks off.
+
+mod email_support;
+
+use email_support::{accept_all, closed_port, message, one_shot_server, smtp_server, TestResult};
+use ou_notifications::email::{EmailError, MailTransport, SmtpAuth, SmtpTlsMode, SmtpTransport};
+
+fn smtp(host: &str, port: u16, tls_mode: SmtpTlsMode, auth: SmtpAuth) -> SmtpTransport {
+    SmtpTransport {
+        host: host.to_owned(),
+        port,
+        tls_mode,
+        auth,
+        ehlo_domain: "oneuptime.local".to_owned(),
+        oauth_service: None,
+    }
+}
+
+fn plain(port: u16) -> SmtpTransport {
+    smtp("127.0.0.1", port, SmtpTlsMode::None, SmtpAuth::None)
+}
+
+fn transport_error(result: &Result<Option<String>, EmailError>) -> Option<&str> {
+    match result {
+        Err(EmailError::Transport(message)) => Some(message),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_session_without_auth_sends_the_message_dot_stuffed() -> TestResult {
+    let (port, lines) = smtp_server("220 mock ESMTP\r\n", accept_all).await?;
+    let mut email = message("<p>Hi</p>");
+    // A header line that starts with a dot must be sent with the dot doubled,
+    // or the server would read the dot as part of the end-of-data mark.
+    email.headers.insert(".X-Dot".to_owned(), "1".to_owned());
+    let reply = plain(port).send_mail(&email).await?;
+    assert_eq!(reply.as_deref(), Some("250 2.0.0 Ok: queued as MOCK42"));
+
+    let lines = lines.lock();
+    let commands: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| {
+            ["EHLO", "MAIL", "RCPT", "DATA", "QUIT", "AUTH"]
+                .iter()
+                .any(|c| l.starts_with(c))
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            "EHLO oneuptime.local",
+            "MAIL FROM:<alerts@oneuptime.local>",
+            "RCPT TO:<bob@example.com>",
+            "DATA",
+            "QUIT"
+        ]
+    );
+    assert!(lines.iter().any(|l| l == "..X-Dot: 1"), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "."));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_hangs_up_instead_of_answering_quit_still_took_the_email() -> TestResult {
+    fn no_goodbye(cmd: &str) -> &'static str {
+        if cmd == "QUIT" {
+            ""
+        } else {
+            accept_all(cmd)
+        }
+    }
+    let (port, _) = smtp_server("220 mock ESMTP\r\n", no_goodbye).await?;
+    let reply = plain(port).send_mail(&message("<p>Hi</p>")).await?;
+    assert_eq!(reply.as_deref(), Some("250 2.0.0 Ok: queued as MOCK42"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_be_reached_is_a_transport_error() -> TestResult {
+    let port = closed_port().await?;
+    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
+    let error = transport_error(&result).ok_or("a transport error")?;
+    assert!(
+        error.starts_with(&format!("SMTP connect 127.0.0.1:{port}:")),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_hangs_up_is_a_transport_error() -> TestResult {
+    let port = one_shot_server(b"").await?;
+    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
+    assert_eq!(
+        transport_error(&result),
+        Some("SMTP connection closed unexpectedly")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_that_is_not_utf8_is_a_transport_error() -> TestResult {
+    let port = one_shot_server(b"220 \xff\xfe ready\r\n").await?;
+    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
+    let error = transport_error(&result).ok_or("a transport error")?;
+    assert!(error.starts_with("SMTP read error:"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_without_a_numeric_code_is_refused() -> TestResult {
+    let port = one_shot_server(b"hello there\r\n").await?;
+    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
+    assert!(
+        matches!(&result, Err(EmailError::Smtp { response_code: Some(0), response, .. }) if response == "hello there"),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_cut_inside_a_character_is_refused_without_panicking() -> TestResult {
+    // The third byte of "22é" falls inside the "é": reading its first three
+    // bytes as a code used to panic the sender.
+    let port = one_shot_server("22é ok\r\n".as_bytes()).await?;
+    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
+    assert!(
+        matches!(
+            &result,
+            Err(EmailError::Smtp {
+                response_code: Some(0),
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_greeting_refusal_is_no_refusal_of_images() -> TestResult {
+    // 5.3.4 would mean "message too big" after DATA; before any message it
+    // can only mean the server will not talk.
+    let port = one_shot_server(b"554 5.3.4 Go away\r\n").await?;
+    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
+    assert!(
+        matches!(
+            &result,
+            Err(EmailError::Smtp {
+                response_code: Some(554),
+                refused_inline_images: false,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rejected_recipient_is_an_smtp_error_with_its_reply() -> TestResult {
+    fn no_such_user(cmd: &str) -> &'static str {
+        if cmd.starts_with("RCPT") {
+            "550 5.1.1 No such user\r\n"
+        } else {
+            accept_all(cmd)
+        }
+    }
+    let (port, _) = smtp_server("220 mock ESMTP\r\n", no_such_user).await?;
+    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
+    let Err(EmailError::Smtp {
+        response_code,
+        response,
+        refused_inline_images,
+        ..
+    }) = result
+    else {
+        return Err(format!("expected an SMTP refusal, got {result:?}").into());
+    };
+    assert_eq!(response_code, Some(550));
+    assert_eq!(response, "550 5.1.1 No such user");
+    assert!(!refused_inline_images);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_refused_as_too_big_is_a_refusal_of_its_images() -> TestResult {
+    fn too_big(cmd: &str) -> &'static str {
+        if cmd == "." {
+            "552 5.3.4 Message size exceeds fixed limit\r\n"
+        } else {
+            accept_all(cmd)
+        }
+    }
+    let (port, _) = smtp_server("220 mock ESMTP\r\n", too_big).await?;
+    let result = plain(port).send_mail(&message("<p>Hi</p>")).await;
+    assert!(
+        matches!(&result, Err(e) if e.refused_inline_images()),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn xoauth2_without_a_token_or_a_token_service_is_refused() -> TestResult {
+    let port = closed_port().await?;
+    let auth = SmtpAuth::XOAuth2 {
+        username: "ops@example.com".to_owned(),
+        access_token: None,
+        oauth_config: None,
+    };
+    let result = smtp("127.0.0.1", port, SmtpTlsMode::None, auth)
+        .send_mail(&message("<p>Hi</p>"))
+        .await;
+    assert!(
+        matches!(&result, Err(EmailError::OAuth(m)) if m == "XOAUTH2 requires access_token or oauth_service + oauth_config"),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tls_host_that_is_no_tls_name_is_refused_before_connecting() -> TestResult {
+    for mode in [SmtpTlsMode::ImplicitTls, SmtpTlsMode::StartTls] {
+        let result = smtp("not a host name!", 465, mode, SmtpAuth::None)
+            .send_mail(&message("<p>Hi</p>"))
+            .await;
+        assert!(
+            matches!(&result, Err(EmailError::Validation(m)) if m.starts_with("invalid TLS host:")),
+            "{result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_implicit_tls_server_that_speaks_plain_text_fails_the_handshake() -> TestResult {
+    let port = one_shot_server(b"220 plain text, not TLS\r\n").await?;
+    let result = smtp("127.0.0.1", port, SmtpTlsMode::ImplicitTls, SmtpAuth::None)
+        .send_mail(&message("<p>Hi</p>"))
+        .await;
+    let error = transport_error(&result).ok_or("a transport error")?;
+    assert!(error.starts_with("SMTP TLS handshake:"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_starttls_server_that_hangs_up_fails_the_handshake() -> TestResult {
+    let (port, lines) = smtp_server("220 mock ESMTP\r\n", accept_all).await?;
+    let result = smtp("127.0.0.1", port, SmtpTlsMode::StartTls, SmtpAuth::None)
+        .send_mail(&message("<p>Hi</p>"))
+        .await;
+    let error = transport_error(&result).ok_or("a transport error")?;
+    assert!(error.starts_with("STARTTLS handshake:"), "{error}");
+    assert_eq!(*lines.lock(), ["EHLO oneuptime.local", "STARTTLS"]);
+    Ok(())
+}
