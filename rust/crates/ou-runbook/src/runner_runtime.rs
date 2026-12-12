@@ -17,8 +17,9 @@ use async_trait::async_trait;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
-use parking_lot::RwLock;
+use ou_http_kit::{parse_retry_after, send_pinned_request, RetryConfig, SsrfPolicy};
+use parking_lot::{Mutex, RwLock};
+use rand::Rng as _;
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -444,6 +445,39 @@ pub fn is_retryable_ingest_status(status: StatusCode) -> bool {
         || status == StatusCode::TOO_MANY_REQUESTS
 }
 
+/// Why one attempt at delivering a result failed, and how long the server
+/// asked the Runner to wait before the next.
+#[derive(Debug)]
+struct DeliveryFailure {
+    message: String,
+    retry_after: Option<Duration>,
+}
+
+impl DeliveryFailure {
+    fn unanswered(err: reqwest::Error) -> Self {
+        Self {
+            message: err.to_string(),
+            retry_after: None,
+        }
+    }
+}
+
+/// The wait a retryable answer asks for, as Node's
+/// `parseRetryAfterFromResponse`: `retryAfterSeconds` in its body, else its
+/// `Retry-After` header (seconds or an HTTP date, at least one second and at
+/// most an hour, as `RetryAfter.parseSeconds`; the obsolete RFC 850 and
+/// asctime date forms are not read).
+fn retry_after_from(body: &Value, header: Option<&str>) -> Option<Duration> {
+    body.get("retryAfterSeconds")
+        .and_then(Value::as_f64)
+        .filter(|seconds| *seconds > 0.0)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .or_else(|| {
+            let wait = parse_retry_after(header?, Utc::now(), Duration::from_secs(3_600))?;
+            Some(wait.max(Duration::from_secs(1)))
+        })
+}
+
 /// HTTP client talking to `/runner-ingest/*` with same-server redirect protection.
 #[derive(Debug, Clone)]
 pub struct RunnerIngestClient {
@@ -660,16 +694,40 @@ impl RunnerIngestClient {
         Ok(JobHeartbeatOutcome::Renewed)
     }
 
-    /// `POST /runner-ingest/job/{jobId}/result` with **6-attempt exponential backoff
-    /// (0.5s–8s)** capped at `lease_expires_at`.
+    /// `POST /runner-ingest/job/{jobId}/result`, tried up to
+    /// `RESULT_SUBMIT_MAX_ATTEMPTS` times as Node's `deliverResult` tries it
+    /// (`delivery_job_result`), giving up once the next attempt would fall
+    /// after `lease_expires_at`. `Ok(false)`: the server will not take it.
     pub async fn submit_job_result(
         &self,
         job_id: Uuid,
         result: &RunnerJobResult,
         lease_expires_at: Option<DateTime<Utc>>,
     ) -> Result<bool, RunnerRuntimeError> {
-        let url = self.endpoint(&format!("/job/{job_id}/result"));
+        self.deliver_job_result(job_id, result, |delay| {
+            lease_expires_at.is_none_or(|end| {
+                chrono::Duration::from_std(delay)
+                    .ok()
+                    .and_then(|delay| Utc::now().checked_add_signed(delay))
+                    .is_some_and(|next_attempt| next_attempt < end)
+            })
+        })
+        .await
+    }
 
+    /// Node's `deliverResult` (RunbookExecutor.ts): each failed attempt waits
+    /// the backoff, or as long as the server asked (`Retry-After`, or
+    /// `retryAfterSeconds` in its answer) plus up to half a second, and the
+    /// result is not sent again once `may_retry_after(wait)` says the lease
+    /// will not hold that long. A refusal that is not worth retrying counts
+    /// as the server not taking the result, as Node's `submitJobResult` does.
+    async fn deliver_job_result(
+        &self,
+        job_id: Uuid,
+        result: &RunnerJobResult,
+        may_retry_after: impl Fn(Duration) -> bool,
+    ) -> Result<bool, RunnerRuntimeError> {
+        let url = self.endpoint(&format!("/job/{job_id}/result"));
         let payload = self.auth_body(json!({
             "success": result.success,
             "output": result.output,
@@ -677,48 +735,68 @@ impl RunnerIngestClient {
             "errorMessage": result.error_message,
         }));
 
-        let mut last_err = String::from("result submission failed");
-        for attempt in 0..RESULT_SUBMIT_MAX_ATTEMPTS {
-            match self.http.post(url.clone()).json(&payload).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-                    return Ok(body
-                        .get("accepted")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true));
-                }
-                Ok(resp) if is_retryable_ingest_status(resp.status()) => {
-                    last_err = format!("HTTP {}", resp.status().as_u16());
-                }
-                Ok(resp) => {
-                    return Err(RunnerRuntimeError::Ingest(format!(
-                        "non-retryable HTTP {} submitting job result",
-                        resp.status().as_u16()
-                    )));
-                }
-                Err(err) => {
-                    last_err = err.to_string();
-                }
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let failure = match self.send_job_result(&url, &payload).await {
+                Ok(accepted) => return Ok(accepted),
+                Err(failure) => failure,
+            };
+            if attempt >= RESULT_SUBMIT_MAX_ATTEMPTS {
+                return Err(RunnerRuntimeError::Ingest(format!(
+                    "result submission exhausted {attempt} attempts: {}",
+                    failure.message
+                )));
             }
-
-            if attempt + 1 >= RESULT_SUBMIT_MAX_ATTEMPTS {
-                break;
-            }
-            let mut delay =
-                result_submit_backoff(attempt, self.result_base_delay_ms, self.result_max_delay_ms);
-            if let Some(exp) = lease_expires_at {
-                let remaining = (exp - Utc::now()).to_std().unwrap_or(Duration::ZERO);
-                if remaining.is_zero() {
-                    break;
-                }
-                delay = delay.min(remaining);
+            let backoff = result_submit_backoff(
+                attempt - 1,
+                self.result_base_delay_ms,
+                self.result_max_delay_ms,
+            );
+            let delay =
+                failure.retry_after.map_or(backoff, |wait| {
+                    backoff.max(wait.saturating_add(Duration::from_millis(
+                        rand::thread_rng().gen_range(0..=500),
+                    )))
+                });
+            if !may_retry_after(delay) {
+                return Err(RunnerRuntimeError::Ingest(format!(
+                    "result submission stopped after attempt {attempt} ({}): the lease on the job ends before another attempt",
+                    failure.message
+                )));
             }
             tokio::time::sleep(delay).await;
         }
+    }
 
-        Err(RunnerRuntimeError::Ingest(format!(
-            "result submission exhausted {RESULT_SUBMIT_MAX_ATTEMPTS} attempts: {last_err}"
-        )))
+    /// One attempt at delivering a result: whether the server took it, or
+    /// why it should be tried again.
+    async fn send_job_result(&self, url: &Url, payload: &Value) -> Result<bool, DeliveryFailure> {
+        let resp = self
+            .http
+            .post(url.clone())
+            .json(payload)
+            .send()
+            .await
+            .map_err(DeliveryFailure::unanswered)?;
+        let status = resp.status();
+        if status.is_success() {
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            return Ok(body.get("accepted") != Some(&Value::Bool(false)));
+        }
+        if !is_retryable_ingest_status(status) {
+            return Ok(false);
+        }
+        let header = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        Err(DeliveryFailure {
+            message: format!("HTTP {}", status.as_u16()),
+            retry_after: retry_after_from(&body, header.as_deref()),
+        })
     }
 
     /// `POST /runner-ingest/disconnect` on clean shutdown.
@@ -1466,18 +1544,59 @@ pub fn truncate_bytes(text: &str, max_bytes: usize) -> String {
 // Active Job Execution with Pre-Spawn Heartbeat & 10s Lease Renewal
 // ============================================================================
 
+/// Node's `JOB_LEASE_MS` (RunbookExecutor.ts): how long after the server last
+/// confirmed a job the Runner still counts it as its own.
+pub const JOB_LEASE_MS: u64 = 30_000;
+
+/// What the Runner knows of its lease on a job, as Node's `JobLease`.
+#[derive(Debug)]
+struct JobLease {
+    /// Until when the server's last answer keeps the job this Runner's.
+    confirmed_until: Instant,
+    /// The server said the job is no longer this Runner's.
+    is_lost: bool,
+}
+
+impl JobLease {
+    fn starting_now() -> Self {
+        Self {
+            confirmed_until: Instant::now() + Duration::from_millis(JOB_LEASE_MS),
+            is_lost: false,
+        }
+    }
+
+    /// A heartbeat sent at `sent_at` was answered: the job is the Runner's
+    /// for another `JOB_LEASE_MS` from then.
+    fn renew(&mut self, sent_at: Instant) {
+        self.confirmed_until = self
+            .confirmed_until
+            .max(sent_at + Duration::from_millis(JOB_LEASE_MS));
+    }
+
+    /// Whether the job is still the Runner's after waiting `delay`.
+    fn holds_after(&self, delay: Duration) -> bool {
+        !self.is_lost
+            && Instant::now()
+                .checked_add(delay)
+                .is_some_and(|next_attempt| next_attempt < self.confirmed_until)
+    }
+}
+
 /// Executes a claimed job with:
-/// 1. Pre-spawn heartbeat (`5s` timeout); aborts without spawning if `Stop` or `LeaseLost` (404).
+/// 1. Pre-spawn heartbeat (`5s` timeout); aborts without spawning if `Stop` or `LeaseLost`.
 /// 2. Concurrent lease renewal every `job_heartbeat_interval` (default `10s`), immediately
-///    aborting step execution if the server replies `stop: true` or `404`.
-/// 3. Double-redacted result submission via 6-attempt exponential backoff capped at lease expiry.
+///    aborting step execution if the server replies `stop: true` or refuses the heartbeat.
+/// 3. Double-redacted result delivery, sent again while the lease holds (`deliver_job_result`).
 pub async fn run_claimed_job_lifecycle(
     client: &RunnerIngestClient,
     executor: &RunnerStepExecutor,
     job: ClaimedRunnerJob,
     job_heartbeat_interval: Duration,
 ) -> Result<bool, RunnerRuntimeError> {
+    let lease = Mutex::new(JobLease::starting_now());
+
     // 1. Pre-spawn heartbeat check (5s timeout).
+    let sent_at = Instant::now();
     match client
         .heartbeat_job(
             job.job_id,
@@ -1485,9 +1604,10 @@ pub async fn run_claimed_job_lifecycle(
         )
         .await?
     {
-        JobHeartbeatOutcome::Renewed => {}
+        JobHeartbeatOutcome::Renewed => lease.lock().renew(sent_at),
         JobHeartbeatOutcome::LeaseLost => return Ok(false),
         JobHeartbeatOutcome::Stop(reason) => {
+            lease.lock().renew(sent_at);
             let result = RunnerJobResult {
                 success: false,
                 output: String::new(),
@@ -1495,7 +1615,7 @@ pub async fn run_claimed_job_lifecycle(
                 error_message: Some(reason),
             };
             return client
-                .submit_job_result(job.job_id, &result, job.lease_expires_at)
+                .deliver_job_result(job.job_id, &result, |delay| lease.lock().holds_after(delay))
                 .await;
         }
     }
@@ -1513,8 +1633,9 @@ pub async fn run_claimed_job_lifecycle(
                 break res;
             }
             _ = ticker.tick() => {
+                let sent_at = Instant::now();
                 match client.heartbeat_job(job.job_id, Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS)).await {
-                    Ok(JobHeartbeatOutcome::Renewed) => {}
+                    Ok(JobHeartbeatOutcome::Renewed) => lease.lock().renew(sent_at),
                     Ok(JobHeartbeatOutcome::LeaseLost) => {
                         return Ok(false);
                     }
@@ -1534,9 +1655,11 @@ pub async fn run_claimed_job_lifecycle(
         }
     };
 
-    // 3. Submit result with 6-attempt exponential backoff capped at lease expiry.
+    // 3. Deliver the result while the lease holds.
     client
-        .submit_job_result(job.job_id, &final_result, job.lease_expires_at)
+        .deliver_job_result(job.job_id, &final_result, |delay| {
+            lease.lock().holds_after(delay)
+        })
         .await
 }
 

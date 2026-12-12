@@ -1,0 +1,250 @@
+//! A claimed job's life on the Runner against Node's executor
+//! (`packages/Runner/Services/RunbookExecutor.ts`): the heartbeat before the
+//! step starts, lease renewal while it runs, and delivering its result.
+
+use axum::{
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json, Router,
+};
+use chrono::Utc;
+use ou_config::EnvSource;
+use ou_runbook::{
+    run_claimed_job_lifecycle, ClaimedRunnerJob, RunbookStepType, RunnerConfig, RunnerIngestClient,
+    RunnerJobOrigin, RunnerJobResult, RunnerStepExecutor,
+};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// One answer: status, extra headers, JSON body.
+type Answer = (StatusCode, Vec<(&'static str, &'static str)>, Value);
+type Responder = Arc<dyn Fn(&str, usize) -> Answer + Send + Sync>;
+
+/// A request the server saw: when, its path, its body.
+#[derive(Debug, Clone)]
+struct Call {
+    at: Instant,
+    path: String,
+    body: Value,
+}
+
+#[derive(Clone, Default)]
+struct Calls(Arc<Mutex<Vec<Call>>>);
+
+impl Calls {
+    fn to(&self, suffix: &str) -> Vec<Call> {
+        self.0
+            .lock()
+            .iter()
+            .filter(|call| call.path.ends_with(suffix))
+            .cloned()
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+struct ServerState {
+    calls: Calls,
+    responder: Responder,
+}
+
+async fn record(State(state): State<ServerState>, request: Request) -> Response {
+    let path = request.uri().path().to_string();
+    let bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let seen = state
+        .calls
+        .0
+        .lock()
+        .iter()
+        .filter(|call| call.path == path)
+        .count();
+    let (status, headers, answer) = (state.responder)(&path, seen);
+    state.calls.0.lock().push(Call {
+        at: Instant::now(),
+        path,
+        body,
+    });
+    let mut header_map = HeaderMap::new();
+    for (name, value) in headers {
+        header_map.insert(name, HeaderValue::from_static(value));
+    }
+    (status, header_map, Json(answer)).into_response()
+}
+
+/// Starts a server whose answer to the `n`th request on a path is `responder(path, n)`.
+async fn serve(responder: Responder) -> Result<(String, Calls), Box<dyn std::error::Error>> {
+    let calls = Calls::default();
+    let app = Router::new().fallback(record).with_state(ServerState {
+        calls: calls.clone(),
+        responder,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{addr}"), calls))
+}
+
+fn ok(body: Value) -> Answer {
+    (StatusCode::OK, Vec::new(), body)
+}
+
+fn unavailable() -> Answer {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Vec::new(),
+        json!({"error": "busy"}),
+    )
+}
+
+fn result() -> RunnerJobResult {
+    RunnerJobResult {
+        success: true,
+        output: "done".to_string(),
+        exit_code: Some(0),
+        error_message: None,
+    }
+}
+
+fn executor() -> Result<RunnerStepExecutor, Box<dyn std::error::Error>> {
+    let mut executor = RunnerStepExecutor::new(RunnerConfig::from_env(&EnvSource::new())?, "rk");
+    let mut env = BTreeMap::new();
+    env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+    executor.base_env_override = Some(env);
+    Ok(executor)
+}
+
+fn bash_job(script: &str) -> ClaimedRunnerJob {
+    ClaimedRunnerJob {
+        job_id: Uuid::new_v4(),
+        runbook_execution_id: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "s1".to_string(),
+        step_type: RunbookStepType::Bash,
+        script: script.to_string(),
+        payload: json!({}),
+        credential: None,
+        inputs: json!({}),
+        trigger: None,
+        timeout_in_ms: 10_000,
+        lease_expires_at: None,
+        secret_values: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_result_waits_as_long_as_the_server_asks_before_it_is_sent_again() -> TestResult {
+    let (base, calls) = serve(Arc::new(|_: &str, seen: usize| match seen {
+        0 => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            vec![("retry-after", "1")],
+            json!({}),
+        ),
+        1 => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Vec::new(),
+            json!({"retryAfterSeconds": 1}),
+        ),
+        _ => ok(json!({"accepted": true})),
+    }))
+    .await?;
+    let client =
+        RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?.with_result_backoff_ms(5, 20);
+    assert!(
+        client
+            .submit_job_result(Uuid::new_v4(), &result(), None)
+            .await?
+    );
+    let attempts = calls.to("/result");
+    assert_eq!(attempts.len(), 3);
+    for pair in attempts.windows(2) {
+        let waited = pair[1].at.duration_since(pair[0].at);
+        assert!(waited >= Duration::from_millis(1_000), "waited {waited:?}");
+        // Node adds at most half a second so Runners do not all come back at once.
+        assert!(waited < Duration::from_millis(1_900), "waited {waited:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_result_is_not_sent_again_once_the_wait_outlasts_the_lease() -> TestResult {
+    let (base, calls) = serve(Arc::new(|_: &str, _: usize| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            vec![("retry-after", "5")],
+            json!({}),
+        )
+    }))
+    .await?;
+    let client =
+        RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?.with_result_backoff_ms(5, 20);
+    let lease_end = Utc::now() + chrono::Duration::seconds(2);
+    let err = client
+        .submit_job_result(Uuid::new_v4(), &result(), Some(lease_end))
+        .await
+        .err()
+        .ok_or("delivery said it succeeded")?;
+    assert!(err.to_string().contains("503"), "{err}");
+    assert_eq!(calls.to("/result").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_result_the_server_refuses_counts_as_not_taken() -> TestResult {
+    let (base, calls) = serve(Arc::new(|_: &str, _: usize| {
+        (
+            StatusCode::BAD_REQUEST,
+            Vec::new(),
+            json!({"message": "no"}),
+        )
+    }))
+    .await?;
+    let client =
+        RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?.with_result_backoff_ms(5, 20);
+    assert!(
+        !client
+            .submit_job_result(Uuid::new_v4(), &result(), None)
+            .await?
+    );
+    assert_eq!(calls.to("/result").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_result_is_sent_again_while_heartbeats_keep_the_job() -> TestResult {
+    // The lease the claim named ends while the step still runs; the job
+    // heartbeats renew it, so the result is still worth sending again.
+    let (base, calls) = serve(Arc::new(|path: &str, seen: usize| {
+        if path.ends_with("/result") && seen < 2 {
+            unavailable()
+        } else {
+            ok(json!({"status": "ok", "accepted": true}))
+        }
+    }))
+    .await?;
+    let client =
+        RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?.with_result_backoff_ms(5, 20);
+    let job = ClaimedRunnerJob {
+        lease_expires_at: Some(Utc::now() + chrono::Duration::milliseconds(200)),
+        ..bash_job("sleep 0.6; echo done")
+    };
+    let accepted =
+        run_claimed_job_lifecycle(&client, &executor()?, job, Duration::from_millis(100)).await?;
+    assert!(accepted);
+    let results = calls.to("/result");
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[2].body["success"], json!(true));
+    Ok(())
+}

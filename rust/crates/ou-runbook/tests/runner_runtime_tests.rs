@@ -991,15 +991,11 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
             .await?,
         JobHeartbeatOutcome::Stop("kill-switch".to_string())
     );
-    // Pre-spawn Stop submits failure result (which here hits 400 non-retryable error)
-    assert!(run_claimed_job_lifecycle(
-        &err_client,
-        &exec,
-        base_job.clone(),
-        Duration::from_secs(5)
-    )
-    .await
-    .is_err());
+    // Pre-spawn Stop submits failure result, which a 400 refuses: not taken, as in Node
+    assert!(
+        !run_claimed_job_lifecycle(&err_client, &exec, base_job.clone(), Duration::from_secs(5))
+            .await?
+    );
 
     // 4. Active mid-run lease-renewal Stop aborts a slow `sleep` job immediately!
     let hb_calls = Arc::new(AtomicUsize::new(0));
