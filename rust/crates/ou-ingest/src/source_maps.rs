@@ -554,6 +554,11 @@ pub fn clean_source_path(source_path: &str) -> String {
 }
 
 /// Parses Chrome/V8, Firefox, and Safari multi-line JS stack traces into frames.
+///
+/// This is not a port of Node's StackTraceParser, which also reads V8
+/// `eval at` frames, names a frame without a function `<anonymous>`,
+/// decides `inApp` per file and reads more browser forms. No route uses it:
+/// the ingest endpoints take frames the recorder has already parsed.
 pub fn parse_stack_trace(stack_trace: &str) -> Vec<MinifiedStackFrame> {
     let mut frames = Vec::new();
     for raw_line in stack_trace.lines() {

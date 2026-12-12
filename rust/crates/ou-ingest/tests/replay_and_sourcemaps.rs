@@ -2018,3 +2018,32 @@ fn frames_resolve_through_sections_and_empty_sources_as_node_resolves_them() -> 
     }
     Ok(())
 }
+
+#[test]
+fn stack_lines_without_a_readable_location_are_passed_over() {
+    // parse_stack_trace is its own reader, not Node's StackTraceParser (its
+    // doc says how they differ); these pin what it does with lines whose
+    // location it cannot read.
+    let frames = parse_stack_trace(
+        "Error: x\n    at fn (nowhere)\n    at fn (a.js:1:2\n    at :1:2\n    at g (b.js:3)\n",
+    );
+    let read: Vec<(&str, &str, u32, Option<u32>)> = frames
+        .iter()
+        .map(|f| {
+            (
+                f.function_name.as_str(),
+                f.file_name.as_str(),
+                f.line_number,
+                f.column_number,
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("", "fn (a.js", 1, Some(2)),
+            ("", ":1", 2, None),
+            ("g", "b.js", 3, None),
+        ]
+    );
+}
