@@ -1452,8 +1452,17 @@ impl Evaluator {
             }
             NativeHandle::OneUptime => match method {
                 "captureMetric" => {
-                    let name = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let val = args.get(1).map(JsValue::to_number).unwrap_or(f64::NAN);
+                    // VMRunner's shim ignores a metric unless its name is a
+                    // non-empty string and its value a number other than NaN.
+                    let (Some(JsValue::String(name)), Some(JsValue::Number(val))) =
+                        (args.first(), args.get(1))
+                    else {
+                        return Ok(JsValue::Undefined);
+                    };
+                    let (name, val) = (name.to_string(), *val);
+                    if name.is_empty() || val.is_nan() {
+                        return Ok(JsValue::Undefined);
+                    }
                     let attrs = args
                         .get(2)
                         .and_then(JsValue::to_json)

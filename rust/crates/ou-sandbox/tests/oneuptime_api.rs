@@ -1,11 +1,47 @@
 //! `oneuptime.captureMetric`, `oneuptime.getTotpCode` and `crypto.randomBytes`
 //! behave as `VMRunner`'s.
 
-use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
-use serde_json::json;
+use ou_sandbox::{CapturedMetric, SandboxOptions, SandboxResult, SandboxRunner};
+use serde_json::{json, Map};
 
 async fn run(code: &str, options: SandboxOptions) -> SandboxResult {
     SandboxRunner::new().run_code(code, options).await
+}
+
+#[tokio::test]
+async fn capture_metric_ignores_what_vmrunner_ignores() {
+    // VMRunner's shim returns early unless the name is a non-empty string and
+    // the value a number that is not NaN.
+    let result = run(
+        "oneuptime.captureMetric('kept', 42, { region: 'test' });
+         oneuptime.captureMetric('', 1);
+         oneuptime.captureMetric(7, 1);
+         oneuptime.captureMetric('string value', '42');
+         oneuptime.captureMetric('not a number', NaN);
+         oneuptime.captureMetric('no value');
+         oneuptime.captureMetric('no attributes', -1.5);
+         return 'done';",
+        SandboxOptions::default(),
+    )
+    .await;
+    assert_eq!(result.script_error, None);
+    let mut region = Map::new();
+    region.insert("region".to_string(), json!("test"));
+    assert_eq!(
+        result.captured_metrics,
+        [
+            CapturedMetric {
+                name: "kept".to_string(),
+                value: 42.0,
+                attributes: Some(region),
+            },
+            CapturedMetric {
+                name: "no attributes".to_string(),
+                value: -1.5,
+                attributes: None,
+            },
+        ]
+    );
 }
 
 #[tokio::test]
