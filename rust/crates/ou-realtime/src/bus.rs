@@ -474,10 +474,18 @@ enum RawFeed {
 }
 
 impl RawFeed {
-    /// The next message, or `None` once the channel has ended.
+    /// The next message, or `None` once the channel has ended. A subscriber that fell behind
+    /// the in-memory channel's buffer goes on from the oldest message still held, as a slow
+    /// Redis subscriber loses what it missed and keeps its subscription.
     async fn next(&mut self) -> Option<String> {
         match self {
-            Self::Broadcast(rx) => rx.recv().await.ok(),
+            Self::Broadcast(rx) => loop {
+                match rx.recv().await {
+                    Ok(raw) => return Some(raw),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            },
             Self::PubSub(rx) => rx.recv().await,
         }
     }

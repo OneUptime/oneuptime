@@ -2835,3 +2835,50 @@ fn an_access_change_names_ids_in_the_form_object_id_takes() {
         .is_valid());
     }
 }
+
+fn usage_message(origin: &str) -> ClusterMessage {
+    ClusterMessage::ProjectUsage {
+        origin: origin.to_string(),
+        tenant_id: TENANT_1.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn a_subscriber_that_falls_behind_keeps_its_subscription(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bus = RealtimeBus::in_memory();
+    let peer = bus.peer_in_memory().ok_or("no peer")?;
+    let mut cluster = bus.subscribe_cluster().await?;
+    let mut access = bus.subscribe_access_changes().await?;
+
+    // More than the in-memory channel holds, published before the subscriber reads any.
+    for _ in 0..1_500 {
+        peer.publish_cluster(&usage_message(peer.node_id())).await?;
+        peer.publish_access_change(AccessChange::MasterApiKeyChanged)
+            .await?;
+    }
+    let mut cluster_heard = 0;
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(300), cluster.recv()).await {
+        cluster_heard += 1;
+    }
+    let mut access_heard = 0;
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(300), access.recv()).await {
+        access_heard += 1;
+    }
+    // What was missed is lost, as with a slow Redis subscriber; what is held still comes.
+    assert!(
+        cluster_heard > 0 && cluster_heard < 1_500,
+        "{cluster_heard}"
+    );
+    assert!(access_heard > 0 && access_heard < 1_500, "{access_heard}");
+
+    // And the subscription goes on.
+    peer.publish_cluster(&usage_message(peer.node_id())).await?;
+    peer.publish_access_change(AccessChange::SessionLengthsChanged)
+        .await?;
+    let next = tokio::time::timeout(Duration::from_secs(3), cluster.recv()).await?;
+    assert_eq!(next, Some(usage_message(peer.node_id())));
+    let next = tokio::time::timeout(Duration::from_secs(3), access.recv()).await?;
+    assert_eq!(next, Some(AccessChange::SessionLengthsChanged));
+    Ok(())
+}
