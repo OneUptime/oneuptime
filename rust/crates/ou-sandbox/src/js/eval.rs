@@ -1298,17 +1298,30 @@ impl Evaluator {
             return Ok(JsValue::Undefined);
         }
         let args = self.eval_arg_list(arg_exprs, env, depth).await?;
-        match func_val {
-            JsValue::Function(func) => self.call_user_fn(&func, args, depth + 1).await,
+        self.call_value(&func_val, args, depth, Callee::Value(callee))
+            .await
+    }
+
+    /// Calls `func` with `args`, or fails as V8 does, naming `callee`, if it
+    /// is no function.
+    async fn call_value(
+        &self,
+        func: &JsValue,
+        args: Vec<JsValue>,
+        depth: usize,
+        callee: Callee<'_>,
+    ) -> Result<JsValue, SandboxError> {
+        match func {
+            JsValue::Function(func) => self.call_user_fn(func, args, depth + 1).await,
             JsValue::Native(NativeHandle::Axios) => self.call_axios("request", args).await,
             JsValue::Native(NativeHandle::BuiltinFn(name)) => {
-                self.call_builtin_fn(name, args, depth).await
+                self.call_builtin_fn(*name, args, depth).await
             }
             JsValue::Native(NativeHandle::NativeMethod { receiver, method }) => {
-                self.call_native_method(&receiver, &method, args, Callee::Value(callee))
+                self.call_native_method(receiver, method, args, callee)
                     .await
             }
-            _ => Err(not_a_function(&source_text(callee))),
+            _ => Err(callee.not_a_function()),
         }
     }
 
@@ -2266,8 +2279,12 @@ impl Evaluator {
                 Ok(JsValue::string(parts.join(&sep)))
             }
             "includes" => {
+                // SameValueZero: as `===`, except that NaN is NaN.
                 let needle = args.first().unwrap_or(&JsValue::Undefined);
-                Ok(JsValue::Bool(arr.iter().any(|item| item.strict_eq(needle))))
+                Ok(JsValue::Bool(arr.iter().any(|item| {
+                    item.strict_eq(needle)
+                        || matches!((item, needle), (JsValue::Number(a), JsValue::Number(b)) if a.is_nan() && b.is_nan())
+                })))
             }
             "indexOf" => {
                 let needle = args.first().unwrap_or(&JsValue::Undefined);
@@ -2278,21 +2295,7 @@ impl Evaluator {
                 Ok(JsValue::Number(idx))
             }
             "slice" => {
-                let len = arr.len() as isize;
-                let raw_start = args.first().map(JsValue::to_number).unwrap_or(0.0) as isize;
-                let raw_end = args
-                    .get(1)
-                    .map(JsValue::to_number)
-                    .map_or(len, |n| n as isize);
-                let norm = |i: isize| -> usize {
-                    if i < 0 {
-                        (len + i).max(0) as usize
-                    } else {
-                        i.clamp(0, len) as usize
-                    }
-                };
-                let start = norm(raw_start);
-                let end = norm(raw_end);
+                let (start, end) = slice_bounds(arr.len(), &args, true);
                 let slice = if start < end {
                     arr[start..end].to_vec()
                 } else {
@@ -2319,42 +2322,47 @@ impl Evaluator {
                 Ok(JsValue::array(arr.clone()))
             }
             "flat" => {
+                // As deep as asked, 1 if not; NaN and below 1 not at all.
+                let depth = match args.first() {
+                    None | Some(JsValue::Undefined) => 1.0,
+                    Some(depth) => depth.to_number(),
+                };
                 let mut out = Vec::new();
-                for item in arr.iter() {
-                    match item {
-                        JsValue::Array(inner) => out.extend(inner.iter().cloned()),
-                        other => out.push(other.clone()),
-                    }
-                }
+                flatten_into(&mut out, arr, if depth >= 1.0 { depth as usize } else { 0 });
+                self.host
+                    .memory
+                    .ensure_room(out.len().saturating_mul(size_of::<JsValue>()))?;
                 Ok(JsValue::array(out))
             }
             "map" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.map requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 let mut out = Vec::with_capacity(arr.len());
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     let mapped = self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?;
                     out.push(mapped);
                 }
                 Ok(JsValue::array(out))
             }
             "filter" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.filter requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 let mut out = Vec::new();
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     let keep = self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?;
                     if keep.is_truthy() {
                         out.push(item.clone());
@@ -2363,42 +2371,40 @@ impl Evaluator {
                 Ok(JsValue::array(out))
             }
             "reduce" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.reduce requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 let (mut acc, start_idx) = if let Some(init) = args.get(1) {
                     (init.clone(), 0usize)
                 } else if let Some(first) = arr.first() {
                     (first.clone(), 1usize)
                 } else {
                     return Err(SandboxError::RuntimeError(
-                        "Reduce of empty array with no initial value".to_string(),
+                        "TypeError: Reduce of empty array with no initial value".to_string(),
                     ));
                 };
                 for (i, item) in arr.iter().enumerate().skip(start_idx) {
                     self.host.check_budget(1)?;
                     acc = self
-                        .call_user_fn(
+                        .call_value(
                             cb,
                             vec![acc, item.clone(), JsValue::Number(i as f64)],
-                            depth + 1,
+                            depth,
+                            Callee::Callback(cb),
                         )
                         .await?;
                 }
                 Ok(acc)
             }
             "find" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.find requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     if self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?
                         .is_truthy()
                     {
@@ -2408,15 +2414,16 @@ impl Evaluator {
                 Ok(JsValue::Undefined)
             }
             "some" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.some requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     if self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?
                         .is_truthy()
                     {
@@ -2426,15 +2433,16 @@ impl Evaluator {
                 Ok(JsValue::Bool(false))
             }
             "every" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.every requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     if !self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?
                         .is_truthy()
                     {
@@ -2444,15 +2452,16 @@ impl Evaluator {
                 Ok(JsValue::Bool(true))
             }
             "forEach" => {
-                let Some(JsValue::Function(cb)) = args.first() else {
-                    return Err(SandboxError::RuntimeError(
-                        "Array.forEach requires a callback function".to_string(),
-                    ));
-                };
+                let cb = callback(args.first())?;
                 for (i, item) in arr.iter().enumerate() {
                     self.host.check_budget(1)?;
                     let _ = self
-                        .call_user_fn(cb, vec![item.clone(), JsValue::Number(i as f64)], depth + 1)
+                        .call_value(
+                            cb,
+                            vec![item.clone(), JsValue::Number(i as f64)],
+                            depth,
+                            Callee::Callback(cb),
+                        )
                         .await?;
                 }
                 Ok(JsValue::Undefined)
@@ -2611,6 +2620,28 @@ fn parse_float(text: &str) -> f64 {
     text[..end].parse::<f64>().unwrap_or(f64::NAN)
 }
 
+/// `items` pushed onto `out`, with arrays among them, `depth` levels deep,
+/// replaced by their items.
+fn flatten_into(out: &mut Vec<JsValue>, items: &[JsValue], depth: usize) {
+    for item in items {
+        match item {
+            JsValue::Array(inner) if depth > 0 => flatten_into(out, inner, depth - 1),
+            other => out.push(other.clone()),
+        }
+    }
+}
+
+/// The function a built-in was given to call back, or V8's TypeError if
+/// it is none. Array methods call it with an item and its index, but not
+/// with the array, which JavaScript passes too: values are copied here, so
+/// passing the array would copy it for every item.
+fn callback(arg: Option<&JsValue>) -> Result<&JsValue, SandboxError> {
+    match arg {
+        Some(func) if func.type_of() == "function" => Ok(func),
+        other => Err(Callee::Callback(other.unwrap_or(&JsValue::Undefined)).not_a_function()),
+    }
+}
+
 /// Where `slice(start, end)` and `substring(start, end)` start and end in
 /// `len` items: an index left out is the start or the end; one past either
 /// end is cut to it; and for `slice`, one below zero counts from the end.
@@ -2752,6 +2783,8 @@ enum Callee<'a> {
     Method(&'a Expr, &'a str),
     /// `callee(...)`
     Value(&'a Expr),
+    /// A value a built-in calls back, which V8 names by its type.
+    Callback(&'a JsValue),
 }
 
 impl Callee<'_> {
@@ -2761,6 +2794,16 @@ impl Callee<'_> {
                 not_a_function(&format!("{}.{method}", source_text(object)))
             }
             Self::Value(callee) => not_a_function(&source_text(callee)),
+            Self::Callback(value) => not_a_function(&match value {
+                JsValue::Null => "object null".to_string(),
+                JsValue::Bool(_) | JsValue::Number(_) => {
+                    format!("{} {}", value.type_of(), value.to_js_string())
+                }
+                JsValue::String(text) => format!("string \"{}\"", text.as_str()),
+                // A method no built-in has is undefined in JavaScript.
+                JsValue::Native(NativeHandle::NativeMethod { .. }) => "undefined".to_string(),
+                other => other.type_of().to_string(),
+            }),
         }
     }
 }

@@ -80,3 +80,85 @@ async fn string_methods_take_the_arguments_javascript_gives_them() {
         .await;
     }
 }
+
+#[tokio::test]
+async fn array_methods_work_as_javascripts() {
+    returns(
+        "const a = [1, 2, 3]; const p = a.pop(); const e = []; const q = e.pop();
+         return [p, a, q, e, a.join('-'), [1, null, undefined, 2].join(), [].join(), [[1, 2], [3]].join(';'),
+         a.includes(2), a.includes('2'), a.indexOf(2), a.indexOf(9), [NaN].includes(NaN), [NaN].indexOf(NaN),
+         [0].includes(-0)];",
+        json!([3, [1, 2], null, [], "1-2", "1,,,2", "", "1,2;3", true, false, 1, -1, true, -1, true]),
+    )
+    .await;
+    returns(
+        "const a = [1, 2, 3, 4, 5]; return [a.slice(1, 3), a.slice(-2), a.slice(), a.slice(3, 1),
+         a.slice(-10, 2), a.slice(2, -1), [1, 2, 3].slice(1, undefined), [1, 2, 3].slice(1.5),
+         [1, 2, 3].slice(NaN, 2), [1, 2, 3].slice(-Infinity), a.concat([6, 7], 8, [[9]]), [3, 1, 2].reverse()];",
+        json!([[2, 3], [4, 5], [1, 2, 3, 4, 5], [], [1, 2], [3, 4], [2, 3], [2, 3], [1, 2], [1, 2, 3],
+               [1, 2, 3, 4, 5, 6, 7, 8, [9]], [2, 1, 3]]),
+    )
+    .await;
+    returns(
+        "return [[1, [2, [3, [4]]]].flat(), [1, [2, [3, [4]]]].flat(2), [1, [2, [3, [4]]]].flat(Infinity),
+         [[]].flat(), [1, [2, [3]]].flat(0), [1, [2, [3]]].flat(-1), [1, [2, [3]]].flat('x'),
+         [1, [2]].flat(undefined), [[1], [[2]]].flat(1.9)];",
+        json!([[1, 2, [3, [4]]], [1, 2, 3, [4]], [1, 2, 3, 4], [], [1, [2, [3]]], [1, [2, [3]]],
+               [1, [2, [3]]], [1, 2], [1, [2]]]),
+    )
+    .await;
+    returns(
+        "const a = [1, 2, 3]; const r = []; [1, 2].forEach((x, i) => r.push([x, i]));
+         return [a.map((x, i) => x * i), a.filter((x) => x % 2), a.reduce((s, x) => s + x),
+         a.reduce((s, x) => s + x, 10), a.find((x) => x > 1), a.find((x) => x > 5), a.some((x) => x > 2),
+         a.some((x) => x > 5), a.every((x) => x > 0), a.every((x) => x > 1), [].every((x) => false),
+         [].some((x) => true), r, [1, 2].reduce((s, x) => s + x, ''), [5].reduce((s, x) => s + x),
+         [1, 2, 3].reduce((s, x, i) => s + i, 0)];",
+        json!([[0, 2, 6], [1, 3], 6, 16, 2, null, true, false, true, false, true, false,
+               [[1, 0], [2, 1]], "12", 5, 3]),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn array_methods_call_back_any_function_and_refuse_the_rest() {
+    returns(
+        "return [['1', '2', '3'].map(Number), [0, 1, '', 'a', null].filter(Boolean),
+         ['1', '2', '3'].map(parseInt), ['a b'].map(encodeURIComponent), [1, 2].some(isNaN),
+         [1, 2].every(isFinite), ['x'].find(isNaN)];",
+        json!([
+            [1, 2, 3],
+            [1, "a"],
+            [1, null, null],
+            ["a%20b"],
+            false,
+            true,
+            "x"
+        ]),
+    )
+    .await;
+    for (call, message) in [
+        ("[1].map(5)", "number 5 is not a function"),
+        ("[1].filter()", "undefined is not a function"),
+        ("[1].reduce('x')", "string \"x\" is not a function"),
+        ("[1].find(null)", "object null is not a function"),
+        ("[1].some(1.5)", "number 1.5 is not a function"),
+        ("[1].every({})", "object is not a function"),
+        ("[1].map(true)", "boolean true is not a function"),
+        ("[1].map([])", "object is not a function"),
+        ("[].forEach(3)", "number 3 is not a function"),
+        ("[1].map(JSON)", "object is not a function"),
+        ("[1].map(Buffer.from('a'))", "object is not a function"),
+        ("[1].map(JSON.foo)", "undefined is not a function"),
+        (
+            "[].reduce((a, b) => a)",
+            "Reduce of empty array with no initial value",
+        ),
+    ] {
+        returns(
+            &format!("try {{ {call}; }} catch (e) {{ return [e.name, e.message]; }}"),
+            json!(["TypeError", message]),
+        )
+        .await;
+    }
+}
