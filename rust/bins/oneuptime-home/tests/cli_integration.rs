@@ -53,11 +53,12 @@ impl Drop for Server {
     }
 }
 
-/// Serves on a free loopback port until listening, sends `signal`, and returns the exit status
-/// and everything the server printed.
+/// Serves on a free loopback port, with `extra_env` set, until listening, sends `signal`, and
+/// returns the exit status and everything the server printed.
 #[cfg(unix)]
 fn serve_until_signalled(
     signal: &str,
+    extra_env: &[(&str, &str)],
 ) -> Result<(std::process::ExitStatus, String), Box<dyn std::error::Error>> {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
@@ -72,6 +73,8 @@ fn serve_until_signalled(
             .env("BIND_HOST", "127.0.0.1")
             .env("RUST_LOG", "info")
             .env("NO_COLOR", "1")
+            .env_remove("TRUSTED_PROXY_HOPS")
+            .envs(extra_env.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?,
@@ -116,7 +119,7 @@ fn serve_until_signalled(
 #[cfg(unix)]
 #[test]
 fn sigterm_drains_the_server_and_exits_cleanly() -> Result<(), Box<dyn std::error::Error>> {
-    let (status, printed) = serve_until_signalled("TERM")?;
+    let (status, printed) = serve_until_signalled("TERM", &[])?;
     assert!(status.success(), "{status}: {printed}");
     assert!(
         printed.contains("received SIGTERM; draining oneuptime-home"),
@@ -129,12 +132,35 @@ fn sigterm_drains_the_server_and_exits_cleanly() -> Result<(), Box<dyn std::erro
 #[cfg(unix)]
 #[test]
 fn sigint_drains_the_server_and_exits_cleanly() -> Result<(), Box<dyn std::error::Error>> {
-    let (status, printed) = serve_until_signalled("INT")?;
+    let (status, printed) = serve_until_signalled("INT", &[])?;
     assert!(status.success(), "{status}: {printed}");
     assert!(
         printed.contains("received SIGINT; draining oneuptime-home"),
         "{printed}"
     );
     assert!(printed.contains("stopped 127.0.0.1:"), "{printed}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn boot_says_each_setting_that_fell_back_to_its_default() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (status, printed) = serve_until_signalled(
+        "TERM",
+        &[
+            ("TRUSTED_PROXY_HOPS", "two"),
+            ("IS_DEVELOPMENT", "maybe"),
+            ("LOG_FORMAT", "yaml"),
+        ],
+    )?;
+    assert!(status.success(), "{status}: {printed}");
+    for said in [
+        "TRUSTED_PROXY_HOPS: invalid proxy hop count 'two'",
+        "IS_DEVELOPMENT: invalid boolean 'maybe', falling back to false",
+        "LOG_FORMAT: ",
+    ] {
+        assert!(printed.contains(said), "{said:?} missing from {printed}");
+    }
     Ok(())
 }
