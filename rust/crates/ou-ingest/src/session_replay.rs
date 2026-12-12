@@ -1076,6 +1076,12 @@ async fn session_replay_config(
     resp
 }
 
+/// Whether a recorder's key and application are good. Node's answer says
+/// more (tokenProvided, appIdentifierProvided, isSessionReplayEnabled,
+/// sessionReplayDisabledDetail, isIngestEnabledOnThisInstance, keyType and
+/// a message, with a missing application identifier not an error); that
+/// is not ported, and this answers `valid`, the project, the application
+/// and whether replay is enabled for it.
 async fn session_replay_validate(
     State(state): State<SessionReplayState>,
     headers: HeaderMap,

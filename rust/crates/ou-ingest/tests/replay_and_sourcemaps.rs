@@ -1687,3 +1687,57 @@ async fn a_session_replay_chunk_that_cannot_be_stored_is_throttled_as_node_does(
     assert!(buffer.rows_for_table("RumSessionChunkV1").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn session_replay_schema_versions_legacy_payloads_and_validated_policies() -> TestResult {
+    // The envelope's schemaVersion, 1 when it is not given.
+    for (sent, read) in [(json!(2), 2), (Value::Null, 1)] {
+        let mut envelope = json!({
+            "v": 1, "appIdentifier": "app-v", "sessionId": "s", "tabId": "t", "chunkIndex": 0,
+            "payloadEncoding": "identity", "payloadBytes": 1, "consentState": "Granted"
+        });
+        envelope["schemaVersion"] = sent;
+        let parsed =
+            SessionReplayEnvelopeParser::parse(&make_replay_frame(envelope, b"a"), "app-v")
+                .map_err(|e| e.message)?;
+        assert_eq!(parsed.frames[0].envelope.schema_version, read);
+    }
+
+    // An empty blob key is no key, as in Node: the inline payload is read.
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let storage = SessionReplayChunkStorage::new(blob, Arc::new(MemoryIngestBuffer::new()), false);
+    let record = StoredChunkRecord {
+        project_id: "p".to_string(),
+        session_id: "s".to_string(),
+        tab_id: "t".to_string(),
+        chunk_index: 0,
+        payload_encoding: "identity".to_string(),
+        blob_key: Some(String::new()),
+        legacy_payload_base64: Some(BASE64_STD.encode(b"inline")),
+        payload_bytes: 6,
+    };
+    assert_eq!(storage.read_chunk_payload(&record).await?, b"inline");
+
+    // validate says whether replay is enabled for the application.
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::browser("k-v", "proj-v", "replay-v"));
+    let state = SessionReplayState::new(keys, storage);
+    let mut off = SessionReplayAppPolicy::enabled("proj-v", "Off-App");
+    off.enabled = false;
+    state.upsert_policy(off);
+    let app = session_replay::router(state);
+    for (app_id, enabled) in [("off-app", false), ("other-app", true)] {
+        let req = Request::builder()
+            .uri("/session-replay/v1/validate")
+            .header("x-oneuptime-token", "replay-v")
+            .header("x-oneuptime-app-identifier", app_id)
+            .body(Body::empty())?;
+        let (status, _, body) = send(&app, req).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body)?,
+            json!({"valid": true, "projectId": "proj-v", "appIdentifier": app_id, "enabled": enabled})
+        );
+    }
+    Ok(())
+}
