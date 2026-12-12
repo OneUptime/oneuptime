@@ -1,0 +1,729 @@
+//! Texts and calls through the alternative telephony providers, against a local fake
+//! provider: the request each one is sent, how it authenticates, and the ID of the
+//! message or call read from its answer as Node's `Providers/*` read it.
+
+mod support;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use hmac::{Hmac, Mac};
+use ou_notifications::{
+    AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyError,
+    TelephonyProviderKind,
+};
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
+use std::time::Duration;
+use support::{refused_url, Answer, Captured, FakeServer, TestResult};
+
+fn config(kind: TelephonyProviderKind, base: &str) -> AlternativeProviderConfig {
+    AlternativeProviderConfig {
+        kind,
+        base_url: format!("{base}/"),
+        api_key: "key-1".to_owned(),
+        api_secret: Some("secret-1".to_owned()),
+        from: "+15550000000".to_owned(),
+        region_or_plan: None,
+        body_template: None,
+    }
+}
+
+/// Dispatches through a fake provider answering `answer`; the request it got and the
+/// ID read from the answer.
+async fn dispatch_with(
+    cfg_for: impl FnOnce(&str) -> AlternativeProviderConfig,
+    is_call: bool,
+    answer: Answer,
+) -> Result<(Captured, Option<String>), Box<dyn std::error::Error>> {
+    let server = FakeServer::start(vec![answer]).await?;
+    let cfg = cfg_for(&server.base);
+    let result = AlternativeTelephonyDispatcher::new()
+        .dispatch(&cfg, "+15551112222", "Disk full on db-1", is_call)
+        .await?;
+    assert_eq!(result.provider, cfg.kind);
+    assert_eq!(result.status_code, 200);
+    Ok((server.request(0)?, result.external_id))
+}
+
+async fn dispatch_to(
+    kind: TelephonyProviderKind,
+    is_call: bool,
+    answer: Value,
+) -> Result<(Captured, Option<String>), Box<dyn std::error::Error>> {
+    dispatch_with(
+        |base| config(kind, base),
+        is_call,
+        Answer::json(200, &answer),
+    )
+    .await
+}
+
+// ---------------------------------------------------------------- HTTP template
+
+#[tokio::test]
+async fn http_template_fills_in_json_escaped_values() -> TestResult {
+    let (request, id) = dispatch_with(
+        |base| AlternativeProviderConfig {
+            body_template: Some(
+                r#"{"phone":"{{to}}","text":"{{message}}","sender":"{{from}}"}"#.to_owned(),
+            ),
+            from: "Ops \"Team\"".to_owned(),
+            ..config(TelephonyProviderKind::HttpTemplate, base)
+        },
+        false,
+        Answer::json(200, &json!({ "id": " tpl-1 " })),
+    )
+    .await?;
+    assert_eq!(request.path, "/");
+    assert_eq!(request.header("authorization"), "Bearer key-1");
+    assert_eq!(
+        request.json()?,
+        json!({ "phone": "+15551112222", "text": "Disk full on db-1", "sender": "Ops \"Team\"" })
+    );
+    assert_eq!(id.as_deref(), Some("tpl-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_template_has_a_default_body_and_needs_no_key() -> TestResult {
+    let (request, id) = dispatch_with(
+        |base| AlternativeProviderConfig {
+            api_key: String::new(),
+            ..config(TelephonyProviderKind::HttpTemplate, base)
+        },
+        false,
+        Answer::new(200, "queued"),
+    )
+    .await?;
+    assert_eq!(
+        request.json()?,
+        json!({ "to": "+15551112222", "from": "+15550000000", "message": "Disk full on db-1" })
+    );
+    assert_eq!(request.header("authorization"), "");
+    assert_eq!(id, None, "an answer that is not JSON names nothing");
+    Ok(())
+}
+
+// ---------------------------------------------------------------- AWS
+
+#[tokio::test]
+async fn aws_end_user_messaging_text_is_a_signed_send_text_message() -> TestResult {
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::AwsEndUserMessaging,
+        false,
+        json!({ "MessageId": "aws-msg-1" }),
+    )
+    .await?;
+    assert_eq!(request.path, "/");
+    assert_eq!(
+        request.header("x-amz-target"),
+        "PinpointSMSVoiceV2.SendTextMessage"
+    );
+    assert_eq!(request.header("content-type"), "application/x-amz-json-1.0");
+    assert!(request
+        .header("authorization")
+        .starts_with("AWS4-HMAC-SHA256 Credential=key-1/"));
+    assert!(request
+        .header("authorization")
+        .contains("/us-east-1/sms-voice/aws4_request"));
+    assert_eq!(
+        request.json()?,
+        json!({
+            "DestinationPhoneNumber": "+15551112222",
+            "OriginationIdentity": "+15550000000",
+            "MessageBody": "Disk full on db-1"
+        })
+    );
+    assert_eq!(id.as_deref(), Some("aws-msg-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn aws_end_user_messaging_call_is_a_send_voice_message_in_its_region() -> TestResult {
+    let (request, _) = dispatch_with(
+        |base| AlternativeProviderConfig {
+            region_or_plan: Some("eu-west-1".to_owned()),
+            ..config(TelephonyProviderKind::AwsEndUserMessaging, base)
+        },
+        true,
+        Answer::json(200, &json!({})),
+    )
+    .await?;
+    assert_eq!(
+        request.header("x-amz-target"),
+        "PinpointSMSVoiceV2.SendVoiceMessage"
+    );
+    assert!(request
+        .header("authorization")
+        .contains("/eu-west-1/sms-voice/"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn amazon_sns_text_is_a_signed_publish() -> TestResult {
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::AmazonSns,
+        false,
+        json!({ "MessageId": "sns-1" }),
+    )
+    .await?;
+    assert_eq!(
+        request.header("content-type"),
+        "application/x-www-form-urlencoded"
+    );
+    assert!(request
+        .header("authorization")
+        .contains("/us-east-1/sns/aws4_request"));
+    assert_eq!(
+        request.form(),
+        vec![
+            ("Action".to_owned(), "Publish".to_owned()),
+            ("PhoneNumber".to_owned(), "+15551112222".to_owned()),
+            ("Message".to_owned(), "Disk full on db-1".to_owned()),
+        ]
+    );
+    assert_eq!(id.as_deref(), Some("sns-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn aws_request_that_cannot_be_signed_is_refused_before_sending() -> TestResult {
+    for kind in [
+        TelephonyProviderKind::AwsEndUserMessaging,
+        TelephonyProviderKind::AmazonSns,
+    ] {
+        let cfg = AlternativeProviderConfig {
+            base_url: "not a url".to_owned(),
+            ..config(kind, "")
+        };
+        let error = AlternativeTelephonyDispatcher::new()
+            .dispatch(&cfg, "+1555", "hi", false)
+            .await
+            .err()
+            .ok_or("unsigned")?;
+        assert!(matches!(error, TelephonyError::Validation(_)), "{kind:?}");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Telnyx
+
+#[tokio::test]
+async fn telnyx_text_names_its_message_by_data_id() -> TestResult {
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::Telnyx,
+        false,
+        json!({ "data": { "id": "tx-msg-1" } }),
+    )
+    .await?;
+    assert_eq!(request.path, "/v2/messages");
+    assert_eq!(request.header("authorization"), "Bearer key-1");
+    assert_eq!(
+        request.json()?,
+        json!({ "to": "+15551112222", "from": "+15550000000", "text": "Disk full on db-1" })
+    );
+    assert_eq!(id.as_deref(), Some("tx-msg-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn telnyx_call_names_its_call_by_call_control_id() -> TestResult {
+    let (request, id) = dispatch_with(
+        |base| AlternativeProviderConfig {
+            region_or_plan: Some("conn-7".to_owned()),
+            ..config(TelephonyProviderKind::Telnyx, base)
+        },
+        true,
+        Answer::json(200, &json!({ "data": { "call_control_id": "v3:call-1" } })),
+    )
+    .await?;
+    assert_eq!(request.path, "/v2/calls");
+    let body = request.json()?;
+    assert_eq!(body["connection_id"], "conn-7");
+    assert_eq!(body["answering_machine_detection"], "detect");
+    assert_eq!(body["client_state"], STANDARD.encode("Disk full on db-1"));
+    assert_eq!(id.as_deref(), Some("v3:call-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn telnyx_call_has_a_default_connection() -> TestResult {
+    let (request, _) = dispatch_to(TelephonyProviderKind::Telnyx, true, json!({})).await?;
+    assert_eq!(request.json()?["connection_id"], "default");
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Vonage
+
+#[tokio::test]
+async fn vonage_text_names_its_message_by_message_id() -> TestResult {
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::Vonage,
+        false,
+        json!({ "message-count": "1", "messages": [{ "message-id": "vg-msg-1", "status": "0" }] }),
+    )
+    .await?;
+    assert_eq!(request.path, "/sms/json");
+    assert_eq!(
+        request.json()?,
+        json!({
+            "api_key": "key-1",
+            "api_secret": "secret-1",
+            "to": "+15551112222",
+            "from": "+15550000000",
+            "text": "Disk full on db-1"
+        })
+    );
+    assert_eq!(id.as_deref(), Some("vg-msg-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn vonage_text_without_a_secret_sends_an_empty_one() -> TestResult {
+    let (request, _) = dispatch_with(
+        |base| AlternativeProviderConfig {
+            api_secret: None,
+            ..config(TelephonyProviderKind::Vonage, base)
+        },
+        false,
+        Answer::json(200, &json!({})),
+    )
+    .await?;
+    assert_eq!(request.json()?["api_secret"], "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn vonage_call_talks_and_is_named_by_its_uuid() -> TestResult {
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::Vonage,
+        true,
+        json!({ "uuid": "vg-call-1", "status": "started" }),
+    )
+    .await?;
+    assert_eq!(request.path, "/v1/calls");
+    assert_eq!(request.header("authorization"), "Bearer key-1");
+    assert_eq!(
+        request.json()?,
+        json!({
+            "to": [{ "type": "phone", "number": "+15551112222" }],
+            "from": { "type": "phone", "number": "+15550000000" },
+            "ncco": [{ "action": "talk", "text": "Disk full on db-1" }]
+        })
+    );
+    assert_eq!(id.as_deref(), Some("vg-call-1"));
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Plivo
+
+#[tokio::test]
+async fn plivo_text_names_its_message_by_the_first_message_uuid() -> TestResult {
+    // Plivo answers `message_uuid` as a list (Node PlivoSmsProvider.ts reads its first).
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::Plivo,
+        false,
+        json!({ "api_id": "a", "message": "message(s) queued", "message_uuid": ["pl-msg-1"] }),
+    )
+    .await?;
+    assert_eq!(request.path, "/v1/Account/key-1/Message/");
+    assert_eq!(
+        request.header("authorization"),
+        format!("Basic {}", STANDARD.encode("key-1:secret-1"))
+    );
+    assert_eq!(
+        request.json()?,
+        json!({ "dst": "+15551112222", "src": "+15550000000", "text": "Disk full on db-1" })
+    );
+    assert_eq!(id.as_deref(), Some("pl-msg-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn plivo_call_names_its_call_by_request_uuid() -> TestResult {
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::Plivo,
+        true,
+        json!({ "request_uuid": "pl-call-1" }),
+    )
+    .await?;
+    assert_eq!(request.path, "/v1/Account/key-1/Call/");
+    assert!(request.json()?["answer_url"]
+        .as_str()
+        .is_some_and(|url| url.ends_with("/answer")));
+    assert_eq!(id.as_deref(), Some("pl-call-1"));
+    let (_, listed) = dispatch_to(
+        TelephonyProviderKind::Plivo,
+        true,
+        json!({ "request_uuid": ["pl-call-2"] }),
+    )
+    .await?;
+    assert_eq!(listed.as_deref(), Some("pl-call-2"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn plivo_account_cannot_leave_its_path_segment() -> TestResult {
+    let (request, _) = dispatch_with(
+        |base| AlternativeProviderConfig {
+            api_key: "MA1/../x".to_owned(),
+            ..config(TelephonyProviderKind::Plivo, base)
+        },
+        false,
+        Answer::json(200, &json!({})),
+    )
+    .await?;
+    assert_eq!(request.path, "/v1/Account/MA1%2F%2E%2E%2Fx/Message/");
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Azure Communication Services
+
+const AZURE_KEY: &str = "c2VjcmV0LWFjY2Vzcy1rZXktYnl0ZXM=";
+
+fn azure_signature(request: &Captured, host: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let path_and_query = format!(
+        "{}?{}",
+        request.path,
+        request.query.as_deref().unwrap_or_default()
+    );
+    let string_to_sign = format!(
+        "POST\n{path_and_query}\n{};{host};{}",
+        request.header("x-ms-date"),
+        request.header("x-ms-content-sha256")
+    );
+    let mut mac = Hmac::<Sha256>::new_from_slice(&STANDARD.decode(AZURE_KEY)?)?;
+    mac.update(string_to_sign.as_bytes());
+    Ok(STANDARD.encode(mac.finalize().into_bytes()))
+}
+
+#[tokio::test]
+async fn azure_text_is_signed_with_the_access_key_never_sent() -> TestResult {
+    // The access key itself went out as the Authorization header, which Azure refused.
+    let server = FakeServer::start(vec![Answer::json(
+        202,
+        &json!({ "value": [{ "to": "+15551112222", "messageId": "az-msg-1" }] }),
+    )])
+    .await?;
+    let cfg = AlternativeProviderConfig {
+        api_key: AZURE_KEY.to_owned(),
+        ..config(TelephonyProviderKind::AzureAcs, &server.base)
+    };
+    let result = AlternativeTelephonyDispatcher::new()
+        .dispatch(&cfg, "+15551112222", "Disk full on db-1", false)
+        .await?;
+    assert_eq!(result.external_id.as_deref(), Some("az-msg-1"));
+    let request = server.request(0)?;
+    assert_eq!(request.path, "/sms");
+    assert_eq!(request.query.as_deref(), Some("api-version=2021-03-07"));
+    assert_eq!(
+        request.header("x-ms-content-sha256"),
+        STANDARD.encode(Sha256::digest(&request.body))
+    );
+    assert!(chrono::DateTime::parse_from_rfc2822(request.header("x-ms-date")).is_ok());
+    let host = server.base.trim_start_matches("http://");
+    assert_eq!(
+        request.header("authorization"),
+        format!(
+            "HMAC-SHA256 SignedHeaders=x-ms-date;host;x-ms-content-sha256&Signature={}",
+            azure_signature(&request, host)?
+        )
+    );
+    assert!(request
+        .headers
+        .values()
+        .all(|v| !String::from_utf8_lossy(v.as_bytes()).contains(AZURE_KEY)));
+    assert_eq!(
+        request.json()?,
+        json!({ "from": "+15550000000", "smsRecipients": [{ "to": "+15551112222" }], "message": "Disk full on db-1" })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn azure_call_is_named_by_its_call_connection_id() -> TestResult {
+    let (request, id) = dispatch_with(
+        |base| AlternativeProviderConfig {
+            api_key: AZURE_KEY.to_owned(),
+            ..config(TelephonyProviderKind::AzureAcs, base)
+        },
+        true,
+        Answer::json(200, &json!({ "callConnectionId": "az-call-1" })),
+    )
+    .await?;
+    assert_eq!(request.path, "/calling/callConnections");
+    assert_eq!(request.query.as_deref(), Some("api-version=2024-04-15"));
+    assert_eq!(
+        request.json()?,
+        json!({
+            "targets": [{ "phoneNumber": { "value": "+15551112222" } }],
+            "sourceCallerIdNumber": { "value": "+15550000000" },
+            "message": "Disk full on db-1"
+        })
+    );
+    assert_eq!(id.as_deref(), Some("az-call-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn azure_needs_a_base64_access_key_and_a_url() -> TestResult {
+    let dispatcher = AlternativeTelephonyDispatcher::new();
+    let not_base64 = config(TelephonyProviderKind::AzureAcs, "https://acs.example");
+    let error = dispatcher
+        .dispatch(&not_base64, "+1555", "hi", false)
+        .await
+        .err()
+        .ok_or("not base64")?;
+    assert!(matches!(&error, TelephonyError::Validation(m) if m.contains("base64")));
+    let no_url = AlternativeProviderConfig {
+        api_key: AZURE_KEY.to_owned(),
+        base_url: "acs.example".to_owned(),
+        ..not_base64
+    };
+    let error = dispatcher
+        .dispatch(&no_url, "+1555", "hi", false)
+        .await
+        .err()
+        .ok_or("no url")?;
+    assert!(matches!(&error, TelephonyError::Validation(m) if m.contains("URL")));
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Sinch and SIP
+
+#[tokio::test]
+async fn sinch_text_is_a_batch_of_its_service_plan() -> TestResult {
+    let (request, id) = dispatch_with(
+        |base| AlternativeProviderConfig {
+            region_or_plan: Some("plan-9".to_owned()),
+            ..config(TelephonyProviderKind::Sinch, base)
+        },
+        false,
+        Answer::json(200, &json!({ "id": "sn-batch-1" })),
+    )
+    .await?;
+    assert_eq!(request.path, "/xms/v1/plan-9/batches");
+    assert_eq!(request.header("authorization"), "Bearer key-1");
+    assert_eq!(
+        request.json()?,
+        json!({ "from": "+15550000000", "to": ["+15551112222"], "body": "Disk full on db-1" })
+    );
+    assert_eq!(id.as_deref(), Some("sn-batch-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sinch_call_is_a_tts_callout_named_by_its_call_id() -> TestResult {
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::Sinch,
+        true,
+        json!({ "callId": "sn-call-1" }),
+    )
+    .await?;
+    assert_eq!(request.path, "/calling/v1/callouts");
+    assert_eq!(
+        request.json()?,
+        json!({
+            "method": "ttsCallout",
+            "ttsCallout": {
+                "cli": "+15550000000",
+                "destination": { "type": "number", "endpoint": "+15551112222" },
+                "text": "Disk full on db-1"
+            }
+        })
+    );
+    assert_eq!(id.as_deref(), Some("sn-call-1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sinch_text_without_a_plan_names_the_default_one() -> TestResult {
+    let (request, _) = dispatch_to(TelephonyProviderKind::Sinch, false, json!({})).await?;
+    assert_eq!(request.path, "/xms/v1/plan/batches");
+    Ok(())
+}
+
+#[tokio::test]
+async fn sip_voice_gateway_says_whether_it_is_a_call() -> TestResult {
+    let (request, id) = dispatch_to(
+        TelephonyProviderKind::SipVoiceGateway,
+        true,
+        json!({ "callId": " sip-1 " }),
+    )
+    .await?;
+    assert_eq!(request.path, "/v1/calls");
+    assert_eq!(request.header("authorization"), "Bearer key-1");
+    assert_eq!(
+        request.json()?,
+        json!({ "to": "+15551112222", "from": "+15550000000", "text": "Disk full on db-1", "mode": "call" })
+    );
+    assert_eq!(id.as_deref(), Some("sip-1"));
+    let (text, _) = dispatch_to(TelephonyProviderKind::SipVoiceGateway, false, json!({})).await?;
+    assert_eq!(text.json()?["mode"], "sms");
+    Ok(())
+}
+
+// ---------------------------------------------------------------- answers and failures
+
+#[tokio::test]
+async fn an_empty_or_unnamed_id_is_no_id() -> TestResult {
+    for answer in [
+        json!({ "id": "   " }),
+        json!({ "id": 42 }),
+        json!({ "data": {} }),
+        json!([]),
+    ] {
+        let (_, id) = dispatch_to(TelephonyProviderKind::Telnyx, false, answer.clone()).await?;
+        assert_eq!(id, None, "{answer}");
+    }
+    let (_, id) = dispatch_to(
+        TelephonyProviderKind::Telnyx,
+        false,
+        json!({ "id": 42, "data": { "id": "tx-2" } }),
+    )
+    .await?;
+    assert_eq!(id.as_deref(), Some("tx-2"), "a later field names it");
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_refusal_is_a_provider_error_with_its_answer() -> TestResult {
+    let server = FakeServer::start(vec![Answer::new(401, "invalid credentials")]).await?;
+    let error = AlternativeTelephonyDispatcher::new()
+        .dispatch(
+            &config(TelephonyProviderKind::Sinch, &server.base),
+            "+1555",
+            "hi",
+            false,
+        )
+        .await
+        .err()
+        .ok_or("refused")?;
+    assert!(matches!(
+        &error,
+        TelephonyError::Provider { provider, status_code: 401, message }
+            if provider == "Sinch" && message == "invalid credentials"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unreachable_provider_is_a_transport_error() -> TestResult {
+    let error = AlternativeTelephonyDispatcher::new()
+        .dispatch(
+            &config(TelephonyProviderKind::Telnyx, &refused_url().await?),
+            "+1555",
+            "hi",
+            false,
+        )
+        .await
+        .err()
+        .ok_or("unreachable")?;
+    assert!(matches!(error, TelephonyError::Transport(_)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_that_cannot_be_built_is_a_configuration_error() -> TestResult {
+    let dispatcher = AlternativeTelephonyDispatcher::new();
+    let bad_url = AlternativeProviderConfig {
+        base_url: "not a url".to_owned(),
+        ..config(TelephonyProviderKind::Telnyx, "")
+    };
+    let bad_key = AlternativeProviderConfig {
+        api_key: "key\nwith a line break".to_owned(),
+        ..config(
+            TelephonyProviderKind::SipVoiceGateway,
+            "https://sip.example",
+        )
+    };
+    for cfg in [bad_url, bad_key] {
+        let error = dispatcher
+            .dispatch(&cfg, "+1555", "hi", false)
+            .await
+            .err()
+            .ok_or("unbuildable")?;
+        assert!(
+            matches!(error, TelephonyError::Validation(_)),
+            "{:?}",
+            cfg.kind
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn call_text_is_fitted_longer_than_a_texts() -> TestResult {
+    let long = "word ".repeat(1_000);
+    for (is_call, expected_longer) in [(false, false), (true, true)] {
+        let server = FakeServer::start(vec![Answer::json(200, &json!({}))]).await?;
+        AlternativeTelephonyDispatcher::new()
+            .dispatch(
+                &config(TelephonyProviderKind::SipVoiceGateway, &server.base),
+                "+1555",
+                &long,
+                is_call,
+            )
+            .await?;
+        let sent = server.request(0)?.json()?;
+        let text = sent["text"].as_str().unwrap_or_default();
+        assert_eq!(
+            text == long,
+            expected_longer,
+            "a call carries 16,384 characters, a text 1,600"
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Twilio through the dispatcher
+
+#[tokio::test]
+async fn twilio_text_through_the_dispatcher_is_twilios_send() -> TestResult {
+    let server = FakeServer::start(vec![
+        Answer::new(429, ""),
+        Answer::json(201, &json!({ "sid": "SM9" })),
+    ])
+    .await?;
+    let mut dispatcher = AlternativeTelephonyDispatcher::new();
+    dispatcher.twilio_retry.max_retry_delay = Duration::from_millis(1);
+    let cfg = AlternativeProviderConfig {
+        api_key: "AC1".to_owned(),
+        ..config(TelephonyProviderKind::Twilio, &server.base)
+    };
+    let result = dispatcher.dispatch(&cfg, "+1555", "hi", false).await?;
+    assert_eq!(result.provider, TelephonyProviderKind::Twilio);
+    assert_eq!(result.external_id.as_deref(), Some("SM9"));
+    assert_eq!(result.status_code, 201);
+    assert_eq!(server.hits(), 2, "the dispatcher's retry policy applies");
+    let request = server.request(1)?;
+    assert_eq!(request.path, "/2010-04-01/Accounts/AC1/Messages.json");
+    assert_eq!(
+        request.header("authorization"),
+        format!("Basic {}", STANDARD.encode("AC1:secret-1"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn twilio_call_through_the_dispatcher_says_the_message_and_hangs_up() -> TestResult {
+    let server = FakeServer::start(vec![Answer::json(201, &json!({ "sid": "CA9" }))]).await?;
+    let cfg = AlternativeProviderConfig {
+        api_secret: None,
+        ..config(TelephonyProviderKind::Twilio, &server.base)
+    };
+    let result = AlternativeTelephonyDispatcher::new()
+        .dispatch(&cfg, "+1555", "Disk full", true)
+        .await?;
+    assert_eq!(result.external_id.as_deref(), Some("CA9"));
+    let request = server.request(0)?;
+    assert!(request.form_field("Twiml").ends_with(
+        r#"<Say voice="Polly.Joanna" language="en-US">Disk full</Say><Hangup/></Response>"#
+    ));
+    assert_eq!(request.form_field("MachineDetection"), "DetectMessageEnd");
+    assert_eq!(
+        request.header("authorization"),
+        format!("Basic {}", STANDARD.encode("key-1:"))
+    );
+    Ok(())
+}
