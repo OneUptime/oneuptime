@@ -406,3 +406,70 @@ fn validation_stops_at_its_depth_and_error_limits() -> TestResult {
     assert_eq!(found.len(), MAX_VALIDATION_ERRORS);
     Ok(())
 }
+
+fn found(text: &str) -> Result<(serde_json::Value, JsonExtractionMethod), String> {
+    extract_json_from_text(text).map(|e| (e.value, e.method))
+}
+
+#[test]
+fn json_is_found_in_an_answer_as_extract_json_from_text_finds_it() -> TestResult {
+    use JsonExtractionMethod::{Direct, Embedded, Fenced, Repaired};
+    assert_eq!(
+        found(" \n"),
+        Err("Response was empty; expected JSON.".to_string())
+    );
+    assert_eq!(
+        found("no json"),
+        Err("Response did not contain valid JSON.".to_string())
+    );
+    let direct = extract_json_from_text(" [1, 2]\n")?;
+    assert_eq!(
+        (direct.value, direct.method, direct.raw.as_str()),
+        (json!([1, 2]), Direct, "[1, 2]")
+    );
+
+    // Fenced blocks: json-tagged first, then untagged, then other languages.
+    assert_eq!(
+        found("Here:\n```json\n{\"a\": 1}\n```")?,
+        (json!({"a": 1}), Fenced)
+    );
+    let fences = "```python\n[3]\n```\n```\n[2]\n```\n```JSON\n[1]\n```";
+    assert_eq!(found(fences)?, (json!([1]), Fenced));
+    assert_eq!(
+        found("```\n[2]\n```\n```sh\n[3]\n```")?,
+        (json!([2]), Fenced)
+    );
+    assert_eq!(
+        found("```sh\n[3]\n```\nand ```json\n \n```")?,
+        (json!([3]), Fenced)
+    );
+    assert_eq!(
+        found("```json  \r\n{\"c\": 3}\r\n```")?,
+        (json!({"c": 3}), Fenced)
+    );
+    assert_eq!(found("````\n[6]\n```")?, (json!([6]), Fenced));
+    // A fence needs a new line after its language, and a closing fence.
+    assert_eq!(found("```json {\"d\": 4}```")?, (json!({"d": 4}), Embedded));
+    assert_eq!(found("```json\n{\"e\": 5}")?, (json!({"e": 5}), Embedded));
+
+    // Embedded spans close on their own bracket, past brackets in strings.
+    assert_eq!(found("x {\"a\": [1} y [2]")?, (json!([2]), Embedded));
+    assert_eq!(
+        found("say {\"q\": \"a\\\"}b\"} end")?,
+        (json!({"q": "a\"}b"}), Embedded)
+    );
+    // At most 16 spans are looked at.
+    assert!(found(&format!("{}[1]", "[a] ".repeat(16))).is_err());
+    assert_eq!(
+        found(&format!("{}[1]", "[a] ".repeat(15)))?,
+        (json!([1]), Embedded)
+    );
+
+    // Repaired only when nothing parses as it is.
+    let repaired = extract_json_from_text("{\"a\": 1,}")?;
+    assert_eq!(
+        (repaired.value, repaired.method, repaired.raw.as_str()),
+        (json!({"a": 1}), Repaired, "{\"a\": 1}")
+    );
+    Ok(())
+}

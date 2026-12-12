@@ -317,7 +317,7 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
 
     // Extraction from prose + comments + trailing commas
     let ext = extract_json_from_text("Here you go:\n{\"a\": 1, // comment\n}\nthanks!")?;
-    assert_eq!(ext.method, JsonExtractionMethod::BalancedSpan);
+    assert_eq!(ext.method, JsonExtractionMethod::Repaired);
     assert_eq!(ext.value, json!({"a": 1}));
 
     Ok(())

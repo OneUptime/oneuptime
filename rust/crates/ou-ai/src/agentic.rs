@@ -193,12 +193,14 @@ pub struct JsonSchemaValidationError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JsonExtractionMethod {
-    /// Parsed directly as JSON (including comment/trailing-comma cleanup).
+    /// The whole answer parsed as JSON.
     Direct,
-    /// Extracted from a Markdown fenced code block.
-    CodeFence,
-    /// Extracted from a balanced `{...}` or `[...]` span inside surrounding prose.
-    BalancedSpan,
+    /// A Markdown fenced code block parsed as JSON.
+    Fenced,
+    /// A balanced `{...}` or `[...]` span inside surrounding prose.
+    Embedded,
+    /// A candidate that parsed once comments and trailing commas were stripped.
+    Repaired,
 }
 
 /// Extracted JSON payload and how it was found.
@@ -526,99 +528,173 @@ pub fn strip_json_comments_and_trailing_commas(input: &str) -> String {
     result
 }
 
-/// Extracts a JSON value from model output (raw JSON, Markdown code fence, or balanced JSON span).
+/// A place JSON may be in a model's answer: Node's `JsonCandidate`.
+struct JsonCandidate {
+    raw: String,
+    source: JsonExtractionMethod,
+}
+
+fn js_trim(text: &str) -> &str {
+    text.trim_matches(crate::llm::is_js_white_space)
+}
+
+/// Node's `tryRepairedParse`.
+fn try_repaired_parse(raw: &str) -> Option<(Value, String)> {
+    let cleaned = strip_json_comments_and_trailing_commas(raw);
+    let cleaned = js_trim(&cleaned);
+    serde_json::from_str::<Value>(cleaned)
+        .ok()
+        .map(|value| (value, cleaned.to_string()))
+}
+
+/// Node's `extractMarkdownFencedBlocks`: the bodies of
+/// /```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, json- and
+/// jsonc-tagged first, then untagged, then any other language.
+fn extract_markdown_fenced_blocks(text: &str) -> Vec<&str> {
+    let mut json_tagged = Vec::new();
+    let mut untagged = Vec::new();
+    let mut other_tagged = Vec::new();
+    let mut from = 0usize;
+    while let Some(found) = text[from..].find("```") {
+        let open = from + found;
+        let after_ticks = &text[open + 3..];
+        let lang_len = after_ticks
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(after_ticks.len());
+        let lang = &after_ticks[..lang_len];
+        let after_lang = after_ticks[lang_len..].trim_start_matches([' ', '\t']);
+        let Some(body_and_rest) = after_lang
+            .strip_prefix("\r\n")
+            .or_else(|| after_lang.strip_prefix('\n'))
+        else {
+            from = open + 1;
+            continue;
+        };
+        let Some(close) = body_and_rest.find("```") else {
+            break;
+        };
+        let body_start = text.len() - body_and_rest.len();
+        from = body_start + close + 3;
+        let body = js_trim(&body_and_rest[..close]);
+        if body.is_empty() {
+            continue;
+        }
+        match lang.to_ascii_lowercase().as_str() {
+            "json" | "jsonc" => json_tagged.push(body),
+            "" => untagged.push(body),
+            _ => other_tagged.push(body),
+        }
+    }
+    json_tagged.extend(untagged);
+    json_tagged.extend(other_tagged);
+    json_tagged
+}
+
+/// Node's `extractBalancedJsonSnippets`: up to 16 bracket-balanced spans,
+/// each closed by the bracket that matches its opener.
+fn extract_balanced_json_snippets(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut snippets = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < bytes.len() && snippets.len() < 16 {
+        let mut stack = match bytes[cursor] {
+            b'{' => vec![b'}'],
+            b'[' => vec![b']'],
+            _ => {
+                cursor += 1;
+                continue;
+            }
+        };
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut end = None;
+        for (i, &byte) in bytes.iter().enumerate().skip(cursor + 1) {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => in_string = true,
+                b'{' => stack.push(b'}'),
+                b'[' => stack.push(b']'),
+                b'}' | b']' => {
+                    if stack.pop() != Some(byte) {
+                        break;
+                    }
+                    if stack.is_empty() {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match end {
+            Some(end) => {
+                snippets.push(&text[cursor..=end]);
+                cursor = end + 1;
+            }
+            None => cursor += 1,
+        }
+    }
+    snippets
+}
+
+/// Node's `collectJsonCandidates`, for answer text already trimmed and not
+/// empty: the whole answer, then fenced blocks, then embedded spans, each
+/// once. (Every candidate is already trimmed and not empty, so Node's
+/// re-trimming and empty check change nothing here.)
+fn collect_json_candidates(trimmed: &str) -> Vec<JsonCandidate> {
+    let mut seen = HashSet::new();
+    let fenced = extract_markdown_fenced_blocks(trimmed)
+        .into_iter()
+        .map(|raw| (raw, JsonExtractionMethod::Fenced));
+    let embedded = extract_balanced_json_snippets(trimmed)
+        .into_iter()
+        .map(|raw| (raw, JsonExtractionMethod::Embedded));
+    std::iter::once((trimmed, JsonExtractionMethod::Direct))
+        .chain(fenced)
+        .chain(embedded)
+        .filter(|(raw, _)| seen.insert(*raw))
+        .map(|(raw, source)| JsonCandidate {
+            raw: raw.to_string(),
+            source,
+        })
+        .collect()
+}
+
+/// Node's `extractJsonFromText`: the first candidate that parses as it
+/// is, else the first that parses once repaired.
 pub fn extract_json_from_text(text: &str) -> Result<ExtractedJson, String> {
-    let trimmed = text.trim();
+    let trimmed = js_trim(text);
     if trimmed.is_empty() {
-        return Err("response was empty; expected JSON".to_string());
+        return Err("Response was empty; expected JSON.".to_string());
     }
-
-    // 1. Direct parse (raw or stripped of comments/trailing commas)
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        return Ok(ExtractedJson {
-            value: val,
-            raw: trimmed.to_string(),
-            method: JsonExtractionMethod::Direct,
-        });
-    }
-    let cleaned_direct = strip_json_comments_and_trailing_commas(trimmed);
-    if let Ok(val) = serde_json::from_str::<Value>(&cleaned_direct) {
-        return Ok(ExtractedJson {
-            value: val,
-            raw: cleaned_direct,
-            method: JsonExtractionMethod::Direct,
-        });
-    }
-
-    // 2. Markdown code fence
-    if let Some(fenced) = extract_fenced_block(trimmed) {
-        let cleaned = strip_json_comments_and_trailing_commas(fenced.trim());
-        if let Ok(val) = serde_json::from_str::<Value>(&cleaned) {
+    let candidates = collect_json_candidates(trimmed);
+    for candidate in &candidates {
+        if let Ok(value) = serde_json::from_str::<Value>(&candidate.raw) {
             return Ok(ExtractedJson {
-                value: val,
-                raw: cleaned,
-                method: JsonExtractionMethod::CodeFence,
+                value,
+                raw: candidate.raw.clone(),
+                method: candidate.source,
             });
         }
     }
-
-    // 3. First balanced `{...}` or `[...]`
-    if let Some(span) = extract_balanced_json_span(trimmed) {
-        let cleaned = strip_json_comments_and_trailing_commas(span);
-        if let Ok(val) = serde_json::from_str::<Value>(&cleaned) {
-            return Ok(ExtractedJson {
-                value: val,
-                raw: cleaned,
-                method: JsonExtractionMethod::BalancedSpan,
-            });
-        }
-    }
-
-    Err("could not extract valid JSON from model response".to_string())
-}
-
-fn extract_fenced_block(text: &str) -> Option<&str> {
-    let start = text.find("```")?;
-    let after_open = &text[start + 3..];
-    let newline = after_open.find('\n')?;
-    let body_start = &after_open[newline + 1..];
-    let end = body_start.find("```")?;
-    Some(&body_start[..end])
-}
-
-fn extract_balanced_json_span(text: &str) -> Option<&str> {
-    let start = text.find(['{', '['])?;
-    let open = text.as_bytes()[start];
-    let close = if open == b'{' { b'}' } else { b']' };
-    let mut depth = 0usize;
-    let mut in_str = false;
-    let mut escaped = false;
-
-    for (offset, ch) in text[start..].char_indices() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_str = false;
-            }
-            continue;
-        }
-        if ch == '"' {
-            in_str = true;
-            continue;
-        }
-        if ch as u32 == u32::from(open) {
-            depth += 1;
-        } else if ch as u32 == u32::from(close) {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return Some(&text[start..start + offset + 1]);
-            }
-        }
-    }
-    None
+    candidates
+        .iter()
+        .find_map(|candidate| try_repaired_parse(&candidate.raw))
+        .map(|(value, raw)| ExtractedJson {
+            value,
+            raw,
+            method: JsonExtractionMethod::Repaired,
+        })
+        .ok_or_else(|| "Response did not contain valid JSON.".to_string())
 }
 
 /// Validates `value` against `schema`, collecting up to `MAX_VALIDATION_ERRORS`.
