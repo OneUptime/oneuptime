@@ -1514,41 +1514,38 @@ async fn handle_runner_heartbeat(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let updated_caps = {
-        let mut guard = state.runners.write();
-        if let Some(rec) = guard.get_mut(&runner.id) {
-            rec.last_alive = Some(now);
-            rec.connection_status = RunnerConnectionStatus::Connected;
-            if let Some(v) = version {
-                rec.version = Some(v);
-            }
-            if let Some(hi) = host_info {
-                rec.host_info = hi;
-            }
-            rec.takes_code_fixes = takes_code_fixes;
-
-            // Global runners may upload bounded diagnostic log lines.
-            if rec.is_global_runner {
-                if let Some(lines) = body.get("logLines").and_then(Value::as_array) {
-                    rec.diagnostic_log_lines = lines
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .take(MAX_GLOBAL_RUNNER_LOG_LINES)
-                        .map(ToOwned::to_owned)
-                        .collect();
-                }
-            }
-            (rec.capabilities, rec.is_global_runner)
-        } else {
-            (runner.capabilities, runner.is_global_runner)
+    if let Some(rec) = state.runners.write().get_mut(&runner.id) {
+        rec.last_alive = Some(now);
+        rec.connection_status = RunnerConnectionStatus::Connected;
+        if let Some(v) = version {
+            rec.version = Some(v);
         }
-    };
+        if let Some(hi) = host_info {
+            rec.host_info = hi;
+        }
+        rec.takes_code_fixes = takes_code_fixes;
+
+        // Global runners may upload bounded diagnostic log lines.
+        if rec.is_global_runner {
+            if let Some(lines) = body.get("logLines").and_then(Value::as_array) {
+                rec.diagnostic_log_lines = lines
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(MAX_GLOBAL_RUNNER_LOG_LINES)
+                    .map(ToOwned::to_owned)
+                    .collect();
+            }
+        }
+    }
 
     state
         .engine
         .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Connected);
 
-    let (caps, is_global) = updated_caps;
+    // Answered from the Runner as it was authenticated, as Node's
+    // getHeartbeatAnswer answers from the authenticated row: a heartbeat
+    // changes neither its capabilities nor whether it is global.
+    let (caps, is_global) = (runner.capabilities, runner.is_global_runner);
     let effective_caps = if is_global {
         RunnerCapabilitySet {
             can_run_runbooks: caps.can_run_runbooks,
