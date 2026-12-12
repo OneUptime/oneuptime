@@ -1220,6 +1220,9 @@ fn kubectl_namespace_values(args: &[String]) -> Vec<String> {
 // Double-Redaction Secret Scrubber
 // ============================================================================
 
+/// Node's `MIN_SECRET_VALUE_LENGTH` (SecretRedactor.ts), in UTF-16 units as
+/// JavaScript counts: a shorter registered or environment value would
+/// shred unrelated output.
 const MIN_ENV_SECRET_LEN: usize = 8;
 
 const NON_SECRET_ENV_NAMES: &[&str] = &[
@@ -1227,28 +1230,97 @@ const NON_SECRET_ENV_NAMES: &[&str] = &[
     "USER", "LOGNAME", "TMPDIR", "NODE_ENV", "CI", "_",
 ];
 
+/// JavaScript's `\s`, as the body of a regex class.
+const JS_WHITESPACE_CLASS: &str =
+    r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+
+/// Node's `TOKEN_PATTERNS`, with JavaScript's ASCII-only `\b`.
+const TOKEN_PATTERNS: &[&str] = &[
+    // GitHub: ghp_ (PAT), gho_ (OAuth), ghu_/ghs_ (app user/server), ghr_ (refresh).
+    r"(?-u:\b)gh[pousr]_[A-Za-z0-9]{16,}(?-u:\b)",
+    // GitHub fine-grained PATs.
+    r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}(?-u:\b)",
+    // Slack.
+    r"(?-u:\b)xox[abposr]-[A-Za-z0-9-]{10,}(?-u:\b)",
+    // AWS access key ids.
+    r"(?-u:\b)(?:AKIA|ASIA)[A-Z0-9]{16}(?-u:\b)",
+    // Private key blocks.
+    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----",
+];
+
+/// `TOKEN_PATTERNS`, compiled once (each has a test that it hides what it names).
+static COMPILED_TOKEN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    TOKEN_PATTERNS
+        .iter()
+        .filter_map(|pattern| Regex::new(pattern).ok())
+        .collect()
+});
+
+/// Node's `URL_CREDENTIAL_PATTERN` without its lookahead, which
+/// `redact_url_credential` applies: `://user:password@`, the user holding
+/// no ':' and the password running to the first '@'.
+static URL_CREDENTIAL_PATTERN: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    Regex::new(&format!(
+        "://[^/{JS_WHITESPACE_CLASS}:@]+:[^@{JS_WHITESPACE_CLASS}/]+@"
+    ))
+    .into_iter()
+    .collect()
+});
+
+/// Node's `isStructurallyNotSecret`: a path (POSIX or Windows), a URL
+/// without userinfo, a number or a boolean is never a credential, and
+/// replacing one everywhere would shred the output it is found in.
 fn is_structurally_not_secret(value: &str) -> bool {
-    if value.starts_with('/')
-        || value.starts_with('~')
+    let bytes = value.as_bytes();
+    let path_shaped = value.starts_with(['/', '~'])
         || value.starts_with("./")
         || value.starts_with("../")
-    {
-        return true;
-    }
-    if let Some(scheme_end) = value.find("://") {
-        let scheme = &value[..scheme_end];
-        if !scheme.is_empty()
-            && scheme
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'));
+    let url_shaped = value.find("://").is_some_and(|end| {
+        value[..end].starts_with(|c: char| c.is_ascii_alphabetic())
+            && value[..end]
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-            && !value.contains('@')
-        {
-            return true;
-        }
-    }
-    value.eq_ignore_ascii_case("true")
+    }) && !value.contains('@');
+    path_shaped
+        || url_shaped
+        || value.eq_ignore_ascii_case("true")
         || value.eq_ignore_ascii_case("false")
         || (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A value's length as JavaScript counts it.
+fn utf16_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+/// The environment's values that may be credentials, each labelled with its
+/// variable's name (Node's filter in `SecretRedactor.redact`).
+fn environment_secrets(env: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    env.iter()
+        .filter(|(name, value)| {
+            utf16_len(value) >= MIN_ENV_SECRET_LEN
+                && !NON_SECRET_ENV_NAMES.contains(&name.as_str())
+                && !is_structurally_not_secret(value)
+        })
+        .map(|(name, value)| (value.clone(), name.clone()))
+        .collect()
+}
+
+/// This process's environment, read as Node reads `process.env`: a name or
+/// value that is not UTF-8 is decoded lossily.
+fn process_environment() -> BTreeMap<String, String> {
+    std::env::vars_os()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
 }
 
 /// Scrubs all explicit `secret_values`, `runner_key`, optional environment secrets,
@@ -1267,216 +1339,81 @@ pub fn redact_secrets_with_env(
     runner_key: Option<&str>,
     env: Option<&BTreeMap<String, String>>,
 ) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-
-    let mut entries: Vec<(String, String)> = Vec::new();
-    if let Some(rk) = runner_key.filter(|k| !k.is_empty()) {
-        entries.push((rk.to_string(), "runner-key".to_string()));
-    }
-    for s in secret_values {
-        if !s.is_empty() {
-            entries.push((s.clone(), "secret".to_string()));
-        }
-    }
+    let mut entries = labelled_secrets(runner_key, secret_values);
     if let Some(env_map) = env {
-        for (k, v) in env_map {
-            if v.len() >= MIN_ENV_SECRET_LEN
-                && !NON_SECRET_ENV_NAMES.contains(&k.as_str())
-                && !is_structurally_not_secret(v)
-            {
-                entries.push((v.clone(), k.clone()));
-            }
-        }
+        entries.extend(environment_secrets(env_map));
     }
+    redact_labelled(text, entries)
+}
 
-    // Longest values first so overlapping secrets never leave fragments behind.
-    entries.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+/// The Runner's key and a call's own secret values, labelled.
+///
+/// Node's SecretRedactor knows the Runner's key only as the environment's
+/// ONEUPTIME_RUNNER_KEY; a key issued at registration (kubernetes-agent
+/// mode) is in no environment, so it is named here whatever its length.
+fn labelled_secrets(runner_key: Option<&str>, secret_values: &[String]) -> Vec<(String, String)> {
+    runner_key
+        .into_iter()
+        .map(|key| (key.to_string(), "runner-key".to_string()))
+        .chain(
+            secret_values
+                .iter()
+                .map(|value| (value.clone(), "secret".to_string())),
+        )
+        .filter(|(value, _)| !value.is_empty())
+        .collect()
+}
 
+/// Node's `SecretRedactor.redact`: every value replaced by its label, longest
+/// first (so a secret holding another leaves no fragment behind), then the
+/// URL-credential pass, then the token patterns. The patterns come last so a
+/// known value is named in the output rather than reduced to `[redacted]`.
+fn redact_labelled(text: &str, mut entries: Vec<(String, String)>) -> String {
+    entries.sort_by_key(|(value, _)| std::cmp::Reverse(utf16_len(value)));
     let mut out = text.to_string();
-    for (val, label) in &entries {
-        if out.contains(val.as_str()) {
-            let replacement = format!("[redacted:{label}]");
-            out = out.replace(val.as_str(), &replacement);
-        }
+    for (value, label) in &entries {
+        out = out.replace(value.as_str(), &format!("[redacted:{label}]"));
     }
-
-    out = redact_url_userinfo_passwords(&out);
-    out = redact_known_token_shapes(&out);
-    out
-}
-
-/// Scrubs `://user:password@host` -> `://user:[redacted]@host`, preserving already-redacted markers.
-fn redact_url_userinfo_passwords(input: &str) -> String {
-    let mut result = String::with_capacity(input.len());
-    let mut rest = input;
-
-    while let Some(scheme_pos) = rest.find("://") {
-        let after_scheme = scheme_pos + 3;
-        result.push_str(&rest[..after_scheme]);
-        let tail = &rest[after_scheme..];
-
-        // Find end of authority (whitespace or '/' or end).
-        let auth_end = tail
-            .find(|c: char| c.is_whitespace() || c == '/')
-            .unwrap_or(tail.len());
-        let authority = &tail[..auth_end];
-
-        if let Some(at_pos) = authority.rfind('@') {
-            let userinfo = &authority[..at_pos];
-            if let Some(colon_pos) = userinfo.find(':') {
-                let user = &userinfo[..colon_pos];
-                let pass = &userinfo[colon_pos + 1..];
-                if !user.is_empty() && !pass.is_empty() && !pass.starts_with("[redacted") {
-                    result.push_str(user);
-                    result.push_str(":[redacted]");
-                    result.push_str(&authority[at_pos..]);
-                    rest = &tail[auth_end..];
-                    continue;
-                }
-            }
-        }
-
-        result.push_str(authority);
-        rest = &tail[auth_end..];
+    for pattern in URL_CREDENTIAL_PATTERN.iter() {
+        out = replace_matches(&out, pattern, redact_url_credential);
     }
-
-    result.push_str(rest);
-    result
-}
-
-/// Scrubs well-known credential token shapes (GitHub, Slack, AWS, private key headers).
-fn redact_known_token_shapes(input: &str) -> String {
-    let mut out = input.to_string();
-
-    // Private key headers
-    for marker in [
-        "-----BEGIN RSA PRIVATE KEY-----",
-        "-----BEGIN EC PRIVATE KEY-----",
-        "-----BEGIN DSA PRIVATE KEY-----",
-        "-----BEGIN OPENSSH PRIVATE KEY-----",
-        "-----BEGIN PGP PRIVATE KEY-----",
-        "-----BEGIN PRIVATE KEY-----",
-    ] {
-        if out.contains(marker) {
-            out = out.replace(marker, "[redacted]");
-        }
-    }
-
-    // Token prefix scanners
-    out = scrub_prefixed_tokens(&out, &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], 16, |b| {
-        b.is_ascii_alphanumeric()
-    });
-    out = scrub_prefixed_tokens(&out, &["github_pat_"], 20, |b| {
-        b.is_ascii_alphanumeric() || b == b'_'
-    });
-    out = scrub_prefixed_tokens(
-        &out,
-        &["xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-"],
-        10,
-        |b| b.is_ascii_alphanumeric() || b == b'-',
-    );
-    out = scrub_exact_len_tokens(&out, &["AKIA", "ASIA"], 16, |b| {
-        b.is_ascii_uppercase() || b.is_ascii_digit()
-    });
-
-    out
-}
-
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn scrub_prefixed_tokens(
-    input: &str,
-    prefixes: &[&str],
-    min_body_len: usize,
-    valid_body: fn(u8) -> bool,
-) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let mut matched = false;
-        let at_word_start = i == 0 || !is_word_byte(bytes[i - 1]);
-        if at_word_start {
-            for prefix in prefixes {
-                if bytes[i..].starts_with(prefix.as_bytes()) {
-                    let body_start = i + prefix.len();
-                    let mut end = body_start;
-                    while end < bytes.len() && valid_body(bytes[end]) {
-                        end += 1;
-                    }
-                    let at_word_end = end == bytes.len() || !is_word_byte(bytes[end]);
-                    if end - body_start >= min_body_len && at_word_end {
-                        out.push_str("[redacted]");
-                        i = end;
-                        matched = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if !matched {
-            if let Some(ch) = input[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
+    for pattern in COMPILED_TOKEN_PATTERNS.iter() {
+        out = replace_matches(&out, pattern, |_| "[redacted]".to_string());
     }
     out
 }
 
-fn scrub_exact_len_tokens(
-    input: &str,
-    prefixes: &[&str],
-    exact_body_len: usize,
-    valid_body: fn(u8) -> bool,
-) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let mut matched = false;
-        let at_word_start = i == 0 || !is_word_byte(bytes[i - 1]);
-        if at_word_start {
-            for prefix in prefixes {
-                let total = prefix.len() + exact_body_len;
-                if bytes[i..].starts_with(prefix.as_bytes())
-                    && i + total <= bytes.len()
-                    && bytes[i + prefix.len()..i + total]
-                        .iter()
-                        .all(|&b| valid_body(b))
-                    && (i + total == bytes.len() || !is_word_byte(bytes[i + total]))
-                {
-                    out.push_str("[redacted]");
-                    i += total;
-                    matched = true;
-                    break;
-                }
-            }
-        }
-        if !matched {
-            if let Some(ch) = input[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
+/// `text` with every match of `pattern` replaced by what `replacement` makes of it.
+fn replace_matches(text: &str, pattern: &Regex, replacement: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for found in pattern.find_iter(text) {
+        out.push_str(&text[last..found.start()]);
+        out.push_str(&replacement(&text[found.range()]));
+        last = found.end();
     }
+    out.push_str(&text[last..]);
     out
+}
+
+/// `://user:password@` with the password replaced, unless it is already a
+/// `[redacted...]` marker (Node's lookahead): a label says which credential
+/// it was, and the anonymous marker would throw that away.
+fn redact_url_credential(found: &str) -> String {
+    // The user holds no ':', so the first one after "://" ends it.
+    let (prefix, password) = found.split_at(found[3..].find(':').map_or(3, |at| at + 4));
+    if password.starts_with("[redacted") {
+        found.to_string()
+    } else {
+        format!("{prefix}[redacted]@")
+    }
 }
 
 /// Stateful per-run secret redactor for Runners and `InHouseCodeAgent`.
 #[derive(Debug, Default)]
 pub struct SecretRedactor {
-    registered: RwLock<HashMap<String, String>>,
+    /// Registered values and their labels, in the order first registered.
+    registered: RwLock<Vec<(String, String)>>,
     runner_key: RwLock<Option<String>>,
 }
 
@@ -1492,11 +1429,16 @@ impl SecretRedactor {
     }
 
     /// Registers a secret value (e.g., repository access token) under `label`.
+    /// A value shorter than eight UTF-16 units is ignored, as in Node; one
+    /// registered again keeps its place and takes the new label.
     pub fn register(&self, value: &str, label: &str) {
-        if value.len() >= MIN_ENV_SECRET_LEN {
-            self.registered
-                .write()
-                .insert(value.to_string(), label.to_string());
+        if utf16_len(value) < MIN_ENV_SECRET_LEN {
+            return;
+        }
+        let mut registered = self.registered.write();
+        match registered.iter_mut().find(|(known, _)| known == value) {
+            Some(entry) => entry.1 = label.to_string(),
+            None => registered.push((value.to_string(), label.to_string())),
         }
     }
 
@@ -1505,27 +1447,18 @@ impl SecretRedactor {
         self.registered.write().clear();
     }
 
-    /// Redacts registered secrets, runner key, explicit values, and patterns from `text`.
+    /// Redacts registered secrets, runner key, explicit values, the values of
+    /// this process's environment that may be credentials (Node's
+    /// `SecretRedactor.redact` reads `process.env` the same way), and
+    /// patterns from `text`.
     pub fn redact(&self, text: &str, extra_secrets: &[String]) -> String {
-        if text.is_empty() {
-            return String::new();
-        }
-        let mut entries: Vec<(String, String)> = self
-            .registered
-            .read()
-            .iter()
-            .map(|(v, lbl)| (v.clone(), lbl.clone()))
-            .collect();
-        entries.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
-
-        let mut out = text.to_string();
-        for (val, label) in &entries {
-            if out.contains(val.as_str()) {
-                out = out.replace(val.as_str(), &format!("[redacted:{label}]"));
-            }
-        }
-        let rk = self.runner_key.read().clone();
-        redact_secrets(&out, extra_secrets, rk.as_deref())
+        let mut entries = self.registered.read().clone();
+        entries.extend(labelled_secrets(
+            self.runner_key.read().as_deref(),
+            extra_secrets,
+        ));
+        entries.extend(environment_secrets(&process_environment()));
+        redact_labelled(text, entries)
     }
 }
 
