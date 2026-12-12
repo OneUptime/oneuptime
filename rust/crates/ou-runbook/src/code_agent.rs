@@ -1169,7 +1169,13 @@ impl CodeAgentWorkspaceGuard {
             let Some(&first) = tokens.first() else {
                 continue;
             };
-            let bin = first.rsplit('/').next().unwrap_or(first);
+            // `git`, `/usr/bin/git` and `"git"` alike: Node strips one quote from each
+            // end of the executable's name before reading its last path segment. It
+            // compares the name case-sensitively; refusing `GIT` too is deliberate, as on
+            // a case-insensitive file system (macOS, Windows) it runs git.
+            let unquoted = first.strip_prefix(['"', '\'']).unwrap_or(first);
+            let unquoted = unquoted.strip_suffix(['"', '\'']).unwrap_or(unquoted);
+            let bin = unquoted.rsplit('/').next().unwrap_or(unquoted);
             if !bin.eq_ignore_ascii_case("git") {
                 continue;
             }
