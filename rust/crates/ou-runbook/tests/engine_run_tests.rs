@@ -1,0 +1,297 @@
+//! A runbook execution's loop against Node's `RunRunbook.runExecution`
+//! (`packages/App/FeatureSet/Runbook/Services/RunRunbook.ts`) and the step
+//! results it records (`StepExecutors.ts`).
+
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_runbook::{
+    InMemoryRunbookQueue, Runbook, RunbookExecution, RunbookExecutionEngine,
+    RunbookExecutionStatus, RunbookStep, RunbookStepExecutionStatus, RunbookStepType,
+    RunbookTriggerType, RunnerJob, RunnerJobOrigin, RunnerJobResult, StartRunbookRequest,
+};
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct Harness {
+    engine: RunbookExecutionEngine,
+    queue: Arc<InMemoryRunbookQueue>,
+    project_id: Uuid,
+    runner_id: Uuid,
+    now: DateTime<Utc>,
+}
+
+fn harness() -> Harness {
+    let (engine, queue) = RunbookExecutionEngine::in_memory();
+    Harness {
+        engine,
+        queue,
+        project_id: Uuid::new_v4(),
+        runner_id: Uuid::new_v4(),
+        now: Utc::now(),
+    }
+}
+
+fn step(id: &str, name: &str, step_type: RunbookStepType) -> RunbookStep {
+    RunbookStep {
+        id: id.to_string(),
+        name: name.to_string(),
+        step_type,
+        script: "echo working".to_string(),
+        payload: json!({}),
+        runner_id: None,
+        resource_ai_agent_id: None,
+        cluster_identifier: None,
+        resource_identifier: None,
+        external_mcp_server_id: None,
+        secret_variable_names: Vec::new(),
+        claim_timeout_ms: Some(5_000),
+        timeout_in_ms: 10_000,
+        continue_on_error: false,
+    }
+}
+
+impl Harness {
+    /// A step the project's Runner runs.
+    fn runner_step(&self, id: &str, name: &str) -> RunbookStep {
+        let mut step = step(id, name, RunbookStepType::Bash);
+        step.runner_id = Some(self.runner_id);
+        step
+    }
+
+    async fn start(
+        &self,
+        steps: Vec<RunbookStep>,
+    ) -> Result<RunbookExecution, Box<dyn std::error::Error>> {
+        let runbook_id = Uuid::new_v4();
+        self.engine.upsert_runbook(Runbook {
+            id: runbook_id,
+            project_id: self.project_id,
+            name: "Recover the API".to_string(),
+            is_enabled: true,
+            is_webhook_enabled: false,
+            webhook_secret_key: None,
+            steps,
+            next_scheduled_run_at: None,
+            schedule_interval_secs: None,
+        });
+        Ok(self
+            .engine
+            .start_execution(
+                StartRunbookRequest {
+                    runbook_id,
+                    project_id: self.project_id,
+                    trigger_type: RunbookTriggerType::Manual,
+                    trigger_details: None,
+                    inputs_body: None,
+                    raw_body_len: None,
+                    incident_id: None,
+                    alert_id: None,
+                    scheduled_maintenance_id: None,
+                    triggered_by_user_id: None,
+                },
+                self.now,
+            )
+            .await?)
+    }
+
+    async fn run(
+        &self,
+        execution: &RunbookExecution,
+    ) -> Result<RunbookExecution, Box<dyn std::error::Error>> {
+        Ok(self.engine.run_execution(execution.id, self.now).await?)
+    }
+
+    /// The project's Runner takes its next job.
+    fn claim(&self) -> Result<RunnerJob, Box<dyn std::error::Error>> {
+        let (job, _) = self
+            .engine
+            .claim_next_runner_job(
+                self.runner_id,
+                false,
+                false,
+                &[RunnerJobOrigin::Runbook],
+                &[RunbookStepType::Bash, RunbookStepType::McpProxy],
+                None,
+                self.now,
+            )
+            .ok_or("no job to claim")?;
+        Ok(job)
+    }
+
+    async fn report(
+        &self,
+        job: &RunnerJob,
+        result: RunnerJobResult,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert!(
+            self.engine
+                .submit_job_result(job.job_id, self.runner_id, None, result, self.now)
+                .await?
+        );
+        Ok(())
+    }
+
+    /// Runs `step` until its Runner reports `result`, and returns the run.
+    async fn run_reported(
+        &self,
+        steps: Vec<RunbookStep>,
+        result: RunnerJobResult,
+    ) -> Result<RunbookExecution, Box<dyn std::error::Error>> {
+        let execution = self.start(steps).await?;
+        let parked = self.run(&execution).await?;
+        assert_eq!(parked.status, RunbookExecutionStatus::WaitingOnRunner);
+        let job = self.claim()?;
+        self.report(&job, result).await?;
+        self.run(&execution).await
+    }
+}
+
+fn failure(error_message: Option<&str>, exit_code: Option<i32>) -> RunnerJobResult {
+    RunnerJobResult {
+        success: false,
+        output: "partial output".to_string(),
+        exit_code,
+        error_message: error_message.map(str::to_string),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_run_says_which_step_failed_and_why() -> TestResult {
+    let h = harness();
+    // A step OneUptime runs itself.
+    let mut http = step("http", "Call the API", RunbookStepType::HttpRequest);
+    http.payload = json!({});
+    let failed = h.run(&h.start(vec![http]).await?).await?;
+    assert_eq!(failed.status, RunbookExecutionStatus::Failed);
+    assert_eq!(
+        failed.status_message.as_deref(),
+        Some("Step \"Call the API\" failed: Runbook HTTP step URL is required.")
+    );
+    assert_eq!(
+        failed.step_executions[0].error_message.as_deref(),
+        Some("Runbook HTTP step URL is required.")
+    );
+
+    // A step a Runner runs.
+    let failed = h
+        .run_reported(
+            vec![h.runner_step("restart", "Restart the API")],
+            failure(Some("disk full"), Some(1)),
+        )
+        .await?;
+    assert_eq!(failed.status, RunbookExecutionStatus::Failed);
+    assert_eq!(
+        failed.status_message.as_deref(),
+        Some("Step \"Restart the API\" failed: disk full")
+    );
+    assert_eq!(
+        failed.step_executions[0].output.as_deref(),
+        Some("partial output")
+    );
+    assert_eq!(failed.step_executions[0].exit_code, Some(1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failure_reason_is_held_to_what_its_column_takes() -> TestResult {
+    let h = harness();
+    // 500 UTF-16 units, as Node's truncateLongText holds it: an emoji the
+    // cut would split in two is left out whole.
+    let prefix = "Step \"Restart the API\" failed: ";
+    let filler = "e".repeat(499 - prefix.len());
+    let error = format!("{filler}\u{1F600}and more after the limit");
+    let failed = h
+        .run_reported(
+            vec![h.runner_step("restart", "Restart the API")],
+            failure(Some(&error), None),
+        )
+        .await?;
+    let reason = failed.status_message.ok_or("no failure reason")?;
+    assert_eq!(reason, format!("{prefix}{filler}"));
+    assert_eq!(reason.encode_utf16().count(), 499);
+    // The step keeps the whole error.
+    assert_eq!(
+        failed.step_executions[0].error_message.as_deref(),
+        Some(error.as_str())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_allowed_to_fail_lets_the_run_go_on() -> TestResult {
+    let h = harness();
+    let mut first = h.runner_step("first", "Try the cache");
+    first.continue_on_error = true;
+    let execution = h
+        .start(vec![
+            first,
+            step("http", "Call the API", RunbookStepType::HttpRequest),
+        ])
+        .await?;
+    h.run(&execution).await?;
+    let job = h.claim()?;
+    h.report(&job, failure(Some("cache down"), Some(3))).await?;
+    let done = h.run(&execution).await?;
+    // The run fails on the second step, and says so: the first one was
+    // allowed to fail.
+    assert_eq!(done.status, RunbookExecutionStatus::Failed);
+    assert_eq!(
+        done.step_executions[0].status,
+        RunbookStepExecutionStatus::Failed
+    );
+    assert_eq!(
+        done.status_message.as_deref(),
+        Some("Step \"Call the API\" failed: Runbook HTTP step URL is required.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_that_looks_again_within_the_claim_window_keeps_waiting() -> TestResult {
+    let h = harness();
+    let execution = h
+        .start(vec![h.runner_step("restart", "Restart the API")])
+        .await?;
+    let parked = h.run(&execution).await?;
+    let first_job = parked.step_executions[0]
+        .runner_job_id
+        .ok_or("no job sent")?;
+    // Coming back while the job waits leaves it as it is.
+    let again = h.run(&execution).await?;
+    assert_eq!(again.step_executions[0].runner_job_id, Some(first_job));
+    assert_eq!(again.status, RunbookExecutionStatus::WaitingOnRunner);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_paused_for_a_person_keeps_its_start_when_looked_at_again() -> TestResult {
+    let h = harness();
+    let execution = h
+        .start(vec![step(
+            "approve",
+            "Approve the restart",
+            RunbookStepType::Manual,
+        )])
+        .await?;
+    let paused = h.run(&execution).await?;
+    assert_eq!(paused.status, RunbookExecutionStatus::WaitingForManualStep);
+    let started = paused.step_executions[0].started_at;
+    assert!(started.is_some());
+    let later = Harness {
+        now: h.now + ChronoDuration::minutes(5),
+        ..h
+    };
+    let again = later.run(&execution).await?;
+    assert_eq!(again.status, RunbookExecutionStatus::WaitingForManualStep);
+    assert_eq!(again.step_executions[0].started_at, started);
+    assert_eq!(
+        again.step_executions[0].status,
+        RunbookStepExecutionStatus::WaitingForManualStep
+    );
+    // Nothing more is queued: only the run's start is.
+    assert_eq!(later.queue.snapshot().len(), 1);
+    assert_eq!(later.queue.snapshot().len(), 1);
+    Ok(())
+}
