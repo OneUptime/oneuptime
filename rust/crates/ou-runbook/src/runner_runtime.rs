@@ -444,14 +444,23 @@ pub struct RunnerIngestClient {
 
 impl RunnerIngestClient {
     /// Creates a new Runner ingest client targeting `{oneuptime_url}/runner-ingest/*`.
+    ///
+    /// The address must be http or https. Node's axios takes any address
+    /// and fails each request; refusing it here says so once, at start-up,
+    /// and leaves every endpoint built from it well-formed (`endpoint`).
     pub fn new(
         oneuptime_url: &str,
         runner_id: Uuid,
         runner_key: impl Into<String>,
     ) -> Result<Self, RunnerRuntimeError> {
-        let parsed = Url::parse(oneuptime_url).map_err(|e| {
-            RunnerRuntimeError::Config(format!("invalid ONEUPTIME_URL `{oneuptime_url}`: {e}"))
-        })?;
+        let parsed = Url::parse(oneuptime_url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .ok_or_else(|| {
+                RunnerRuntimeError::Config(format!(
+                    "invalid ONEUPTIME_URL `{oneuptime_url}`: expected an http or https address"
+                ))
+            })?;
         let origin = parsed.clone();
         let redirect_policy = RedirectPolicy::custom(move |attempt| {
             if attempt.previous().len() >= 5 {
@@ -490,6 +499,19 @@ impl RunnerIngestClient {
         &self.runner_key
     }
 
+    /// `{ONEUPTIME_URL}/runner-ingest{route}`: appended to the address's own
+    /// path, as Node's `URL.addRoute` does, so a OneUptime served under a
+    /// path (`https://example.com/oneuptime`) is reached there.
+    fn endpoint(&self, route: &str) -> Url {
+        let mut url = self.base_url.clone();
+        let path = format!(
+            "{}/runner-ingest{route}",
+            self.base_url.path().trim_end_matches('/')
+        );
+        url.set_path(&path);
+        url
+    }
+
     fn auth_body(&self, extra: Value) -> Value {
         let mut map = Map::new();
         map.insert("agentId".to_string(), json!(self.runner_id.to_string()));
@@ -509,10 +531,7 @@ impl RunnerIngestClient {
         host_info: Value,
         takes_code_fixes: bool,
     ) -> Result<RunnerHeartbeatReply, RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join("/runner-ingest/heartbeat")
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let url = self.endpoint("/heartbeat");
         let resp = self
             .http
             .post(url)
@@ -543,10 +562,7 @@ impl RunnerIngestClient {
         step_types: &[RunbookStepType],
         cluster_identifier: Option<&str>,
     ) -> Result<Option<ClaimedRunnerJob>, RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join("/runner-ingest/claim-next-job")
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let url = self.endpoint("/claim-next-job");
         let resp = self
             .http
             .post(url)
@@ -585,10 +601,7 @@ impl RunnerIngestClient {
         job_id: Uuid,
         timeout: Duration,
     ) -> Result<JobHeartbeatOutcome, RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join(&format!("/runner-ingest/job/{job_id}/heartbeat"))
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let url = self.endpoint(&format!("/job/{job_id}/heartbeat"));
 
         let resp = self
             .http
@@ -635,10 +648,7 @@ impl RunnerIngestClient {
         result: &RunnerJobResult,
         lease_expires_at: Option<DateTime<Utc>>,
     ) -> Result<bool, RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join(&format!("/runner-ingest/job/{job_id}/result"))
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let url = self.endpoint(&format!("/job/{job_id}/result"));
 
         let payload = self.auth_body(json!({
             "success": result.success,
@@ -693,10 +703,7 @@ impl RunnerIngestClient {
 
     /// `POST /runner-ingest/disconnect` on clean shutdown.
     pub async fn disconnect(&self) -> Result<(), RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join("/runner-ingest/disconnect")
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let url = self.endpoint("/disconnect");
         let resp = self
             .http
             .post(url)
