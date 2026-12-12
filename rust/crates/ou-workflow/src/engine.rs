@@ -13,9 +13,9 @@
 
 use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
-    default_dns_lookup, ApprovalRecord, ApprovalStatus, ApprovalStore, BaseModelStore,
-    ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry, ComponentRunContext,
-    InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
+    default_dns_lookup, ApprovalDecision, ApprovalRecord, ApprovalStatus, ApprovalStore,
+    BaseModelStore, ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry,
+    ComponentRunContext, InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
 };
 use crate::redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
@@ -1181,27 +1181,26 @@ impl WorkflowEngine {
         Ok(log_record)
     }
 
-    /// Records a human approval decision (`approve` / `reject`), enforcing Separation of Duties,
-    /// and immediately enqueues a zero-delay resume job once the approval reaches a terminal state
+    /// Records a person's decision on an approval request
+    /// (`WorkflowApprovalStore.recordDecision`) and immediately enqueues a
+    /// zero-delay resume job once it is decided
     /// (`WorkflowApprovalStore.registerResumer` parity).
-    pub async fn decide_approval(
+    pub fn decide_approval<'a>(
+        &'a self,
+        decision: ApprovalDecision<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<ApprovalRecord, WorkflowError>> + Send + 'a>> {
+        Box::pin(self.record_approval_decision(decision))
+    }
+
+    async fn record_approval_decision(
         &self,
-        approval_id: &str,
-        decider_user_id: &str,
-        approved: bool,
-        reason: Option<String>,
+        decision: ApprovalDecision<'_>,
     ) -> Result<ApprovalRecord, WorkflowError> {
         let now = Utc::now();
-        let rec = self.approval_store.record_decision(
-            approval_id,
-            decider_user_id,
-            approved,
-            reason,
-            now,
-        )?;
+        let rec = self.approval_store.record_decision(&decision, now)?;
         if matches!(
             rec.status,
-            ApprovalStatus::Approved | ApprovalStatus::Rejected | ApprovalStatus::TimedOut
+            ApprovalStatus::Approved | ApprovalStatus::Rejected
         ) {
             self.queue
                 .enqueue(QueuedWorkflowJob {
@@ -1220,7 +1219,7 @@ impl WorkflowEngine {
                         timeout_ms: None,
                     },
                     delay_ms: 0,
-                    idempotency_key: Some(format!("approval-{approval_id}-{:?}", rec.status)),
+                    idempotency_key: Some(format!("approval-{}-{:?}", rec.approval_id, rec.status)),
                 })
                 .await?;
         }

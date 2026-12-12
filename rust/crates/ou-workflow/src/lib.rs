@@ -3,6 +3,7 @@
 //! `/workflow/*` HTTP API (`ou-workflow`).
 
 pub mod api;
+mod approval;
 mod child_workflow;
 pub mod components;
 mod condition;
@@ -23,12 +24,12 @@ pub use api::{
 };
 pub use components::{
     base_model_descriptors_for_table, default_dns_lookup, pascal_case_to_dashes,
-    static_builtin_descriptors, workflow_private_record_refusal, ApprovalRecord, ApprovalStatus,
-    ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentCategory, ComponentDescriptor,
-    ComponentRegistry, ComponentRunContext, ComponentRunOutcome, InMemoryBaseModelStore,
-    IntegrationBackend, RecordingIntegrationBackend, API_COMPONENT_MAX_RESPONSE_BYTES,
-    FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS, PRIVATE_RECORD_TABLES,
-    WORKFLOW_PRIVATE_RECORDS_SENTENCE,
+    static_builtin_descriptors, workflow_private_record_refusal, ApprovalDecision, ApprovalRecord,
+    ApprovalStatus, ApprovalStore, BaseModelStore, ChildWorkflowInvoker, ComponentCategory,
+    ComponentDescriptor, ComponentRegistry, ComponentRunContext, ComponentRunOutcome,
+    InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
+    API_COMPONENT_MAX_RESPONSE_BYTES, FOREACH_DEFAULT_MAX_ITEMS, FOREACH_HARD_MAX_ITEMS,
+    PRIVATE_RECORD_TABLES, WORKFLOW_PRIVATE_RECORDS_SENTENCE,
 };
 pub use condition::evaluate_condition;
 pub use engine::{

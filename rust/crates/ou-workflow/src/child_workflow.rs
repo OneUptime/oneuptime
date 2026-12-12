@@ -86,7 +86,7 @@ async fn queue_child(
 }
 
 /// `ObjectID.isValidUUID`: hex digits in groups of 8-4-4-4-12, any case.
-fn is_uuid(text: &str) -> bool {
+pub(crate) fn is_uuid(text: &str) -> bool {
     let groups: Vec<&str> = text.split('-').collect();
     groups.len() == 5
         && groups

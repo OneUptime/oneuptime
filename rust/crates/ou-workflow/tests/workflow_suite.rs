@@ -12,12 +12,12 @@ use ou_workflow::{
     get_secret_values_for_redaction, get_secret_workflow_variable_values, pascal_case_to_dashes,
     redact_secrets_from_json, redact_secrets_from_string, refresh_referenced_oauth_variables,
     running_workflow_stale_threshold_ms, serialize_value_for_json_string,
-    static_builtin_descriptors, ApprovalStatus, ComponentRegistry, EmptyValueOptions,
-    ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue, InMemoryWorkflowStore,
-    NoopOAuth2Refresher, OAuth2TokenRefresher, OAuth2TokenUpdate, PgWorkflowQueue,
-    RecordingIntegrationBackend, ResumeState, SensitiveValues, StorageMap, TemplateEngine,
-    TimeoutJobsSweeper, VariableScopeRef, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
-    WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs,
+    static_builtin_descriptors, ApprovalDecision, ApprovalStatus, ComponentRegistry,
+    EmptyValueOptions, ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue,
+    InMemoryWorkflowStore, NoopOAuth2Refresher, OAuth2TokenRefresher, OAuth2TokenUpdate,
+    PgWorkflowQueue, RecordingIntegrationBackend, ResumeState, SensitiveValues, StorageMap,
+    TemplateEngine, TimeoutJobsSweeper, VariableScopeRef, WorkflowDefinition, WorkflowEdge,
+    WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs,
     WorkflowRunAsAuthority, WorkflowStatus, WorkflowStore, WorkflowVariable,
     WorkflowVariableReference, WorkflowVariableType, DEFAULT_MAX_WORKFLOW_LOG_CHARS,
     FOREACH_HARD_MAX_ITEMS, MAX_EACH_BLOCKS_PER_EXPANSION, MAX_SLEEP_IN_MS,
@@ -31,6 +31,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
+
+/// The person a Request Approval step asks for.
+const REQUESTER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 #[derive(Debug)]
 struct StaticDns(Vec<IpAddr>);
@@ -733,7 +736,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
     );
     assert!(small.to_bounded_json(fits - 1).is_err());
 
-    // 2. RequestApproval: multi-approver (2), Separation of Duties, interactive Slack/Teams cards, re-enter on resume!
+    // 2. RequestApproval: two approvers, Separation of Duties, re-enter on resume!
     let approval_wf = make_workflow(
         "wf-approval",
         "proj-1",
@@ -749,9 +752,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
                     "risk-level": "High",
                     "required-approvals": 2,
                     "timeout-minutes": 30,
-                    "require-different-approver": true,
-                    "notify-slack": true,
-                    "notify-microsoft-teams": true
+                    "requested-by-user-id": REQUESTER
                 }),
             ),
             make_node(
@@ -779,7 +780,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
             run_only_component_id: None,
             pinned_step_outputs: BTreeMap::new(),
             resume_state: None,
-            started_by_user_id: Some("user-requester".to_string()),
+            started_by_user_id: Some(REQUESTER.to_string()),
             caller_run_as: None,
             timeout_ms: None,
         })
@@ -787,40 +788,33 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
     assert_eq!(appr_wait.workflow_status, WorkflowStatus::Waiting);
     let _timeout_job = queue.pop_front().ok_or("missing approval timeout job")?;
 
-    // Interactive Slack & Teams notifications were dispatched
-    assert_eq!(backend.recorded_calls().len(), 2);
-
     let approval_rec = engine
         .approval_store
-        .find_for_node(&appr_wait.id, "appr")
+        .get("proj-1", &format!("{}:appr", appr_wait.id))
         .ok_or("missing approval record")?;
+    let decision = |actor, reason| ApprovalDecision {
+        project_id: "proj-1",
+        approval_id: &approval_rec.approval_id,
+        actor_user_id: actor,
+        approve: true,
+        reason,
+        plan_fingerprint: None,
+    };
 
     // Separation of Duties refuses self-approval by requester!
-    let sod_err = engine
-        .decide_approval(&approval_rec.approval_id, "user-requester", true, None)
-        .await;
-    assert!(matches!(sod_err, Err(WorkflowError::NotAuthorized(_))));
+    let sod_err = engine.decide_approval(decision(REQUESTER, None)).await;
+    assert!(matches!(sod_err, Err(WorkflowError::BadData(_))));
 
-    // 1st distinct approver keeps status Pending (requires 2)
+    // 1st distinct approver leaves it awaiting a second approval
     let after_first = engine
-        .decide_approval(
-            &approval_rec.approval_id,
-            "approver-1",
-            true,
-            Some("LGTM 1".to_string()),
-        )
+        .decide_approval(decision("approver-1", Some("LGTM 1")))
         .await?;
-    assert_eq!(after_first.status, ApprovalStatus::Pending);
+    assert_eq!(after_first.status, ApprovalStatus::AwaitingSecondApproval);
     assert!(queue.pop_front().is_none());
 
     // 2nd distinct approver finalizes Approved and enqueues zero-delay wake job!
     let after_second = engine
-        .decide_approval(
-            &approval_rec.approval_id,
-            "approver-2",
-            true,
-            Some("LGTM 2".to_string()),
-        )
+        .decide_approval(decision("approver-2", Some("LGTM 2")))
         .await?;
     assert_eq!(after_second.status, ApprovalStatus::Approved);
     let wake_job = queue

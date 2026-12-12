@@ -2,7 +2,7 @@
 //! Triggers, Control Flow, HTTP/API, JavaScript, Messaging/On-Call, and Data/AI/Integrations)
 //! PLUS dynamic BaseModel triggers and CRUD actions generated straight from `ou-schema-ir`.
 
-use crate::types::{WorkflowError, MAX_SLEEP_IN_MS};
+use crate::types::WorkflowError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
@@ -20,7 +20,6 @@ const PATH_SEGMENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -38,15 +37,6 @@ pub const FOREACH_HARD_MAX_ITEMS: usize = 1_000;
 pub const TRANSFORM_MAX_REGEX_PATTERN_LEN: usize = 256;
 /// Maximum regex input length for `TransformData`.
 pub const TRANSFORM_MAX_REGEX_INPUT_LEN: usize = 100_000;
-/// Default required approvers for `RequestApproval`.
-pub const DEFAULT_APPROVAL_REQUIRED_COUNT: u32 = 1;
-/// Maximum required approvers for `RequestApproval`.
-pub const MAX_APPROVAL_REQUIRED_COUNT: u32 = 10;
-/// Default timeout for `RequestApproval` (`60` minutes).
-pub const DEFAULT_APPROVAL_TIMEOUT_MINUTES: u64 = 60;
-/// Maximum timeout for `RequestApproval` (`30` days in minutes).
-pub const MAX_APPROVAL_TIMEOUT_MINUTES: u64 = 30 * 24 * 60;
-
 /// Tables whose private records (and child records linked to them) are NEVER visible
 /// to workflow triggers or BaseModel CRUD steps (`WorkflowPrivateRecords.ts`).
 pub const PRIVATE_RECORD_TABLES: &[&str] = &[
@@ -175,6 +165,8 @@ impl ComponentRunOutcome {
     }
 }
 
+pub use crate::approval::{ApprovalDecision, ApprovalRecord, ApprovalStatus, ApprovalStore};
+
 /// Callback interface for invoking a child workflow from the `workflow-run` component.
 #[async_trait]
 pub trait ChildWorkflowInvoker: Send + Sync + Debug {
@@ -243,176 +235,6 @@ impl IntegrationBackend for RecordingIntegrationBackend {
             "componentId": component_id,
             "delivered": true
         }))
-    }
-}
-
-/// Approval decision status (`UnifiedApprovalStatus`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ApprovalStatus {
-    /// Awaiting required approvals.
-    Pending,
-    /// Approved by required number of distinct approvers.
-    Approved,
-    /// Rejected / dismissed by an approver.
-    Rejected,
-    /// Expired before enough approvals arrived.
-    TimedOut,
-}
-
-/// Stored approval record for `RequestApproval` with Separation of Duties & plan fingerprint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApprovalRecord {
-    /// Unique approval ID.
-    pub approval_id: String,
-    /// Owning project ID.
-    pub project_id: String,
-    /// Workflow ID.
-    pub workflow_id: String,
-    /// WorkflowLog ID suspended on this approval.
-    pub workflow_log_id: String,
-    /// Node instance ID inside the workflow.
-    pub node_id: String,
-    /// Title shown in approval inbox and Slack/Teams cards.
-    pub title: String,
-    /// Detailed summary.
-    pub summary: String,
-    /// Risk level (`Low`, `Medium`, `High`, `Critical`).
-    pub risk_level: String,
-    /// Deterministic SHA-256 fingerprint of the approval plan.
-    pub plan_fingerprint: String,
-    /// Number of distinct approvals required (`1..=10`).
-    pub required_approvals: u32,
-    /// Whether Separation of Duties forbids the requester from approving their own request.
-    pub require_different_approver: bool,
-    /// User who started the workflow (forbidden from approving when SoD is enabled).
-    pub requested_by_user_id: Option<String>,
-    /// Distinct user IDs who have approved so far.
-    pub approver_user_ids: Vec<String>,
-    /// Final deciding user ID.
-    pub decided_by_user_id: Option<String>,
-    /// Optional decision note.
-    pub decision_reason: Option<String>,
-    /// Channels notified (e.g. `["slack", "microsoft-teams"]`).
-    pub notified_channels: Vec<String>,
-    /// Current approval state.
-    pub status: ApprovalStatus,
-    /// Expiration timestamp.
-    pub expires_at: DateTime<Utc>,
-    /// Timestamp when final decision occurred.
-    pub decided_at: Option<DateTime<Utc>>,
-}
-
-/// Store for `RequestApproval` records, Separation of Duties enforcement, and resume notifications.
-#[derive(Debug, Default)]
-pub struct ApprovalStore {
-    records: Mutex<BTreeMap<String, ApprovalRecord>>,
-    by_log_node: Mutex<BTreeMap<(String, String), String>>,
-}
-
-impl ApprovalStore {
-    /// Finds an existing approval record for `(workflow_log_id, node_id)`.
-    pub fn find_for_node(&self, workflow_log_id: &str, node_id: &str) -> Option<ApprovalRecord> {
-        let key = (workflow_log_id.to_string(), node_id.to_string());
-        let id = self.by_log_node.lock().get(&key).cloned()?;
-        self.records.lock().get(&id).cloned()
-    }
-
-    /// Inserts a newly created approval record.
-    pub fn insert(&self, record: ApprovalRecord) {
-        let key = (record.workflow_log_id.clone(), record.node_id.clone());
-        self.by_log_node
-            .lock()
-            .insert(key, record.approval_id.clone());
-        self.records
-            .lock()
-            .insert(record.approval_id.clone(), record);
-    }
-
-    /// Marks an expired approval as `TimedOut`.
-    pub fn mark_timed_out(&self, approval_id: &str, now: DateTime<Utc>) -> Option<ApprovalRecord> {
-        let mut records = self.records.lock();
-        let rec = records.get_mut(approval_id)?;
-        if rec.status == ApprovalStatus::Pending {
-            rec.status = ApprovalStatus::TimedOut;
-            rec.decided_at = Some(now);
-            rec.decision_reason = Some(
-                "Approval request timed out before enough approvals were received.".to_string(),
-            );
-        }
-        Some(rec.clone())
-    }
-
-    /// Records an approve or reject decision, enforcing Separation of Duties and distinct
-    /// multi-approver requirements.
-    pub fn record_decision(
-        &self,
-        approval_id: &str,
-        user_id: &str,
-        approved: bool,
-        reason: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<ApprovalRecord, WorkflowError> {
-        let mut records = self.records.lock();
-        let rec = records
-            .get_mut(approval_id)
-            .ok_or_else(|| WorkflowError::NotFound(format!("Approval {approval_id} not found")))?;
-
-        if rec.status != ApprovalStatus::Pending {
-            return Err(WorkflowError::BadData(format!(
-                "Approval {approval_id} is already finalized ({:?})",
-                rec.status
-            )));
-        }
-
-        if now >= rec.expires_at {
-            rec.status = ApprovalStatus::TimedOut;
-            rec.decided_at = Some(now);
-            return Ok(rec.clone());
-        }
-
-        if approved
-            && rec.require_different_approver
-            && rec.requested_by_user_id.as_deref() == Some(user_id)
-        {
-            return Err(WorkflowError::NotAuthorized(
-                "Separation of Duties: requester cannot approve their own workflow approval request."
-                    .to_string(),
-            ));
-        }
-
-        if !approved {
-            rec.status = ApprovalStatus::Rejected;
-            rec.decided_by_user_id = Some(user_id.to_string());
-            rec.decision_reason = reason;
-            rec.decided_at = Some(now);
-            return Ok(rec.clone());
-        }
-
-        if !rec.approver_user_ids.iter().any(|u| u == user_id) {
-            rec.approver_user_ids.push(user_id.to_string());
-        }
-        if (rec.approver_user_ids.len() as u32) >= rec.required_approvals {
-            rec.status = ApprovalStatus::Approved;
-            rec.decided_by_user_id = Some(user_id.to_string());
-            rec.decision_reason = reason;
-            rec.decided_at = Some(now);
-        }
-        Ok(rec.clone())
-    }
-
-    /// Builds an interactive Slack/Teams approval card payload for `record`.
-    pub fn build_interactive_card(record: &ApprovalRecord, channel: &str) -> Value {
-        json!({
-            "channel": channel,
-            "approvalId": record.approval_id,
-            "title": record.title,
-            "summary": record.summary,
-            "riskLevel": record.risk_level,
-            "planFingerprint": record.plan_fingerprint,
-            "requiredApprovals": record.required_approvals,
-            "actions": ["approve", "reject"]
-        })
     }
 }
 
@@ -775,7 +597,7 @@ impl ComponentRegistry {
             "switch" => crate::condition::run_switch(args, ctx.logs),
             "for-each" => Ok(crate::for_each::run_for_each(args, ctx.logs)),
             "sleep" => Ok(crate::sleep::run_sleep(args, ctx.logs)),
-            "request-approval" => execute_request_approval(args, ctx).await,
+            "request-approval" => Ok(crate::approval::run_request_approval(args, ctx).await),
             "workflow-run" => Ok(crate::child_workflow::run_workflow_run(args, ctx).await),
             "runbook-run" => execute_integration_step(component_id, args, ctx, "success").await,
             "log" => Ok(crate::json_steps::run_log(args, ctx.logs)),
@@ -1495,174 +1317,6 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
         );
     }
     out
-}
-
-// ============================================================================
-// Sleep (<= 30 days) & RequestApproval (SoD, fingerprint, re-enter on resume)
-// ============================================================================
-
-async fn execute_request_approval(
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    // Re-entering on resume? Check the existing approval record first!
-    if let Some(existing) = ctx
-        .approval_store
-        .find_for_node(ctx.workflow_log_id, ctx.node_id)
-    {
-        let rec = if existing.status == ApprovalStatus::Pending && ctx.now >= existing.expires_at {
-            ctx.approval_store
-                .mark_timed_out(&existing.approval_id, ctx.now)
-                .unwrap_or(existing)
-        } else {
-            existing
-        };
-        return Ok(route_approval_record(&rec, ctx));
-    }
-
-    let title = args
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Workflow Approval Required")
-        .to_string();
-    let summary = args
-        .get("summary")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    let risk_level = args
-        .get("risk-level")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Medium")
-        .to_string();
-    let required_approvals = args
-        .get("required-approvals")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_u64().map(|x| x as u32),
-            Value::String(s) => s.trim().parse::<u32>().ok(),
-            _ => None,
-        })
-        .unwrap_or(DEFAULT_APPROVAL_REQUIRED_COUNT)
-        .clamp(1, MAX_APPROVAL_REQUIRED_COUNT);
-    let timeout_minutes = args
-        .get("timeout-minutes")
-        .and_then(|v| match v {
-            Value::Number(n) => n.as_u64(),
-            Value::String(s) => s.trim().parse::<u64>().ok(),
-            _ => None,
-        })
-        .unwrap_or(DEFAULT_APPROVAL_TIMEOUT_MINUTES)
-        .clamp(1, MAX_APPROVAL_TIMEOUT_MINUTES);
-    let require_different_approver = args
-        .get("require-different-approver")
-        .map(|v| v == &Value::Bool(true) || v.as_str() == Some("true"))
-        .unwrap_or(true);
-
-    let fp_input = format!(
-        "{}:{}:{}:{}:{}",
-        ctx.project_id, ctx.workflow_id, ctx.node_id, title, summary
-    );
-    let plan_fingerprint = hex::encode(Sha256::digest(fp_input.as_bytes()));
-
-    let mut notified_channels = Vec::new();
-    for channel in ["slack", "microsoft-teams"] {
-        let key = format!("notify-{channel}");
-        if args.get(&key).and_then(Value::as_bool) == Some(true) {
-            notified_channels.push(channel.to_string());
-        }
-    }
-
-    let record = ApprovalRecord {
-        approval_id: Uuid::new_v4().to_string(),
-        project_id: ctx.project_id.to_string(),
-        workflow_id: ctx.workflow_id.to_string(),
-        workflow_log_id: ctx.workflow_log_id.to_string(),
-        node_id: ctx.node_id.to_string(),
-        title,
-        summary,
-        risk_level,
-        plan_fingerprint,
-        required_approvals,
-        require_different_approver,
-        requested_by_user_id: ctx.started_by_user_id.map(String::from),
-        approver_user_ids: Vec::new(),
-        decided_by_user_id: None,
-        decision_reason: None,
-        notified_channels: notified_channels.clone(),
-        status: ApprovalStatus::Pending,
-        expires_at: ctx.now + chrono::Duration::minutes(timeout_minutes as i64),
-        decided_at: None,
-    };
-
-    for ch in &notified_channels {
-        let card = ApprovalStore::build_interactive_card(&record, ch);
-        if let Value::Object(card_map) = card {
-            let _ = ctx
-                .integration_backend
-                .execute_integration("request-approval-notify", ctx.project_id, &card_map)
-                .await;
-        }
-    }
-
-    ctx.approval_store.insert(record.clone());
-    Ok(route_approval_record(&record, ctx))
-}
-
-fn route_approval_record(
-    record: &ApprovalRecord,
-    ctx: &mut ComponentRunContext<'_>,
-) -> ComponentRunOutcome {
-    let rv = json!({
-        "approval-id": record.approval_id,
-        "status": format!("{:?}", record.status),
-        "approved-by-user-id": record.decided_by_user_id.clone().unwrap_or_default(),
-        "approver-user-ids": record.approver_user_ids,
-        "decision-reason": record.decision_reason.clone().unwrap_or_default(),
-        "decided-at": record.decided_at.map(|d| d.to_rfc3339()).unwrap_or_default(),
-        "plan-fingerprint": record.plan_fingerprint,
-        "notified-channels": record.notified_channels,
-    });
-
-    match record.status {
-        ApprovalStatus::Approved => {
-            ctx.logs
-                .push(format!("Approval {} approved.", record.approval_id));
-            ComponentRunOutcome::ok("approved", rv)
-        }
-        ApprovalStatus::Rejected => {
-            ctx.logs
-                .push(format!("Approval {} rejected.", record.approval_id));
-            ComponentRunOutcome::ok("rejected", rv)
-        }
-        ApprovalStatus::TimedOut => {
-            ctx.logs
-                .push(format!("Approval {} timed out.", record.approval_id));
-            ComponentRunOutcome::ok("timed-out", rv)
-        }
-        ApprovalStatus::Pending => {
-            let rem_ms = record
-                .expires_at
-                .signed_duration_since(ctx.now)
-                .num_milliseconds()
-                .max(1_000) as u64;
-            ctx.logs.push(format!(
-                "Approval {} pending; suspending workflow for up to {rem_ms}ms.",
-                record.approval_id
-            ));
-            ComponentRunOutcome {
-                return_values: rv,
-                execute_port: "approved".to_string(),
-                execute_port_reason: None,
-                suspend_for_ms: Some(rem_ms.min(MAX_SLEEP_IN_MS)),
-                reenter_current_component_on_resume: true,
-            }
-        }
-    }
 }
 
 // ============================================================================
