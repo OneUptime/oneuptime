@@ -1855,6 +1855,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-base-api"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "http",
+ "http-body-util",
+ "ou-cache",
+ "ou-crypto",
+ "ou-db-pg",
+ "ou-schema-ir",
+ "ou-wire",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ou-blob"
 version = "18.7.0"
 dependencies = [

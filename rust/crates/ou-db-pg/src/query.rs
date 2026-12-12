@@ -1691,11 +1691,6 @@ fn compile_jsonb_key_predicate(
                     }
                     ObjectType::Wildcard | ObjectType::NotWildcard => {
                         let globs = extract_wildcard_patterns(map)?;
-                        if globs.len() > MAX_JSON_QUERY_VALUES_PER_KEY {
-                            return Err(DbError::BadData(format!(
-                                "JSON query key exceeds maximum of {MAX_JSON_QUERY_VALUES_PER_KEY} values."
-                            )));
-                        }
                         if globs.is_empty() {
                             return Ok(if op == ObjectType::NotWildcard {
                                 "TRUE".to_string()
@@ -1743,10 +1738,7 @@ fn compile_jsonb_key_predicate(
                         return match op {
                             ObjectType::Includes => Ok(format!("({})", eqs.join(" OR "))),
                             ObjectType::IncludesAll => Ok(format!("({})", eqs.join(" AND "))),
-                            ObjectType::IncludesNone | ObjectType::IncludesNoneOrNull => {
-                                Ok(format!("({missing_or_null} OR NOT ({}))", eqs.join(" OR ")))
-                            }
-                            _ => Ok("FALSE".to_string()),
+                            _ => Ok(format!("({missing_or_null} OR NOT ({}))", eqs.join(" OR "))),
                         };
                     }
                     _ => {}
@@ -1941,10 +1933,9 @@ fn compile_scalar_column_filter(
                             ObjectType::IncludesNone => Ok(format!(
                                 "({col_ref} IS NOT NULL AND NOT ({col_ref} = ANY({array_expr})))"
                             )),
-                            ObjectType::IncludesNoneOrNull => Ok(format!(
+                            _ => Ok(format!(
                                 "({col_ref} IS NULL OR NOT ({col_ref} = ANY({array_expr})))"
                             )),
-                            _ => Ok("FALSE".to_string()),
                         };
                     }
                     ObjectType::IncludesAll => {
@@ -3068,6 +3059,486 @@ mod tests {
             &[validate_uuid(U1)?],
         )?;
         assert!(m2m_read.sql.contains("IncidentLabel"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn exhaustive_query_matrix_all_operators_relations_jsonb_and_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let label = find_pg_table("Label").ok_or("Label")?;
+        let slo = find_pg_table("ServiceLevelObjective").ok_or("SLO")?;
+        let props = InteractionProps::for_user(U1, Some(U2));
+
+        // 1. Multi-branch & empty-branch WHERE compilation + ScopePredicate::And / Or / empty / False
+        let mut b = ParamBinder::new();
+        assert_eq!(
+            compile_branches_where(incident, "t0", &[], &props, false, &mut b)?,
+            "FALSE"
+        );
+        let multi_sql = compile_branches_where(
+            incident,
+            "t0",
+            &[
+                branch(json!({"projectId": U1})),
+                branch(json!({"projectId": U2})),
+            ],
+            &props,
+            false,
+            &mut b,
+        )?;
+        assert!(multi_sql.contains(" OR "));
+
+        let mut sb = ParamBinder::new();
+        assert_eq!(ScopePredicate::False.compile("t0", &mut sb)?, "FALSE");
+        assert_eq!(ScopePredicate::Or(vec![]).compile("t0", &mut sb)?, "FALSE");
+        assert_eq!(ScopePredicate::And(vec![]).compile("t0", &mut sb)?, "TRUE");
+        let and_sql = ScopePredicate::And(vec![
+            ScopePredicate::NotHasAnyLabel {
+                join_table: "IncidentLabel".into(),
+                source_fk: "incidentId".into(),
+                target_fk: "labelId".into(),
+                label_ids: vec![],
+            },
+            ScopePredicate::HasAnyLabel {
+                join_table: "IncidentLabel".into(),
+                source_fk: "incidentId".into(),
+                target_fk: "labelId".into(),
+                label_ids: vec![],
+            },
+            ScopePredicate::OwnedByGrant {
+                owner_user_table: "IncidentOwnerUser".into(),
+                owner_team_table: "IncidentOwnerTeam".into(),
+                fk_column: "incidentId".into(),
+                user_id: None,
+                grant_team_ids: vec![],
+            },
+        ])
+        .compile("t0", &mut sb)?;
+        assert!(and_sql.contains("TRUE") && and_sql.contains("FALSE"));
+
+        // 2. Retired columns inside nested relation queries & sorts + relation select refusal
+        let nested_ret_q = sanitize_retired_query(
+            incident,
+            json!({"project": {"deletedByUserId": U1}})
+                .as_object()
+                .ok_or("obj")?,
+        );
+        assert!(nested_ret_q.matches_nothing);
+        let nested_ret_ok = sanitize_retired_query(
+            incident,
+            json!({"project": {"deletedByUserId": null, "name": "Prod"}})
+                .as_object()
+                .ok_or("obj")?,
+        );
+        assert!(!nested_ret_ok.matches_nothing);
+        assert!(nested_ret_ok.query["project"]
+            .get("deletedByUserId")
+            .is_none());
+
+        let nested_ret_sort = sanitize_retired_sort(
+            incident,
+            json!({"project": {"deletedByUserId": "ASC", "name": "DESC"}, "title": "ASC"})
+                .as_object()
+                .ok_or("obj")?,
+        );
+        assert!(nested_ret_sort["project"].get("deletedByUserId").is_none());
+        assert_eq!(nested_ret_sort["project"]["name"], json!("DESC"));
+
+        // Retired column inside relation select rejected
+        assert!(sanitize_select(
+            incident,
+            json!({"project": {"deletedByUserId": true}}).as_object()
+        )
+        .is_err());
+
+        // Depth 2 select succeeds (Incident -> project -> reseller), false/null select keys skipped, invalid scalar/unknown rejected
+        let d2 = sanitize_select(
+            incident,
+            json!({
+                "title": true,
+                "description": false,
+                "slug": null,
+                "project": {"name": true, "reseller": {"name": true}, "slug": false}
+            })
+            .as_object(),
+        )?;
+        assert_eq!(d2.select_map["project"]["reseller"]["name"], json!(true));
+        assert!(sanitize_select(incident, json!({"title": "bad"}).as_object()).is_err());
+        assert!(sanitize_select(incident, json!({"nonExistentCol": true}).as_object()).is_err());
+        assert!(sanitize_select(incident, json!({"project": 123}).as_object()).is_err());
+        assert!(
+            sanitize_select(incident, json!({"project": {"noCol": true}}).as_object()).is_err()
+        );
+
+        // Sort direction variants & errors
+        assert_eq!(SortDirection::parse(&json!(-1))?, SortDirection::Desc);
+        assert_eq!(SortDirection::parse(&json!("ASC"))?, SortDirection::Asc);
+        assert_eq!(SortDirection::parse(&json!("DESC"))?, SortDirection::Desc);
+        assert_eq!(SortDirection::parse(&json!("1"))?, SortDirection::Asc);
+        assert_eq!(SortDirection::parse(&json!("-1"))?, SortDirection::Desc);
+        assert!(SortDirection::parse(&json!("SIDEWAYS")).is_err());
+        assert!(SortDirection::parse(&json!(true)).is_err());
+        assert!(compile_sort(incident, "t0", json!({"noCol": 1}).as_object()).is_err());
+
+        // single_pk_lookup_id with EqualTo wrapper & multi-branch None
+        assert_eq!(
+            single_pk_lookup_id(&[branch(json!({"_id": {"_type": "EqualTo", "value": U1}}))]),
+            Some(validate_uuid(U1)?)
+        );
+        assert_eq!(
+            single_pk_lookup_id(&[branch(json!({})), branch(json!({}))]),
+            None
+        );
+
+        // 3. M2M relation filter variants
+        let m2m_cases = [
+            json!({"labels": null}),
+            json!({"labels": U1}),
+            json!({"labels": [U1, U2]}),
+            json!({"labels": []}),
+            json!({"labels": {"_type": "ObjectID", "value": U1}}),
+            json!({"labels": {"_type": "IsNull"}}),
+            json!({"labels": {"_type": "NotNull"}}),
+            json!({"labels": {"_type": "Includes", "value": []}}),
+            json!({"labels": {"_type": "IncludesNone", "value": []}}),
+            json!({"labels": {"_type": "IncludesNoneOrNull", "value": [U1]}}),
+            json!({"labels": {"_type": "IncludesAll", "value": []}}),
+            json!({"labels": {"_type": "IncludesAnyOfGroups", "value": []}}),
+            json!({"labels": {"_type": "IncludesAnyOfGroups", "value": [[]]}}),
+            json!({"labels": {"name": "Prod"}}),
+        ];
+        for case in m2m_cases {
+            let mut bm = ParamBinder::new();
+            let s = compile_branches_where(incident, "t0", &[branch(case)], &props, true, &mut bm)?;
+            assert!(!s.is_empty());
+        }
+        for bad_m2m in [
+            json!({"labels": {"_type": "Search", "value": "x"}}),
+            json!({"labels": 42}),
+            json!({"labels": {"_type": "Includes", "value": "not-arr"}}),
+            json!({"labels": {"_type": "IncludesNone", "value": "not-arr"}}),
+            json!({"labels": {"_type": "IncludesAll", "value": "not-arr"}}),
+            json!({"labels": {"_type": "IncludesAnyOfGroups", "value": "not-arr"}}),
+            json!({"labels": {"_type": "IncludesAnyOfGroups", "value": ["not-inner-arr"]}}),
+        ] {
+            let mut bm = ParamBinder::new();
+            assert!(compile_branches_where(
+                incident,
+                "t0",
+                &[branch(bad_m2m)],
+                &props,
+                true,
+                &mut bm
+            )
+            .is_err());
+        }
+
+        // 4. OwnedBy / LinkedTo / FilterGroups / MultiSearch edge & error paths
+        let mut bo = ParamBinder::new();
+        assert!(compile_branches_where(
+            label,
+            "t0",
+            &[branch(
+                json!({"owners": {"_type": "OwnedBy", "match": "AnyOf"}})
+            )],
+            &props,
+            true,
+            &mut bo
+        )
+        .is_err());
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"owners": {"_type": "OwnedBy", "match": "Bad"}})
+            )],
+            &props,
+            true,
+            &mut bo
+        )
+        .is_err());
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"owners": {"_type": "OwnedBy", "userIds": "bad"}})
+            )],
+            &props,
+            true,
+            &mut bo
+        )
+        .is_err());
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"owners": {"_type": "OwnedBy", "teamIds": "bad"}})
+            )],
+            &props,
+            true,
+            &mut bo
+        )
+        .is_err());
+        assert_eq!(
+            compile_branches_where(
+                incident,
+                "t0",
+                &[branch(
+                    json!({"owners": {"_type": "OwnedBy", "match": "AnyOf"}})
+                )],
+                &props,
+                true,
+                &mut bo
+            )?,
+            "FALSE"
+        );
+        assert_eq!(
+            compile_branches_where(
+                incident,
+                "t0",
+                &[branch(
+                    json!({"owners": {"_type": "OwnedBy", "match": "NoneOf"}})
+                )],
+                &props,
+                true,
+                &mut bo
+            )?,
+            "TRUE"
+        );
+
+        let mut bl = ParamBinder::new();
+        let l_col = compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"projectId": [U1]}}}),
+            )],
+            &props,
+            true,
+            &mut bl,
+        )?;
+        assert!(l_col.contains("projectId"));
+        assert_eq!(
+            compile_branches_where(
+                incident,
+                "t0",
+                &[branch(
+                    json!({"linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": []}}})
+                )],
+                &props,
+                true,
+                &mut bl,
+            )?,
+            "TRUE"
+        );
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "Bad", "relations": {}}})
+            )],
+            &props,
+            true,
+            &mut bl,
+        )
+        .is_err());
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"unknownRel": [U1]}}}))],
+            &props,
+            true,
+            &mut bl,
+        )
+        .is_err());
+
+        let mut bfg = ParamBinder::new();
+        let fg_none = compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"filterGroups": {"_type": "FilterGroups", "match": "NoneOf", "groups": [{"title": "X"}]}}),
+            )],
+            &props,
+            true,
+            &mut bfg,
+        )?;
+        assert!(fg_none.starts_with("NOT "));
+        assert_eq!(
+            compile_branches_where(
+                incident,
+                "t0",
+                &[branch(
+                    json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": []}})
+                )],
+                &props,
+                true,
+                &mut bfg,
+            )?,
+            "FALSE"
+        );
+        for bad_fg in [
+            json!({"filterGroups": {"_type": "FilterGroups", "match": "Bad", "groups": []}}),
+            json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{"owners": {"_type": "OwnedBy"}}]}}),
+            json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{"linkedTo": {"_type": "LinkedTo", "relations": {}}}]}}),
+            json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{"filterGroups": {"_type": "FilterGroups", "groups": []}}]}}),
+        ] {
+            let mut bf = ParamBinder::new();
+            assert!(compile_branches_where(
+                incident,
+                "t0",
+                &[branch(bad_fg)],
+                &props,
+                true,
+                &mut bf
+            )
+            .is_err());
+        }
+
+        for bad_ms in [
+            json!({"_s": {"_type": "MultiSearch", "value": "x", "fields": []}}),
+            json!({"_s": {"_type": "MultiSearch", "value": "x", "fields": ["noSuchCol"]}}),
+            json!({"_s": {"_type": "MultiSearch", "value": "x", "fields": [123]}}),
+        ] {
+            let mut bm = ParamBinder::new();
+            assert!(compile_branches_where(
+                incident,
+                "t0",
+                &[branch(bad_ms)],
+                &props,
+                true,
+                &mut bm
+            )
+            .is_err());
+        }
+
+        // 5. All JSONB operators & limits
+        let jsonb_all = json!({
+            "customFields": {
+                "a": null,
+                "b": {"_type": "EqualTo", "value": "x"},
+                "c": {"_type": "EqualToOrNull", "value": "y"},
+                "d": {"_type": "NotEqualOrNull", "value": "z"},
+                "e": {"_type": "GreaterThanOrEqual", "value": 10},
+                "f": {"_type": "GreaterThanOrNull", "value": "2026-01-01"},
+                "g": {"_type": "LessThan", "value": 5},
+                "h": {"_type": "LessThanOrEqual", "value": 5},
+                "i": {"_type": "LessThanOrNull", "value": 5},
+                "j": {"_type": "StartsWith", "value": "pre"},
+                "k": {"_type": "EndsWith", "value": "suf"},
+                "l": {"_type": "NotContains", "value": "bad"},
+                "m": {"_type": "NotWildcard", "value": ["a-*"]},
+                "n": {"_type": "Wildcard", "value": []},
+                "o": {"_type": "NotWildcard", "value": []},
+                "p": {"_type": "IncludesNone", "value": ["v1"]},
+                "q": {"_type": "IncludesNoneOrNull", "value": []},
+                "r": {"_type": "IncludesAll", "value": ["v1", "v2"]},
+                "s": {"_type": "Includes", "value": []}
+            }
+        });
+        let mut bj = ParamBinder::new();
+        let jsql =
+            compile_branches_where(incident, "t0", &[branch(jsonb_all)], &props, true, &mut bj)?;
+        assert!(jsql.contains("jsonb_array_elements_text"));
+        assert_eq!(
+            compile_branches_where(
+                incident,
+                "t0",
+                &[branch(json!({"customFields": {}}))],
+                &props,
+                true,
+                &mut bj
+            )?,
+            "TRUE"
+        );
+        let too_many_vals: Vec<Value> = (0..=MAX_JSON_QUERY_VALUES_PER_KEY)
+            .map(|i| json!(format!("v{i}")))
+            .collect();
+        assert!(compile_branches_where(
+            incident,
+            "t0",
+            &[branch(
+                json!({"customFields": {"k": {"_type": "Includes", "value": too_many_vals}}})
+            )],
+            &props,
+            true,
+            &mut bj
+        )
+        .is_err());
+
+        // 6. Scalar column coercion & validation
+        let mut bs = ParamBinder::new();
+        let s_coerced = compile_branches_where(
+            incident,
+            "t0",
+            &[branch(json!({
+                "isVisibleOnStatusPage": "yes",
+                "isOwnerNotifiedOfResourceCreation": "no",
+                "isCreatedAutomatically": 1,
+                "enableReminders": 0,
+                "incidentNumber": {"_type": "LessThanOrEqual", "value": "42"},
+                "title": {"_type": "Name", "value": "Outage"},
+                "slug": {"_type": "EqualTo", "value": null},
+                "rootCause": {"_type": "EqualToOrNull", "value": null},
+                "remediationNotes": {"_type": "NotEqual", "value": null}
+            }))],
+            &props,
+            true,
+            &mut bs,
+        )?;
+        assert!(s_coerced.contains("t0.\"slug\" IS NULL"));
+        assert!(s_coerced.contains("t0.\"remediationNotes\" IS NOT NULL"));
+
+        let mut bdec = ParamBinder::new();
+        let dec_sql = compile_branches_where(
+            slo,
+            "t0",
+            &[branch(json!({"targetPercentage": "99.95"}))],
+            &props,
+            true,
+            &mut bdec,
+        )?;
+        assert!(dec_sql.contains("targetPercentage"));
+        assert!(compile_branches_where(
+            slo,
+            "t0",
+            &[branch(json!({"targetPercentage": "not-a-float"}))],
+            &props,
+            true,
+            &mut bdec
+        )
+        .is_err());
+
+        for bad_q in [
+            json!({"isVisibleOnStatusPage": "maybe"}),
+            json!({"isVisibleOnStatusPage": [1]}),
+            json!({"incidentNumber": "not-an-int"}),
+            json!({"declaredAt": "not-a-date"}),
+            json!({"declaredAt": 12345}),
+            json!({"incidentNumber": {"_type": "InBetween", "startValue": 1}}),
+            json!({"incidentNumber": {"_type": "InBetween", "endValue": 2}}),
+            json!({"unknownColumnXyz": "v"}),
+        ] {
+            let mut bx = ParamBinder::new();
+            assert!(compile_branches_where(
+                incident,
+                "t0",
+                &[branch(bad_q)],
+                &props,
+                true,
+                &mut bx
+            )
+            .is_err());
+        }
+        assert!(compile_insert(incident, &Map::new()).is_err());
+        assert!(compile_update(incident, &[branch(json!({}))], &Map::new(), &props).is_ok());
+        let buf_wire = json!({"_type": "Buffer", "value": {"type": "Buffer", "data": [1, 2]}});
+        assert_eq!(unwrap_typed_wire_scalar(&buf_wire)?, buf_wire);
+        assert_eq!(value_to_plain_string(&json!(true))?, "true");
+        assert_eq!(value_to_plain_string(&json!(42))?, "42");
+        assert!(value_to_plain_string(&json!([1])).is_err());
 
         Ok(())
     }

@@ -528,6 +528,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pool_config_invalid_url_and_upfront_online_ddl_rejection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = PgPoolConfig::new("not-a-valid-postgres-url");
+        assert_eq!(cfg.max_connections, 20);
+        assert_eq!(cfg.lock_timeout_ms, 3_000);
+        assert!(connect_pool(&cfg).await.is_err());
+
+        // Exercise connect_pool pool builder path against closed localhost port (instant ECONNREFUSED)
+        let mut unreachable_cfg = PgPoolConfig::new("postgres://u:p@127.0.0.1:1/db");
+        unreachable_cfg.acquire_timeout = Duration::from_millis(50);
+        assert!(connect_pool(&unreachable_cfg).await.is_err());
+
+        let lazy = PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
+        let bad = SqlMigration {
+            timestamp: 1,
+            name: "BlockingMigration".into(),
+            sql: "CREATE INDEX idx_block ON \"Project\" (\"name\");".into(),
+            non_transactional: false,
+        };
+        assert!(matches!(
+            run_schema_migrations(&lazy, &[bad]).await,
+            Err(PgError::OnlineDdlViolation { .. })
+        ));
+        assert!(run_schema_migrations(&lazy, &[]).await.is_err());
+        assert!(run_data_migrations(&lazy, &[&FailingDataMigration])
+            .await
+            .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn postgres_baseline_skip_and_migrations_against_live_db(
     ) -> Result<(), Box<dyn std::error::Error>> {
         if let Ok(base_url) = std::env::var("OU_TEST_PG_URL") {

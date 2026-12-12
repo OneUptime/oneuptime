@@ -3828,7 +3828,9 @@ fn extract_m2m_writes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metadata::find_table;
     use crate::props::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
+    use crate::query::sanitize_select;
     use ou_cache::LocalCacheBackend;
     use ou_schema_ir::find_pg_table;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4664,6 +4666,794 @@ mod tests {
 
         // Verify ZERO raw values ever interpolated in recorded SQL
         assert!(!exec.recorded_sql().is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        exec.set_replica_lag_ms(Some(50));
+        let mut service = PgService::new(
+            exec.clone(),
+            PgServiceConfig {
+                replica_router: Arc::new(ReadReplicaRouter::new(true)),
+                ..PgServiceConfig::default()
+            },
+        );
+        let _ = format!("{service:?}");
+        let _ = format!("{:?}", service.replica_router());
+        service.register_hooks("Monitor", Arc::new(NoopPgHooks));
+
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let inc_feed = find_pg_table("IncidentFeed").ok_or("IncidentFeed")?;
+        let team = find_pg_table("Team").ok_or("Team")?;
+        let root = InteractionProps::root();
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+
+        // Seed Project row for M2O hydration & nested M2O filter
+        exec.seed_row(
+            "Project",
+            json!({"_id": P1, "name": "ProdProject"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+
+        // Create 2 incidents (as root so computed incidentNumber is preserved)
+        let c1 = service
+            .create(
+                incident,
+                json!({
+                    "projectId": P1,
+                    "title": "Alpha Service Outage",
+                    "description": "high cpu usage",
+                    "incidentNumber": 10,
+                    "isVisibleOnStatusPage": true,
+                    "labels": [L1]
+                })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+                &root,
+                vec![],
+            )
+            .await?;
+        let c2 = service
+            .create(
+                incident,
+                json!({
+                    "projectId": P1,
+                    "title": "Beta Latency Spike",
+                    "description": "slow db query",
+                    "incidentNumber": 20,
+                    "isVisibleOnStatusPage": false,
+                    "labels": [L2]
+                })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+                &root,
+                vec![],
+            )
+            .await?;
+        let id1 = validate_uuid(c1.record["_id"].as_str().ok_or("id1")?)?;
+        let id2 = validate_uuid(c2.record["_id"].as_str().ok_or("id2")?)?;
+
+        exec.seed_row(
+            "IncidentOwnerUser",
+            json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": id1.to_string(), "userId": U1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        exec.seed_m2m("IncidentLabel", id1, validate_uuid(L1)?);
+
+        // Exercise EVERY InMemoryPgExecutor filter operator path end-to-end
+        let filter_queries = [
+            (
+                json!({"title": {"_type": "Search", "value": "alpha"}}),
+                1usize,
+            ),
+            (
+                json!({"title": {"_type": "StartsWith", "value": "Beta"}}),
+                1,
+            ),
+            (
+                json!({"title": {"_type": "EndsWith", "value": "Outage"}}),
+                1,
+            ),
+            (
+                json!({"title": {"_type": "NotContains", "value": "Alpha"}}),
+                1,
+            ),
+            (
+                json!({"title": {"_type": "Wildcard", "value": ["*Outage", "Beta*"]}}),
+                2,
+            ),
+            (
+                json!({"title": {"_type": "NotWildcard", "value": "Alpha*"}}),
+                1,
+            ),
+            (json!({"rootCause": {"_type": "IsNull"}}), 2),
+            (json!({"title": {"_type": "NotNull"}}), 2),
+            (
+                json!({"incidentNumber": {"_type": "EqualTo", "value": 10}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "EqualToOrNull", "value": 10}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "NotEqual", "value": 10}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "NotEqualOrNull", "value": 10}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "GreaterThan", "value": 15}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "GreaterThanOrEqual", "value": 10}}),
+                2,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "GreaterThanOrNull", "value": 15}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "LessThan", "value": 15}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "LessThanOrEqual", "value": 20}}),
+                2,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "LessThanOrNull", "value": 15}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "InBetween", "startValue": 10, "endValue": 20, "includesEnd": true}}),
+                2,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "InBetween", "startValue": 10, "endValue": 20, "includesEnd": false}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "Includes", "value": [10]}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "IncludesNone", "value": [10]}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "IncludesNoneOrNull", "value": [10]}}),
+                1,
+            ),
+            (
+                json!({"_ms": {"_type": "MultiSearch", "value": "cpu", "fields": ["title", "description"]}}),
+                1,
+            ),
+            (
+                json!({"owners": {"_type": "OwnedBy", "match": "AnyOf", "me": true, "myTeams": true, "userIds": [], "teamIds": []}}),
+                1,
+            ),
+            (
+                json!({"owners": {"_type": "OwnedBy", "match": "NoneOf", "me": true, "userIds": [], "teamIds": []}}),
+                1,
+            ),
+            (
+                json!({"owners": {"_type": "OwnedBy", "match": "AnyOwner"}}),
+                1,
+            ),
+            (
+                json!({"owners": {"_type": "OwnedBy", "match": "NoOwner"}}),
+                1,
+            ),
+            (
+                json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{"incidentNumber": 10}, {"incidentNumber": 20}]}}),
+                2,
+            ),
+            (
+                json!({"filterGroups": {"_type": "FilterGroups", "match": "NoneOf", "groups": [{"incidentNumber": 10}]}}),
+                1,
+            ),
+            (
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"labels": [L1]}}}),
+                1,
+            ),
+            (
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": [L1]}}}),
+                1,
+            ),
+            (
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"project": [P1]}}}),
+                2,
+            ),
+            (json!({"labels": {"_type": "Includes", "value": [L1]}}), 1),
+            (
+                json!({"labels": {"_type": "IncludesNone", "value": [L1]}}),
+                1,
+            ),
+            (
+                json!({"labels": {"_type": "IncludesAll", "value": [L1]}}),
+                1,
+            ),
+            (json!({"labels": {"_type": "IsNull"}}), 0),
+            (json!({"labels": {"_type": "NotNull"}}), 2),
+            (json!({"labels": L1}), 1),
+            (json!({"project": {"name": "ProdProject"}}), 2),
+        ];
+
+        for (q, expected) in filter_queries {
+            let res = service
+                .find_by(
+                    incident,
+                    q.as_object().cloned().ok_or("obj")?,
+                    json!({"title": true, "project": {"name": true}}).as_object(),
+                    json!({"incidentNumber": 1}).as_object(),
+                    0,
+                    50,
+                    &owner,
+                    false,
+                )
+                .await?;
+            assert_eq!(res.rows.len(), expected, "query failed: {q}");
+        }
+
+        // Team.members LinkedTo in-memory check
+        let team_id = Uuid::new_v4();
+        exec.seed_row(
+            "Team",
+            json!({"_id": team_id.to_string(), "projectId": P1, "name": "SRE"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        exec.seed_row(
+            "TeamMember",
+            json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "teamId": team_id.to_string(), "userId": U1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        let team_found = service
+            .find_by(
+                team,
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                None,
+                None,
+                0,
+                10,
+                &owner,
+                false,
+            )
+            .await?;
+        assert_eq!(team_found.rows.len(), 1);
+
+        // End-to-end @CanAccessIfCanReadOn parent scope + per-record column withholding on IncidentFeed & Incident
+        let feed_row = service
+            .create(
+                inc_feed,
+                json!({"incidentId": id1.to_string(), "feedInfoInMarkdown": "hello"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let feed_l1_reader = tenant_props(
+            P1,
+            vec![
+                UserPermission::allow("ReadIncidentFeed"),
+                UserPermission::allow("ReadProjectIncident").with_labels([L1]),
+            ],
+        );
+        let feed_list = service
+            .find_by(
+                inc_feed,
+                Map::new(),
+                None,
+                None,
+                0,
+                10,
+                &feed_l1_reader,
+                false,
+            )
+            .await?;
+        assert_eq!(feed_list.rows.len(), 1);
+        assert_eq!(feed_list.rows[0]["_id"], feed_row.record["_id"]);
+
+        // Per-record column withholding via PgService::find_by (label-restricted title withheld on L2 row!)
+        let wh_reader = tenant_props(
+            P1,
+            vec![
+                UserPermission::allow("ReadProjectIncident").with_labels([L1]),
+                UserPermission::allow("ReadProjectIncident")
+                    .with_scope(PermissionScope::Owned)
+                    .with_team(T1, Some("SRE")),
+            ],
+        );
+        let wh_rows = service
+            .find_by(
+                incident,
+                Map::new(),
+                json!({"title": true, "incidentNumber": true}).as_object(),
+                None,
+                0,
+                10,
+                &wh_reader,
+                false,
+            )
+            .await?;
+        assert_eq!(wh_rows.rows.len(), 1);
+        assert_eq!(wh_rows.rows[0]["_id"], json!(id1.to_string()));
+
+        // Read-replica fallback in find_one_by_id + NoopPgHooks + ignore_hooks + hard_delete
+        let mut rep_props = owner.clone();
+        rep_props.use_read_replica = true;
+        assert!(service
+            .find_one_by_id(inc_feed, Uuid::new_v4(), None, &rep_props)
+            .await?
+            .is_none());
+
+        let m_rec = service
+            .create(
+                monitor,
+                json!({"name": "Mon A"}).as_object().cloned().ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let m_id = validate_uuid(m_rec.record["_id"].as_str().ok_or("mid")?)?;
+        // Whole-list M2M replacement via update `data`
+        assert_eq!(
+            service
+                .update_one_by_id(
+                    monitor,
+                    m_id,
+                    json!({"name": "Mon B", "labels": [L1]})
+                        .as_object()
+                        .cloned()
+                        .ok_or("obj")?,
+                    None,
+                    &owner,
+                )
+                .await?,
+            1
+        );
+        // Hard delete removes row physically
+        assert_eq!(
+            service
+                .delete_one_by_id(monitor, m_id, true, &owner)
+                .await?,
+            1
+        );
+        assert!(exec.all_rows("Monitor").is_empty());
+
+        // Error hooks & injected driver error translation
+        let err_hooks = Arc::new(CountingHooks::new());
+        service.register_hooks("Incident", err_hooks.clone());
+        exec.inject_next_driver_error(PgDriverErrorInfo {
+            code: Some("57014".into()),
+            message: "timeout".into(),
+            ..PgDriverErrorInfo::default()
+        });
+        assert_eq!(
+            service
+                .find_by(incident, Map::new(), None, None, 0, 10, &owner, false)
+                .await
+                .err()
+                .ok_or("504")?
+                .http_status(),
+            504
+        );
+
+        // MoveInList edge cases: non-movable table, same position, missing row
+        assert!(service
+            .move_in_list(incident, id1, id2, &owner)
+            .await
+            .is_err());
+        assert_eq!(
+            compute_move_in_list(
+                &[
+                    (id1.to_string(), Some(1), Some("2026-01-01".into())),
+                    (id2.to_string(), None, Some("2026-01-02".into())),
+                ],
+                &id1.to_string(),
+                &id1.to_string(),
+                false,
+                true
+            )?,
+            Vec::<MovedRow>::new()
+        );
+        assert!(
+            compute_move_in_list(&[], &id1.to_string(), &id2.to_string(), false, false).is_err()
+        );
+        assert!(compute_move_in_list(
+            &[(id1.to_string(), Some(1), None)],
+            &id1.to_string(),
+            &id2.to_string(),
+            false,
+            false
+        )
+        .is_err());
+
+        // ListChanges validation errors + empty record_ownership + non-owner table error
+        for bad_lc in [
+            json!({"addToList": "not-obj"}),
+            json!({"addToList": {"notAList": [L1]}}),
+            json!({"addToList": {"labels": "not-arr"}}),
+            json!({"addToList": {"labels": ["not-uuid"]}}),
+        ] {
+            assert!(parse_list_changes(incident, bad_lc.as_object().ok_or("obj")?, None).is_err());
+        }
+        assert!(service
+            .record_ownership(incident, &[], &owner)
+            .await?
+            .is_empty());
+        assert!(service
+            .record_ownership(find_pg_table("Label").ok_or("Label")?, &[id1], &owner)
+            .await
+            .is_err());
+
+        // Exercise SqlxPgExecutor construction, Debug, pool_for, bind_sqlx_params (all 10 variants), & translate_sqlx!
+        let lazy_primary =
+            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
+        let lazy_replica = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://u:p@127.0.0.1:1/db_rep")?;
+        let sqlx_exec = SqlxPgExecutor::new(lazy_primary.clone(), Some(lazy_replica));
+        let _ = format!("{sqlx_exec:?}");
+        let _ = sqlx_exec.pool_for(true);
+        let _ = sqlx_exec.pool_for(false);
+        let all_params = vec![
+            SqlParam::Text("hi".into()),
+            SqlParam::Uuid(id1),
+            SqlParam::Bool(true),
+            SqlParam::I64(7),
+            SqlParam::F64(3.5),
+            SqlParam::Json(json!({"a": 1})),
+            SqlParam::Timestamp(Utc::now()),
+            SqlParam::TextArray(vec!["a".into()]),
+            SqlParam::UuidArray(vec![id1]),
+            SqlParam::Null,
+        ];
+        let _bound = bind_sqlx_params(
+            sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10"),
+            &all_params,
+        );
+        let translated =
+            PostgresErrorTranslator::translate_sqlx(&sqlx::Error::RowNotFound, Some("Incident"));
+        assert_eq!(translated.http_status(), 500);
+        // Empty src_ids fast paths on SqlxPgExecutor
+        assert!(sqlx_exec
+            .read_m2m_pairs("IncidentLabel", "incidentId", "labelId", &[])
+            .await?
+            .is_empty());
+        assert!(sqlx_exec
+            .read_owners("IncidentOwnerUser", "IncidentOwnerTeam", "incidentId", &[])
+            .await?
+            .is_empty());
+        let no_rep_exec = SqlxPgExecutor::new(lazy_primary.clone(), None);
+        assert_eq!(no_rep_exec.replica_lag_ms().await?, None);
+
+        // Exercise SqlxPgExecutor query/write/replica paths against closed port (instant ECONNREFUSED)
+        let fast_primary = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
+        let fast_replica = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://u:p@127.0.0.1:1/db_rep")?;
+        let fast_sqlx = SqlxPgExecutor::new(fast_primary, Some(fast_replica));
+        let dummy_compiled = CompiledSql {
+            sql: "SELECT \"_id\" FROM \"Incident\"".into(),
+            params: vec![],
+        };
+        let sp = sanitize_select(incident, None)?;
+        assert!(fast_sqlx
+            .find(&FindExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                select_plan: sp,
+                sort_items: vec![],
+                skip: 0,
+                limit: 10,
+                props: root.clone(),
+                include_deleted: false,
+                use_read_replica: true,
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .count(&CountExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                up_to: None,
+                props: root.clone(),
+                include_deleted: false,
+                use_read_replica: true,
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .count_by_group(&CountByGroupExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                group_by: vec!["projectId".into()],
+                props: root.clone(),
+                include_deleted: false,
+                use_read_replica: true,
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .insert(&InsertExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                row: Map::new(),
+                m2m_writes: vec![],
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .update(&UpdateExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                patch: Map::new(),
+                m2m_replacements: vec![],
+                list_changes: None,
+                props: root.clone(),
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .delete(&DeleteExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                hard_delete: false,
+                props: root.clone(),
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .move_in_list(&MoveInListExecRequest {
+                table: incident,
+                column: "order".into(),
+                compiled_updates: vec![dummy_compiled],
+                updates: vec![],
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .read_m2m_pairs("IncidentLabel", "incidentId", "labelId", &[id1])
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .read_owners(
+                "IncidentOwnerUser",
+                "IncidentOwnerTeam",
+                "incidentId",
+                &[id1]
+            )
+            .await
+            .is_err());
+        assert!(fast_sqlx.replica_lag_ms().await.is_err());
+
+        // Exercise InMemoryPgExecutor seed_m2m + eval_scope_pred edge cases + like_matches_ci trailing %
+        exec.seed_m2m("IncidentLabel", id1, Uuid::parse_str(L1)?);
+        exec.seed_m2m("IncidentLabel", id1, Uuid::parse_str(L1)?); // dedup branch
+        assert!(like_matches_ci("hello", "hello%"));
+        assert!(like_matches_ci("hello", "he%"));
+        assert!(!like_matches_ci("hello", "world"));
+
+        let empty_state = InMemoryState::default();
+        let no_id_row = Map::new();
+        assert!(!eval_branches(
+            &empty_state,
+            incident,
+            &no_id_row,
+            &[],
+            &root,
+            false
+        ));
+        assert!(eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::NotHasAnyLabel {
+                join_table: "IncidentLabel".into(),
+                source_fk: "incidentId".into(),
+                target_fk: "labelId".into(),
+                label_ids: vec![id1],
+            }
+        ));
+        assert!(!eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::HasAnyLabel {
+                join_table: "IncidentLabel".into(),
+                source_fk: "incidentId".into(),
+                target_fk: "labelId".into(),
+                label_ids: vec![id1],
+            }
+        ));
+        assert!(!eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::OwnedByGrant {
+                owner_user_table: "IncidentOwnerUser".into(),
+                owner_team_table: "IncidentOwnerTeam".into(),
+                fk_column: "incidentId".into(),
+                user_id: Some(id1),
+                grant_team_ids: vec![],
+            }
+        ));
+        assert!(eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::And(vec![])
+        ));
+        assert!(!eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::ParentReadable {
+                child_fk_column: "incidentId".into(),
+                parent_table: "Incident".into(),
+                parent_predicates: vec![],
+            }
+        ));
+        let mut with_fk = Map::new();
+        with_fk.insert("incidentId".into(), json!(id1.to_string()));
+        assert!(!eval_scope_pred(
+            &empty_state,
+            &with_fk,
+            &ScopePredicate::ParentReadable {
+                child_fk_column: "incidentId".into(),
+                parent_table: "Incident".into(),
+                parent_predicates: vec![],
+            }
+        ));
+        assert!(eval_scalar_cond(None, &Value::Null));
+        assert!(eval_scalar_cond(
+            Some(&Value::Null),
+            &json!({"_type": "IncludesNoneOrNull", "value": ["a"]})
+        ));
+        assert!(!eval_scalar_cond(
+            Some(&Value::Null),
+            &json!({"_type": "IncludesNone", "value": ["a"]})
+        ));
+        assert!(eval_scalar_cond(
+            Some(&Value::Null),
+            &json!({"_type": "NotWildcard", "value": ["a*"]})
+        ));
+        assert!(!eval_scalar_cond(
+            Some(&json!("x")),
+            &json!({"_type": "Wildcard", "value": 123})
+        ));
+        assert!(!eval_scalar_cond(
+            Some(&json!("x")),
+            &json!({"_type": "UnknownOp", "value": "x"})
+        ));
+        assert!(!scalar_eq(Some(&json!(1)), &json!("1")));
+        assert!(scalar_cmp(Some(&json!("a")), &json!("b")).is_some());
+        assert!(scalar_cmp(Some(&json!(1)), &json!("b")).is_none());
+        assert_eq!(val_as_cmp_str(&json!(42)), Some("42".into()));
+        assert_eq!(val_as_cmp_str(&json!(true)), Some("true".into()));
+        assert_eq!(val_as_cmp_str(&json!({})), None);
+
+        // Exercise user_owns inside eval_scope_pred & OwnedBy me:true on InMemoryPgExecutor
+        let mut owned_row = Map::new();
+        owned_row.insert("_id".into(), json!(id1.to_string()));
+        let mut st_with_owner = InMemoryState::default();
+        st_with_owner.tables.insert(
+            "IncidentOwnerUser".into(),
+            vec![json!({"incidentId": id1.to_string(), "userId": U1})
+                .as_object()
+                .cloned()
+                .ok_or("o")?],
+        );
+        assert!(eval_scope_pred(
+            &st_with_owner,
+            &owned_row,
+            &ScopePredicate::OwnedByGrant {
+                owner_user_table: "IncidentOwnerUser".into(),
+                owner_team_table: "IncidentOwnerTeam".into(),
+                fk_column: "incidentId".into(),
+                user_id: Some(Uuid::parse_str(U1)?),
+                grant_team_ids: vec![],
+            }
+        ));
+        let mut u1_props = InteractionProps::root();
+        u1_props.user_id = Some(U1.into());
+        assert!(eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "owners",
+            &json!({"_type": "OwnedBy", "match": "AnyOf", "me": true}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "owners",
+            &json!({"_type": "OwnedBy", "match": "InvalidMode"}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            find_table("Label").ok_or("Label")?,
+            &owned_row,
+            "owners",
+            &json!({"_type": "OwnedBy", "match": "AnyOwner"}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &no_id_row,
+            "owners",
+            &json!({"_type": "OwnedBy", "match": "AnyOwner"}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "linked",
+            &json!({"_type": "LinkedTo"}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &no_id_row,
+            "labels",
+            &json!({"_type": "Includes", "value": [L1]}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "labels",
+            &json!({"_type": "UnknownM2mOp", "value": [L1]}),
+            &u1_props
+        ));
+        assert!(eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "labels",
+            &json!({"nested": true}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "incidentSeverity",
+            &json!({"name": "Crit"}),
+            &u1_props
+        ));
 
         Ok(())
     }

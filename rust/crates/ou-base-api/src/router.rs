@@ -1688,4 +1688,346 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let auth = Arc::new(InMemoryAuthResolver::new("secret-2"));
+        auth.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.add_project_api_key(
+            Uuid::parse_str(K1)?,
+            P1,
+            Uuid::new_v4().to_string(),
+            "Full Key",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        let mut hooks: HashMap<&'static str, Arc<dyn PgHooks>> = HashMap::new();
+        hooks.insert("Incident", Arc::new(ou_db_pg::NoopPgHooks));
+
+        // Build with BaseApiRouter::build and default NoopMarkdownFilesResolver
+        let app = BaseApiRouter::build(BaseApiConfig {
+            executor: exec.clone(),
+            auth_resolver: auth.clone(),
+            service_config: PgServiceConfig::default(),
+            hooks,
+            markdown_files_resolver: None,
+            mount_prefix: String::new(),
+        });
+        let key_hdrs = [("apikey", K1), ("x-request-id", "abcdef12-9999")];
+
+        // 1. Invalid JSON body & non-object JSON body -> 400
+        let bad_json_req = Request::builder()
+            .method(Method::POST)
+            .uri("/incident")
+            .header("apikey", K1)
+            .body(Body::from("{broken-json"))?;
+        let bad_resp = app.clone().oneshot(bad_json_req).await?;
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+        let arr_body = send_req(
+            &app,
+            Method::POST,
+            "/incident",
+            &key_hdrs,
+            Some(json!([1, 2])),
+        )
+        .await?;
+        assert_eq!(arr_body.0, StatusCode::BAD_REQUEST);
+
+        // Missing "data" wrapper on create & update -> 400; empty update data -> 400
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/incident",
+            &key_hdrs,
+            Some(json!({"title": "flat"})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let fake_id = Uuid::new_v4().to_string();
+        let (st, _, _) = send_req(
+            &app,
+            Method::PUT,
+            &format!("/incident/{fake_id}"),
+            &key_hdrs,
+            Some(json!({"title": "flat"})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = send_req(
+            &app,
+            Method::PUT,
+            &format!("/incident/{fake_id}"),
+            &key_hdrs,
+            Some(json!({"data": {}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Bad UUID on get-item / update / delete / move / markdown-files (404) / record-ownership (400)
+        for (method, path) in [
+            (Method::GET, "/incident/not-a-uuid/get-item"),
+            (Method::PUT, "/incident/not-a-uuid"),
+            (Method::DELETE, "/incident/not-a-uuid"),
+            (Method::POST, "/status-page-group/not-a-uuid/move"),
+        ] {
+            let (st, _, _) = send_req(
+                &app,
+                method,
+                path,
+                &key_hdrs,
+                Some(json!({"data": {"title": "x"}})),
+            )
+            .await?;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+        }
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            "/incident/not-a-uuid/markdown-files",
+            &key_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/incident/{fake_id}/markdown-files"),
+            &key_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+
+        // Record ownership bad payloads
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/incident/record-ownership",
+            &key_hdrs,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/incident/record-ownership",
+            &key_hdrs,
+            Some(json!({"ids": [123]})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/incident/record-ownership",
+            &key_hdrs,
+            Some(json!({"ids": ["bad-uuid"]})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // List pagination & countUpTo & countByGroup validation errors
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            "/incident/get-list?skip=-1",
+            &key_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            "/incident/get-list?countUpTo=0",
+            &key_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/incident/count-by-group",
+            &key_hdrs,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            "/incident/count-by-group",
+            &key_hdrs,
+            Some(json!({"groupBy": [123]})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // MoveInList anonymous (401), tenantless (400), missing placeOfId (400), bad placeOfId (400)
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/status-page-group/{fake_id}/move"),
+            &[],
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let u_jwt = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let bearer = format!("Bearer {u_jwt}");
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/status-page-group/{fake_id}/move"),
+            &[("authorization", bearer.as_str())],
+            Some(json!({"placeOfId": fake_id})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/status-page-group/{fake_id}/move"),
+            &key_hdrs,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/status-page-group/{fake_id}/move"),
+            &key_hdrs,
+            Some(json!({"placeOfId": "bad"})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // NoopMarkdownFilesResolver returns extracted tokens in leftOut + readableColumnsOnly on get-item
+        let (_, _, created_raw) = send_req(
+            &app,
+            Method::POST,
+            "/incident",
+            &key_hdrs,
+            Some(json!({"data": {"title": "MD test", "description": "img /file/image/access-token/deadbeef"}})),
+        )
+        .await?;
+        let inc_id = serde_json::from_slice::<Value>(&created_raw)?["_id"]
+            .as_str()
+            .ok_or("id")?
+            .to_string();
+        let (st, _, md_raw) = send_req(
+            &app,
+            Method::GET,
+            &format!("/incident/{inc_id}/markdown-files"),
+            &key_hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&md_raw)?["leftOut"],
+            json!(["deadbeef"])
+        );
+        let (st, _, _) = send_req(
+            &app,
+            Method::POST,
+            &format!("/incident/{inc_id}/get-item?readableColumnsOnly=true"),
+            &key_hdrs,
+            Some(json!({"select": {"title": true}})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+
+        // 5xx error envelope attaches 8-hex X-Request-Id reference
+        exec.inject_next_driver_error(ou_db_pg::PgDriverErrorInfo {
+            code: Some("XX000".into()),
+            message: "internal pg failure".into(),
+            ..ou_db_pg::PgDriverErrorInfo::default()
+        });
+        let (st, _, err_raw) = send_req(
+            &app,
+            Method::POST,
+            "/incident/count",
+            &key_hdrs,
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&err_raw)?["reference"],
+            json!("abcdef12")
+        );
+
+        // CSV helper with empty slice & mixed value types
+        assert_eq!(render_rows_as_csv(&[]), "");
+        let csv_rows = vec![json!({"a": 1, "b": true, "c": null, "d": {"k": "v"}})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?];
+        assert!(render_rows_as_csv(&csv_rows).contains("1,true,,"));
+
+        // BaseApiState Debug impl + 503 Retry-After header emission via error_response
+        let debug_state = BaseApiState {
+            service: Arc::new(PgService::new(exec.clone(), PgServiceConfig::default())),
+            auth_resolver: auth.clone(),
+            markdown_resolver: Arc::new(NoopMarkdownFilesResolver),
+        };
+        assert!(format!("{debug_state:?}").contains("BaseApiState"));
+        let resp_503 = error_response(
+            &DbError::ServiceUnavailable("restarting".into()),
+            Some("abcdef12"),
+        );
+        assert_eq!(resp_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp_503
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
+        );
+
+        // markdown-files find_one_by_id error (authenticated key with zero Incident read permission -> 422)
+        let no_read_key = Uuid::new_v4();
+        auth.add_project_api_key(
+            no_read_key,
+            P1,
+            Uuid::new_v4().to_string(),
+            "NoRead",
+            UserTenantAccessPermission::default(),
+            false,
+        );
+        let nr_hdrs = [("apikey", no_read_key.to_string())];
+        let (st, _, _) = send_req(
+            &app,
+            Method::GET,
+            &format!("/incident/{inc_id}/markdown-files"),
+            &[("apikey", nr_hdrs[0].1.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+
+        Ok(())
+    }
 }

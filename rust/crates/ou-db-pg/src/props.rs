@@ -642,13 +642,14 @@ impl DbError {
         } else {
             Some(&details)
         };
+        let retry_after = matches!(self, Self::ServiceUnavailable(_)).then_some(5.0);
         build_error_response(
             self.exception_code(),
             &self.to_string(),
             field,
             details_opt,
             request_id,
-            None,
+            retry_after,
         )
     }
 }

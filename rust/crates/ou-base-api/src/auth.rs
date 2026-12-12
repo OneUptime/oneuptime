@@ -1197,4 +1197,282 @@ mod tests {
 
         Ok(())
     }
+
+    #[tokio::test]
+    async fn auth_edge_cases_mcp_disabled_blocked_users_expired_jwt_and_master_admin_jwt(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let _ = InMemoryAuthResolver::default();
+        resolver.set_enterprise_edition(false);
+
+        // 1. MCP disabled -> 401; MCP user blocked -> 401; MCP project blocked -> 403; MCP non-member -> 401
+        resolver.add_mcp_token(
+            "mcp-valid",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "c1".into(),
+                client_name: "Client".into(),
+                user_id: U1.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        resolver.set_mcp_oauth_enabled(false);
+        let mut req = AuthRequestInput::default();
+        req.headers
+            .insert(HEADER_MCP_DELEGATION, HeaderValue::from_static("mcp-valid"));
+        assert_eq!(
+            authenticate_request(&resolver, &req)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+        resolver.set_mcp_oauth_enabled(true);
+
+        // Non-member on MCP -> 401
+        resolver.add_mcp_token(
+            "mcp-nonmember",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777778".into(),
+                client_id: "c1".into(),
+                client_name: "Client".into(),
+                user_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc".into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let mut nm_req = AuthRequestInput::default();
+        nm_req.headers.insert(
+            HEADER_MCP_DELEGATION,
+            HeaderValue::from_static("mcp-nonmember"),
+        );
+        assert_eq!(
+            authenticate_request(&resolver, &nm_req)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+
+        // Blocked user on MCP & JWT -> 401
+        let blocked_uid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        resolver.block_user(blocked_uid);
+        resolver.add_mcp_token(
+            "mcp-blocked-user",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777779".into(),
+                client_id: "c1".into(),
+                client_name: "Client".into(),
+                user_id: blocked_uid.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let mut bu_req = AuthRequestInput::default();
+        bu_req.headers.insert(
+            HEADER_MCP_DELEGATION,
+            HeaderValue::from_static("mcp-blocked-user"),
+        );
+        assert_eq!(
+            authenticate_request(&resolver, &bu_req)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+
+        let blocked_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: blocked_uid.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let mut bjwt_req = AuthRequestInput::default();
+        bjwt_req.headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {blocked_jwt}"))?,
+        );
+        assert_eq!(
+            authenticate_request(&resolver, &bjwt_req)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+
+        // 2. Expired JWT & malformed JWT -> 401
+        let expired_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: Some(1),
+        })?;
+        let mut exp_req = AuthRequestInput::default();
+        exp_req.headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {expired_jwt}"))?,
+        );
+        assert_eq!(
+            authenticate_request(&resolver, &exp_req)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+        let mut bad_jwt_req = AuthRequestInput::default();
+        bad_jwt_req.headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer not.a.jwt"),
+        );
+        assert_eq!(
+            authenticate_request(&resolver, &bad_jwt_req)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+
+        // 3. Master Admin JWT accesses blocked & SSO-required project without 403/406
+        let ma_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: true,
+            exp: Some(chrono::Utc::now().timestamp() + 3600),
+        })?;
+        let mut ma_req = AuthRequestInput::default();
+        ma_req.headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {ma_jwt}"))?,
+        );
+        ma_req
+            .headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static(P2));
+        ma_req
+            .headers
+            .insert("x-request-id", HeaderValue::from_static("deadbeef-1234"));
+        let ma_props = authenticate_request(&resolver, &ma_req).await?;
+        assert!(ma_props.is_master_admin);
+        assert_eq!(ma_props.user_type, UserType::MasterAdmin);
+        assert!(!ma_props.is_enterprise_edition);
+        assert_eq!(ma_props.request_id.as_deref(), Some("deadbeef-1234"));
+
+        // 4. SSO satisfied via mark_sso_satisfied or x-sso-verified header + tenantless user JWT
+        let u_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        resolver.mark_sso_satisfied(U1, P2);
+        let mut sso_ok = AuthRequestInput::default();
+        sso_ok.headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {u_jwt}"))?,
+        );
+        sso_ok
+            .headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static(P2));
+        assert!(authenticate_request(&resolver, &sso_ok).await.is_ok());
+
+        // Tenantless user JWT
+        let mut tenantless = AuthRequestInput::default();
+        tenantless.headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {u_jwt}"))?,
+        );
+        let tl_props = authenticate_request(&resolver, &tenantless).await?;
+        assert!(tl_props.tenant_id.is_none());
+        assert!(tl_props.user_global_access_permission.is_some());
+
+        // 5. Anonymous caller with valid tenant (OK), unknown tenant (405), and blocked project (403)
+        let mut anon_p1 = AuthRequestInput::default();
+        anon_p1
+            .headers
+            .insert(HEADER_TENANT_ID, HeaderValue::from_static(P1));
+        assert_eq!(
+            authenticate_request(&resolver, &anon_p1)
+                .await?
+                .tenant_id
+                .as_deref(),
+            Some(P1)
+        );
+        let mut anon_unknown = AuthRequestInput::default();
+        anon_unknown.headers.insert(
+            HEADER_TENANT_ID,
+            HeaderValue::from_static("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"),
+        );
+        assert_eq!(
+            authenticate_request(&resolver, &anon_unknown)
+                .await
+                .err()
+                .ok_or("405")?
+                .http_status(),
+            405
+        );
+
+        // Blocked project on anonymous, API key, and MCP -> 403
+        resolver.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: true,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        assert_eq!(
+            authenticate_request(&resolver, &anon_p1)
+                .await
+                .err()
+                .ok_or("403")?
+                .http_status(),
+            403
+        );
+        let mut key_blocked = AuthRequestInput::default();
+        key_blocked
+            .headers
+            .insert(HEADER_API_KEY, HeaderValue::from_static(K1));
+        assert_eq!(
+            authenticate_request(&resolver, &key_blocked)
+                .await
+                .err()
+                .ok_or("403")?
+                .http_status(),
+            403
+        );
+        assert_eq!(
+            authenticate_request(&resolver, &req)
+                .await
+                .err()
+                .ok_or("403")?
+                .http_status(),
+            403
+        );
+
+        // Empty bearer token returns None
+        let mut empty_b = HeaderMap::new();
+        empty_b.insert("authorization", HeaderValue::from_static("Bearer   "));
+        assert!(extract_user_access_token(&empty_b).is_none());
+
+        // Non-UTF8 MCP delegation header -> 401 NotAuthenticated
+        let mut bad_utf8 = AuthRequestInput::default();
+        bad_utf8
+            .headers
+            .insert(HEADER_MCP_DELEGATION, HeaderValue::from_bytes(b"\xff\xfe")?);
+        assert_eq!(
+            authenticate_request(&resolver, &bad_utf8)
+                .await
+                .err()
+                .ok_or("401")?
+                .http_status(),
+            401
+        );
+
+        Ok(())
+    }
 }

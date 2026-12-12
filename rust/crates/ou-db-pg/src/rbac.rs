@@ -2186,4 +2186,428 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn exhaustive_rbac_security_matrix() -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let team = find_table("Team").ok_or("Team")?;
+        let user_tbl = find_table("User").ok_or("User")?;
+        let code_repo = find_table("CodeRepository").ok_or("CodeRepository")?;
+        let user_sms = find_table("UserSMS").ok_or("UserSMS")?;
+
+        // 1. column_permissions helper for all 4 ops
+        let title_col = find_column(incident, "title").ok_or("title")?;
+        assert!(!RbacEngine::column_permissions(title_col, DatabaseRequestType::Create).is_empty());
+        assert!(!RbacEngine::column_permissions(title_col, DatabaseRequestType::Read).is_empty());
+        assert!(!RbacEngine::column_permissions(title_col, DatabaseRequestType::Update).is_empty());
+        assert!(RbacEngine::column_permissions(title_col, DatabaseRequestType::Delete).is_empty());
+
+        // 2. Root & MasterAdmin auto-pin explicit tenant_id when single-tenant
+        let mut root_p1 = InteractionProps::root();
+        root_p1.tenant_id = Some(P1.into());
+        let r_res = rbac.check_query_permissions(
+            incident,
+            &Map::new(),
+            None,
+            None,
+            &root_p1,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        assert_eq!(r_res.branches[0].query["projectId"], json!(P1));
+        let rc_res = rbac.check_create_permission(incident, &Map::new(), &root_p1, vec![])?;
+        assert_eq!(rc_res.data["projectId"], json!(P1));
+        assert_eq!(
+            rbac.without_unreadable_columns(
+                code_repo,
+                json!({"secretToken": true}).as_object().ok_or("obj")?,
+                &root_p1
+            ),
+            json!({"secretToken": true})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?
+        );
+
+        // 3. CurrentUser self-pin on User table & cross-user refusal (422)
+        let u1_props = InteractionProps::for_user(U1, None::<String>);
+        let self_res = rbac.check_query_permissions(
+            user_tbl,
+            &Map::new(),
+            None,
+            None,
+            &u1_props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        assert_eq!(self_res.branches[0].query["_id"], json!(U1));
+        assert_eq!(
+            rbac.check_query_permissions(
+                user_tbl,
+                json!({"_id": U2}).as_object().ok_or("obj")?,
+                None,
+                None,
+                &u1_props,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or("422")?
+            .http_status(),
+            422
+        );
+
+        // Multi-tenant fallback to CurrentUser on user-scoped table without tenants (TeamMember!)
+        let team_member_tbl = find_table("TeamMember").ok_or("TeamMember")?;
+        let mut mt_user = InteractionProps::for_user(U1, None::<String>);
+        mt_user.is_multi_tenant_request = true;
+        let mt_self = rbac.check_query_permissions(
+            team_member_tbl,
+            &Map::new(),
+            None,
+            None,
+            &mt_user,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        assert_eq!(mt_self.branches[0].query["userId"], json!(U1));
+        // Multi-tenant refused on table with is_multi_tenant_query_allowed == false (e.g. CodeRepository)
+        if !code_repo.is_multi_tenant_query_allowed {
+            assert_eq!(
+                rbac.check_query_permissions(
+                    code_repo,
+                    &Map::new(),
+                    None,
+                    None,
+                    &mt_user,
+                    DatabaseRequestType::Read,
+                    None
+                )
+                .err()
+                .ok_or("400")?
+                .http_status(),
+                400
+            );
+        }
+
+        // Tenantless user cannot query tenant-required table Incident -> 422
+        assert_eq!(
+            rbac.check_query_permissions(
+                incident,
+                &Map::new(),
+                None,
+                None,
+                &u1_props,
+                DatabaseRequestType::Read,
+                None
+            )
+            .err()
+            .ok_or("422")?
+            .http_status(),
+            422
+        );
+
+        // 4. QueryPermission checks across MultiSearch, FilterGroups, OwnedBy, LinkedTo, nested M2O,
+        // secret column query refusal, blocked column query refusal, and unreadable column refusal
+        let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        assert!(rbac
+            .check_query_permissions(
+                incident,
+                json!({
+                    "_ms": {"_type": "MultiSearch", "value": "x", "fields": ["title"]},
+                    "filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{"title": "a"}]},
+                    "owners": {"_type": "OwnedBy", "match": "AnyOwner"},
+                    "linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"labels": [L1], "projectId": [P1]}},
+                    "project": {"name": "Prod"}
+                })
+                .as_object()
+                .ok_or("obj")?,
+                None,
+                None,
+                &owner,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .is_ok());
+
+        // LinkedTo on Team.members checks TeamMember read permission!
+        assert!(rbac
+            .check_query_permissions(
+                team,
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}})
+                    .as_object()
+                    .ok_or("obj")?,
+                None,
+                None,
+                &owner,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .is_ok());
+
+        // Secret/encrypted column query refused even for ProjectOwner!
+        assert_eq!(
+            rbac.check_query_permissions(
+                code_repo,
+                json!({"secretToken": "x"}).as_object().ok_or("obj")?,
+                None,
+                None,
+                &owner,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or("422")?
+            .http_status(),
+            422
+        );
+
+        // Viewer cannot query or select secretToken on CodeRepository
+        let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
+        assert_eq!(
+            rbac.check_query_permissions(
+                code_repo,
+                &Map::new(),
+                json!({"secretToken": true}).as_object(),
+                None,
+                &viewer,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or("422")?
+            .http_status(),
+            422
+        );
+
+        // Table-wide block on column permission blocks Query, Select, and Sort!
+        let col_blocked = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("ProjectOwner"),
+                UserPermission::block("ReadProjectIncident").with_team(T1, Some("SecOps")),
+            ],
+        );
+        let held_blk = RbacEngine::held_permissions_for(&col_blocked, Some(P1));
+        assert!(rbac
+            .check_query_columns_permission(
+                incident,
+                json!({"title": "x"}).as_object().ok_or("obj")?,
+                &col_blocked,
+                &held_blk
+            )
+            .is_err());
+        assert!(rbac
+            .check_select_permission(
+                incident,
+                json!({"title": true}).as_object().ok_or("obj")?,
+                &col_blocked,
+                &held_blk
+            )
+            .is_err());
+        assert!(rbac
+            .check_sort_permission(
+                incident,
+                json!({"title": 1}).as_object().ok_or("obj")?,
+                &col_blocked,
+                &held_blk
+            )
+            .is_err());
+
+        // Read-for-Write with blocked Read permission
+        let rfw_blocked = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("EditProjectIncident"),
+                UserPermission::block("ReadProjectIncident").with_team(T1, Some("Audit")),
+            ],
+        );
+        assert_eq!(
+            rbac.check_update_permission(
+                incident,
+                &Map::new(),
+                json!({"title": "x"}).as_object().ok_or("obj")?,
+                &rfw_blocked
+            )
+            .err()
+            .ok_or("422")?
+            .http_status(),
+            422
+        );
+
+        // 5. SelectPermission with nested relation + per-record column withholding calculation
+        let scoped_col_reader = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("ReadProjectIncident")
+                    .with_scope(PermissionScope::Labels)
+                    .with_labels([L1]),
+                UserPermission::allow("ReadProjectIncident")
+                    .with_scope(PermissionScope::Owned)
+                    .with_team(T1, Some("SRE")),
+                UserPermission::block("ReadProjectIncident").with_labels([L2]),
+                UserPermission::allow("ReadProject"),
+            ],
+        );
+        let held_sc = RbacEngine::held_permissions_for(&scoped_col_reader, Some(P1));
+        let wh = rbac.check_select_permission(
+            incident,
+            json!({"title": true, "project": {"name": true}})
+                .as_object()
+                .ok_or("obj")?,
+            &scoped_col_reader,
+            &held_sc,
+        )?;
+        assert!(wh.columns_kept_to_labels.contains_key("title"));
+        assert!(wh.columns_kept_to_owners.contains_key("title"));
+        assert!(wh.columns_blocked_on_labels.contains_key("title"));
+
+        // Per-record withholding allows column when EITHER label matches OR owner matches!
+        let mut r_owner_ok = json!({"_id": P1, "title": "kept-by-owner"})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?;
+        wh.apply_to_row(&mut r_owner_ok, &[], &[validate_uuid(U1)?], &[]);
+        assert_eq!(r_owner_ok["title"], json!("kept-by-owner"));
+
+        // without_unreadable_columns keeps readable nested relations and strips unreadable ones
+        let cleaned_rel = rbac.without_unreadable_columns(
+            incident,
+            json!({"_id": true, "project": {"name": true}, "labels": true})
+                .as_object()
+                .ok_or("obj")?,
+            &scoped_col_reader,
+        );
+        assert!(cleaned_rel.contains_key("project"));
+        assert!(!cleaned_rel.contains_key("labels"));
+
+        // 6. CreatePermission & UpdatePermission edge rejections
+        // Multi-tenant create -> 400
+        assert_eq!(
+            rbac.check_create_permission(incident, &Map::new(), &mt_user, vec![])
+                .err()
+                .ok_or("400")?
+                .http_status(),
+            400
+        );
+        // Cross-tenant projectId on create -> 422
+        assert_eq!(
+            rbac.check_create_permission(
+                incident,
+                json!({"projectId": P2, "title": "cross"})
+                    .as_object()
+                    .ok_or("obj")?,
+                &owner,
+                vec![]
+            )
+            .err()
+            .ok_or("422")?
+            .http_status(),
+            422
+        );
+        // Unknown column on create & update -> 400
+        assert_eq!(
+            rbac.check_create_permission(
+                incident,
+                json!({"bogusColumn": 1}).as_object().ok_or("obj")?,
+                &owner,
+                vec![]
+            )
+            .err()
+            .ok_or("400")?
+            .http_status(),
+            400
+        );
+        assert_eq!(
+            rbac.check_update_permission(
+                incident,
+                &Map::new(),
+                json!({"bogusColumn": 1}).as_object().ok_or("obj")?,
+                &owner
+            )
+            .err()
+            .ok_or("400")?
+            .http_status(),
+            400
+        );
+        // Cannot modify _id or projectId on update -> 400
+        assert_eq!(
+            rbac.check_update_permission(
+                incident,
+                &Map::new(),
+                json!({"_id": P2}).as_object().ok_or("obj")?,
+                &owner
+            )
+            .err()
+            .ok_or("400")?
+            .http_status(),
+            400
+        );
+        assert_eq!(
+            rbac.check_update_permission(
+                incident,
+                &Map::new(),
+                json!({"projectId": P2}).as_object().ok_or("obj")?,
+                &owner
+            )
+            .err()
+            .ok_or("400")?
+            .http_status(),
+            400
+        );
+        // Create column blocked & update column blocked -> 422
+        let create_blk = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("ProjectOwner"),
+                UserPermission::block("CreateProjectIncident").with_team(T1, Some("Freeze")),
+            ],
+        );
+        assert_eq!(
+            rbac.check_create_permission(
+                incident,
+                json!({"title": "x"}).as_object().ok_or("obj")?,
+                &create_blk,
+                vec![]
+            )
+            .err()
+            .ok_or("422")?
+            .http_status(),
+            422
+        );
+        // API key (no user_id) cannot write @OwnerOnlyColumn
+        let mut api_owner = InteractionProps::for_api_key(P1, U1, Some("Key"));
+        api_owner.user_tenant_access_permission.insert(
+            P1.into(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        assert_eq!(
+            rbac.check_create_permission(
+                user_sms,
+                json!({"phone": "+1555000"}).as_object().ok_or("obj")?,
+                &api_owner,
+                vec![]
+            )
+            .err()
+            .ok_or("422")?
+            .http_status(),
+            422
+        );
+
+        // is_disable_only_update edge cases
+        assert!(!is_disable_only_update(None));
+        assert!(!is_disable_only_update(Some(&Map::new())));
+        assert!(!is_disable_only_update(
+            json!({"isEnabled": true}).as_object()
+        ));
+        assert!(is_disable_only_update(
+            json!({"disableActiveMonitoring": true, "isEnabled": false}).as_object()
+        ));
+
+        Ok(())
+    }
 }
