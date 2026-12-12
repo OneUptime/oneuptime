@@ -641,3 +641,38 @@ async fn a_heading_is_drawn_as_the_docs_renderer_draws_it() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_link_to_a_docs_page_stays_in_the_reader_s_language_as_render_ts_keeps_it() -> TestResult
+{
+    use ou_frontend_host::docs::localize_docs_href;
+    // Render.ts parseDocsPageHref: /docs/<name>/<name>, a "/" after it and a ?query
+    // or #anchor allowed, each name letters, digits and "-" from a letter or digit,
+    // the first neither a language nor a file the docs serve. Nothing else moves.
+    for (href, localized) in [
+        ("/docs/monitor/api-monitor", "/docs/fr/monitor/api-monitor"),
+        ("/docs/monitor/api-monitor/", "/docs/fr/monitor/api-monitor"),
+        (
+            "/docs/Monitor/API-Monitor/?x=1#y",
+            "/docs/fr/Monitor/API-Monitor?x=1#y",
+        ),
+        ("/docs//monitor//api-monitor", "/docs//monitor//api-monitor"),
+        ("/docs/foo_bar/page", "/docs/foo_bar/page"),
+        ("/docs/-x/page", "/docs/-x/page"),
+        (
+            "/docs/monitor/api-monitor/extra",
+            "/docs/monitor/api-monitor/extra",
+        ),
+        ("/docs/de/monitor", "/docs/de/monitor"),
+        ("/docs/Static/x", "/docs/Static/x"),
+        ("/docs/as-markdown/x", "/docs/as-markdown/x"),
+        ("/docs/monitor", "/docs/monitor"),
+    ] {
+        assert_eq!(localize_docs_href(href, "fr"), localized, "{href}");
+    }
+    assert_eq!(
+        localize_docs_href("/docs/monitor/api-monitor", "xx"),
+        "/docs/en/monitor/api-monitor"
+    );
+    Ok(())
+}

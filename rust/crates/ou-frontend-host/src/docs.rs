@@ -932,23 +932,31 @@ pub fn strip_leading_h1_line(markdown: &str) -> String {
     }
 }
 
-/// Rewrites `/docs/<category>/<page>[?query][#anchor]` hrefs to `/docs/<lang>/<category>/<page>...`.
+/// Rewrites a link to a docs page written without a language, `/docs/<category>/<page>`
+/// (a `/` after it, and a `?query` or `#anchor`, allowed), to the page in `lang`, as
+/// Render.ts's parseDocsPageHref reads one: each name letters, digits and `-`, from a
+/// letter or a digit, the first neither a docs language nor `static`, `as-markdown`,
+/// `llms.txt` or `llms-full.txt`. Any other link is left as written.
 pub fn localize_docs_href(href: &str, lang: &str) -> String {
     let Some(rest) = href.strip_prefix("/docs/") else {
         return href.to_string();
     };
-    let (path_part, suffix) = match rest.find(['?', '#']) {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
+    let (path, suffix) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let is_name = |name: &str| {
+        name.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     };
-    let segments: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.len() != 2 {
+    let Some((category, page)) = path.split_once('/') else {
         return href.to_string();
-    }
-    let first = segments[0];
-    if is_supported_docs_language(first)
+    };
+    if !is_name(category)
+        || !is_name(page)
+        || is_supported_docs_language(category)
         || matches!(
-            first.to_ascii_lowercase().as_str(),
+            category.to_ascii_lowercase().as_str(),
             "static" | "as-markdown" | "llms.txt" | "llms-full.txt"
         )
     {
@@ -959,10 +967,7 @@ pub fn localize_docs_href(href: &str, lang: &str) -> String {
     } else {
         DEFAULT_DOCS_LANGUAGE
     };
-    format!(
-        "/docs/{resolved_lang}/{}/{}{suffix}",
-        segments[0], segments[1]
-    )
+    format!("/docs/{resolved_lang}/{category}/{page}{suffix}")
 }
 
 /// Expands `screen:<shot>` image references inside raw markdown (for `/docs/as-markdown/*` and `llms-full.txt`).
