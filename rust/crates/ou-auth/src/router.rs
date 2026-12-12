@@ -2481,6 +2481,7 @@ async fn handle_project_saml_slo_get(
         &state,
         "ProjectSSO",
         &provider_id,
+        Some(&project_id),
         &sp,
         raw_query.as_deref(),
         None,
@@ -2499,7 +2500,16 @@ async fn handle_project_saml_slo_post(
         &project_id,
         &provider_id,
     );
-    handle_saml_slo_common(&state, "ProjectSSO", &provider_id, &sp, None, Some(form)).await
+    handle_saml_slo_common(
+        &state,
+        "ProjectSSO",
+        &provider_id,
+        Some(&project_id),
+        &sp,
+        None,
+        Some(form),
+    )
+    .await
 }
 
 async fn handle_global_saml_slo_get(
@@ -2516,6 +2526,7 @@ async fn handle_global_saml_slo_get(
         &state,
         "GlobalSSO",
         &provider_id,
+        None,
         &sp,
         raw_query.as_deref(),
         None,
@@ -2533,7 +2544,16 @@ async fn handle_global_saml_slo_post(
         &state.config.host,
         &provider_id,
     );
-    handle_saml_slo_common(&state, "GlobalSSO", &provider_id, &sp, None, Some(form)).await
+    handle_saml_slo_common(
+        &state,
+        "GlobalSSO",
+        &provider_id,
+        None,
+        &sp,
+        None,
+        Some(form),
+    )
+    .await
 }
 
 /// Ends the sessions of the person a provider's verified sign-out request
@@ -2574,10 +2594,16 @@ async fn end_sessions_named_by(
     Ok(())
 }
 
+/// Takes a SAML sign-out message for the provider `provider_id` of the project
+/// `owner_id` (`None` for a global provider). As Node's
+/// `IdentityProviderSignOut.findSamlProviderThatSignsOut` reads it, as every
+/// other SAML route here does, only a provider that is on and is that project's
+/// own is acted for: any other is answered as one that does not exist.
 async fn handle_saml_slo_common(
     state: &IdentityAppState,
     provider_type: &str,
     provider_id: &str,
+    owner_id: Option<&str>,
     sp: &SamlServiceProvider,
     raw_query: Option<&str>,
     post_form: Option<SamlSloForm>,
@@ -2586,6 +2612,7 @@ async fn handle_saml_slo_common(
         .store
         .find_saml_provider(provider_id)
         .await?
+        .filter(|p| p.is_enabled && p.owner_id.as_deref() == owner_id)
         .ok_or_else(|| AuthError::NotFound("SAML provider not found.".to_string()))?;
     let sp_key = state.config.saml_signing_key.as_ref().ok_or_else(|| {
         AuthError::ServiceUnavailable("SAML signing key not configured.".to_string())

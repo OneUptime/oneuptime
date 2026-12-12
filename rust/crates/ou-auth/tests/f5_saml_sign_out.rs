@@ -365,3 +365,66 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     assert!(body["confirmationToken"].is_null());
     Ok(())
 }
+
+/// Node's sign-out endpoint acts only for a provider that is on and is the
+/// project's own in its path (`IdentityProviderSignOut.findSamlProviderThatSignsOut`),
+/// as every other SAML route here holds it: a provider that is off, another
+/// project's, or a project's under the global route is answered as one that
+/// does not exist, and ends nothing.
+#[tokio::test]
+async fn a_sign_out_is_taken_only_for_an_enabled_provider_of_its_own_project() -> TestResult {
+    const OTHER_PROJECT: &str = "8a3c7d9e-0f1b-4c2d-be4f-5a6b7c8d9e0f";
+    let app = saml_app(false)?;
+    let idp = Idp::new()?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    app.store
+        .seed_project(OTHER_PROJECT, vec![TEAM.to_string()], Some(10));
+    app.store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
+    let response = idp.response(&sp, "member@example.com")?;
+    let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");
+    let status = post_form(&app, &acs, &[("SAMLResponse", &STANDARD.encode(response))]).await?;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+
+    // Each message is signed by the provider and names the address it is sent to.
+    let elsewhere =
+        SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, OTHER_PROJECT, PROVIDER);
+    let global = SamlServiceProvider::for_global_sso(HttpProtocol::Https, HOST, PROVIDER);
+    for (route, sp, id) in [
+        (
+            format!("/api/identity/idp-logout/{OTHER_PROJECT}/{PROVIDER}"),
+            &elsewhere,
+            "_lo_elsewhere",
+        ),
+        (
+            format!("/api/identity/global-idp-logout/{PROVIDER}"),
+            &global,
+            "_lo_global",
+        ),
+    ] {
+        let request = idp.logout_request(sp, id, "member@example.com", Some("_si_1"))?;
+        let status = post_form(&app, &route, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{route}");
+    }
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+
+    let logout = format!("/api/identity/idp-logout/{PROJECT}/{PROVIDER}");
+    let mut off = provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]);
+    off.is_enabled = false;
+    app.store.seed_saml_provider(off);
+    let request = idp.logout_request(&sp, "_lo_off", "member@example.com", Some("_si_1"))?;
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 1);
+
+    app.store
+        .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
+    let request = idp.logout_request(&sp, "_lo_on", "member@example.com", Some("_si_1"))?;
+    let status = post_form(&app, &logout, &[("SAMLRequest", &STANDARD.encode(request))]).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(live_sessions(&app, "member@example.com").await?, 0);
+    Ok(())
+}
