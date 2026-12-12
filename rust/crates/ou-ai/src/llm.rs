@@ -11,7 +11,7 @@ use ou_http_kit::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1135,25 +1135,38 @@ pub struct RequestAdaptation {
 }
 
 impl RequestAdaptation {
-    /// Seeds initial compatibility heuristics from model name (e.g., OpenAI o1/o3/o4/gpt-5 reasoning families).
+    /// What is first sent to `model` on `llm_type`'s wire, before any endpoint has said
+    /// otherwise (`LLMService.getInitialRequestAdaptation`): an OpenAI-wire reasoning model
+    /// (o-series, gpt-5, codex-mini; never on Ollama's wire) is sent `max_completion_tokens` and
+    /// room to think; a Claude model that chooses its own sampling is sent no `temperature`,
+    /// `top_p` or `top_k`, on any wire; a Claude model that thinks by default is given room to.
+    /// Each saves a first request that would be refused.
     pub fn for_model(llm_type: LlmType, model: &str) -> Self {
-        let lower = model.to_ascii_lowercase();
-        let mut adaptation = Self::default();
-        if matches!(
-            llm_type,
-            LlmType::OpenAI | LlmType::AzureOpenAI | LlmType::OpenAICompatible
-        ) && is_openai_reasoning_model(&lower)
-        {
-            adaptation.token_limit_param = TokenLimitParam::MaxCompletionTokens;
-            adaptation
-                .unsupported_params
-                .insert("temperature".to_string());
-            adaptation.unsupported_params.insert("top_p".to_string());
+        let is_anthropic_wire = llm_type == LlmType::Anthropic;
+        let is_openai_wire_reasoning_model =
+            !is_anthropic_wire && llm_type != LlmType::Ollama && is_reasoning_model_name(model);
+        let unsupported_params = if rejects_sampling_parameters(model) {
+            ANTHROPIC_SAMPLING_PARAMETERS
+                .iter()
+                .map(|param| (*param).to_string())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        Self {
+            token_limit_param: if is_openai_wire_reasoning_model {
+                TokenLimitParam::MaxCompletionTokens
+            } else {
+                TokenLimitParam::Default
+            },
+            unsupported_params,
+            reserves_thinking_room: if is_anthropic_wire {
+                thinks_by_default(model)
+            } else {
+                is_openai_wire_reasoning_model
+            },
+            anthropic_prompt_cache: AnthropicPromptCache::Conversation,
         }
-        if llm_type == LlmType::Anthropic && lower.contains("thinking") {
-            adaptation.reserves_thinking_room = true;
-        }
-        adaptation
     }
 
     /// Inspects an HTTP 400 error body and mutates `self` if a known compatibility rule applies.
@@ -1221,19 +1234,134 @@ impl RequestAdaptation {
     }
 }
 
-fn is_openai_reasoning_model(lower: &str) -> bool {
-    lower.starts_with("o1")
-        || lower.starts_with("o3")
-        || lower.starts_with("o4")
-        || lower.contains("/o1")
-        || lower.contains("/o3")
-        || lower.contains("/o4")
+/// The sampling parameters a current Claude model refuses (`ANTHROPIC_SAMPLING_PARAMETERS`).
+const ANTHROPIC_SAMPLING_PARAMETERS: [&str; 3] = ["temperature", "top_p", "top_k"];
+
+/// Whether `model` names a reasoning model, which takes `max_completion_tokens` and refuses
+/// `max_tokens` (`REASONING_MODEL_NAME_REGEX`, `/^(?:o\d+(?:[-_.]|$)|gpt-?5|codex-mini)/i`).
+fn is_reasoning_model_name(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('o') {
+        let after_digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if after_digits.len() < rest.len()
+            && (after_digits.is_empty() || after_digits.starts_with(['-', '_', '.']))
+        {
+            return true;
+        }
+    }
+    ["gpt5", "gpt-5", "codex-mini"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
 }
 
-/// Thread-safe cache of learned `RequestAdaptation` profiles keyed by `(LlmType, endpoint, model)`.
+/// A Claude model's family and version, as `ClaudeModelId.parse` reads them from a model name
+/// (`claude-opus-4-7`, `us.anthropic.claude-sonnet-5-5-v1:0`, `claude-haiku-5`): the first
+/// `claude-<family>` not inside a longer word, with an optional major version and a minor
+/// version of one or two digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClaudeModelVersion {
+    family: &'static str,
+    major: Option<u32>,
+    minor: u32,
+}
+
+const CLAUDE_MODEL_FAMILIES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
+
+/// `/(?:^|[^a-z0-9])claude-(opus|sonnet|haiku|fable|mythos)(?:-(\d+)(?:[-.](\d{1,2})(?!\d))?)?(?![a-z])/i`.
+fn claude_model_version(model: &str) -> Option<ClaudeModelVersion> {
+    let lower = model.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    lower.match_indices("claude-").find_map(|(at, _)| {
+        let starts_word = at == 0 || !bytes[at - 1].is_ascii_alphanumeric();
+        let rest = &lower[at + "claude-".len()..];
+        let family = CLAUDE_MODEL_FAMILIES
+            .into_iter()
+            .find(|family| starts_word && rest.starts_with(family))?;
+        let (major, minor) = claude_version_of(&rest[family.len()..])?;
+        Some(ClaudeModelVersion {
+            family,
+            major,
+            minor,
+        })
+    })
+}
+
+/// The version after a Claude family name, as the pattern's backtracking settles it: of the
+/// `-<major>[-.<minor>]` readings, longest first, the first not followed by a letter (nor, for a
+/// minor, a digit); else no version, when no letter follows the family; else no match.
+fn claude_version_of(text: &str) -> Option<(Option<u32>, u32)> {
+    let not_letter = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_alphabetic());
+    let leading_digits =
+        |part: &str| part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let version = text.strip_prefix('-').unwrap_or_default();
+    for major_len in (1..=leading_digits(version)).rev() {
+        let (major, after_major) = version.split_at(major_len);
+        // Digits too many for a number are a version past every other.
+        let major = major.parse::<u32>().unwrap_or(u32::MAX);
+        let minor_part = after_major.strip_prefix(['-', '.']).unwrap_or_default();
+        for minor_len in (1..=leading_digits(minor_part).min(2)).rev() {
+            let (minor, after_minor) = minor_part.split_at(minor_len);
+            if leading_digits(after_minor) == 0 && not_letter(after_minor) {
+                return Some((Some(major), minor.parse().unwrap_or_default()));
+            }
+        }
+        if not_letter(after_major) {
+            return Some((Some(major), 0));
+        }
+    }
+    not_letter(text).then_some((None, 0))
+}
+
+/// Whether `version` is at least `major.minor`; a versionless id names no model that can be
+/// placed (`ClaudeModels.isAtLeast`).
+fn claude_is_at_least(version: ClaudeModelVersion, major: u32, minor: u32) -> bool {
+    version
+        .major
+        .is_some_and(|got| (got, version.minor) >= (major, minor))
+}
+
+/// Whether `model` is a Claude model that chooses its own sampling and refuses `temperature`,
+/// `top_p` and `top_k` (`ClaudeModels.rejectsSamplingParameters`): Fable and Mythos, Opus from
+/// 4.7, Sonnet and Haiku from 5.
+fn rejects_sampling_parameters(model: &str) -> bool {
+    claude_model_version(model).is_some_and(|version| match version.family {
+        "opus" => claude_is_at_least(version, 4, 7),
+        "sonnet" | "haiku" => claude_is_at_least(version, 5, 0),
+        _ => true,
+    })
+}
+
+/// Whether `model` is a Claude model that thinks unless told not to
+/// (`ClaudeModels.thinksByDefault`): Fable and Mythos, and Opus, Sonnet and Haiku from 5.
+fn thinks_by_default(model: &str) -> bool {
+    claude_model_version(model).is_some_and(|version| match version.family {
+        "opus" | "sonnet" | "haiku" => claude_is_at_least(version, 5, 0),
+        _ => true,
+    })
+}
+
+/// How long what an endpoint accepted is remembered (`ADAPTATION_CACHE_TTL_IN_MS`): what a
+/// deployment accepts changes when its operator repoints or upgrades it.
+pub const ADAPTATION_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
+
+/// How many endpoints' adaptations are remembered at most (`MAX_ADAPTATION_CACHE_ENTRIES`); the
+/// oldest is let go first.
+pub const MAX_ADAPTATION_CACHE_ENTRIES: usize = 500;
+
+/// What each provider endpoint and model was learned to accept, so only the first completion
+/// pays for the discovery (`LLMService.requestAdaptationCache`): keyed by provider type, Base
+/// URL as configured, and model name as written, for an hour, and at most
+/// [`MAX_ADAPTATION_CACHE_ENTRIES`] of them, the oldest let go first.
 #[derive(Debug, Default)]
 pub struct RequestAdaptationCache {
-    entries: RwLock<HashMap<String, RequestAdaptation>>,
+    entries: RwLock<AdaptationEntries>,
+}
+
+#[derive(Debug, Default)]
+struct AdaptationEntries {
+    learned: HashMap<String, (RequestAdaptation, Instant)>,
+    /// The keys in the order they were first remembered.
+    order: VecDeque<String>,
 }
 
 impl RequestAdaptationCache {
@@ -1242,29 +1370,77 @@ impl RequestAdaptationCache {
         Self::default()
     }
 
-    fn key(llm_type: LlmType, endpoint: &str, model: &str) -> String {
-        format!("{llm_type:?}|{endpoint}|{}", model.to_ascii_lowercase())
+    fn key(llm_type: LlmType, base_url: &str, model: &str) -> String {
+        format!("{llm_type:?}|{base_url}|{model}")
     }
 
-    /// Returns the cached adaptation for `(llm_type, endpoint, model)` or initializes one from heuristics.
-    pub fn get_or_init(&self, llm_type: LlmType, endpoint: &str, model: &str) -> RequestAdaptation {
-        let k = Self::key(llm_type, endpoint, model);
-        if let Some(existing) = self.entries.read().get(&k) {
-            return existing.clone();
+    /// What to send `model` at `base_url` first: what was learned within the hour, or what
+    /// [`RequestAdaptation::for_model`] expects.
+    pub fn get_or_init(&self, llm_type: LlmType, base_url: &str, model: &str) -> RequestAdaptation {
+        self.get_or_init_at(llm_type, base_url, model, Instant::now())
+    }
+
+    /// [`get_or_init`](Self::get_or_init) at `now`.
+    pub fn get_or_init_at(
+        &self,
+        llm_type: LlmType,
+        base_url: &str,
+        model: &str,
+        now: Instant,
+    ) -> RequestAdaptation {
+        let key = Self::key(llm_type, base_url, model);
+        let mut entries = self.entries.write();
+        if let Some((adaptation, learned_at)) = entries.learned.get(&key) {
+            if now.saturating_duration_since(*learned_at) < ADAPTATION_CACHE_TTL {
+                return adaptation.clone();
+            }
+            entries.learned.remove(&key);
+            entries.order.retain(|kept| *kept != key);
         }
         RequestAdaptation::for_model(llm_type, model)
     }
 
-    /// Persists an updated adaptation for `(llm_type, endpoint, model)`.
+    /// Remembers what `model` at `base_url` was learned to accept.
     pub fn store(
         &self,
         llm_type: LlmType,
-        endpoint: &str,
+        base_url: &str,
         model: &str,
         adaptation: RequestAdaptation,
     ) {
-        let k = Self::key(llm_type, endpoint, model);
-        self.entries.write().insert(k, adaptation);
+        self.store_at(llm_type, base_url, model, adaptation, Instant::now());
+    }
+
+    /// [`store`](Self::store) at `now`.
+    pub fn store_at(
+        &self,
+        llm_type: LlmType,
+        base_url: &str,
+        model: &str,
+        adaptation: RequestAdaptation,
+        now: Instant,
+    ) {
+        let key = Self::key(llm_type, base_url, model);
+        let mut entries = self.entries.write();
+        if !entries.learned.contains_key(&key) {
+            if entries.learned.len() >= MAX_ADAPTATION_CACHE_ENTRIES {
+                // The order holds every key remembered, the oldest first.
+                let oldest = entries.order.pop_front().unwrap_or_default();
+                entries.learned.remove(&oldest);
+            }
+            entries.order.push_back(key.clone());
+        }
+        entries.learned.insert(key, (adaptation, now));
+    }
+
+    /// How many endpoints' adaptations are remembered.
+    pub fn len(&self) -> usize {
+        self.entries.read().learned.len()
+    }
+
+    /// Whether nothing is remembered.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -1731,9 +1907,8 @@ impl LLMClient {
             max_response_bytes: self.max_answer_bytes,
         };
 
-        let mut adaptation = self
-            .adaptations
-            .get_or_init(cfg.llm_type, &endpoint, &model);
+        let base_url = cfg.base_url.as_deref().unwrap_or_default();
+        let mut adaptation = self.adaptations.get_or_init(cfg.llm_type, base_url, &model);
 
         // Up to 4 adaptation rounds on HTTP 400 (token param, sampling params,
         // cache_control tiers, thinking room); a 400 after them is the answer.
@@ -1774,7 +1949,7 @@ impl LLMClient {
             {
                 adaptations_left -= 1;
                 self.adaptations
-                    .store(cfg.llm_type, &endpoint, &model, adaptation.clone());
+                    .store(cfg.llm_type, base_url, &model, adaptation.clone());
                 continue;
             }
 

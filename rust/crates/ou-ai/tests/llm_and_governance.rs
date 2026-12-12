@@ -354,10 +354,14 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
     };
     let azure_resp = client.complete(&azure_req).await?;
     assert_eq!(azure_resp.content, "azure-ok");
-    let az_ep = LLMClient::resolve_endpoint_url(&azure_req.llm_provider_config)?;
+    let az_base = azure_req
+        .llm_provider_config
+        .base_url
+        .clone()
+        .unwrap_or_default();
     let learned = client
         .adaptations()
-        .get_or_init(LlmType::AzureOpenAI, &az_ep, "gpt-deploy");
+        .get_or_init(LlmType::AzureOpenAI, &az_base, "gpt-deploy");
     assert_eq!(
         learned.token_limit_param,
         TokenLimitParam::MaxCompletionTokens
@@ -728,11 +732,11 @@ fn model_reasoning_sse_stream_and_adaptation_edge_cases() -> Result<(), Box<dyn 
         adapt.token_limit_param,
         TokenLimitParam::MaxCompletionTokens
     );
-    assert!(adapt.unsupported_params.contains("temperature"));
+    assert!(adapt.unsupported_params.is_empty());
     assert!(adapt.learn_from_400(LlmType::OpenAI, "unknown parameter max_completion_tokens"));
     assert_eq!(adapt.token_limit_param, TokenLimitParam::MaxTokens);
 
-    let mut anth = RequestAdaptation::for_model(LlmType::Anthropic, "claude-thinking");
+    let mut anth = RequestAdaptation::for_model(LlmType::Anthropic, "claude-sonnet-5-5");
     assert!(anth.reserves_thinking_room);
     assert_eq!(
         anth.anthropic_prompt_cache,
