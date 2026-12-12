@@ -257,6 +257,43 @@ pub fn negotiate_docs_language(accept_language: Option<&str>) -> &'static str {
     DEFAULT_DOCS_LANGUAGE
 }
 
+/// The docs language a request is answered in, as the Node docs server's `pickLanguage`
+/// (Index.ts) picks it: the address's language when it is one; else the first entry of
+/// `Accept-Language`, in the order written, whose primary subtag (lower-cased, before its
+/// first `-`) is a docs language; else English. It reads no q-values, and a tag whose
+/// primary subtag is no docs language (`zh-TW`, `nb-NO`) is passed over, as Node passes
+/// it over. [`negotiate_docs_language`] reads the header as `ReaderLanguage.ts` does.
+pub fn pick_docs_language(lang_param: Option<&str>, accept_language: Option<&str>) -> &'static str {
+    let supported = |code: &str| SUPPORTED_DOCS_LANGUAGES.iter().find(|l| l.code == code);
+    if let Some(lang) = lang_param.and_then(supported) {
+        return lang.code;
+    }
+    for part in accept_language.unwrap_or("").split(',') {
+        let code = part
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim_matches(is_js_space)
+            .to_lowercase();
+        let primary = code.split('-').next().unwrap_or("");
+        if let Some(lang) = supported(primary) {
+            return lang.code;
+        }
+    }
+    DEFAULT_DOCS_LANGUAGE
+}
+
+/// A request's `Accept-Language`, as Node reads `req.headers["accept-language"]`: each
+/// one it was sent, joined with `", "`.
+fn accept_language_of(headers: &HeaderMap) -> Option<String> {
+    let values: Vec<&str> = headers
+        .get_all(header::ACCEPT_LANGUAGE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
+}
+
 // ============================================================================
 // Navigation, Locales, Placeholders & Screenshot Manifest
 // ============================================================================
@@ -1083,6 +1120,24 @@ pub fn resolve_docs_permanent_redirect(path: &str) -> Option<String> {
         Some((first, rest)) if is_supported_docs_language(first) => (Some(first), rest),
         _ => (None, remainder),
     };
+
+    // Index.ts registers four of the old Markdown addresses as
+    // /docs/as-markdown/:lang/<old page> without asking whether :lang is a docs
+    // language: whatever name comes first, it is kept in the redirect.
+    const ANY_NAME_MARKDOWN_MOVES: &[&str] = &[
+        "ai/sentinel",
+        "monitor/snmp-monitor",
+        "telemetry/real-user-monitoring",
+        "incidents/forms",
+    ];
+    if let (true, None, Some((first, rest))) = (is_markdown, lang_opt, remainder.split_once('/')) {
+        if let Some(&(_, to)) = EXACT_MOVES
+            .iter()
+            .find(|(from, _)| *from == rest && ANY_NAME_MARKDOWN_MOVES.contains(from))
+        {
+            return Some(format!("/docs/as-markdown/{first}/{to}"));
+        }
+    }
 
     // 9. copilot & copilot/* -> ai/ai-agent
     if sub_path == "copilot" || sub_path.starts_with("copilot/") {
@@ -2384,11 +2439,7 @@ fn redirect_response(status: StatusCode, location: &str, extra_noindex: bool) ->
 }
 
 async fn docs_root_redirect(headers: HeaderMap) -> Response {
-    let lang = negotiate_docs_language(
-        headers
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|v| v.to_str().ok()),
-    );
+    let lang = pick_docs_language(None, accept_language_of(&headers).as_deref());
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
     if let Ok(loc) = HeaderValue::from_str(&format!("/docs/{lang}/introduction/getting-started")) {
@@ -2784,6 +2835,7 @@ async fn docs_as_markdown_dispatch(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(rest): AxumPath<String>,
     uri: Uri,
+    headers: HeaderMap,
 ) -> Response {
     let full_path = format!("/docs/as-markdown/{rest}");
     if let Some(target) = resolve_docs_permanent_redirect(&full_path) {
@@ -2796,7 +2848,13 @@ async fn docs_as_markdown_dispatch(
 
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     let (lang, category, page) = match segments.as_slice() {
-        [lang, cat, page] if is_supported_docs_language(lang) => (*lang, *cat, *page),
+        // Index.ts: /docs/as-markdown/:lang/:category/:page answers in pickLanguage's
+        // language, the reader's when :lang is none.
+        [lang, cat, page] => (
+            pick_docs_language(Some(lang), accept_language_of(&headers).as_deref()),
+            *cat,
+            *page,
+        ),
         [cat, page] => (DEFAULT_DOCS_LANGUAGE, *cat, *page),
         _ => {
             return (

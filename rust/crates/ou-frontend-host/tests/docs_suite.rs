@@ -274,3 +274,80 @@ async fn search_reads_its_limit_as_node_number_and_never_refuses_a_query() -> Te
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_docs_root_and_raw_markdown_pick_a_language_as_node_pick_language() -> TestResult {
+    // Index.ts pickLanguage: the URL's language when it is one, else the first
+    // Accept-Language entry, in the order written, whose primary subtag is a docs
+    // language (q-values are not read), else English.
+    let app = router(engine_with(
+        nav(),
+        &[
+            ("en", "introduction/getting-started", GETTING_STARTED),
+            (
+                "de",
+                "introduction/getting-started",
+                "# Erste Schritte\n\nWillkommen.\n",
+            ),
+        ],
+    ));
+    for (accept, lang) in [
+        ("zh-TW,zh;q=0.9", "en"),
+        ("es;q=0.1, ja", "es"),
+        ("nb-NO, de;q=0.5", "de"),
+        ("DE-at", "de"),
+        ("*, fr", "fr"),
+        (" , ", "en"),
+    ] {
+        let answer = get_with(&app, "/docs", header::ACCEPT_LANGUAGE, accept).await?;
+        assert_eq!(answer.status, StatusCode::FOUND, "{accept}");
+        assert_eq!(
+            answer.header("location"),
+            Some(format!("/docs/{lang}/introduction/getting-started").as_str()),
+            "{accept}"
+        );
+        assert_eq!(answer.header("vary"), Some("Accept-Language"));
+    }
+    let bare = get(&app, "/docs").await?;
+    assert_eq!(
+        bare.header("location"),
+        Some("/docs/en/introduction/getting-started")
+    );
+
+    // /docs/as-markdown/:lang/:category/:page with a name that is no language
+    // reads the page in the reader's language, as pickLanguage picks it.
+    let german = get_with(
+        &app,
+        "/docs/as-markdown/xx/introduction/getting-started",
+        header::ACCEPT_LANGUAGE,
+        "de-DE",
+    )
+    .await?;
+    assert_eq!(german.status, StatusCode::OK);
+    assert!(german.body.starts_with("# Erste Schritte"));
+    assert_eq!(german.header("x-robots-tag"), Some("noindex"));
+    let english = get(&app, "/docs/as-markdown/xx/introduction/getting-started").await?;
+    assert_eq!(english.status, StatusCode::OK);
+    assert!(english.body.starts_with("# Getting Started"));
+
+    // Four of the old Markdown addresses redirect whatever their first name is
+    // (Index.ts does not ask isSupportedDocsLanguage for them); the others do ask.
+    for (from, to) in [
+        ("ai/sentinel", "ai/ai-sre"),
+        ("monitor/snmp-monitor", "monitor/network-device-monitor"),
+        ("telemetry/real-user-monitoring", "rum/index"),
+        ("incidents/forms", "forms/index"),
+    ] {
+        let answer = get(&app, &format!("/docs/as-markdown/xx/{from}?a=1")).await?;
+        assert_eq!(answer.status, StatusCode::MOVED_PERMANENTLY, "{from}");
+        assert_eq!(
+            answer.header("location"),
+            Some(format!("/docs/as-markdown/xx/{to}?a=1").as_str())
+        );
+        assert_eq!(answer.header("x-robots-tag"), Some("noindex"));
+    }
+    let credentials = get(&app, "/docs/as-markdown/xx/runbooks/credentials").await?;
+    assert_eq!(credentials.status, StatusCode::NOT_FOUND);
+    assert_eq!(credentials.header("x-robots-tag"), Some("noindex"));
+    Ok(())
+}
