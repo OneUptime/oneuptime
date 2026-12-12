@@ -1658,47 +1658,44 @@ pub fn served_version(version: &str) -> Option<&str> {
     }
 }
 
+/// `/^[0-9A-Za-z][0-9A-Za-z._+-]*$/`: a plain version token, safe inside bash double quotes.
 fn is_safe_release_version(version: &str) -> bool {
-    let mut bytes = version.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_alphanumeric()
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    version
+        .bytes()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
-/// Stamps `SCRIPT_RELEASE="<version>"` into `diagnose.sh` once at startup if `version` is safe.
+/// The line `diagnose.sh` leaves for its release.
+const DIAGNOSE_RELEASE_LINE: &str = "SCRIPT_RELEASE=\"\"";
+
+/// Stamps `SCRIPT_RELEASE="<version>"` into `diagnose.sh`, as stampDiagnoseScript does: in place
+/// of the first `/^SCRIPT_RELEASE=""$/m` of the file read as UTF-8 - a line ends at "\n", "\r",
+/// U+2028 or U+2029, as JavaScript's multiline `^` and `$` take it - when `version` is a plain
+/// version token. The file as it is otherwise.
 pub fn stamp_diagnose_script(content: &[u8], version: &str) -> Bytes {
-    let Some(served) = served_version(version) else {
+    let Some(served) = served_version(version).filter(|v| is_safe_release_version(v)) else {
         return Bytes::copy_from_slice(content);
     };
-    if !is_safe_release_version(served) {
-        return Bytes::copy_from_slice(content);
-    }
-    let Ok(text) = std::str::from_utf8(content) else {
-        return Bytes::copy_from_slice(content);
-    };
-    let mut replaced = false;
-    let mut out = String::with_capacity(text.len() + served.len());
-    for line in text.split_inclusive('\n') {
-        let stripped = line.strip_suffix('\n').unwrap_or(line);
-        let stripped_cr = stripped.strip_suffix('\r').unwrap_or(stripped);
-        if !replaced && stripped_cr == "SCRIPT_RELEASE=\"\"" {
-            replaced = true;
-            out.push_str(&format!("SCRIPT_RELEASE=\"{served}\""));
-            if line.ends_with("\r\n") {
-                out.push_str("\r\n");
-            } else if line.ends_with('\n') {
-                out.push('\n');
-            }
-        } else {
-            out.push_str(line);
-        }
-    }
-    if replaced {
-        Bytes::from(out)
-    } else {
-        Bytes::copy_from_slice(content)
+    let text = String::from_utf8_lossy(content);
+    let is_line_end = |c: char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+    let release_line = text
+        .match_indices(DIAGNOSE_RELEASE_LINE)
+        .map(|(at, line)| (at, at + line.len()))
+        .find(|&(at, end)| {
+            text[..at].chars().next_back().is_none_or(is_line_end)
+                && text[end..].chars().next().is_none_or(is_line_end)
+        });
+    match release_line {
+        Some((at, end)) => Bytes::from(format!(
+            "{}SCRIPT_RELEASE=\"{served}\"{}",
+            &text[..at],
+            &text[end..]
+        )),
+        None => Bytes::copy_from_slice(content),
     }
 }
 

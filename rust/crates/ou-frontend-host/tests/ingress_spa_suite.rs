@@ -663,3 +663,21 @@ async fn a_public_dashboard_answering_nobody_is_kept_out_of_search_results() -> 
     }
     Ok(())
 }
+
+/// stampDiagnoseScript: `/^SCRIPT_RELEASE=""$/m` on the file read as UTF-8 - a line may end in
+/// a "\r" alone, as JavaScript's multiline `^` and `$` take it, and bytes that are no UTF-8 are
+/// read as U+FFFD.
+#[test]
+fn diagnose_sh_is_stamped_where_node_stamps_it() {
+    use bytes::Bytes;
+    use ou_frontend_host::spa::stamp_diagnose_script;
+
+    assert_eq!(
+        stamp_diagnose_script(b"#!/bin/sh\rSCRIPT_RELEASE=\"\"\recho\r", "18.8.0"),
+        Bytes::from_static(b"#!/bin/sh\rSCRIPT_RELEASE=\"18.8.0\"\recho\r")
+    );
+    assert_eq!(
+        stamp_diagnose_script(b"# \xff\nSCRIPT_RELEASE=\"\"\n", "18.8.0"),
+        Bytes::from("# \u{fffd}\nSCRIPT_RELEASE=\"18.8.0\"\n")
+    );
+}
