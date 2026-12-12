@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1314,6 +1314,20 @@ async fn traffic_unlink_appliance(
     ))
 }
 
+/// A body flag read as Node's `readBooleanFlag` (`NetworkRuleRun.ts`) reads
+/// one: absent or `null` is `false`, a boolean is itself, and anything else
+/// is refused - a `"true"` string must never run for real what its caller
+/// asked to simulate.
+fn read_boolean_flag(payload: &Map<String, Value>, key: &str) -> Result<bool, DomainError> {
+    match payload.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(DomainError::BadData(format!(
+            "{key} must be a boolean (true or false)."
+        ))),
+    }
+}
+
 async fn run_network_rule(
     state: Arc<CoreDomainState>,
     rule_kind: &str,
@@ -1324,10 +1338,16 @@ async fn run_network_rule(
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
     let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let dry_run = payload
-        .get("dryRun")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    // Only an auto-import run can be a dry run in Node (`NetworkRuleRun.ts`),
+    // which reads the flag strictly; the other runs echo it as given.
+    let dry_run = if rule_kind == "auto-import" {
+        read_boolean_flag(&payload, "dryRun")?
+    } else {
+        payload
+            .get("dryRun")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
     let devices = state.store.list_network_devices(&project_id).await?;
     Ok(Json(json!({
         "ruleKind": rule_kind,

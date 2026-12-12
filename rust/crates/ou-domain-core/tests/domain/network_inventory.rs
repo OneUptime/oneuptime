@@ -2092,6 +2092,42 @@ async fn a_rule_run_evaluates_the_projects_devices() -> TestResult {
     Ok(())
 }
 
+/// An auto-import run reads its dry-run flag as Node's `readBooleanFlag`
+/// does (`NetworkRuleRun.ts`): absent or null is no dry run, and anything
+/// but a boolean is refused - never read as false, which would run for
+/// real the import its caller asked to simulate. The other runs have no
+/// dry run in Node, and read the flag as before.
+#[tokio::test]
+async fn an_auto_import_runs_dry_run_flag_must_be_a_boolean() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    for flag in [json!("true"), json!(1), json!({})] {
+        fx.post(&format!("/api/network-device-auto-import-rule/{RULE}/run"))
+            .as_owner()
+            .json(json!({ "dryRun": flag }))
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                "dryRun must be a boolean (true or false).",
+            );
+    }
+    for (prefix, kind) in [RULE_KINDS[0], RULE_KINDS[2]] {
+        let reply = fx
+            .post(&format!("/api/{prefix}/{RULE}/run"))
+            .as_owner()
+            .json(json!({ "dryRun": "true" }))
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "ruleKind": kind, "ruleId": RULE, "dryRun": false, "evaluatedDevices": 3 })
+        );
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Inventory and hosts
 // ---------------------------------------------------------------------------
