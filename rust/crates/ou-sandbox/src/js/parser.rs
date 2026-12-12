@@ -6,6 +6,7 @@ use crate::js::ast::{
     UnaryOp,
 };
 use crate::js::lexer::{tokenize, TokenKind};
+use std::sync::Arc;
 
 /// Maximum nesting depth the parser accepts. Every recursive step of the
 /// grammar counts one (a statement, an assignment-level expression, a binary
@@ -274,7 +275,11 @@ impl Parser {
         let name = self.expect_ident()?;
         let params = self.parse_params()?;
         let body = self.parse_block()?;
-        Ok(Stmt::FnDecl { name, params, body })
+        Ok(Stmt::FnDecl {
+            name,
+            params: Arc::new(params),
+            body: Arc::new(body),
+        })
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, SandboxError> {
@@ -502,8 +507,8 @@ impl Parser {
             self.bump(); // =>
             let body = self.parse_arrow_body()?;
             return Ok(Some(Expr::Function {
-                params: vec![(name, None)],
-                body,
+                params: Arc::new(vec![(name, None)]),
+                body: Arc::new(body),
             }));
         }
 
@@ -512,7 +517,10 @@ impl Parser {
             let params = self.parse_params()?;
             self.expect(&TokenKind::Arrow)?;
             let body = self.parse_arrow_body()?;
-            return Ok(Some(Expr::Function { params, body }));
+            return Ok(Some(Expr::Function {
+                params: Arc::new(params),
+                body: Arc::new(body),
+            }));
         }
 
         self.pos = saved;
@@ -886,7 +894,10 @@ impl Parser {
                 }
                 let params = self.parse_params()?;
                 let body = self.parse_block()?;
-                Ok(Expr::Function { params, body })
+                Ok(Expr::Function {
+                    params: Arc::new(params),
+                    body: Arc::new(body),
+                })
             }
             TokenKind::Function => {
                 if matches!(self.peek(), TokenKind::Ident(_)) {
@@ -894,7 +905,10 @@ impl Parser {
                 }
                 let params = self.parse_params()?;
                 let body = self.parse_block()?;
-                Ok(Expr::Function { params, body })
+                Ok(Expr::Function {
+                    params: Arc::new(params),
+                    body: Arc::new(body),
+                })
             }
             other => Err(SandboxError::SyntaxError(format!(
                 "Unexpected token {other:?}"

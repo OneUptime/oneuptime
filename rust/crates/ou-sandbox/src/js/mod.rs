@@ -2,6 +2,7 @@
 
 pub mod ast;
 pub mod eval;
+pub mod heap;
 pub mod lexer;
 pub mod parser;
 pub mod value;
@@ -79,6 +80,7 @@ async fn run_script(
     args: &Value,
     host: Arc<HostRuntime>,
 ) -> Result<Value, SandboxError> {
+    let _tracking = heap::track_on_this_thread(Arc::clone(&host.memory));
     let stmts = parse_program(code)?;
     let evaluator = Evaluator::new(Arc::clone(&host));
     let root_env = evaluator.create_root_env(args)?;

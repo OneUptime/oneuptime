@@ -13,6 +13,7 @@ use crate::http_bridge::{
 use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
 };
+use crate::js::heap::Tracked;
 use crate::js::value::{EnvFrame, JsFunction, JsValue, NativeHandle};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -22,6 +23,7 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_AL
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::mem::size_of;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -77,8 +79,8 @@ impl Evaluator {
     pub fn create_root_env(&self, args: &Value) -> Result<Arc<Mutex<EnvFrame>>, SandboxError> {
         let env = Arc::new(Mutex::new(EnvFrame::default()));
         let js_args = JsValue::from_json(args);
-        self.host.memory.allocate(js_args.estimated_bytes())?;
         EnvFrame::define(&env, "args".to_string(), js_args);
+        self.host.memory.check()?;
 
         EnvFrame::define(
             &env,
@@ -400,19 +402,17 @@ impl Evaluator {
                     let val = self.eval_expr(target, Arc::clone(&env), depth + 1).await?;
                     let items: Vec<JsValue> = if *is_of {
                         match val {
-                            JsValue::Array(arr) => arr,
-                            JsValue::String(s) => {
-                                s.chars().map(|c| JsValue::String(c.to_string())).collect()
-                            }
+                            JsValue::Array(arr) => arr.into_inner(),
+                            JsValue::String(s) => self.chars_of(&s)?,
                             _ => Vec::new(),
                         }
                     } else {
                         match val {
                             JsValue::Object(map) => {
-                                map.keys().map(|k| JsValue::String(k.clone())).collect()
+                                map.keys().map(|k| JsValue::string(k.clone())).collect()
                             }
                             JsValue::Array(arr) => (0..arr.len())
-                                .map(|i| JsValue::String(i.to_string()))
+                                .map(|i| JsValue::string(i.to_string()))
                                 .collect(),
                             _ => Vec::new(),
                         }
@@ -494,12 +494,12 @@ impl Evaluator {
                                     let mut obj = BTreeMap::new();
                                     obj.insert(
                                         "message".to_string(),
-                                        JsValue::String(err.to_string()),
+                                        JsValue::string(err.to_string()),
                                     );
                                     EnvFrame::define(
                                         &catch_env,
                                         name.clone(),
-                                        JsValue::Object(obj),
+                                        JsValue::object(obj),
                                     );
                                 }
                                 self.exec_block(catch_body, catch_env, depth + 1).await?
@@ -565,7 +565,7 @@ impl Evaluator {
             }
             BindingPattern::Object(pairs) => {
                 let map = match value {
-                    JsValue::Object(m) => m,
+                    JsValue::Object(m) => m.into_inner(),
                     _ => BTreeMap::new(),
                 };
                 for (key, alias) in pairs {
@@ -576,7 +576,7 @@ impl Evaluator {
             }
             BindingPattern::Array(names) => {
                 let arr = match value {
-                    JsValue::Array(a) => a,
+                    JsValue::Array(a) => a.into_inner(),
                     _ => Vec::new(),
                 };
                 for (idx, name) in names.iter().enumerate() {
@@ -608,8 +608,8 @@ impl Evaluator {
                 Expr::Bool(b) => Ok(JsValue::Bool(*b)),
                 Expr::Number(n) => Ok(JsValue::Number(*n)),
                 Expr::String(s) => {
-                    self.host.memory.allocate(s.len())?;
-                    Ok(JsValue::String(s.clone()))
+                    self.host.memory.ensure_room(s.len())?;
+                    Ok(JsValue::string(s.clone()))
                 }
                 Expr::Template(parts) => {
                     let mut out = String::new();
@@ -621,51 +621,49 @@ impl Evaluator {
                                 out.push_str(&v.to_js_string());
                             }
                         }
-                        self.host.memory.allocate(out.len().min(64))?;
+                        self.host.memory.ensure_room(out.len())?;
                     }
-                    self.host.memory.allocate(out.len())?;
-                    Ok(JsValue::String(out))
+                    Ok(JsValue::string(out))
                 }
                 Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| {
                     SandboxError::RuntimeError(format!("ReferenceError: {name} is not defined"))
                 }),
                 Expr::Array(items) => {
-                    let mut out = Vec::new();
+                    let mut out = Tracked::new(Vec::new());
                     for item in items {
                         match item {
                             ArrayItem::Item(e) => {
-                                out.push(self.eval_expr(e, Arc::clone(&env), depth + 1).await?);
+                                let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
+                                out.edit(|out| out.push(v));
                             }
                             ArrayItem::Spread(e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
                                 if let JsValue::Array(arr) = v {
-                                    out.extend(arr);
+                                    out.edit(|out| out.extend(arr.into_inner()));
                                 }
                             }
                         }
+                        self.host.memory.check()?;
                     }
-                    self.host.memory.allocate(out.len().saturating_mul(24))?;
                     Ok(JsValue::Array(out))
                 }
                 Expr::Object(entries) => {
-                    let mut map = BTreeMap::new();
+                    let mut map = Tracked::new(BTreeMap::new());
                     for entry in entries {
                         match entry {
                             ObjEntry::Prop(k, e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
-                                map.insert(k.clone(), v);
+                                map.edit(|map| map.insert(k.clone(), v));
                             }
                             ObjEntry::Spread(e) => {
                                 let v = self.eval_expr(e, Arc::clone(&env), depth + 1).await?;
                                 if let JsValue::Object(src) = v {
-                                    for (k, val) in src {
-                                        map.insert(k, val);
-                                    }
+                                    map.edit(|map| map.extend(src.into_inner()));
                                 }
                             }
                         }
+                        self.host.memory.check()?;
                     }
-                    self.host.memory.allocate(map.len().saturating_mul(48))?;
                     Ok(JsValue::Object(map))
                 }
                 Expr::Function { params, body } => Ok(JsValue::Function(JsFunction {
@@ -677,7 +675,7 @@ impl Evaluator {
                     if *op == UnaryOp::TypeOf {
                         if let Expr::Ident(name) = expr.as_ref() {
                             let val = EnvFrame::get(&env, name).unwrap_or(JsValue::Undefined);
-                            return Ok(JsValue::String(val.type_of().to_string()));
+                            return Ok(JsValue::string(val.type_of().to_string()));
                         }
                     }
                     let val = self.eval_expr(expr, env, depth + 1).await?;
@@ -685,7 +683,7 @@ impl Evaluator {
                         UnaryOp::Not => JsValue::Bool(!val.is_truthy()),
                         UnaryOp::Neg => JsValue::Number(-val.to_number()),
                         UnaryOp::Plus => JsValue::Number(val.to_number()),
-                        UnaryOp::TypeOf => JsValue::String(val.type_of().to_string()),
+                        UnaryOp::TypeOf => JsValue::string(val.type_of().to_string()),
                         UnaryOp::Void => JsValue::Undefined,
                     })
                 }
@@ -814,11 +812,11 @@ impl Evaluator {
                     let a = left.to_js_string();
                     let b = right.to_js_string();
                     let total = a.len().saturating_add(b.len());
-                    self.host.memory.allocate(total)?;
+                    self.host.memory.ensure_room(total)?;
                     let mut out = String::with_capacity(total);
                     out.push_str(&a);
                     out.push_str(&b);
-                    JsValue::String(out)
+                    JsValue::string(out)
                 }
                 _ => JsValue::Number(left.to_number() + right.to_number()),
             },
@@ -832,19 +830,19 @@ impl Evaluator {
             BinOp::LooseEq => JsValue::Bool(left.loose_eq(right)),
             BinOp::LooseNe => JsValue::Bool(!left.loose_eq(right)),
             BinOp::Lt => match (left, right) {
-                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a < b),
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a.as_str() < b.as_str()),
                 _ => JsValue::Bool(left.to_number() < right.to_number()),
             },
             BinOp::Le => match (left, right) {
-                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a <= b),
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a.as_str() <= b.as_str()),
                 _ => JsValue::Bool(left.to_number() <= right.to_number()),
             },
             BinOp::Gt => match (left, right) {
-                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a > b),
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a.as_str() > b.as_str()),
                 _ => JsValue::Bool(left.to_number() > right.to_number()),
             },
             BinOp::Ge => match (left, right) {
-                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a >= b),
+                (JsValue::String(a), JsValue::String(b)) => JsValue::Bool(a.as_str() >= b.as_str()),
                 _ => JsValue::Bool(left.to_number() >= right.to_number()),
             },
             BinOp::In => {
@@ -902,7 +900,7 @@ impl Evaluator {
                         .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
                         .await?;
                     if let JsValue::Object(ref mut map) = root {
-                        map.insert(property.clone(), next.clone());
+                        map.edit(|map| map.insert(property.clone(), next.clone()));
                         EnvFrame::set(&env, obj_name, root);
                     }
                     return Ok(next);
@@ -920,17 +918,23 @@ impl Evaluator {
                         .await?;
                     match &mut root {
                         JsValue::Object(map) => {
-                            map.insert(idx_val.to_js_string(), next.clone());
+                            map.edit(|map| map.insert(idx_val.to_js_string(), next.clone()));
                         }
                         JsValue::Array(arr) => {
                             let i = idx_val.to_number() as isize;
                             if i >= 0 {
                                 let u = i as usize;
                                 if u >= arr.len() {
-                                    self.host.memory.allocate((u - arr.len() + 1) * 24)?;
-                                    arr.resize(u + 1, JsValue::Undefined);
+                                    self.host.memory.ensure_room(
+                                        (u - arr.len() + 1).saturating_mul(size_of::<JsValue>()),
+                                    )?;
                                 }
-                                arr[u] = next.clone();
+                                arr.edit(|arr| {
+                                    if u >= arr.len() {
+                                        arr.resize(u + 1, JsValue::Undefined);
+                                    }
+                                    arr[u] = next.clone();
+                                });
                             }
                         }
                         _ => {}
@@ -1063,7 +1067,7 @@ impl Evaluator {
                 if n.is_finite() && n >= 0.0 && n.fract() == 0.0 {
                     Ok(s.chars()
                         .nth(n as usize)
-                        .map(|c| JsValue::String(c.to_string()))
+                        .map(|c| JsValue::string(c.to_string()))
                         .unwrap_or(JsValue::Undefined))
                 } else {
                     self.get_property(obj, &idx.to_js_string())
@@ -1102,7 +1106,7 @@ impl Evaluator {
                 ArrayItem::Spread(e) => {
                     let v = self.eval_expr(e, Arc::clone(&env), depth).await?;
                     if let JsValue::Array(arr) = v {
-                        out.extend(arr);
+                        out.extend(arr.into_inner());
                     }
                 }
             }
@@ -1173,18 +1177,18 @@ impl Evaluator {
                     }
                 };
                 let mut obj = BTreeMap::new();
-                obj.insert("__agentType".to_string(), JsValue::String(tag.to_string()));
+                obj.insert("__agentType".to_string(), JsValue::string(tag.to_string()));
                 if let Some(opts) = args.into_iter().next() {
                     obj.insert("options".to_string(), opts);
                 }
-                Ok(JsValue::Object(obj))
+                Ok(JsValue::object(obj))
             }
             JsValue::Native(NativeHandle::BuiltinFn("Error")) => {
                 let msg = args.first().map(JsValue::to_js_string).unwrap_or_default();
                 let mut obj = BTreeMap::new();
-                obj.insert("name".to_string(), JsValue::String("Error".to_string()));
-                obj.insert("message".to_string(), JsValue::String(msg));
-                Ok(JsValue::Object(obj))
+                obj.insert("name".to_string(), JsValue::string("Error".to_string()));
+                obj.insert("message".to_string(), JsValue::string(msg));
+                Ok(JsValue::object(obj))
             }
             JsValue::Native(NativeHandle::DateNs) => {
                 let now_ms = if let Some(first) = args.first() {
@@ -1200,7 +1204,7 @@ impl Evaluator {
                 };
                 let mut obj = BTreeMap::new();
                 obj.insert("_ms".to_string(), JsValue::Number(now_ms as f64));
-                Ok(JsValue::Object(obj))
+                Ok(JsValue::object(obj))
             }
             _ => Err(SandboxError::RuntimeError(
                 "TypeError: Target is not a constructor".to_string(),
@@ -1303,7 +1307,7 @@ impl Evaluator {
             "Number" => Ok(JsValue::Number(
                 args.first().map(JsValue::to_number).unwrap_or(0.0),
             )),
-            "String" => Ok(JsValue::String(
+            "String" => Ok(JsValue::string(
                 args.first().map(JsValue::to_js_string).unwrap_or_default(),
             )),
             "Boolean" => Ok(JsValue::Bool(args.first().is_some_and(JsValue::is_truthy))),
@@ -1347,7 +1351,7 @@ impl Evaluator {
             )),
             "encodeURIComponent" => {
                 let s = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                Ok(JsValue::String(
+                Ok(JsValue::string(
                     utf8_percent_encode(&s, URI_COMPONENT_SET).to_string(),
                 ))
             }
@@ -1356,7 +1360,7 @@ impl Evaluator {
                 let decoded = percent_decode_str(&s).decode_utf8().map_err(|_| {
                     SandboxError::RuntimeError("URIError: URI malformed".to_string())
                 })?;
-                Ok(JsValue::String(decoded.into_owned()))
+                Ok(JsValue::string(decoded.into_owned()))
             }
             _ => Err(SandboxError::RuntimeError(format!(
                 "Unknown builtin function: {name}"
@@ -1377,14 +1381,15 @@ impl Evaluator {
             JsValue::Native(handle) => self.call_native_method(&handle, method, args, depth).await,
             JsValue::String(s) => self.call_string_method(&s, method, args),
             JsValue::Bytes(b) => self.call_bytes_method(&b, method, args),
-            JsValue::Array(mut arr) => {
+            JsValue::Array(arr) => {
+                let mut items = arr.into_inner();
                 let mut mutated = false;
                 let res = self
-                    .call_array_method(&mut arr, method, args, &mut mutated, depth)
+                    .call_array_method(&mut items, method, args, &mut mutated, depth)
                     .await?;
                 if mutated {
                     if let Expr::Ident(name) = object_expr {
-                        EnvFrame::set(&env, name, JsValue::Array(arr));
+                        EnvFrame::set(&env, name, JsValue::array(items));
                     }
                 }
                 Ok(res)
@@ -1399,7 +1404,7 @@ impl Evaluator {
                     if let Some(JsValue::Number(ms)) = map.get("_ms") {
                         let dt = chrono::DateTime::from_timestamp_millis(*ms as i64)
                             .unwrap_or_else(Utc::now);
-                        return Ok(JsValue::String(dt.to_rfc3339()));
+                        return Ok(JsValue::string(dt.to_rfc3339()));
                     }
                 }
                 if let Some(JsValue::Function(func)) = map.get(method) {
@@ -1452,13 +1457,20 @@ impl Evaluator {
                             Value::Object(map) => Some(map),
                             _ => None,
                         });
-                    self.host.record_metric(&name, val, attrs);
+                    // The host keeps a metric's attributes until the run ends.
+                    let kept = attrs
+                        .as_ref()
+                        .map_or(0, |_| args.get(2).map_or(0, JsValue::estimated_bytes));
+                    self.host.memory.allocate(kept)?;
+                    if !self.host.record_metric(&name, val, attrs) {
+                        self.host.memory.release(kept);
+                    }
                     Ok(JsValue::Undefined)
                 }
                 "getTotpCode" => {
                     let secret = args.first().map(JsValue::to_js_string).unwrap_or_default();
                     let code = self.host.totp_provider.get_code(&secret)?;
-                    Ok(JsValue::String(code))
+                    Ok(JsValue::string(code))
                 }
                 _ => Err(SandboxError::RuntimeError(format!(
                     "oneuptime.{method} is not a function"
@@ -1493,10 +1505,10 @@ impl Evaluator {
                     }
                     let size = size_f as usize;
                     let bytes = random_bytes(size)?;
-                    self.host.memory.allocate(bytes.len())?;
-                    Ok(JsValue::Bytes(bytes))
+                    self.host.memory.ensure_room(bytes.len())?;
+                    Ok(JsValue::bytes(bytes))
                 }
-                "randomUUID" => Ok(JsValue::String(random_uuid())),
+                "randomUUID" => Ok(JsValue::string(random_uuid())),
                 "randomInt" => {
                     let (min, max) = match (args.first(), args.get(1)) {
                         (Some(first), Some(second)) => {
@@ -1530,7 +1542,7 @@ impl Evaluator {
                         .unwrap_or_else(|| "hex".to_string());
                     let enc = DigestEncoding::parse(&enc_str)?;
                     let data = buffer.lock().clone();
-                    Ok(JsValue::String(compute_hash(*algorithm, &data, enc)))
+                    Ok(JsValue::string(compute_hash(*algorithm, &data, enc)))
                 }
                 _ => Err(SandboxError::RuntimeError(format!(
                     "Hash.{method} is not a function"
@@ -1554,7 +1566,7 @@ impl Evaluator {
                         .unwrap_or_else(|| "hex".to_string());
                     let enc = DigestEncoding::parse(&enc_str)?;
                     let data = buffer.lock().clone();
-                    Ok(JsValue::String(compute_hmac(*algorithm, key, &data, enc)?))
+                    Ok(JsValue::string(compute_hmac(*algorithm, key, &data, enc)?))
                 }
                 _ => Err(SandboxError::RuntimeError(format!(
                     "Hmac.{method} is not a function"
@@ -1577,15 +1589,15 @@ impl Evaluator {
                     .map_err(|e| {
                         SandboxError::RuntimeError(format!("JSON.stringify failed: {e}"))
                     })?;
-                    self.host.memory.allocate(s.len())?;
-                    Ok(JsValue::String(s))
+                    self.host.memory.ensure_room(s.len())?;
+                    Ok(JsValue::string(s))
                 }
                 "parse" => {
                     let raw = args.first().map(JsValue::to_js_string).unwrap_or_default();
                     let jv: Value = serde_json::from_str(&raw)
                         .map_err(|e| SandboxError::RuntimeError(format!("SyntaxError: {e}")))?;
                     let out = JsValue::from_json(&jv);
-                    self.host.memory.allocate(out.estimated_bytes())?;
+                    self.host.memory.check()?;
                     Ok(out)
                 }
                 _ => Err(SandboxError::RuntimeError(format!(
@@ -1626,49 +1638,49 @@ impl Evaluator {
                 "keys" => {
                     let keys = match args.first() {
                         Some(JsValue::Object(m)) => {
-                            m.keys().map(|k| JsValue::String(k.clone())).collect()
+                            m.keys().map(|k| JsValue::string(k.clone())).collect()
                         }
                         _ => Vec::new(),
                     };
-                    Ok(JsValue::Array(keys))
+                    Ok(JsValue::array(keys))
                 }
                 "values" => {
                     let vals = match args.first() {
                         Some(JsValue::Object(m)) => m.values().cloned().collect(),
                         _ => Vec::new(),
                     };
-                    Ok(JsValue::Array(vals))
+                    Ok(JsValue::array(vals))
                 }
                 "entries" => {
                     let entries = match args.first() {
                         Some(JsValue::Object(m)) => m
                             .iter()
                             .map(|(k, v)| {
-                                JsValue::Array(vec![JsValue::String(k.clone()), v.clone()])
+                                JsValue::array(vec![JsValue::string(k.clone()), v.clone()])
                             })
                             .collect(),
                         _ => Vec::new(),
                     };
-                    Ok(JsValue::Array(entries))
+                    Ok(JsValue::array(entries))
                 }
                 "assign" => {
                     let mut target = match args.first() {
-                        Some(JsValue::Object(m)) => m.clone(),
+                        Some(JsValue::Object(m)) => (**m).clone(),
                         _ => BTreeMap::new(),
                     };
                     for src in args.iter().skip(1) {
                         if let JsValue::Object(m) = src {
-                            for (k, v) in m {
+                            for (k, v) in m.iter() {
                                 target.insert(k.clone(), v.clone());
                             }
                         }
                     }
-                    Ok(JsValue::Object(target))
+                    Ok(JsValue::object(target))
                 }
                 "fromEntries" => {
                     let mut out = BTreeMap::new();
                     if let Some(JsValue::Array(items)) = args.first() {
-                        for pair in items {
+                        for pair in items.iter() {
                             if let JsValue::Array(kv) = pair {
                                 if let Some(k) = kv.first() {
                                     let v = kv.get(1).cloned().unwrap_or(JsValue::Undefined);
@@ -1677,7 +1689,7 @@ impl Evaluator {
                             }
                         }
                     }
-                    Ok(JsValue::Object(out))
+                    Ok(JsValue::object(out))
                 }
                 "freeze" => Ok(args.into_iter().next().unwrap_or(JsValue::Undefined)),
                 _ => Err(SandboxError::RuntimeError(format!(
@@ -1691,10 +1703,8 @@ impl Evaluator {
                 ))),
                 "from" => match args.first() {
                     Some(JsValue::Array(a)) => Ok(JsValue::Array(a.clone())),
-                    Some(JsValue::String(s)) => Ok(JsValue::Array(
-                        s.chars().map(|c| JsValue::String(c.to_string())).collect(),
-                    )),
-                    _ => Ok(JsValue::Array(Vec::new())),
+                    Some(JsValue::String(s)) => Ok(JsValue::array(self.chars_of(s)?)),
+                    _ => Ok(JsValue::array(Vec::new())),
                 },
                 _ => Err(SandboxError::RuntimeError(format!(
                     "Array.{method} is not a function"
@@ -1704,7 +1714,7 @@ impl Evaluator {
                 "all" => Ok(args
                     .into_iter()
                     .next()
-                    .unwrap_or(JsValue::Array(Vec::new()))),
+                    .unwrap_or(JsValue::array(Vec::new()))),
                 "resolve" => Ok(args.into_iter().next().unwrap_or(JsValue::Undefined)),
                 "reject" => {
                     let err = args
@@ -1741,8 +1751,8 @@ impl Evaluator {
                         })?,
                         _ => raw.into_bytes(),
                     };
-                    self.host.memory.allocate(bytes.len())?;
-                    Ok(JsValue::Bytes(bytes))
+                    self.host.memory.ensure_room(bytes.len())?;
+                    Ok(JsValue::bytes(bytes))
                 }
                 _ => Err(SandboxError::RuntimeError(format!(
                     "Buffer.{method} is not a function"
@@ -1889,11 +1899,11 @@ impl Evaluator {
         self.host
             .http_budget
             .charge_response_bytes(resp.raw_bytes)?;
-        self.host.memory.allocate(resp.raw_bytes)?;
+        self.host.memory.ensure_room(resp.raw_bytes)?;
 
         let mut hdr_obj = BTreeMap::new();
         for (k, v) in resp.headers {
-            hdr_obj.insert(k, JsValue::String(v));
+            hdr_obj.insert(k, JsValue::string(v));
         }
 
         let mut out = BTreeMap::new();
@@ -1901,10 +1911,10 @@ impl Evaluator {
             "status".to_string(),
             JsValue::Number(f64::from(resp.status)),
         );
-        out.insert("statusText".to_string(), JsValue::String(resp.status_text));
-        out.insert("headers".to_string(), JsValue::Object(hdr_obj));
+        out.insert("statusText".to_string(), JsValue::string(resp.status_text));
+        out.insert("headers".to_string(), JsValue::object(hdr_obj));
         out.insert("data".to_string(), JsValue::from_json(&resp.data));
-        Ok(JsValue::Object(out))
+        Ok(JsValue::object(out))
     }
 
     fn call_bytes_method(
@@ -1920,13 +1930,28 @@ impl Evaluator {
                     .map(JsValue::to_js_string)
                     .unwrap_or_else(|| "utf8".to_string());
                 let encoded = JsValue::encode_bytes(bytes, &enc)?;
-                self.host.memory.allocate(encoded.len())?;
-                Ok(JsValue::String(encoded))
+                self.host.memory.ensure_room(encoded.len())?;
+                Ok(JsValue::string(encoded))
             }
             _ => Err(SandboxError::RuntimeError(format!(
                 "Buffer.{method} is not a function"
             ))),
         }
+    }
+
+    /// The characters of `s` as one-character strings, once they fit in the
+    /// memory limit: a script can ask for this of a string near the limit.
+    fn chars_of(&self, s: &str) -> Result<Vec<JsValue>, SandboxError> {
+        self.ensure_room_for_strings(s.len(), s.chars().count())?;
+        Ok(s.chars().map(|c| JsValue::string(c.to_string())).collect())
+    }
+
+    /// Fails unless `count` new strings of `bytes` characters in all, and the
+    /// array slots holding them, fit in the memory limit.
+    fn ensure_room_for_strings(&self, bytes: usize, count: usize) -> Result<(), SandboxError> {
+        self.host
+            .memory
+            .ensure_room(bytes.saturating_add(count.saturating_mul(size_of::<JsValue>())))
     }
 
     fn call_string_method(
@@ -1937,11 +1962,11 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         let arg0 = args.first().map(JsValue::to_js_string).unwrap_or_default();
         Ok(match method {
-            "trim" => JsValue::String(s.trim().to_string()),
-            "trimStart" => JsValue::String(s.trim_start().to_string()),
-            "trimEnd" => JsValue::String(s.trim_end().to_string()),
-            "toLowerCase" => JsValue::String(s.to_lowercase()),
-            "toUpperCase" => JsValue::String(s.to_uppercase()),
+            "trim" => JsValue::string(s.trim().to_string()),
+            "trimStart" => JsValue::string(s.trim_start().to_string()),
+            "trimEnd" => JsValue::string(s.trim_end().to_string()),
+            "toLowerCase" => JsValue::string(s.to_lowercase()),
+            "toUpperCase" => JsValue::string(s.to_uppercase()),
             "includes" => JsValue::Bool(s.contains(&arg0)),
             "startsWith" => JsValue::Bool(s.starts_with(&arg0)),
             "endsWith" => JsValue::Bool(s.ends_with(&arg0)),
@@ -1952,27 +1977,36 @@ impl Evaluator {
                 JsValue::Number(idx)
             }
             "split" => {
-                let parts: Vec<JsValue> = if arg0.is_empty() {
-                    s.chars().map(|c| JsValue::String(c.to_string())).collect()
+                if arg0.is_empty() {
+                    JsValue::array(self.chars_of(s)?)
                 } else {
-                    s.split(&arg0)
-                        .map(|p| JsValue::String(p.to_string()))
-                        .collect()
-                };
-                self.host.memory.allocate(parts.len().saturating_mul(24))?;
-                JsValue::Array(parts)
+                    let count = s.matches(arg0.as_str()).count() + 1;
+                    self.ensure_room_for_strings(s.len(), count)?;
+                    JsValue::array(
+                        s.split(&arg0)
+                            .map(|p| JsValue::string(p.to_string()))
+                            .collect(),
+                    )
+                }
             }
             "replace" => {
                 let arg1 = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
                 let out = s.replacen(&arg0, &arg1, 1);
-                self.host.memory.allocate(out.len())?;
-                JsValue::String(out)
+                self.host.memory.ensure_room(out.len())?;
+                JsValue::string(out)
             }
             "replaceAll" => {
                 let arg1 = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+                let matches = if arg0.is_empty() {
+                    s.chars().count() + 1
+                } else {
+                    s.matches(arg0.as_str()).count()
+                };
+                self.host
+                    .memory
+                    .ensure_room(s.len().saturating_add(matches.saturating_mul(arg1.len())))?;
                 let out = s.replace(&arg0, &arg1);
-                self.host.memory.allocate(out.len())?;
-                JsValue::String(out)
+                JsValue::string(out)
             }
             "repeat" => {
                 let count_f = args.first().map(JsValue::to_number).unwrap_or(0.0);
@@ -1983,8 +2017,8 @@ impl Evaluator {
                 }
                 let count = count_f as usize;
                 let total = s.len().saturating_mul(count);
-                self.host.memory.allocate(total)?;
-                JsValue::String(s.repeat(count))
+                self.host.memory.ensure_room(total)?;
+                JsValue::string(s.repeat(count))
             }
             "slice" | "substring" => {
                 let chars: Vec<char> = s.chars().collect();
@@ -2008,16 +2042,15 @@ impl Evaluator {
                 } else {
                     String::new()
                 };
-                self.host.memory.allocate(out.len())?;
-                JsValue::String(out)
+                JsValue::string(out)
             }
             "concat" => {
                 let mut out = s.to_string();
                 for a in &args {
                     out.push_str(&a.to_js_string());
                 }
-                self.host.memory.allocate(out.len())?;
-                JsValue::String(out)
+                self.host.memory.ensure_room(out.len())?;
+                JsValue::string(out)
             }
             _ => {
                 return Err(SandboxError::RuntimeError(format!(
@@ -2038,7 +2071,6 @@ impl Evaluator {
         match method {
             "push" => {
                 for v in args {
-                    self.host.memory.allocate(v.estimated_bytes())?;
                     arr.push(v);
                 }
                 *mutated = true;
@@ -2053,16 +2085,19 @@ impl Evaluator {
                     .first()
                     .map(JsValue::to_js_string)
                     .unwrap_or_else(|| ",".to_string());
-                let out = arr
+                let parts = arr
                     .iter()
                     .map(|v| match v {
                         JsValue::Null | JsValue::Undefined => String::new(),
                         other => other.to_js_string(),
                     })
-                    .collect::<Vec<_>>()
-                    .join(&sep);
-                self.host.memory.allocate(out.len())?;
-                Ok(JsValue::String(out))
+                    .collect::<Vec<_>>();
+                let total = parts.iter().map(String::len).fold(
+                    sep.len().saturating_mul(parts.len().saturating_sub(1)),
+                    usize::saturating_add,
+                );
+                self.host.memory.ensure_room(total)?;
+                Ok(JsValue::string(parts.join(&sep)))
             }
             "includes" => {
                 let needle = args.first().unwrap_or(&JsValue::Undefined);
@@ -2097,33 +2132,35 @@ impl Evaluator {
                 } else {
                     Vec::new()
                 };
-                Ok(JsValue::Array(slice))
+                Ok(JsValue::array(slice))
             }
             "concat" => {
                 let mut out = arr.clone();
                 for a in args {
                     match a {
-                        JsValue::Array(items) => out.extend(items),
+                        JsValue::Array(items) => out.extend(items.into_inner()),
                         other => out.push(other),
                     }
                 }
-                self.host.memory.allocate(out.len().saturating_mul(24))?;
-                Ok(JsValue::Array(out))
+                self.host
+                    .memory
+                    .ensure_room(out.len().saturating_mul(size_of::<JsValue>()))?;
+                Ok(JsValue::array(out))
             }
             "reverse" => {
                 arr.reverse();
                 *mutated = true;
-                Ok(JsValue::Array(arr.clone()))
+                Ok(JsValue::array(arr.clone()))
             }
             "flat" => {
                 let mut out = Vec::new();
                 for item in arr.iter() {
                     match item {
-                        JsValue::Array(inner) => out.extend(inner.clone()),
+                        JsValue::Array(inner) => out.extend(inner.iter().cloned()),
                         other => out.push(other.clone()),
                     }
                 }
-                Ok(JsValue::Array(out))
+                Ok(JsValue::array(out))
             }
             "map" => {
                 let Some(JsValue::Function(cb)) = args.first() else {
@@ -2139,7 +2176,7 @@ impl Evaluator {
                         .await?;
                     out.push(mapped);
                 }
-                Ok(JsValue::Array(out))
+                Ok(JsValue::array(out))
             }
             "filter" => {
                 let Some(JsValue::Function(cb)) = args.first() else {
@@ -2157,7 +2194,7 @@ impl Evaluator {
                         out.push(item.clone());
                     }
                 }
-                Ok(JsValue::Array(out))
+                Ok(JsValue::array(out))
             }
             "reduce" => {
                 let Some(JsValue::Function(cb)) = args.first() else {

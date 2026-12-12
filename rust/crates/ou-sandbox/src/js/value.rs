@@ -2,7 +2,8 @@
 
 use crate::crypto_host::HashAlgorithm;
 use crate::error::SandboxError;
-use crate::js::ast::Stmt;
+use crate::js::ast::{Expr, Stmt};
+use crate::js::heap::{self, Tracked, BINDING_BYTES};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use parking_lot::Mutex;
@@ -17,6 +18,15 @@ pub struct EnvFrame {
     pub vars: BTreeMap<String, JsValue>,
     /// Optional enclosing scope.
     pub parent: Option<Arc<Mutex<EnvFrame>>>,
+    /// Bytes charged for the bindings themselves (their values' payloads are
+    /// tracked by the values).
+    charged: usize,
+}
+
+impl Drop for EnvFrame {
+    fn drop(&mut self) {
+        heap::release(self.charged);
+    }
 }
 
 impl EnvFrame {
@@ -25,12 +35,21 @@ impl EnvFrame {
         Arc::new(Mutex::new(Self {
             vars: BTreeMap::new(),
             parent: Some(parent),
+            charged: 0,
         }))
     }
 
     /// Declares or overwrites a variable in the current frame.
     pub fn define(frame: &Arc<Mutex<Self>>, name: String, value: JsValue) {
-        frame.lock().vars.insert(name, value);
+        frame.lock().bind(name, value);
+    }
+
+    fn bind(&mut self, name: String, value: JsValue) {
+        let bytes = BINDING_BYTES.saturating_add(name.len());
+        if self.vars.insert(name, value).is_none() {
+            heap::charge(bytes);
+            self.charged = self.charged.saturating_add(bytes);
+        }
     }
 
     /// Looks up a variable along the lexical scope chain.
@@ -60,7 +79,7 @@ impl EnvFrame {
             };
             cursor = next;
         }
-        frame.lock().vars.insert(name.to_string(), value);
+        frame.lock().bind(name.to_string(), value);
     }
 }
 
@@ -68,9 +87,9 @@ impl EnvFrame {
 #[derive(Debug, Clone)]
 pub struct JsFunction {
     /// Parameter list with optional default expressions.
-    pub params: Vec<(String, Option<crate::js::ast::Expr>)>,
-    /// Function body statements.
-    pub body: Vec<Stmt>,
+    pub params: Arc<Vec<(String, Option<Expr>)>>,
+    /// Function body statements, shared by every copy of the function.
+    pub body: Arc<Vec<Stmt>>,
     /// Captured lexical closure environment.
     pub closure: Arc<Mutex<EnvFrame>>,
 }
@@ -144,13 +163,13 @@ pub enum JsValue {
     /// IEEE-754 double
     Number(f64),
     /// UTF-8 string
-    String(String),
+    String(Tracked<String>),
     /// Byte buffer (`crypto.randomBytes`, `Buffer.from`)
-    Bytes(Vec<u8>),
+    Bytes(Tracked<Vec<u8>>),
     /// Ordered array
-    Array(Vec<JsValue>),
+    Array(Tracked<Vec<JsValue>>),
     /// Plain object map
-    Object(BTreeMap<String, JsValue>),
+    Object(Tracked<BTreeMap<String, JsValue>>),
     /// User closure
     Function(JsFunction),
     /// Native host capability or method
@@ -158,6 +177,26 @@ pub enum JsValue {
 }
 
 impl JsValue {
+    /// A string value.
+    pub fn string(value: impl Into<String>) -> Self {
+        Self::String(Tracked::new(value.into()))
+    }
+
+    /// A byte buffer value.
+    pub fn bytes(value: Vec<u8>) -> Self {
+        Self::Bytes(Tracked::new(value))
+    }
+
+    /// An array value.
+    pub fn array(items: Vec<JsValue>) -> Self {
+        Self::Array(Tracked::new(items))
+    }
+
+    /// An object value.
+    pub fn object(entries: BTreeMap<String, JsValue>) -> Self {
+        Self::Object(Tracked::new(entries))
+    }
+
     /// JavaScript `typeof` string.
     pub fn type_of(&self) -> &'static str {
         match self {
@@ -237,7 +276,7 @@ impl JsValue {
                     n.to_string()
                 }
             }
-            Self::String(s) => s.clone(),
+            Self::String(s) => s.to_string(),
             Self::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
             Self::Array(items) => items
                 .iter()
@@ -279,7 +318,7 @@ impl JsValue {
     /// Extracts raw bytes for crypto operations.
     pub fn to_raw_bytes(&self) -> Vec<u8> {
         match self {
-            Self::Bytes(b) => b.clone(),
+            Self::Bytes(b) => b.to_vec(),
             other => other.to_js_string().into_bytes(),
         }
     }
@@ -290,8 +329,8 @@ impl JsValue {
             (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Number(a), Self::Number(b)) => a == b,
-            (Self::String(a), Self::String(b)) => a == b,
-            (Self::Bytes(a), Self::Bytes(b)) => a == b,
+            (Self::String(a), Self::String(b)) => a.as_str() == b.as_str(),
+            (Self::Bytes(a), Self::Bytes(b)) => a.as_slice() == b.as_slice(),
             _ => false,
         }
     }
@@ -342,9 +381,9 @@ impl JsValue {
             Value::Null => Self::Null,
             Value::Bool(b) => Self::Bool(*b),
             Value::Number(n) => Self::Number(n.as_f64().unwrap_or(0.0)),
-            Value::String(s) => Self::String(s.clone()),
-            Value::Array(arr) => Self::Array(arr.iter().map(Self::from_json).collect()),
-            Value::Object(map) => Self::Object(
+            Value::String(s) => Self::string(s.as_str()),
+            Value::Array(arr) => Self::array(arr.iter().map(Self::from_json).collect()),
+            Value::Object(map) => Self::object(
                 map.iter()
                     .map(|(k, v)| (k.clone(), Self::from_json(v)))
                     .collect(),
@@ -369,8 +408,8 @@ impl JsValue {
                         .or(Some(Value::Null))
                 }
             }
-            Self::String(s) => Some(Value::String(s.clone())),
-            Self::Bytes(b) => Some(Value::String(STANDARD.encode(b))),
+            Self::String(s) => Some(Value::String(s.to_string())),
+            Self::Bytes(b) => Some(Value::String(STANDARD.encode(b.as_slice()))),
             Self::Array(items) => Some(Value::Array(
                 items
                     .iter()
@@ -379,7 +418,7 @@ impl JsValue {
             )),
             Self::Object(map) => {
                 let mut out = Map::new();
-                for (k, v) in map {
+                for (k, v) in map.iter() {
                     if let Some(jv) = v.to_json() {
                         out.insert(k.clone(), jv);
                     }

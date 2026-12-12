@@ -121,17 +121,48 @@ impl MemoryTracker {
                 attempted_bytes: next,
             });
         }
-        let mut peak = self.peak_bytes.load(Ordering::SeqCst);
-        while next > peak {
-            match self.peak_bytes.compare_exchange_weak(
-                peak,
-                next,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => break,
-                Err(actual) => peak = actual,
-            }
+        self.peak_bytes.fetch_max(next, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Accounts for `bytes` the script now holds, even past the limit: the
+    /// script's next step fails then (see `HostRuntime::check_budget`).
+    pub fn record(&self, bytes: usize) {
+        let next = self
+            .current_bytes
+            .fetch_add(bytes, Ordering::SeqCst)
+            .saturating_add(bytes);
+        self.peak_bytes.fetch_max(next, Ordering::SeqCst);
+    }
+
+    /// Accounts for `bytes` the script no longer holds.
+    pub fn release(&self, bytes: usize) {
+        let _ = self
+            .current_bytes
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                Some(current.saturating_sub(bytes))
+            });
+    }
+
+    /// Bytes the script holds now.
+    pub fn current_bytes(&self) -> usize {
+        self.current_bytes.load(Ordering::SeqCst)
+    }
+
+    /// Fails with `MemoryLimitExceeded` if the script holds more than the limit.
+    pub fn check(&self) -> Result<(), SandboxError> {
+        self.ensure_room(0)
+    }
+
+    /// Fails with `MemoryLimitExceeded` unless `bytes` more fit in the limit:
+    /// checked before a host operation builds a result of that size.
+    pub fn ensure_room(&self, bytes: usize) -> Result<(), SandboxError> {
+        let next = self.current_bytes().saturating_add(bytes);
+        if next > self.limit_bytes {
+            return Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+                attempted_bytes: next,
+            });
         }
         Ok(())
     }
@@ -321,7 +352,8 @@ impl HostRuntime {
         }
     }
 
-    /// Checks wall-clock deadline and consumes `cost` fuel units.
+    /// Checks the wall-clock deadline and the memory the script holds, and
+    /// consumes `cost` fuel units.
     pub fn check_budget(&self, cost: u64) -> Result<(), SandboxError> {
         if Instant::now() >= self.deadline {
             self.timers.cancel_all();
@@ -329,6 +361,7 @@ impl HostRuntime {
                 timeout_ms: self.timeout_ms,
             });
         }
+        self.memory.check()?;
         self.fuel.consume(cost)
     }
 

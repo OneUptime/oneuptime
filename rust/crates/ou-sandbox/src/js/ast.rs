@@ -1,5 +1,7 @@
 //! Abstract Syntax Tree definitions for the bounded ECMAScript subset in `ou-sandbox`.
 
+use std::sync::Arc;
+
 /// Variable declaration binding target.
 #[derive(Debug, Clone)]
 pub enum BindingPattern {
@@ -26,9 +28,9 @@ pub enum Stmt {
         /// Function name.
         name: String,
         /// Parameter names with optional default expressions.
-        params: Vec<(String, Option<Expr>)>,
+        params: Arc<Vec<(String, Option<Expr>)>>,
         /// Function body statements.
-        body: Vec<Stmt>,
+        body: Arc<Vec<Stmt>>,
     },
     /// Lexical block `{ ... }`.
     Block(Vec<Stmt>),
@@ -158,9 +160,9 @@ pub enum Expr {
     /// Function or arrow expression.
     Function {
         /// Parameters with optional default values.
-        params: Vec<(String, Option<Expr>)>,
+        params: Arc<Vec<(String, Option<Expr>)>>,
         /// Body statements.
-        body: Vec<Stmt>,
+        body: Arc<Vec<Stmt>>,
     },
     /// Unary operator (`!`, `-`, `+`, `typeof`, `void`).
     Unary {
