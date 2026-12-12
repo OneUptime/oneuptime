@@ -831,6 +831,141 @@ async fn a_csv_never_hands_a_spreadsheet_a_formula_or_a_browser_a_page(
 }
 
 #[tokio::test]
+async fn audit_log_and_cloud_cost_reads_take_what_their_rows_and_bodies_hold(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const NO_TYPE: &str = "55555555-5555-5555-5555-555555555555";
+    const BLANK_TYPE: &str = "66666666-6666-6666-6666-666666666666";
+    const ACCOUNT: &str = "77777777-7777-7777-7777-777777777777";
+    let mock = MockClickHouse::start(|req| {
+        if req.contains(NO_TYPE) && req.contains("AuditLogV2") {
+            return (200, ndjson(&[json!({"_id": NO_TYPE, "resourceId": "r-1"})]));
+        }
+        if req.contains(BLANK_TYPE) && req.contains("AuditLogV2") {
+            return (
+                200,
+                ndjson(&[json!({"_id": BLANK_TYPE, "resourceType": "", "resourceId": "r-1"})]),
+            );
+        }
+        if req.contains("groupKey") {
+            return (
+                200,
+                ndjson(&[json!({"groupKey": "EC2", "billedCost": "12.5", "effectiveCost": null})]),
+            );
+        }
+        if req.contains("CloudCostV1") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "day": "2026-05-01",
+                    "billedCost": 3,
+                    "tags": {"team": "core"},
+                    "cloudAccountId": ACCOUNT
+                })]),
+            );
+        }
+        (200, ndjson(&[json!({"count": "4"})]))
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    // A count sent no body counts every row.
+    let (status, body) = send_json(&router, Method::POST, "/logs/count", &hdrs, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body)?, json!({"count": 4}));
+
+    // An entry that names no resource type names no record.
+    for id in [NO_TYPE, BLANK_TYPE] {
+        let (status, body) = send_json(
+            &router,
+            Method::GET,
+            &format!("/audit-log/{id}/related-record-names"),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"records": {}})
+        );
+    }
+
+    // Figures ClickHouse sends as text are read as numbers, and none as 0.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &hdrs,
+        Some(json!({"cloudAccountIds": null})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let breakdown: Value = serde_json::from_str(&body)?;
+    assert_eq!(
+        breakdown["items"],
+        json!([{"key": "EC2", "billedCost": 12.5, "effectiveCost": 0.0}])
+    );
+    assert_eq!(breakdown["totalBilledCost"], json!(12.5));
+
+    // The export, of the accounts asked for, with each row's tags.
+    let (status, headers, csv) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/cloud-cost/export",
+        &hdrs,
+        Some(json!({"period": "this-month", "cloudAccountIds": [ACCOUNT]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert_eq!(
+        headers.get("x-focus-version").and_then(|v| v.to_str().ok()),
+        Some("1.2")
+    );
+    assert!(csv.contains("\"{\"\"team\"\":\"\"core\"\"}\""), "{csv}");
+    assert!(mock.last_request().is_some_and(|r| r.contains(ACCOUNT)));
+
+    // cloudAccountIds must be a list of IDs.
+    for (path, ids, message) in [
+        (
+            "/cloud-cost/export",
+            json!("all"),
+            "Send cloudAccountIds as a list of IDs.",
+        ),
+        (
+            "/cloud-cost/breakdown",
+            json!({"id": ACCOUNT}),
+            "Send cloudAccountIds as a list of IDs.",
+        ),
+        (
+            "/cloud-cost/export",
+            json!([123]),
+            "Send each of cloudAccountIds as an ID.",
+        ),
+    ] {
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &hdrs,
+            Some(json!({"cloudAccountIds": ids})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(serde_json::from_str::<Value>(&body)?["message"], message);
+    }
+
+    // CSV columns named by nobody are the rows' keys, a row that is no object
+    // giving empty cells.
+    let csv = rows_to_csv(
+        &[],
+        &[json!({"b": 2, "a": "x"}), json!(5), json!({"c": true})],
+    );
+    assert_eq!(csv, "a,b,c\nx,2,\n,,\n,,true\n");
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_aggregate_is_answered_from_the_cache_only_for_the_same_question(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|_| {

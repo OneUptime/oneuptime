@@ -8,7 +8,7 @@ use crate::scope::{
 };
 use crate::{AnalyticsApiError, AnalyticsApiState};
 use axum::extract::{Path, Query as AxumQuery, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -49,10 +49,10 @@ pub struct ListQueryParams {
 pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
     let mut router = Router::new();
 
-    for table in ch_tables().iter().filter(|t| t.crud_api_path.is_some()) {
-        let Some(path) = table.crud_api_path else {
-            continue;
-        };
+    let crud_tables = ch_tables()
+        .iter()
+        .filter_map(|table| table.crud_api_path.map(|path| (table, path)));
+    for (table, path) in crud_tables {
         let table_ref: &'static ChTableDescriptor = table;
 
         router = router
@@ -342,10 +342,7 @@ async fn handle_aggregate(
     }
 
     let mut data: Vec<Value> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let Some(obj) = row.as_object() else {
-            continue;
-        };
+    for obj in rows.iter().filter_map(Value::as_object) {
         let Some(ts_val) = obj.get(&req.aggregation_timestamp_column_name) else {
             continue;
         };
@@ -365,11 +362,11 @@ async fn handle_aggregate(
         let mut item = Map::new();
         item.insert("timestamp".to_string(), ts_val.clone());
         item.insert("value".to_string(), num_val);
-        for g in &group_cols {
-            if let Some(v) = obj.get(g) {
-                item.insert(g.clone(), v.clone());
-            }
-        }
+        item.extend(
+            group_cols
+                .iter()
+                .filter_map(|g| obj.get(g).map(|v| (g.clone(), v.clone()))),
+        );
         data.push(Value::Object(item));
     }
 
@@ -705,22 +702,23 @@ async fn ensure_row_reachable_for_write(
         return Ok(());
     }
 
-    // Not in write scope: check read scope to choose 422 vs 404
+    // Not in write scope: check read scope to choose 422 vs 404. The write was
+    // authorized, and a write's authorization holds the read's
+    // (`checkModelLevelReadForWrite`), so the read's is too.
     let mut read_query = Map::new();
     read_query.insert("_id".to_string(), Value::String(id.to_string()));
-    if authorize_and_scope_query(caller, table, OperationKind::Read, &mut read_query, &[]).is_ok() {
-        let exists_read = gen.to_exists_statement(&read_query)?;
-        let read_rows = state
-            .client
-            .query_statement_json_values(&exists_read.statement, &exists_read.settings)
-            .await?;
-        if !read_rows.is_empty() {
-            return Err(AnalyticsApiError::NotAuthorized(format!(
-                "You can read this {} but do not have permission to {} it.",
-                table.singular_name,
-                op.as_str()
-            )));
-        }
+    authorize_and_scope_query(caller, table, OperationKind::Read, &mut read_query, &[])?;
+    let exists_read = gen.to_exists_statement(&read_query)?;
+    let read_rows = state
+        .client
+        .query_statement_json_values(&exists_read.statement, &exists_read.settings)
+        .await?;
+    if !read_rows.is_empty() {
+        return Err(AnalyticsApiError::NotAuthorized(format!(
+            "You can read this {} but do not have permission to {} it.",
+            table.singular_name,
+            op.as_str()
+        )));
     }
 
     Err(AnalyticsApiError::NotFound(format!(
@@ -744,8 +742,7 @@ async fn handle_audit_log_related_record_names(
         ));
     }
     let caller = parse_caller_headers(&headers)?;
-    let table = find_ch_table("AuditLogV2")
-        .ok_or_else(|| AnalyticsApiError::Internal("AuditLogV2 missing from Schema-IR".into()))?;
+    let table = schema_table("AuditLogV2")?;
 
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(id.clone()));
@@ -802,8 +799,7 @@ async fn handle_cloud_cost_breakdown(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let caller = parse_caller_headers(&headers)?;
-    let table = find_ch_table("CloudCostV1")
-        .ok_or_else(|| AnalyticsApiError::Internal("CloudCostV1 missing from Schema-IR".into()))?;
+    let table = schema_table("CloudCostV1")?;
 
     let safe_body = copy_safe_json_value(&raw_body);
     let body = safe_body.as_object().cloned().unwrap_or_default();
@@ -906,7 +902,7 @@ async fn handle_cloud_cost_breakdown(
                 start_day.format("%Y-%m-%d"),
                 end_day.format("%Y-%m-%d")
             ),
-            None,
+            false,
         ));
     }
 
@@ -931,8 +927,7 @@ async fn handle_cloud_cost_export(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let caller = parse_caller_headers(&headers)?;
-    let table = find_ch_table("CloudCostV1")
-        .ok_or_else(|| AnalyticsApiError::Internal("CloudCostV1 missing from Schema-IR".into()))?;
+    let table = schema_table("CloudCostV1")?;
 
     let safe_body = copy_safe_json_value(&raw_body);
     let body = safe_body.as_object().cloned().unwrap_or_default();
@@ -989,8 +984,7 @@ async fn handle_cloud_cost_export(
         let day_str = row.get("day").and_then(Value::as_str).unwrap_or("");
         let tags_json = row
             .get("tags")
-            .map(|v| serde_json::to_string(v).unwrap_or_default())
-            .unwrap_or_else(|| "{}".to_string());
+            .map_or_else(|| "{}".to_string(), Value::to_string);
         let fields = [
             value_to_csv_cell(row.get("billedCost")),
             value_to_csv_cell(row.get("effectiveCost")),
@@ -1019,12 +1013,19 @@ async fn handle_cloud_cost_export(
         start_day.format("%Y-%m-%d"),
         end_day.format("%Y-%m-%d")
     );
-    Ok(csv_response(csv, &filename, Some(CLOUD_COST_FOCUS_VERSION)))
+    Ok(csv_response(csv, &filename, true))
 }
 
 // ============================================================================
 // Shared Parsing, Compilation & CSV Helpers
 // ============================================================================
+
+/// A table every build of the schema IR holds.
+fn schema_table(name: &str) -> Result<&'static ChTableDescriptor, AnalyticsApiError> {
+    find_ch_table(name).ok_or(AnalyticsApiError::Internal(format!(
+        "{name} missing from Schema-IR"
+    )))
+}
 
 fn compile_table_aggregate(
     table: &'static ChTableDescriptor,
@@ -1480,21 +1481,19 @@ fn list_csv_response(csv: String) -> Response {
         .into_response()
 }
 
-fn csv_response(csv: String, filename: &str, focus_version: Option<&str>) -> Response {
-    let mut builder = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{filename}\""),
-        )
-        .header(header::CACHE_CONTROL, "no-store");
-    if let Some(fv) = focus_version {
-        if let Ok(hv) = HeaderValue::from_str(fv) {
-            builder = builder.header("X-FOCUS-Version", hv);
-        }
-    }
-    builder
-        .body(axum::body::Body::from(csv))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+fn csv_response(csv: String, filename: &str, focus_version: bool) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        focus_version.then_some([("X-FOCUS-Version", CLOUD_COST_FOCUS_VERSION)]),
+        csv,
+    )
+        .into_response()
 }
