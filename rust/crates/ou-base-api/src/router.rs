@@ -1,7 +1,7 @@
 //! Generic `BaseApiRouter` factory mounting CRUD HTTP routes for all 659 CRUD-enabled
 //! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
 
-use crate::auth::{authenticate_request, AuthRequestInput, AuthResolver};
+use crate::auth::{authenticate_request, extract_request_id, AuthRequestInput, AuthResolver};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -17,8 +17,8 @@ use ou_db_pg::{
 };
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_wire::{
-    deserialize_value, format_fields_left_out, is_valid_request_id, serialize_value, ErrorField,
-    ListData, PaginationQuery, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, HEADER_REQUEST_ID, LIMIT_MAX,
+    deserialize_value, format_fields_left_out, serialize_value, ErrorField, ListData,
+    PaginationQuery, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, LIMIT_MAX,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -394,16 +394,6 @@ fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, DbError> {
     }
 }
 
-fn req_id_from_headers(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("x-request-id")
-        .or_else(|| headers.get(HEADER_REQUEST_ID))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| is_valid_request_id(s))
-        .map(ToString::to_string)
-}
-
 fn json_response(
     status: StatusCode,
     body: Value,
@@ -529,7 +519,7 @@ async fn handle_create(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -592,7 +582,7 @@ async fn handle_get_list(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -721,7 +711,7 @@ async fn handle_count(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -754,7 +744,7 @@ async fn handle_count_by_group(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -811,7 +801,7 @@ async fn handle_get_item(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let id = match validate_uuid(&id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -859,7 +849,7 @@ async fn handle_update_item(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let id = match validate_uuid(&id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -928,7 +918,7 @@ async fn handle_delete_item(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let id = match validate_uuid(&id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -966,7 +956,7 @@ async fn handle_markdown_files(
     headers: HeaderMap,
     qp: HashMap<String, String>,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let props = match auth_for(state, headers, qp, None).await {
         Ok(p) => p,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -1048,7 +1038,7 @@ async fn handle_record_ownership(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -1091,7 +1081,7 @@ async fn handle_move_item(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),

@@ -11,7 +11,7 @@
 //!    project existence (`405`), blocked project (`403`), and SSO checks (`406`)
 
 use async_trait::async_trait;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::{
     validate_uuid, DbError, InteractionProps, PlanType, UserGlobalAccessPermission,
@@ -225,12 +225,11 @@ pub fn extract_project_id_raw(input: &AuthRequestInput) -> Option<String> {
     {
         return Some(v.trim().to_string());
     }
-    if let Some(v) = header_str(&input.headers, HEADER_TENANT_ID).filter(|s| !s.trim().is_empty()) {
-        return Some(v.trim().to_string());
+    if let Some(v) = node_header(&input.headers, HEADER_TENANT_ID).filter(|s| !s.is_empty()) {
+        return Some(v);
     }
-    if let Some(v) = header_str(&input.headers, HEADER_PROJECT_ID).filter(|s| !s.trim().is_empty())
-    {
-        return Some(v.trim().to_string());
+    if let Some(v) = node_header(&input.headers, HEADER_PROJECT_ID).filter(|s| !s.is_empty()) {
+        return Some(v);
     }
     if let Some(v) = input
         .body
@@ -266,7 +265,8 @@ pub fn extract_user_access_token(headers: &HeaderMap) -> Option<String> {
     if let Some(cookie) = extract_cookie_value(headers, COOKIE_USER_TOKEN) {
         return Some(cookie);
     }
-    let auth = header_str(headers, "authorization")?;
+    // Node keeps the first of repeated `Authorization` headers and drops the rest.
+    let auth = headers.get(http::header::AUTHORIZATION).map(node_value)?;
     let token = auth.strip_prefix("Bearer ")?.trim();
     if token.is_empty() {
         None
@@ -279,19 +279,27 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
+/// One header line's value as Node reads it: its bytes as Latin-1, without the spaces and tabs
+/// around it.
+fn node_value(value: &HeaderValue) -> String {
+    let text: String = value.as_bytes().iter().copied().map(char::from).collect();
+    text.trim_matches([' ', '\t']).to_string()
+}
+
+/// `req.headers[name]` as Node reads it: the lines of a repeated header joined with `", "`. Two
+/// API keys, tenant IDs, request IDs or MCP tokens so make one value that is none of them.
+fn node_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let lines: Vec<String> = headers.get_all(name).iter().map(node_value).collect();
+    (!lines.is_empty()).then(|| lines.join(", "))
+}
+
 fn is_multi_tenant_header(headers: &HeaderMap) -> bool {
     header_str(headers, HEADER_MULTI_TENANT).is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
-fn extract_request_id(headers: &HeaderMap) -> Option<String> {
-    let raw = header_str(headers, "x-request-id")
-        .or_else(|| header_str(headers, HEADER_REQUEST_ID))?
-        .trim();
-    if is_valid_request_id(raw) {
-        Some(raw.to_string())
-    } else {
-        None
-    }
+/// The request's ID, when the `X-Request-Id` it came with is one OneUptime keeps (`RequestId`).
+pub(crate) fn extract_request_id(headers: &HeaderMap) -> Option<String> {
+    node_header(headers, HEADER_REQUEST_ID).filter(|id| is_valid_request_id(id))
 }
 
 fn user_blocked() -> DbError {
@@ -337,8 +345,8 @@ async fn authenticate(
     input: &AuthRequestInput,
 ) -> Result<InteractionProps, DbError> {
     // Precedence 1: `x-oneuptime-mcp-delegation` (exclusive; claims request on presence)
-    if input.headers.contains_key(HEADER_MCP_DELEGATION) {
-        return authenticate_mcp_delegation(resolver, &input.headers).await;
+    if let Some(token) = node_header(&input.headers, HEADER_MCP_DELEGATION) {
+        return authenticate_mcp_delegation(resolver, &input.headers, &token).await;
     }
 
     // Precedence 2: `ProjectMiddleware` tenant extraction + mutual exclusion
@@ -353,9 +361,8 @@ async fn authenticate(
     };
 
     // Precedence 3: `apikey` header (presence claims request -> never falls through!)
-    if input.headers.contains_key(HEADER_API_KEY) {
-        return authenticate_api_key(resolver, &input.headers, validated_tenant, multi_tenant)
-            .await;
+    if let Some(raw_key) = node_header(&input.headers, HEADER_API_KEY) {
+        return authenticate_api_key(resolver, &raw_key, validated_tenant, multi_tenant).await;
     }
 
     // Precedence 4: User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous `Public`)
@@ -371,6 +378,7 @@ async fn authenticate(
 async fn authenticate_mcp_delegation(
     resolver: &dyn AuthResolver,
     headers: &HeaderMap,
+    raw_token: &str,
 ) -> Result<InteractionProps, DbError> {
     if !resolver.is_mcp_oauth_enabled().await {
         return Err(DbError::NotAuthenticated(
@@ -382,9 +390,6 @@ async fn authenticate_mcp_delegation(
             "A request cannot carry both an API key and an MCP delegation token.".to_string(),
         ));
     }
-    let raw_token = header_str(headers, HEADER_MCP_DELEGATION).ok_or_else(|| {
-        DbError::NotAuthenticated("The MCP delegation token is invalid or has expired.".to_string())
-    })?;
     let claims = resolver.verify_mcp_delegation(raw_token).await?;
     if resolver.is_user_blocked(&claims.user_id).await? {
         return Err(user_blocked());
@@ -434,15 +439,12 @@ async fn authenticate_mcp_delegation(
 /// A request made with an `apikey` header (`ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware`).
 async fn authenticate_api_key(
     resolver: &dyn AuthResolver,
-    headers: &HeaderMap,
+    raw_key: &str,
     validated_tenant: Option<String>,
     multi_tenant: bool,
 ) -> Result<InteractionProps, DbError> {
-    let raw_key = header_str(headers, HEADER_API_KEY)
-        .map(str::trim)
-        .unwrap_or("");
-    let key_uuid =
-        Uuid::parse_str(raw_key).map_err(|_| DbError::BadData("Invalid API Key".to_string()))?;
+    let key_uuid = Uuid::parse_str(raw_key.trim())
+        .map_err(|_| DbError::BadData("Invalid API Key".to_string()))?;
     let Some(resolved) = resolver.resolve_api_key(key_uuid).await? else {
         return Err(DbError::BadData("Invalid API Key".to_string()));
     };
@@ -1899,6 +1901,90 @@ mod tests {
                 "Master Admin user not found. Please make sure you have created a master admin user."
                     .to_string()
             )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repeated_header_is_read_as_node_reads_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let resolver = setup_resolver()?;
+
+        // One request ID is kept; Node joins two into one value that is not a request ID.
+        let id = HeaderValue::from_static("deadbeef-0001");
+        let once =
+            authenticate_request(&resolver, &request(&[("x-request-id", id.clone())])).await?;
+        assert_eq!(once.request_id.as_deref(), Some("deadbeef-0001"));
+        let twice = authenticate_request(
+            &resolver,
+            &request(&[("x-request-id", id.clone()), ("x-request-id", id)]),
+        )
+        .await?;
+        assert_eq!(twice.request_id, None);
+
+        // Two API keys, even one key twice, are not an API key.
+        let key = HeaderValue::from_static(K1);
+        assert_eq!(
+            refusal(
+                &resolver,
+                &request(&[(HEADER_API_KEY, key.clone()), (HEADER_API_KEY, key)])
+            )
+            .await?,
+            (400, "Invalid API Key".to_string())
+        );
+
+        // Two project IDs are not a project ID.
+        let p1 = HeaderValue::from_static(P1);
+        let two_projects = request(&[(HEADER_TENANT_ID, p1.clone()), (HEADER_TENANT_ID, p1)]);
+        assert_eq!(refusal(&resolver, &two_projects).await?.0, 400);
+
+        // Two MCP tokens are not a token; one, with the spaces Node's parser drops, is.
+        resolver.add_mcp_token(
+            "mcp-token",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: U1.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let token = HeaderValue::from_static(" mcp-token\t");
+        let one_token = request(&[(HEADER_MCP_DELEGATION, token.clone())]);
+        assert_eq!(
+            authenticate_request(&resolver, &one_token)
+                .await?
+                .tenant_id
+                .as_deref(),
+            Some(P1)
+        );
+        let two_tokens = request(&[
+            (HEADER_MCP_DELEGATION, token.clone()),
+            (HEADER_MCP_DELEGATION, token),
+        ]);
+        assert_eq!(refusal(&resolver, &two_tokens).await?.0, 401);
+
+        // Of repeated Authorization headers Node keeps the first.
+        let first_wins = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                (
+                    "authorization",
+                    HeaderValue::from_static("Bearer not.a.jwt"),
+                ),
+            ]),
+        )
+        .await?;
+        assert_eq!(first_wins.user_id.as_deref(), Some(U1));
+
+        // Node reads a header's bytes as Latin-1: an Authorization header that is not ASCII is
+        // a token that does not verify (401), not a request without one.
+        let latin1 = HeaderValue::from_bytes(b"Bearer caf\xe9")?;
+        assert_eq!(
+            refusal(&resolver, &request(&[("authorization", latin1)])).await?,
+            (401, INVALID_ACCESS_TOKEN_MESSAGE.to_string())
         );
         Ok(())
     }
