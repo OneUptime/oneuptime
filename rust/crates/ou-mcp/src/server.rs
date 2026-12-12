@@ -749,13 +749,21 @@ fn challenge_to_response(ch: BearerChallenge) -> Response {
     if let Ok(val) = HeaderValue::from_str(&ch.header_value) {
         resp.headers_mut().insert(header::WWW_AUTHENTICATE, val);
     }
+    // RouteHandler's sendChallenge: a refusal names a credential, so it is never stored.
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// An OAuth endpoint's JSON answer, never to be stored (`OAuthHttp.sendJson`).
+fn oauth_json(status: StatusCode, body: impl Serialize) -> Response {
+    let mut resp = (status, Json(body)).into_response();
+    set_no_store(resp.headers_mut());
     resp
 }
 
 fn oauth_err_to_response(err: OAuthError) -> Response {
-    let mut resp = (err.status, Json(err.to_json())).into_response();
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let mut resp = oauth_json(err.status, err.to_json());
     if let Some(challenge) = err
         .challenge
         .as_deref()
@@ -1764,12 +1772,7 @@ async fn oauth_register_post(
     let registered = ClientMetadata::parse_registration_request(&body)
         .and_then(|metadata| state.oauth.register_client(metadata, Utc::now()));
     match registered {
-        Ok(created) => {
-            let mut resp = (StatusCode::CREATED, Json(created)).into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
+        Ok(created) => oauth_json(StatusCode::CREATED, created),
         Err(err) => oauth_err_to_response(err),
     }
 }
@@ -1823,16 +1826,7 @@ async fn start_authorization(
         Err(err) => Err(err),
     };
     match started {
-        Ok(pending) => {
-            let mut resp = (
-                StatusCode::OK,
-                Json(json!({ "authorizationRequest": pending })),
-            )
-                .into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
+        Ok(pending) => oauth_json(StatusCode::OK, json!({ "authorizationRequest": pending })),
         Err(err) => oauth_err_to_response(err),
     }
 }
@@ -1859,12 +1853,7 @@ async fn oauth_consent_details_post(
         return refusal;
     }
     match state.oauth.consent_details(&body.request_id, now) {
-        Ok(details) => {
-            let mut resp = Json(json!({ "authorizationRequest": details })).into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
+        Ok(details) => oauth_json(StatusCode::OK, json!({ "authorizationRequest": details })),
         Err(err) => oauth_err_to_response(err),
     }
 }
@@ -1905,13 +1894,10 @@ async fn oauth_consent_approve_post(
         )
         .await
     {
-        Ok((code, redirect_uri)) => {
-            let mut resp =
-                Json(json!({ "code": code, "redirectUri": redirect_uri })).into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
+        Ok((code, redirect_uri)) => oauth_json(
+            StatusCode::OK,
+            json!({ "code": code, "redirectUri": redirect_uri }),
+        ),
         Err(err) => oauth_err_to_response(err),
     }
 }
@@ -1932,12 +1918,7 @@ async fn oauth_consent_deny_post(
         return refusal;
     }
     match state.oauth.deny_consent(&body.request_id, now) {
-        Ok(redirect_uri) => {
-            let mut resp = Json(json!({ "redirectUri": redirect_uri })).into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
+        Ok(redirect_uri) => oauth_json(StatusCode::OK, json!({ "redirectUri": redirect_uri })),
         Err(err) => oauth_err_to_response(err),
     }
 }
@@ -1970,12 +1951,7 @@ async fn oauth_token_post(
         .exchange_token(params, authorization.as_deref(), now)
         .await
     {
-        Ok(token_resp) => {
-            let mut resp = (StatusCode::OK, Json(token_resp)).into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
+        Ok(token_resp) => oauth_json(StatusCode::OK, token_resp),
         Err(err) => oauth_err_to_response(err),
     }
 }
@@ -2008,12 +1984,7 @@ async fn oauth_revoke_post(
         .revoke_token(params, authorization.as_deref())
         .await
     {
-        Ok(()) => {
-            let mut resp = (StatusCode::OK, Json(json!({}))).into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
+        Ok(()) => oauth_json(StatusCode::OK, json!({})),
         Err(err) => oauth_err_to_response(err),
     }
 }

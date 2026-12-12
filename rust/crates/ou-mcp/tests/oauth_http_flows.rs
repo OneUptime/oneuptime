@@ -2413,3 +2413,66 @@ async fn retry_after_is_the_rest_of_the_window_rounded_up() -> TestResult {
     }
     Ok(())
 }
+
+fn tools_call(name: &str) -> Option<String> {
+    Some(
+        json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": {}}})
+            .to_string(),
+    )
+}
+
+fn mcp_headers(credential: Option<(&'static str, String)>) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
+        ("content-type", "application/json".to_string()),
+        ("accept", "application/json, text/event-stream".to_string()),
+    ];
+    headers.extend(credential);
+    headers
+}
+
+#[tokio::test]
+async fn nothing_the_authorization_server_says_is_stored() -> TestResult {
+    let h = harness();
+    let (status, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        register_body(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let no_store = |headers: &HeaderMap| {
+        headers
+            .get(header::CACHE_CONTROL)
+            .is_some_and(|v| v == "no-store")
+            && headers.get(header::PRAGMA).is_some_and(|v| v == "no-cache")
+    };
+    assert!(no_store(&headers));
+    let (status, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/token",
+        &form_headers(&[]),
+        form(&[]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(no_store(&headers));
+
+    // Nor is a Bearer challenge (sendChallenge sets Cache-Control only).
+    let (status, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp",
+        &mcp_headers(None),
+        tools_call("list_incidents"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        headers.get(header::CACHE_CONTROL).ok_or("cache-control")?,
+        "no-store"
+    );
+    Ok(())
+}
