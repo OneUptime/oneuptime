@@ -736,7 +736,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
     );
     assert!(small.to_bounded_json(fits - 1).is_err());
 
-    // 2. RequestApproval: two approvers, Separation of Duties, re-enter on resume!
+    // 2. RequestApproval: two approvers, Separation of Duties, Slack/Teams cards, re-enter on resume!
     let approval_wf = make_workflow(
         "wf-approval",
         "proj-1",
@@ -752,7 +752,8 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
                     "risk-level": "High",
                     "required-approvals": 2,
                     "timeout-minutes": 30,
-                    "requested-by-user-id": REQUESTER
+                    "requested-by-user-id": REQUESTER,
+                    "notify-channels": "slack:#ops, teams:abc"
                 }),
             ),
             make_node(
@@ -787,6 +788,9 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
         .await?;
     assert_eq!(appr_wait.workflow_status, WorkflowStatus::Waiting);
     let _timeout_job = queue.pop_front().ok_or("missing approval timeout job")?;
+
+    // Slack & Teams cards were handed to the integration backend
+    assert_eq!(backend.recorded_calls().len(), 2);
 
     let approval_rec = engine
         .approval_store

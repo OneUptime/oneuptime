@@ -9,7 +9,11 @@
 //!   Inbox, and a link to the run's logs, the workflow's name and when the
 //!   request was made for the Inbox to show. Here the records are kept in
 //!   memory while the engine runs, with what the step and decisions use.
-//! - Notify Channels: no cards are sent to the targets it names.
+//! - Node builds the Slack, Microsoft Teams and Mattermost cards and the
+//!   mail for the targets in Notify Channels itself, and sends them. Here
+//!   the targets are read as Node reads them, and each is handed a plain
+//!   card through the integration backend (`request-approval-notify`),
+//!   which delivers it; the step reports what it delivered, as Node's does.
 //!
 //! A run that resumes and finds no record of its request takes the Timed
 //! Out port in Node. Node tells every step of a resumed run that it
@@ -17,15 +21,17 @@
 //! out before anyone is asked; records here do not vanish while the engine
 //! runs, so a step with no record makes its request.
 
-use crate::components::{ComponentRunContext, ComponentRunOutcome};
+use crate::components::{ComponentRunContext, ComponentRunOutcome, IntegrationBackend};
 use crate::js;
 use crate::types::WorkflowError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use parking_lot::Mutex;
+use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 const DEFAULT_TIMEOUT_MINUTES: f64 = 60.0;
 const MIN_TIMEOUT_MINUTES: f64 = 1.0;
@@ -33,6 +39,7 @@ const MAX_TIMEOUT_MINUTES: f64 = 43_200.0;
 const DEFAULT_REQUIRED_APPROVALS: f64 = 1.0;
 const MIN_REQUIRED_APPROVALS: f64 = 1.0;
 const MAX_REQUIRED_APPROVALS: f64 = 5.0;
+const MAX_NOTIFY_CHANNELS: usize = 10;
 const MAX_TITLE_LENGTH: usize = 300;
 const MAX_SUMMARY_LENGTH: usize = 4_000;
 const MAX_PREVIEW_LENGTH: usize = 2_000;
@@ -317,6 +324,24 @@ impl ApprovalStore {
         }
         None
     }
+
+    /// The card sent to `target` (a `slack`, `teams`, `mattermost` or
+    /// `email` target) about `record`.
+    pub fn build_interactive_card(record: &ApprovalRecord, kind: &str, target: &str) -> Value {
+        json!({
+            "kind": kind,
+            "channel": target,
+            "approvalId": record.approval_id,
+            "title": record.title,
+            "summary": record.summary,
+            "riskLevel": record.risk_level,
+            "planFingerprint": record.plan_fingerprint,
+            "requiredApprovals": record.required_approvals,
+            "expiresAt": iso_string(record.expires_at),
+            "actionPreview": record.action_preview,
+            "actions": ["approve", "reject"]
+        })
+    }
 }
 
 /// `Date.prototype.toISOString`.
@@ -346,6 +371,7 @@ pub(crate) struct ApprovalStep<'a> {
     pub(crate) node_id: &'a str,
     pub(crate) now: DateTime<Utc>,
     pub(crate) store: &'a ApprovalStore,
+    pub(crate) notifier: &'a dyn IntegrationBackend,
 }
 
 /// Runs a Request Approval step.
@@ -360,6 +386,7 @@ pub(crate) async fn run_request_approval(
         node_id: ctx.node_id,
         now: ctx.now,
         store: &ctx.approval_store,
+        notifier: ctx.integration_backend.as_ref(),
     };
     request_approval(args, &step, ctx.logs).await
 }
@@ -592,8 +619,8 @@ fn plan_fingerprint(record: &ApprovalRecord) -> String {
     digest[..FINGERPRINT_LENGTH].to_string()
 }
 
-/// Validates the step's settings, keeps the request and waits
-/// (`run` after the resume checks, with `createApproval`).
+/// Validates the step's settings, keeps the request, sends its cards and
+/// waits (`run` after the resume checks, with `createApproval`).
 async fn make_request(
     args: &Map<String, Value>,
     step: &ApprovalStep<'_>,
@@ -670,6 +697,9 @@ async fn make_request(
     };
     record.plan_fingerprint = plan_fingerprint(&record);
 
+    if let Some(raw) = args.get("notify-channels").filter(|raw| js::is_truthy(raw)) {
+        notify(raw, &mut record, step, logs).await;
+    }
     step.store.insert(record.clone());
 
     logs.push(format!(
@@ -688,12 +718,151 @@ async fn make_request(
     })
 }
 
+/// A target to send an approval card to (`WorkflowApprovalNotifyTarget`).
+#[derive(Debug, PartialEq)]
+struct NotifyTarget {
+    kind: &'static str,
+    target: String,
+}
+
+impl NotifyTarget {
+    /// `kind:target`, as the request lists it.
+    fn raw(&self) -> String {
+        format!("{}:{}", self.kind, self.target)
+    }
+}
+
+/// One email address (`Email.isValid`).
+static EMAIL_ADDRESS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i-u)^(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*|"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[[a-z0-9:._-]{1,64}\])$"#,
+    )
+    .ok()
+});
+
+fn is_email(text: &str) -> bool {
+    !text.is_empty()
+        && js::utf16_len(text) <= 254
+        && EMAIL_ADDRESS
+            .as_ref()
+            .is_some_and(|address| address.is_match(text))
+}
+
+/// `parseWorkflowApprovalNotifyTargets`: text split at commas, or a list
+/// (as JSON text too), each `kind:target`, a bare email address or a
+/// `#channel` for Slack; at most ten, each once. JSON text serde_json does
+/// not read (a lone surrogate escape, lists nested over 128 deep) is split
+/// at commas; Node's `JSON.parse` reads it.
+fn parse_notify_targets(raw: &Value) -> Vec<NotifyTarget> {
+    let texts = |items: &[Value]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|item| js::js_trim(item).to_string())
+            .collect()
+    };
+    let split = |text: &str| -> Vec<String> {
+        text.split(',')
+            .map(|part| js::js_trim(part).to_string())
+            .collect()
+    };
+    let entries = match raw {
+        Value::Array(items) => texts(items),
+        Value::String(text) => {
+            let trimmed = js::js_trim(text);
+            if trimmed.starts_with('[') {
+                // JSON text that starts with `[` is a list.
+                match serde_json::from_str::<Vec<Value>>(trimmed) {
+                    Ok(items) => texts(&items),
+                    Err(_) => split(trimmed),
+                }
+            } else {
+                split(trimmed)
+            }
+        }
+        _ => Vec::new(),
+    };
+
+    let mut targets: Vec<NotifyTarget> = Vec::new();
+    for entry in entries {
+        if entry.is_empty() || targets.len() >= MAX_NOTIFY_CHANNELS {
+            continue;
+        }
+        let (kind, target) = match entry.split_once(':') {
+            Some((prefix, target)) if !prefix.is_empty() => {
+                let kind = match js::js_trim(prefix).to_lowercase().as_str() {
+                    "slack" => "slack",
+                    "teams" | "msteams" | "microsoft-teams" => "teams",
+                    "mattermost" | "mm" => "mattermost",
+                    "email" | "mail" => "email",
+                    _ => continue,
+                };
+                (kind, js::js_trim(target).to_string())
+            }
+            _ if is_email(&entry) => ("email", entry),
+            _ if entry.starts_with('#') => ("slack", entry),
+            _ => continue,
+        };
+        let is_new = !targets.iter().any(|known| {
+            known.kind == kind && known.target.to_lowercase() == target.to_lowercase()
+        });
+        if !target.is_empty() && is_new {
+            targets.push(NotifyTarget { kind, target });
+        }
+    }
+    targets
+}
+
+/// `notifyChannels`, then `updateNotifiedChannels` and the step's log of it.
+async fn notify(
+    raw: &Value,
+    record: &mut ApprovalRecord,
+    step: &ApprovalStep<'_>,
+    logs: &mut Vec<String>,
+) {
+    let mut delivered: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for target in parse_notify_targets(raw) {
+        let card = ApprovalStore::build_interactive_card(record, target.kind, &target.target);
+        let sent = if target.kind == "email" && !is_email(&target.target) {
+            Err(format!("Invalid email address \"{}\".", target.target))
+        } else {
+            let card = card.as_object().cloned().unwrap_or_default();
+            step.notifier
+                .execute_integration("request-approval-notify", step.project_id, &card)
+                .await
+                .map_err(|err| err.to_string())
+        };
+        match sent {
+            Ok(_) => delivered.push(target.raw()),
+            Err(error) => failed.push(format!("{}: {error}", target.raw())),
+        }
+    }
+    if !delivered.is_empty() {
+        record.notified_channels = delivered.clone();
+    }
+    if !failed.is_empty() {
+        logs.push(format!(
+            "Approval notifications: {} delivered, {} failed ({}).",
+            delivered.len(),
+            failed.len(),
+            failed.join("; ")
+        ));
+    } else if !delivered.is_empty() {
+        logs.push(format!(
+            "Approval notification cards delivered to: {}.",
+            delivered.join(", ")
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Expected values are what Node's step and store give for the same
     //! settings, decisions and times, run with Node's own code.
 
     use super::*;
+    use async_trait::async_trait;
 
     const PROJECT: &str = "DDDDDDDD-dddd-4ddd-8ddd-dddddddddddd";
     const SAME_PROJECT: &str = " dddddddd-dddd-4ddd-8ddd-dddddddddddd ";
@@ -705,6 +874,32 @@ mod tests {
     const SECOND: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
     const MINUTE: i64 = 60_000;
     const FINGERPRINT: &str = "b1a92b1b5ef3705f";
+
+    /// Takes every card, and fails to deliver one to a channel named for it.
+    #[derive(Debug, Default)]
+    struct Notifier {
+        cards: Mutex<Vec<(String, String, Value)>>,
+    }
+
+    #[async_trait]
+    impl IntegrationBackend for Notifier {
+        async fn execute_integration(
+            &self,
+            component_id: &str,
+            project_id: &str,
+            args: &Map<String, Value>,
+        ) -> Result<Value, WorkflowError> {
+            let card = Value::Object(args.clone());
+            let channel = card["channel"].as_str().unwrap_or_default().to_string();
+            self.cards
+                .lock()
+                .push((component_id.to_string(), project_id.to_string(), card));
+            if channel.contains("fail") {
+                return Err(WorkflowError::Internal(format!("boom {channel}")));
+            }
+            Ok(json!({}))
+        }
+    }
 
     /// `ms` after 2026-01-01T00:00:00Z.
     fn at(ms: i64) -> DateTime<Utc> {
@@ -725,6 +920,7 @@ mod tests {
         args: &Value,
         node_id: &str,
         store: &ApprovalStore,
+        notifier: &Notifier,
         ms: i64,
     ) -> (ComponentRunOutcome, Vec<String>) {
         let step = ApprovalStep {
@@ -734,6 +930,7 @@ mod tests {
             node_id,
             now: at(ms),
             store,
+            notifier,
         };
         let mut logs = Vec::new();
         let args = args.as_object().cloned().unwrap_or_default();
@@ -746,7 +943,7 @@ mod tests {
         store: &ApprovalStore,
         ms: i64,
     ) -> (ComponentRunOutcome, Vec<String>) {
-        run_node(args, "approval-1", store, ms).await
+        run_node(args, "approval-1", store, &Notifier::default(), ms).await
     }
 
     /// `actor`'s approval (or rejection) of the request, with no reason.
@@ -1149,6 +1346,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_node_id_is_made_safe_as_node_makes_it() {
+        let notifier = Notifier::default();
         for (node_id, approval_id, kept_as, fingerprint) in [
             (" step 1/😀 ", "step_1___", "step 1/😀", "e102ef2561a10169"),
             (
@@ -1159,7 +1357,7 @@ mod tests {
             ),
         ] {
             let store = ApprovalStore::default();
-            let (outcome, _) = run_node(&settings(json!({})), node_id, &store, 0).await;
+            let (outcome, _) = run_node(&settings(json!({})), node_id, &store, &notifier, 0).await;
             let approval_id = format!("{LOG}:{approval_id}");
             assert_eq!(outcome.return_values["approval-id"], approval_id);
             assert_eq!(outcome.return_values["plan-fingerprint"], fingerprint);
@@ -1508,5 +1706,131 @@ mod tests {
             refusal("You have already approved this item.")
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_channels_node_reads_are_sent_a_card() {
+        let delivered_to =
+            |list: &str| format!("Approval notification cards delivered to: {list}.");
+        let twelve: Vec<String> = (0..12).map(|n| format!("slack:#c{n}")).collect();
+        let first_ten: Vec<String> = twelve.iter().take(10).cloned().collect();
+        let cases = [
+            (
+                json!("slack:#ops, teams:abc, mattermost:#dev, email:oncall@example.com"),
+                json!(["slack:#ops", "teams:abc", "mattermost:#dev", "email:oncall@example.com"]),
+                vec![delivered_to("slack:#ops, teams:abc, mattermost:#dev, email:oncall@example.com")],
+            ),
+            (
+                json!("#ops, oncall@example.com, mailto:x, :y, nothing, slack:"),
+                json!(["slack:#ops", "email:oncall@example.com"]),
+                vec![delivered_to("slack:#ops, email:oncall@example.com")],
+            ),
+            (
+                json!("A@B.CO, a@b.co, mail:a@b.co, slack: #x , teams : y"),
+                json!(["email:A@B.CO", "slack:#x", "teams:y"]),
+                vec![delivered_to("email:A@B.CO, slack:#x, teams:y")],
+            ),
+            (
+                json!("[\"slack:#ops\", 5, \" teams:t1 \"]"),
+                json!(["slack:#ops", "teams:t1"]),
+                vec![delivered_to("slack:#ops, teams:t1")],
+            ),
+            (
+                json!("[not json, slack:#a"),
+                json!(["slack:#a"]),
+                vec![delivered_to("slack:#a")],
+            ),
+            (json!("[1, 2]"), json!([]), Vec::new()),
+            (json!("{\"a\": 1}"), json!([]), Vec::new()),
+            (
+                json!(["slack:#x", "SLACK:#X", "mm:#fail-1", "email:bad", "msteams:t", "microsoft-teams:u", "mail:a@b.co"]),
+                json!(["slack:#x", "teams:t", "teams:u", "email:a@b.co"]),
+                vec!["Approval notifications: 4 delivered, 2 failed (mattermost:#fail-1: boom #fail-1; email:bad: Invalid email address \"bad\".).".to_string()],
+            ),
+            (
+                json!("slack:#fail-a, teams:fail-b"),
+                json!([]),
+                vec!["Approval notifications: 0 delivered, 2 failed (slack:#fail-a: boom #fail-a; teams:fail-b: boom fail-b).".to_string()],
+            ),
+            (
+                json!(twelve.join(",")),
+                json!(first_ten),
+                vec![delivered_to(&first_ten.join(", "))],
+            ),
+            (json!("   "), json!([]), Vec::new()),
+            (json!(7), json!([]), Vec::new()),
+            (json!(true), json!([]), Vec::new()),
+        ];
+        for (channels, notified, notices) in cases {
+            let store = ApprovalStore::default();
+            let notifier = Notifier::default();
+            let args = settings(json!({ "notify-channels": channels }));
+            let (outcome, mut logs) = run_node(&args, "approval-1", &store, &notifier, 0).await;
+            assert_eq!(
+                outcome.return_values["notified-channels"], notified,
+                "{channels}"
+            );
+            assert_eq!(outcome.suspend_for_ms, Some(3_600_000));
+            let created = logs.pop().unwrap_or_default();
+            assert!(
+                created.starts_with("Created workflow approval"),
+                "{created}"
+            );
+            assert_eq!(logs, notices, "{channels}");
+            let kept = store
+                .get(PROJECT, APPROVAL)
+                .map(|record| json!(record.notified_channels));
+            assert_eq!(kept, Some(notified));
+        }
+
+        let store = ApprovalStore::default();
+        let notifier = Notifier::default();
+        let args = settings(json!({ "notify-channels": "teams:abc", "action-preview": "kubectl" }));
+        run_node(&args, "approval-1", &store, &notifier, 0).await;
+        let cards = notifier.cards.lock().clone();
+        assert_eq!(
+            cards,
+            [(
+                "request-approval-notify".to_string(),
+                PROJECT.to_string(),
+                json!({
+                    "kind": "teams",
+                    "channel": "abc",
+                    "approvalId": APPROVAL,
+                    "title": "Deploy",
+                    "summary": "Roll out 1.5",
+                    "riskLevel": "Medium",
+                    "planFingerprint": "e5a1725e3b2b2aa7",
+                    "requiredApprovals": 1,
+                    "expiresAt": "2026-01-01T01:00:00.000Z",
+                    "actionPreview": "kubectl",
+                    "actions": ["approve", "reject"],
+                })
+            )]
+        );
+    }
+
+    #[test]
+    fn an_email_address_is_one_nodes_email_accepts() {
+        let cases = [
+            ("a@b.co".to_string(), true),
+            ("bad".to_string(), false),
+            (format!("{}@b.co", "x".repeat(249)), true),
+            (format!("{}@b.co", "x".repeat(250)), false),
+            ("\"a b\"@example.com".to_string(), false),
+            ("\"a\\\"b\"@x.io".to_string(), true),
+            ("a@[1.2.3.4]".to_string(), true),
+            ("A@B.CO".to_string(), true),
+            ("a@b".to_string(), false),
+            ("é@b.co".to_string(), false),
+            ("ſ@b.co".to_string(), false),
+            ("a.@b.co".to_string(), false),
+            ("a@-b.co".to_string(), false),
+            ("a@b.co ".to_string(), false),
+            (String::new(), false),
+        ];
+        for (text, valid) in cases {
+            assert_eq!(is_email(&text), valid, "{text}");
+        }
     }
 }
