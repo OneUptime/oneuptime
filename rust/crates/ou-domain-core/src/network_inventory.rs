@@ -689,10 +689,15 @@ async fn network_site_search(
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    // Nothing to look for finds nothing, as Node's search box: an empty box
+    // is not a query for every site of the project.
+    if q.is_empty() {
+        return Ok(Json(json!({ "sites": [] })));
+    }
     let sites = state.store.list_network_sites(&project_id).await?;
     let hits: Vec<Value> = sites
         .into_iter()
-        .filter(|s| q.is_empty() || s.name.to_ascii_lowercase().contains(&q))
+        .filter(|s| s.name.to_ascii_lowercase().contains(&q))
         .map(|s| json!({ "id": s.id, "name": s.name }))
         .collect();
     Ok(Json(json!({ "sites": hits })))

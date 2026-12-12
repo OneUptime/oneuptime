@@ -1229,6 +1229,30 @@ async fn a_site_search_finds_the_names_holding_the_text() -> TestResult {
     Ok(())
 }
 
+/// A search with nothing to look for finds nothing, as Node's: an empty
+/// box is no results, not every site of the project.
+#[tokio::test]
+async fn a_site_search_for_nothing_finds_nothing() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    for body in [
+        json!({}),
+        json!({ "query": "" }),
+        json!({ "query": "   " }),
+        json!({ "query": null }),
+    ] {
+        let reply = fx
+            .post("/api/network-site/search")
+            .as_member()
+            .json(body.clone())
+            .send()
+            .await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "sites": [] }), "{body}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_site_counts_cover_the_projects_sites_and_devices() -> TestResult {
     let fx = Fixture::new()?;
