@@ -148,6 +148,15 @@ impl Harness {
     }
 }
 
+fn success(output: &str) -> RunnerJobResult {
+    RunnerJobResult {
+        success: true,
+        output: output.to_string(),
+        exit_code: Some(0),
+        error_message: None,
+    }
+}
+
 fn failure(error_message: Option<&str>, exit_code: Option<i32>) -> RunnerJobResult {
     RunnerJobResult {
         success: false,
@@ -370,5 +379,89 @@ async fn a_runner_steps_output_is_kept_as_node_keeps_it() -> TestResult {
         output,
         format!("{}\n... [output truncated]", "x".repeat(50_000))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_walks_past_what_it_already_did_and_ends_once() -> TestResult {
+    let h = harness();
+    let execution = h
+        .start(vec![
+            h.runner_step("drain", "Drain the node"),
+            h.runner_step("restart", "Restart the API"),
+        ])
+        .await?;
+    h.run(&execution).await?;
+    let drain = h.claim()?;
+    h.report(&drain, success("drained")).await?;
+    // The first step is recorded, and the second one is sent.
+    let parked = h.run(&execution).await?;
+    assert_eq!(parked.status, RunbookExecutionStatus::WaitingOnRunner);
+    assert_eq!(
+        parked.step_executions[0].status,
+        RunbookStepExecutionStatus::Completed
+    );
+    let restart = h.claim()?;
+    assert_eq!(restart.step_id, "restart");
+    h.report(&restart, success("restarted")).await?;
+    // The first step is walked past, not run again.
+    let done = h.run(&execution).await?;
+    assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    assert_eq!(done.step_executions[0].output.as_deref(), Some("drained"));
+    assert_eq!(done.step_executions[1].output.as_deref(), Some("restarted"));
+    assert_eq!(done.status_message, None);
+    assert!(h.claim().is_err(), "nothing more is sent");
+    // A run that ended is left as it is.
+    let again = h.run(&execution).await?;
+    assert_eq!(again.version, done.version);
+    assert_eq!(again.status, RunbookExecutionStatus::Completed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_whose_step_a_runner_holds_looks_again_later() -> TestResult {
+    let h = harness();
+    let execution = h
+        .start(vec![h.runner_step("restart", "Restart the API")])
+        .await?;
+    h.run(&execution).await?;
+    let job = h.claim()?;
+    let before = h.queue.snapshot().len();
+    let waiting = h.run(&execution).await?;
+    assert_eq!(waiting.status, RunbookExecutionStatus::WaitingOnRunner);
+    // It looks again when the Runner's lease would have run out.
+    assert_eq!(
+        waiting.next_look_at,
+        Some(h.now + ChronoDuration::seconds(30))
+    );
+    let queued = h.queue.snapshot();
+    assert_eq!(queued.len(), before + 1);
+    let check = queued.last().ok_or("no check-back queued")?;
+    assert_eq!(check.runbook_execution_id, execution.id);
+    assert_eq!(check.delay, std::time::Duration::from_secs(30));
+    assert_eq!(
+        check.idempotency_key.as_deref(),
+        Some(format!("runbook-check-{}-{}", execution.id, waiting.version).as_str())
+    );
+    // The Runner keeps the job, and its result ends the step.
+    h.report(&job, success("restarted")).await?;
+    let done = h.run(&execution).await?;
+    assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ai_step_runs_on_the_worker() -> TestResult {
+    let h = harness();
+    let mut ai = step("triage", "Triage the alert", RunbookStepType::Ai);
+    ai.payload = json!({ "prompt": "Find what changed before the alert" });
+    let done = h.run(&h.start(vec![ai]).await?).await?;
+    assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    let output = done.step_executions[0].output.clone().unwrap_or_default();
+    assert!(
+        output.contains("Find what changed before the alert"),
+        "{output}"
+    );
+    assert_eq!(done.step_executions[0].error_message, None);
     Ok(())
 }
