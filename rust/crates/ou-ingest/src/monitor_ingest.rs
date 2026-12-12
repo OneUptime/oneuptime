@@ -310,15 +310,8 @@ pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeader
 
         // Extract Bearer token candidate from Authorization (keep header for criteria; worker masks if matched)
         if lower == "authorization" {
-            let trimmed = val_str.trim();
-            if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-                let tok = trimmed[7..].trim();
-                if !tok.is_empty() && presented_hashes.len() < MAX_PRESENTED_SECRETS {
-                    let h = sha256_hex(tok.as_bytes());
-                    if seen_hashes.insert(h.clone()) {
-                        presented_hashes.push(h);
-                    }
-                }
+            if let Some(token) = incoming_bearer_token(val_str) {
+                present_secret(token, &mut presented_hashes, &mut seen_hashes);
             }
         }
 
@@ -346,18 +339,31 @@ fn record_secret_candidates(raw: &str, out: &mut Vec<String>, seen: &mut HashSet
         candidates.extend(raw.split(','));
     }
     for cand in candidates {
-        if out.len() >= MAX_PRESENTED_SECRETS {
-            break;
-        }
-        let trimmed = cand.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let digest = sha256_hex(trimmed.as_bytes());
-        if seen.insert(digest.clone()) {
-            out.push(digest);
-        }
+        present_secret(cand, out, seen);
     }
+}
+
+/// Adds a presented secret's hash, as Node's `hashAll` does: at most
+/// `MAX_PRESENTED_SECRETS`, none for a blank one, and each hash once.
+fn present_secret(secret: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    let trimmed = secret.trim();
+    if out.len() >= MAX_PRESENTED_SECRETS || trimmed.is_empty() {
+        return;
+    }
+    let digest = sha256_hex(trimmed.as_bytes());
+    if seen.insert(digest.clone()) {
+        out.push(digest);
+    }
+}
+
+/// The token of `Authorization: Bearer <token>` as Node's `getBearerToken`
+/// reads it: the scheme in any case, then any whitespace, then the token.
+fn incoming_bearer_token(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    let scheme = trimmed.get(..6)?;
+    let rest = &trimmed[6..];
+    (scheme.eq_ignore_ascii_case("bearer") && rest.starts_with(char::is_whitespace))
+        .then(|| rest.trim())
 }
 
 /// Recognized inline webhook verification handshake provider.

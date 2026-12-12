@@ -19,6 +19,7 @@ use ou_ingest::probe_ingest::{
 use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
+use ou_ingest::wire::sha256_hex;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::Arc;
@@ -1813,6 +1814,44 @@ async fn monitor_ingest_edge_cases_and_negative_handshakes() -> TestResult {
     assert!(
         recognize_webhook_verification(&Method::OPTIONS, &ce_h, &empty_q, &json!({}), true)
             .is_none()
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_bearer_tokens_are_presented_as_node_reads_them() -> TestResult {
+    // Node's IncomingRequestSecretRequest.getBearerToken: "Bearer", in any
+    // case, then any whitespace; each secret is presented once.
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        axum::http::HeaderValue::from_static("bearer\tTOK"),
+    );
+    assert_eq!(
+        sanitize_incoming_headers(&headers).presented_secret_hashes,
+        [sha256_hex(b"TOK")]
+    );
+    for value in ["Basic abc", "Bearer", "Bearertok"] {
+        headers.insert("authorization", axum::http::HeaderValue::from_str(value)?);
+        assert!(
+            sanitize_incoming_headers(&headers)
+                .presented_secret_hashes
+                .is_empty(),
+            "{value}"
+        );
+    }
+    headers.insert(
+        "authorization",
+        axum::http::HeaderValue::from_static("Bearer TOK"),
+    );
+    headers.insert(
+        "x-oneuptime-secret",
+        axum::http::HeaderValue::from_static("TOK"),
+    );
+    assert_eq!(
+        sanitize_incoming_headers(&headers).presented_secret_hashes,
+        [sha256_hex(b"TOK")]
     );
 
     Ok(())
