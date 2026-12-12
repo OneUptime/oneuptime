@@ -156,7 +156,9 @@ pub struct PostmortemDocumentEngine {
     store: Arc<dyn IncidentsStore>,
     clock: Arc<dyn DomainClock>,
     row_locks: SyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    docs: RwLock<HashMap<String, PostmortemDocumentState>>,
+    /// Each document opened, behind its own lock: a call finds its document once and holds
+    /// on to it, so a document it found cannot be missing later in the same call.
+    docs: RwLock<HashMap<String, Arc<SyncMutex<PostmortemDocumentState>>>>,
 }
 
 impl fmt::Debug for PostmortemDocumentEngine {
@@ -187,9 +189,14 @@ impl PostmortemDocumentEngine {
         )
     }
 
+    /// The incident's document, if it was opened.
+    fn document(&self, incident_id: &str) -> Option<Arc<SyncMutex<PostmortemDocumentState>>> {
+        self.docs.read().get(&incident_id.to_lowercase()).cloned()
+    }
+
     /// Reads the current snapshot of a document (if opened).
     pub fn get_document(&self, incident_id: &str) -> Option<PostmortemDocumentState> {
-        self.docs.read().get(&incident_id.to_lowercase()).cloned()
+        self.document(incident_id).map(|doc| doc.lock().clone())
     }
 
     /// Opens an incident's postmortem document, seeding from `Incident.postmortemNote` on
@@ -204,51 +211,36 @@ impl PostmortemDocumentEngine {
         let lock = self.row_lock(incident_id);
         let _guard = lock.lock().await;
 
-        let key = incident.id.to_lowercase();
-        let mut docs = self.docs.write();
-        let doc = docs.entry(key).or_insert_with(|| PostmortemDocumentState {
-            project_id: incident.project_id.clone(),
-            incident_id: incident.id.clone(),
-            state: incident.postmortem_note.as_bytes().to_vec(),
-            current_markdown: incident.postmortem_note.clone(),
-            written_markdown: Some(incident.postmortem_note.clone()),
-            is_write_back_pending: false,
-            last_edited_at: None,
-            last_edited_by_user_id: None,
-            editing_started_at: None,
-            editing_started_markdown: None,
-            editing_user_ids: Vec::new(),
-            mentioned_user_ids: Vec::new(),
-            mentioned_by_user_ids: BTreeMap::new(),
-            edit_log: Vec::new(),
-            pending_edit_count: 0,
-            pending_edit_bytes: 0,
-            seen_update_digests: HashSet::new(),
-            version: 1,
-        });
-
-        let mut merged_external_note = false;
-        if doc.written_markdown.as_deref().unwrap_or("") != incident.postmortem_note {
-            // Fold pending edits first, then merge external note.
-            Self::fold_log_in_place(doc);
-            if doc.is_write_back_pending && doc.current_markdown != incident.postmortem_note {
-                // Keep unsaved local edits alongside external text.
-                doc.current_markdown = format!(
-                    "{}\n\n{}",
-                    incident.postmortem_note.trim_end(),
-                    doc.current_markdown.trim_start()
-                );
-            } else {
-                doc.current_markdown = incident.postmortem_note.clone();
-            }
-            doc.state = doc.current_markdown.as_bytes().to_vec();
-            doc.written_markdown = Some(incident.postmortem_note.clone());
-            if doc.editing_started_markdown.is_some() {
-                doc.editing_started_markdown = Some(incident.postmortem_note.clone());
-            }
-            doc.version += 1;
-            merged_external_note = true;
-        }
+        let handle = Arc::clone(
+            self.docs
+                .write()
+                .entry(incident.id.to_lowercase())
+                .or_insert_with(|| {
+                    Arc::new(SyncMutex::new(PostmortemDocumentState {
+                        project_id: incident.project_id.clone(),
+                        incident_id: incident.id.clone(),
+                        state: incident.postmortem_note.as_bytes().to_vec(),
+                        current_markdown: incident.postmortem_note.clone(),
+                        written_markdown: Some(incident.postmortem_note.clone()),
+                        is_write_back_pending: false,
+                        last_edited_at: None,
+                        last_edited_by_user_id: None,
+                        editing_started_at: None,
+                        editing_started_markdown: None,
+                        editing_user_ids: Vec::new(),
+                        mentioned_user_ids: Vec::new(),
+                        mentioned_by_user_ids: BTreeMap::new(),
+                        edit_log: Vec::new(),
+                        pending_edit_count: 0,
+                        pending_edit_bytes: 0,
+                        seen_update_digests: HashSet::new(),
+                        version: 1,
+                    }))
+                }),
+        );
+        let mut doc = handle.lock();
+        let merged_external_note =
+            Self::merge_note_written_elsewhere(&mut doc, &incident.postmortem_note);
 
         let mut merged_state = doc.state.clone();
         for entry in &doc.edit_log {
@@ -261,6 +253,33 @@ impl PostmortemDocumentEngine {
             markdown: doc.current_markdown.clone(),
             merged_external_note,
         }))
+    }
+
+    /// Merges a note written somewhere else since the document was last written back: the
+    /// edit log folded first, then the note put in front of edits not written back yet.
+    /// Whether there was such a note.
+    fn merge_note_written_elsewhere(doc: &mut PostmortemDocumentState, note: &str) -> bool {
+        if doc.written_markdown.as_deref().unwrap_or("") == note {
+            return false;
+        }
+        Self::fold_log_in_place(doc);
+        if doc.is_write_back_pending && doc.current_markdown != note {
+            // Keep unsaved local edits alongside external text.
+            doc.current_markdown = format!(
+                "{}\n\n{}",
+                note.trim_end(),
+                doc.current_markdown.trim_start()
+            );
+        } else {
+            doc.current_markdown = note.to_string();
+        }
+        doc.state = doc.current_markdown.as_bytes().to_vec();
+        doc.written_markdown = Some(note.to_string());
+        if doc.editing_started_markdown.is_some() {
+            doc.editing_started_markdown = Some(note.to_string());
+        }
+        doc.version += 1;
+        true
     }
 
     /// Appends one CRDT update to the incident's edit log without rewriting the base state
@@ -290,11 +309,10 @@ impl PostmortemDocumentEngine {
         let _guard = lock.lock().await;
         let now = self.clock.now();
 
-        let key = incident_id.to_lowercase();
-        let mut docs = self.docs.write();
-        let doc = docs
-            .get_mut(&key)
+        let handle = self
+            .document(incident_id)
             .ok_or_else(|| DomainError::NotFound("Postmortem document not found.".to_string()))?;
+        let mut doc = handle.lock();
 
         // Deduplicate identical update payloads.
         let digest = hex::encode(Sha256::digest(&update_bytes));
@@ -356,11 +374,11 @@ impl PostmortemDocumentEngine {
         let lock = self.row_lock(incident_id);
         let _guard = lock.lock().await;
 
-        let mut docs = self.docs.write();
-        let doc = docs
-            .get_mut(&incident_id.to_lowercase())
+        let handle = self
+            .document(incident_id)
             .ok_or_else(|| DomainError::NotFound("Postmortem document not found.".to_string()))?;
-        Ok(Self::fold_log_in_place(doc))
+        let folded = Self::fold_log_in_place(&mut handle.lock());
+        Ok(folded)
     }
 
     /// Writes settled markdown back to `Incident.postmortemNote` under
@@ -372,12 +390,12 @@ impl PostmortemDocumentEngine {
         let lock = self.row_lock(incident_id);
         let _guard = lock.lock().await;
 
+        let handle = self
+            .document(incident_id)
+            .ok_or_else(|| DomainError::NotFound("Postmortem document not found.".to_string()))?;
         let markdown = {
-            let mut docs = self.docs.write();
-            let doc = docs.get_mut(&incident_id.to_lowercase()).ok_or_else(|| {
-                DomainError::NotFound("Postmortem document not found.".to_string())
-            })?;
-            Self::fold_log_in_place(doc);
+            let mut doc = handle.lock();
+            Self::fold_log_in_place(&mut doc);
             if !doc.is_write_back_pending {
                 return Ok(PostmortemWriteBackResult {
                     is_note_written: false,
@@ -396,8 +414,8 @@ impl PostmortemDocumentEngine {
         incident.postmortem_note = markdown.clone();
         self.store.upsert_incident(incident).await?;
 
-        let mut docs = self.docs.write();
-        if let Some(doc) = docs.get_mut(&incident_id.to_lowercase()) {
+        {
+            let mut doc = handle.lock();
             doc.written_markdown = Some(markdown.clone());
             doc.is_write_back_pending = false;
             doc.version += 1;
@@ -424,11 +442,11 @@ impl PostmortemDocumentEngine {
         let lock = self.row_lock(incident_id);
         let _guard = lock.lock().await;
 
-        let closed = {
-            let mut docs = self.docs.write();
-            let Some(doc) = docs.get_mut(&incident_id.to_lowercase()) else {
-                return Ok(None);
-            };
+        let Some(handle) = self.document(incident_id) else {
+            return Ok(None);
+        };
+        let (summary, last_editor) = {
+            let mut doc = handle.lock();
             if doc.editing_started_at.is_none() {
                 return Ok(None);
             }
@@ -465,7 +483,6 @@ impl PostmortemDocumentEngine {
             )
         };
 
-        let (summary, last_editor) = closed;
         if summary.feed_emitted {
             self.store
                 .append_feed_items(vec![FeedItemRecord {
