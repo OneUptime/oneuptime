@@ -992,26 +992,44 @@ impl WorkflowEngine {
                         &all_redaction_texts,
                     );
 
-                    // Handle durable suspension (`Sleep` or `RequestApproval`).
-                    if let Some(suspend_ms) = outcome.suspend_for_ms {
-                        if outcome.reenter_current_component_on_resume {
-                            pending_stack.push_front(node_id.clone());
-                            reenter_node_id = Some(node_id.clone());
+                    // RequestApproval waits to run this step again; any other
+                    // step is done, and the run goes on along its port.
+                    if outcome.reenter_current_component_on_resume
+                        && outcome.suspend_for_ms.is_some()
+                    {
+                        pending_stack.push_front(node_id.clone());
+                        reenter_node_id = Some(node_id.clone());
+                    } else {
+                        executed_components.insert(node_id.clone());
+                        storage
+                            .components
+                            .insert(node_id.clone(), outcome.return_values.clone());
+                        // A test of one step runs nothing after it (Node takes its
+                        // ports away), so a failure there is not handled.
+                        let targets = if req.run_only_component_id.is_some() {
+                            Vec::new()
                         } else {
-                            executed_components.insert(node_id.clone());
-                            storage
-                                .components
-                                .insert(node_id.clone(), outcome.return_values.clone());
-                            if req.run_only_component_id.is_none() {
-                                queue_steps(
-                                    &mut pending_stack,
-                                    workflow
-                                        .graph
-                                        .outgoing_targets(&node_id, &outcome.execute_port),
-                                );
-                            }
+                            workflow
+                                .graph
+                                .outgoing_targets(&node_id, &outcome.execute_port)
+                        };
+                        if outcome.execute_port == "error" && targets.is_empty() {
+                            // Unhandled error port: record failure, continue draining unrelated pending branches!
+                            unhandled_step_failures.push(UnhandledStepFailure {
+                                node_id: node.id.clone(),
+                                component_id: node.component_id.clone(),
+                                title: desc.title.clone(),
+                            });
+                        } else {
+                            queue_steps(&mut pending_stack, targets);
                         }
+                    }
 
+                    // A step that sleeps suspends the run only when something is
+                    // left to run after it, as in Node.
+                    if let Some(suspend_ms) =
+                        outcome.suspend_for_ms.filter(|_| !pending_stack.is_empty())
+                    {
                         // Build durable ResumeState — NEVER contains variables, secrets, or OAuth tokens!
                         let resume_state = ResumeState {
                             pending_stack: pending_stack.clone(),
@@ -1084,11 +1102,6 @@ impl WorkflowEngine {
                         break;
                     }
 
-                    executed_components.insert(node_id.clone());
-                    storage
-                        .components
-                        .insert(node_id.clone(), outcome.return_values.clone());
-
                     let step_status = if req.is_dry_run && !desc.is_dry_run_executable {
                         "DryRunSimulated"
                     } else if outcome.execute_port == "error" {
@@ -1123,26 +1136,6 @@ impl WorkflowEngine {
                         error_message: error_msg.clone(),
                         finished_at: Utc::now(),
                     });
-
-                    // A test of one step runs nothing after it (Node takes its
-                    // ports away), so a failure there is not handled.
-                    let targets = if req.run_only_component_id.is_some() {
-                        Vec::new()
-                    } else {
-                        workflow
-                            .graph
-                            .outgoing_targets(&node_id, &outcome.execute_port)
-                    };
-                    if outcome.execute_port == "error" && targets.is_empty() {
-                        // Unhandled error port: record failure, continue draining unrelated pending branches!
-                        unhandled_step_failures.push(UnhandledStepFailure {
-                            node_id: node.id.clone(),
-                            component_id: node.component_id.clone(),
-                            title: desc.title.clone(),
-                        });
-                    } else {
-                        queue_steps(&mut pending_stack, targets);
-                    }
                 }
                 Err(err) => {
                     raw_logs.extend(step_logs);

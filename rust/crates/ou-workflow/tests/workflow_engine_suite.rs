@@ -1000,3 +1000,51 @@ async fn a_test_of_one_failing_step_fails_the_run_as_node_does() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_sleep_with_nothing_after_it_does_not_suspend_the_run() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(workflow(
+        "last",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5 })),
+        ],
+        vec![edge("t", "out", "s")],
+    ));
+    store.upsert_workflow(workflow(
+        "middle",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5 })),
+            node("l", "log", json!({ "value": "after" })),
+        ],
+        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+    ));
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+
+    let last = engine.execute(request("last")).await?;
+    // Tested alone, the step has nothing after it either.
+    let mut one = request("middle");
+    one.run_only_component_id = Some("s".to_string());
+    let alone = engine.execute(one).await?;
+    for log in [&last, &alone] {
+        assert_eq!(log.workflow_status, WorkflowStatus::Success);
+        assert!(log.completed_at.is_some() && log.resume_data.is_none() && log.resume_at.is_none());
+    }
+    assert_eq!((steps(&last), steps(&alone)), (vec!["t", "s"], vec!["s"]));
+    assert!(queue.queued_jobs().is_empty());
+
+    // With a step after it, the run sleeps until it is due.
+    let middle = engine.execute(request("middle")).await?;
+    assert_eq!(
+        (
+            middle.workflow_status,
+            steps(&middle),
+            queue.queued_jobs().len()
+        ),
+        (WorkflowStatus::Waiting, vec!["t", "s"], 1)
+    );
+    Ok(())
+}
