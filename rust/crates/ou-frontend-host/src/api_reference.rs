@@ -732,6 +732,10 @@ fn sample_value_for_type(col_name: &str, col_type: &str) -> serde_json::Value {
 }
 
 /// Generates deterministic JSON, `curl`, and JavaScript `fetch` examples directly from `resource`.
+///
+/// These are this crate's own: the Node reference draws a model's examples with its
+/// CodeExampleGenerator (Utils/ModelEndpoints.ts), from the model's columns and their
+/// documented examples, which the schema IR does not carry.
 pub fn generate_model_code_examples(
     resource: &ReferenceResource,
     public_origin: &str,
@@ -1084,7 +1088,9 @@ pub struct ApiReferenceEngine {
     pub public_origin: String,
     /// Resource & DataType catalog derived from `ou-schema-ir`.
     pub catalog: ReferenceCatalog,
-    /// Optional static asset root (`/reference/static/*`).
+    /// Optional static asset root, served at `/reference/static/*`. Node's express.static
+    /// serves its StaticPath at `/reference/*` (fonts, assets, favicon) ahead of every route;
+    /// that mount, and a root in `FrontendHostState::new`, are not ported yet.
     pub static_root: Option<PathBuf>,
     /// Help-links cache discriminant (`ReferencePageCache` key component).
     pub help_links_key: String,
@@ -1182,6 +1188,13 @@ impl ApiReferenceEngine {
     }
 
     /// Builds and caches the raw + gzipped `/reference/search-index/:lang.json` payload.
+    ///
+    /// Not RenderContext.ts's payload yet: Node sends `{lang, entries}`, each entry with its
+    /// name, slug, section and section id, description, API path and address, the section
+    /// names in the reader's language, and takes the ETag from the digest's base64url. The
+    /// schema IR carries no table descriptions and the reference's locales are not ported, so
+    /// the entries here are `{title, section, path, url, apiPath}` in English, the ETag the
+    /// digest in hex.
     pub fn get_search_index_payload(&self, lang: &str) -> Arc<CachedSearchIndexPayload> {
         if let Some(cached) = self.search_index_cache.read().get(lang) {
             return Arc::clone(cached);
@@ -1245,6 +1258,10 @@ impl ApiReferenceEngine {
     }
 
     /// Renders a `/reference/:lang/:page` HTML document via `minijinja` and caches it in `ReferencePageCache`.
+    ///
+    /// The page is this crate's own, not the Node reference's views: its navigation, translated
+    /// text, Seo.ts's canonical and alternate addresses and ReferencePageCache.ts's gzip, ETag
+    /// and 304 are not ported yet.
     pub async fn render_page_html(&self, lang: &str, page: &str) -> Option<String> {
         if !self.catalog.is_valid_page(page) {
             return None;
