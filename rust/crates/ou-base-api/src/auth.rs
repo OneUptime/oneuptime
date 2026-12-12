@@ -48,6 +48,10 @@ const SSO_REQUIRED_MESSAGE: &str = "SSO Authorization Required";
 const TENANT_NOT_FOUND_MESSAGE: &str = "Invalid tenantId";
 /// `MultiTenantQuery.WITH_PROJECT_MESSAGE`.
 const WITH_PROJECT_MESSAGE: &str = "A request is made in one project, or across all of your projects with the 'is-multi-tenant-query' header - not both. Please leave out the header to work in the project this request names, or the project ID to read across your projects.";
+/// The global permissions every project API key holds
+/// (`APIKeyAccessPermission.getDefaultApiGlobalPermission`).
+const API_KEY_GLOBAL_PERMISSIONS: [&str; 4] =
+    ["Public", "User", "CurrentUser", "AuthenticatedRequest"];
 /// What `UserMiddleware` answers for every access token it cannot use, whatever the reason.
 const INVALID_ACCESS_TOKEN_MESSAGE: &str =
     "AccessToken is invalid or expired. Please refresh your token.";
@@ -469,6 +473,10 @@ async fn authenticate_api_key(
                 InteractionProps::for_api_key(&project_id, &api_key_id, Some(api_key_name));
             props.is_multi_tenant_request = false;
             props.is_read_only_credential = is_read_only;
+            props.user_global_access_permission = Some(UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_ascii_lowercase()],
+                global_permissions: API_KEY_GLOBAL_PERMISSIONS.map(String::from).to_vec(),
+            });
             props
                 .user_tenant_access_permission
                 .insert(project_id.to_ascii_lowercase(), permissions);
@@ -1133,6 +1141,20 @@ mod tests {
         assert_eq!(pk_props.user_type, UserType::Api);
         assert_eq!(pk_props.tenant_id.as_deref(), Some(P1)); // Credential wins over tenantid header!
         assert_eq!(pk_props.api_key_name.as_deref(), Some("CI Deploy Key"));
+        // Every project API key holds Node's default global permissions, in its project only:
+        // `AuthenticatedRequest` and `CurrentUser` let it create a File, as in Node.
+        assert_eq!(
+            pk_props.user_global_access_permission,
+            Some(UserGlobalAccessPermission {
+                project_ids: vec![P1.to_string()],
+                global_permissions: vec![
+                    "Public".to_string(),
+                    "User".to_string(),
+                    "CurrentUser".to_string(),
+                    "AuthenticatedRequest".to_string(),
+                ],
+            })
+        );
 
         let mut master_key = AuthRequestInput::default();
         master_key
