@@ -67,7 +67,7 @@ const READ_START: RegExp = /^\s*(select|with)\b/i;
 
 // Words a read never needs: each changes data, or runs something that could.
 const WRITE_WORDS: RegExp =
-  /\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|exec|execute|call|copy|into)\b/i;
+  /\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|exec|execute|call|copy|into|commit|rollback|begin|set|do|savepoint|prepare|deallocate|outfile|dumpfile|openrowset|openquery|opendatasource|openxml|(?:xp_|sp_)\w+)\b/i;
 const MAX_ACCEPTED_VALUE_LENGTH: number = 500;
 
 export function quoteIdentifier(engine: DatabaseEngine, name: string): string {
@@ -397,6 +397,131 @@ function withSegments(data: {
 }
 
 /*
+ * Single-pass O(n) SQL lexical stripper: blanks comments and string/identifier
+ * literals together so quotes inside comments (e.g. `-- '\n; DROP ... -- '`)
+ * or comment openers inside strings cannot hide stacked statements or keywords.
+ */
+function stripSqlCommentsAndLiterals(sql: string): string {
+  const backslashEscapedQuotePattern: RegExp = /\\['"]/;
+  if (backslashEscapedQuotePattern.test(sql)) {
+    throw new BadDataException(CustomSqlRefusal.writes);
+  }
+
+  const out: Array<string> = [];
+  const len: number = sql.length;
+  let i: number = 0;
+
+  while (i < len) {
+    const ch: string = sql[i]!;
+    const next: string = i + 1 < len ? sql[i + 1]! : "";
+
+    if (ch === "-" && next === "-") {
+      out.push(" ");
+      i += 2;
+      while (i < len && sql[i] !== "\n") {
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      if (sql[i + 2] === "!") {
+        throw new BadDataException(CustomSqlRefusal.writes);
+      }
+      out.push(" ");
+      i += 2;
+      let closed: boolean = false;
+      while (i < len) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          throw new BadDataException(CustomSqlRefusal.writes);
+        }
+        if (sql[i] === "*" && sql[i + 1] === "/") {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new BadDataException(CustomSqlRefusal.writes);
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      out.push("''");
+      i++;
+      let closed: boolean = false;
+      while (i < len) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'") {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new BadDataException(CustomSqlRefusal.writes);
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      out.push('""');
+      i++;
+      let closed: boolean = false;
+      while (i < len) {
+        if (sql[i] === '"' && sql[i + 1] === '"') {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === '"') {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new BadDataException(CustomSqlRefusal.writes);
+      }
+      continue;
+    }
+
+    if (ch === "`") {
+      out.push("``");
+      i++;
+      let closed: boolean = false;
+      while (i < len) {
+        if (sql[i] === "`" && sql[i + 1] === "`") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "`") {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new BadDataException(CustomSqlRefusal.writes);
+      }
+      continue;
+    }
+
+    out.push(ch);
+    i++;
+  }
+
+  return out.join("");
+}
+
+/*
  * A custom query must be one SELECT (or WITH): no second statement after a
  * semicolon outside a string, and none of the words that change data. The
  * read-only transaction it runs in is what stops a write; this only says
@@ -413,10 +538,9 @@ export function checkCustomSql(value: string): string {
     throw new BadDataException(CustomSqlRefusal.tooLong);
   }
 
-  const withoutStrings: string = sql
-    .replace(/'(?:[^']|'')*'/g, "''")
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\/\*[\s\S]*?\*\//g, " ");
+  const withoutStrings: string = stripSqlCommentsAndLiterals(sql)
+    .trim()
+    .replace(/;\s*$/, "");
 
   if (withoutStrings.includes(";")) {
     throw new BadDataException(CustomSqlRefusal.notSingleQuery);

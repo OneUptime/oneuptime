@@ -12,6 +12,7 @@ import Express, {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
+import SqlQueryGuard from "Common/Server/Utils/DataSource/SqlQueryGuard";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
@@ -302,6 +303,35 @@ async function runPostgresQuery(
   rowLimit: number,
 ): Promise<JSONObject> {
   assertPostgresStatementAllowed(sql);
+
+  if (readOnly) {
+    /*
+     * Enforce single-statement execution in read-only mode so pg's Simple
+     * Query Protocol cannot run a semicolon-separated `; COMMIT; <write>`
+     * batch that exits `SET TRANSACTION READ ONLY` and drops `SET LOCAL
+     * statement_timeout`.
+     */
+    const stripped: string = SqlQueryGuard.stripLiteralsAndComments(sql, {
+      engine: "postgres",
+    })
+      .trim()
+      .replace(/;\s*$/, "");
+
+    if (stripped.includes(";")) {
+      throw new BadDataException(
+        "Read-only mode allows only a single SQL statement. Disable read-only mode to run multi-statement batches.",
+      );
+    }
+
+    const readOnlyForbiddenControlPattern: RegExp =
+      /\b(?:commit|rollback|prepare\s+transaction|set\s+(?:session|local|transaction))\b/i;
+
+    if (readOnlyForbiddenControlPattern.test(stripped)) {
+      throw new BadDataException(
+        "Transaction or session control statements are not allowed in read-only mode.",
+      );
+    }
+  }
 
   const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
     PostgresAppInstance.getDataSource();

@@ -211,7 +211,7 @@ export default class PostgresConnector implements DataSourceConnector {
       window.startDate,
       window.endDate,
     );
-    SqlQueryGuard.assertReadOnlyQuery(finalSql);
+    SqlQueryGuard.assertReadOnlyQuery(finalSql, { engine: "postgres" });
 
     // Strip trailing terminators so the SQL embeds in DECLARE ... CURSOR.
     const cursorSql: string =

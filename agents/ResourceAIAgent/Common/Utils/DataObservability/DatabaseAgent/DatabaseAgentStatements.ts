@@ -463,7 +463,135 @@ const READ_START: RegExp = /^\s*(select|with)\b/i;
 
 // Words a read never needs: each changes data, or runs something that could.
 const WRITE_WORDS: RegExp =
-  /\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|exec|execute|call|copy|into)\b/i;
+  /\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|exec|execute|call|copy|into|commit|rollback|begin|set|do|savepoint|prepare|deallocate|outfile|dumpfile|openrowset|openquery|opendatasource|openxml|(?:xp_|sp_)\w+)\b/i;
+
+/*
+ * Single-pass O(n) SQL lexical stripper matching DataCheckSql: blanks comments
+ * and string/identifier literals together so quotes inside comments or comment
+ * openers inside strings cannot hide stacked statements or write keywords.
+ */
+function stripAgentSqlCommentsAndLiterals(sql: string): string {
+  const writeRefusal: string =
+    "The query may only read: it holds a word that changes data or runs something.";
+  const backslashEscapedQuotePattern: RegExp = /\\['"]/;
+
+  if (backslashEscapedQuotePattern.test(sql)) {
+    throw new DatabaseAgentRefusal(writeRefusal);
+  }
+
+  const out: Array<string> = [];
+  const len: number = sql.length;
+  let i: number = 0;
+
+  while (i < len) {
+    const ch: string = sql[i]!;
+    const next: string = i + 1 < len ? sql[i + 1]! : "";
+
+    if (ch === "-" && next === "-") {
+      out.push(" ");
+      i += 2;
+      while (i < len && sql[i] !== "\n") {
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      if (sql[i + 2] === "!") {
+        throw new DatabaseAgentRefusal(writeRefusal);
+      }
+      out.push(" ");
+      i += 2;
+      let closed: boolean = false;
+      while (i < len) {
+        if (sql[i] === "/" && sql[i + 1] === "*") {
+          throw new DatabaseAgentRefusal(writeRefusal);
+        }
+        if (sql[i] === "*" && sql[i + 1] === "/") {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new DatabaseAgentRefusal(writeRefusal);
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      out.push("''");
+      i++;
+      let closed: boolean = false;
+      while (i < len) {
+        if (sql[i] === "'" && sql[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "'") {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new DatabaseAgentRefusal(writeRefusal);
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      out.push('""');
+      i++;
+      let closed: boolean = false;
+      while (i < len) {
+        if (sql[i] === '"' && sql[i + 1] === '"') {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === '"') {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new DatabaseAgentRefusal(writeRefusal);
+      }
+      continue;
+    }
+
+    if (ch === "`") {
+      out.push("``");
+      i++;
+      let closed: boolean = false;
+      while (i < len) {
+        if (sql[i] === "`" && sql[i + 1] === "`") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === "`") {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        throw new DatabaseAgentRefusal(writeRefusal);
+      }
+      continue;
+    }
+
+    out.push(ch);
+    i++;
+  }
+
+  return out.join("");
+}
 
 /*
  * A custom query must be one SELECT (or WITH): no second statement after a
@@ -485,10 +613,9 @@ export function checkDatabaseAgentCustomSql(value: string): string {
     );
   }
 
-  const withoutStrings: string = sql
-    .replace(/'(?:[^']|'')*'/g, "''")
-    .replace(/--[^\n]*/g, " ")
-    .replace(/\/\*[\s\S]*?\*\//g, " ");
+  const withoutStrings: string = stripAgentSqlCommentsAndLiterals(sql)
+    .trim()
+    .replace(/;\s*$/, "");
 
   if (withoutStrings.includes(";")) {
     throw new DatabaseAgentRefusal(

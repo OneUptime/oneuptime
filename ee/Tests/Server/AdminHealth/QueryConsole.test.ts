@@ -675,6 +675,29 @@ describe("Postgres", () => {
     expect(runner.rolledBack).toBe(true);
   });
 
+  test("read-only rejects multi-statement transaction breakout and session-control commands before querying Postgres", async () => {
+    const runner: FakeQueryRunner = createFakeQueryRunner({ records: [] });
+    usePostgres(runner);
+
+    const stacked: HttpResult = await runQuery("postgres", {
+      query: 'SELECT 1; COMMIT; DELETE FROM "User"',
+      readOnly: true,
+    });
+    expect(stacked.status).toBe(200);
+    expect(stacked.body["success"]).toBe(false);
+    expect(String(stacked.body["error"])).toMatch(/single SQL statement/i);
+    expect(runner.queries).toEqual([]);
+
+    const txnFlip: HttpResult = await runQuery("postgres", {
+      query: "SET TRANSACTION READ WRITE",
+      readOnly: true,
+    });
+    expect(txnFlip.status).toBe(200);
+    expect(txnFlip.body["success"]).toBe(false);
+    expect(String(txnFlip.body["error"])).toMatch(/not allowed in read-only/i);
+    expect(runner.queries).toEqual([]);
+  });
+
   test("write mode commits and reports the affected rows", async () => {
     const runner: FakeQueryRunner = createFakeQueryRunner({
       records: [],

@@ -436,7 +436,7 @@ const ALLOWED_FIRST_TOKENS: Array<string> = [
  * deliberately absent because it is a common read-only string function.
  */
 const FORBIDDEN_CONSTRUCTS: Array<RegExp> = [
-  /\b(?:insert|update|delete|merge|truncate|drop|alter|create|rename|grant|revoke|call|exec|execute|backup|restore|dbcc|shutdown|reconfigure|waitfor|into|outfile|dumpfile)\b/i,
+  /\b(?:insert|update|delete|merge|truncate|drop|alter|create|rename|grant|revoke|call|exec|execute|do|copy|set|begin|commit|rollback|savepoint|prepare|deallocate|lock|unlock|vacuum|reindex|cluster|checkpoint|backup|restore|dbcc|shutdown|reconfigure|waitfor|into|outfile|dumpfile)\b/i,
   // Remote / external data-source access and OS/procedure execution.
   /\b(?:openquery|openrowset|opendatasource|openxml)\b/i,
   // SQL Server system stored procedures / extended procedures.
@@ -499,6 +499,157 @@ export class SqlQueryValidator {
   }
 
   /**
+   * Single-pass O(n) lexical scanner that blanks comments and string/identifier
+   * literals together so block-comment delimiters inside strings or quotes
+   * inside comments can never conceal stacked statements or keywords.
+   * Returns `{ stripped }` or `{ error }` on ambiguous cross-engine constructs.
+   */
+  public static scanAndStrip(query: string): {
+    stripped?: string;
+    error?: string;
+  } {
+    const backslashEscapedQuotePattern: RegExp = /\\['"]/;
+    if (backslashEscapedQuotePattern.test(query)) {
+      return {
+        error:
+          "Backslash-escaped quotes are not allowed in read-only SQL queries. Use doubled quotes ('') instead.",
+      };
+    }
+
+    const out: Array<string> = [];
+    const len: number = query.length;
+    let i: number = 0;
+
+    while (i < len) {
+      const ch: string = query[i]!;
+      const next: string = i + 1 < len ? query[i + 1]! : "";
+
+      // Line comment: -- ... \n
+      if (ch === "-" && next === "-") {
+        out.push(" ");
+        i += 2;
+        while (i < len && query[i] !== "\n") {
+          i++;
+        }
+        continue;
+      }
+
+      // Block comment: /* ... */ (reject MySQL conditional /*! and nested /*)
+      if (ch === "/" && next === "*") {
+        if (query[i + 2] === "!") {
+          return {
+            error:
+              "MySQL conditional comments (/*! ... */) are not allowed in read-only SQL queries.",
+          };
+        }
+        out.push(" ");
+        i += 2;
+        let closed: boolean = false;
+        while (i < len) {
+          if (query[i] === "/" && query[i + 1] === "*") {
+            return {
+              error:
+                "Nested block comments are not allowed in read-only SQL queries.",
+            };
+          }
+          if (query[i] === "*" && query[i + 1] === "/") {
+            i += 2;
+            closed = true;
+            break;
+          }
+          i++;
+        }
+        if (!closed) {
+          return {
+            error: "Unterminated SQL block comment is not allowed.",
+          };
+        }
+        continue;
+      }
+
+      // Single-quoted string literal ('...'), with '' escaping.
+      if (ch === "'") {
+        out.push("''");
+        i++;
+        let closed: boolean = false;
+        while (i < len) {
+          if (query[i] === "'" && query[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          if (query[i] === "'") {
+            i++;
+            closed = true;
+            break;
+          }
+          i++;
+        }
+        if (!closed) {
+          return {
+            error: "Unterminated SQL string literal is not allowed.",
+          };
+        }
+        continue;
+      }
+
+      // Double-quoted identifier ("..."), with "" escaping.
+      if (ch === '"') {
+        out.push('""');
+        i++;
+        let closed: boolean = false;
+        while (i < len) {
+          if (query[i] === '"' && query[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          if (query[i] === '"') {
+            i++;
+            closed = true;
+            break;
+          }
+          i++;
+        }
+        if (!closed) {
+          return {
+            error: "Unterminated SQL quoted identifier is not allowed.",
+          };
+        }
+        continue;
+      }
+
+      // Backtick identifier (`...`), with `` escaping.
+      if (ch === "`") {
+        out.push("``");
+        i++;
+        let closed: boolean = false;
+        while (i < len) {
+          if (query[i] === "`" && query[i + 1] === "`") {
+            i += 2;
+            continue;
+          }
+          if (query[i] === "`") {
+            i++;
+            closed = true;
+            break;
+          }
+          i++;
+        }
+        if (!closed) {
+          return {
+            error: "Unterminated SQL quoted identifier is not allowed.",
+          };
+        }
+        continue;
+      }
+
+      out.push(ch);
+      i++;
+    }
+
+    return { stripped: out.join("") };
+  }
+
+  /**
    * Returns a human-readable reason the query is rejected, or null if it
    * passes the (secondary) static safety checks. The primary read-only
    * guarantee is enforced at execution time by a read-only transaction and a
@@ -509,23 +660,28 @@ export class SqlQueryValidator {
       return "SQL query is empty.";
     }
 
-    let normalized: string = this.stripComments(query).trim();
+    const scanned: { stripped?: string; error?: string } =
+      this.scanAndStrip(query);
 
-    // Drop trailing semicolons (a single trailing terminator is fine).
-    normalized = withoutTrailingStatementTerminators(normalized).trim();
-
-    if (!normalized) {
-      return "SQL query is empty.";
+    if (scanned.error) {
+      return scanned.error;
     }
 
-    const withoutStrings: string = this.stripStringLiterals(normalized);
+    let withoutStrings: string = (scanned.stripped || "").trim();
+
+    // Drop trailing semicolons (a single trailing terminator is fine).
+    withoutStrings = withoutTrailingStatementTerminators(withoutStrings).trim();
+
+    if (!withoutStrings) {
+      return "SQL query is empty.";
+    }
 
     if (withoutStrings.includes(";")) {
       return "Multiple SQL statements are not allowed. Provide a single read-only query.";
     }
 
     const firstTokenMatch: RegExpMatchArray | null =
-      normalized.match(/^[a-zA-Z]+/);
+      withoutStrings.match(/^[a-zA-Z]+/);
     const firstToken: string = firstTokenMatch
       ? firstTokenMatch[0].toLowerCase()
       : "";
@@ -965,6 +1121,11 @@ export default class SqlMonitor {
       statement_timeout: statementTimeoutInMs,
       // Client-side backstop in case the server ignores statement_timeout.
       query_timeout: statementTimeoutInMs + 2000,
+      /*
+       * Enforce read-only at the PostgreSQL session level as defense-in-depth
+       * so exiting the transaction cannot drop into read-write autocommit mode.
+       */
+      options: "-c default_transaction_read_only=on",
       application_name: "OneUptimeProbe-SQLMonitor",
       ssl: config.useSsl
         ? { rejectUnauthorized: config.rejectUnauthorizedSsl }

@@ -188,6 +188,29 @@ describe("SqlQueryValidator.getRejectionReason", () => {
       ),
     ).toBeNull();
   });
+
+  it("rejects comment delimiters placed inside string literals to smuggle stacked statements", () => {
+    expect(
+      SqlQueryValidator.getRejectionReason(
+        "SELECT '/*'; COMMIT; DROP TABLE orders; SELECT '*/'",
+      ),
+    ).toBeTruthy();
+    expect(
+      SqlQueryValidator.getRejectionReason(
+        "SELECT '--'; COMMIT; DELETE FROM orders",
+      ),
+    ).toBeTruthy();
+    expect(
+      SqlQueryValidator.getRejectionReason(
+        "SELECT 1 /*!50000 INTO OUTFILE '/tmp/pwn' */",
+      ),
+    ).toBeTruthy();
+    expect(
+      SqlQueryValidator.getRejectionReason(
+        "SELECT /* a /* b */ INTO OUTFILE '/tmp/pwn' */ 1",
+      ),
+    ).toBeTruthy();
+  });
 });
 
 describe("SqlMonitor.sanitizeError", () => {
