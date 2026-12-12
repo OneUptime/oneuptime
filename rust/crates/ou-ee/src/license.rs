@@ -216,6 +216,29 @@ pub fn gated_feature_for_table(table_name: &str) -> Option<EnterpriseFeature> {
     }
 }
 
+/// The resource tables whose telemetry retention can be overridden
+/// (`TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES` in `EnterpriseEdition.ts`). Other
+/// tables with a retention column, such as `TelemetryUsageBilling`, are not gated.
+const TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES: &[&str] = &[
+    "Service",
+    "Host",
+    "DockerHost",
+    "PodmanHost",
+    "DockerSwarmCluster",
+    "KubernetesCluster",
+    "ProxmoxCluster",
+    "OpenStackCloud",
+    "CephCluster",
+    "StorageArray",
+    "VMwareVCenter",
+    "XcpNgPool",
+    "IoTFleet",
+    "CloudResource",
+    "ServerlessFunction",
+    "DatabaseServer",
+    "RumApplication",
+];
+
 /// Returns the required `EnterpriseFeature` if setting a non-null/non-empty value on
 /// `(table_name, column_name)` requires an Enterprise feature. Clearing a column is ALWAYS allowed.
 pub fn gated_feature_for_column(
@@ -227,9 +250,12 @@ pub fn gated_feature_for_column(
         return None;
     }
     match (table_name, column_name) {
-        ("Project", "telemetryRetentionConfig")
-        | (_, "retainTelemetryDataForDays")
-        | (_, "telemetryRetentionConfig") => Some(EnterpriseFeature::TelemetryRetention),
+        ("Project", "telemetryRetentionConfig") => Some(EnterpriseFeature::TelemetryRetention),
+        (table, "retainTelemetryDataForDays" | "telemetryRetentionConfig")
+            if TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES.contains(&table) =>
+        {
+            Some(EnterpriseFeature::TelemetryRetention)
+        }
         ("StatusPage" | "Dashboard" | "Form", "ipWhitelist") => {
             Some(EnterpriseFeature::IpAllowlists)
         }
