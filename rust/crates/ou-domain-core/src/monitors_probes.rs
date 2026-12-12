@@ -61,6 +61,15 @@ pub const PACKET_CAPTURE_DOWNLOAD_PERMISSIONS: &[&str] = &[
     "NetworkAdmin",
 ];
 
+/// Node's refusal to stop a capture its probe has not started
+/// (`NOT_STARTED_MESSAGE`, `Server/Services/PacketCaptureService.ts`).
+pub const PACKET_CAPTURE_NOT_STARTED_MESSAGE: &str =
+    "This capture has not started yet. Delete it instead.";
+
+/// Node's refusal to stop a capture that is no longer running
+/// (`ALREADY_FINISHED_MESSAGE`).
+pub const PACKET_CAPTURE_ALREADY_FINISHED_MESSAGE: &str = "This capture has already finished.";
+
 /// Node's `PACKET_CAPTURE_STOP_REFUSED_MESSAGE`.
 pub const PACKET_CAPTURE_STOP_REFUSED_MESSAGE: &str = "You do not have permission to stop packet captures. Ask a Project Admin for the Start Packet Capture permission.";
 
@@ -1651,6 +1660,24 @@ async fn packet_capture_stop(
         .get_packet_capture(&project_id, &cid)
         .await?
         .ok_or_else(|| DomainError::BadData(PACKET_CAPTURE_NOT_FOUND_MESSAGE.to_string()))?;
+    // Only a running capture is stopped (Node's
+    // `PacketCaptureService.requestStop`). "Stopping" is a running capture
+    // already asked to stop: Node keeps that first request and records no
+    // change, so asking again writes nothing.
+    match capture.status.as_str() {
+        "Running" => {}
+        "Stopping" => return Ok(Json(json!({ "result": "ok" }))),
+        "Pending" => {
+            return Err(DomainError::BadData(
+                PACKET_CAPTURE_NOT_STARTED_MESSAGE.to_string(),
+            ))
+        }
+        _ => {
+            return Err(DomainError::BadData(
+                PACKET_CAPTURE_ALREADY_FINISHED_MESSAGE.to_string(),
+            ))
+        }
+    }
 
     state
         .probe_notifier

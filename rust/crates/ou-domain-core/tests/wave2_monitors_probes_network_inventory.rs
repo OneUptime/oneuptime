@@ -446,11 +446,6 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
             format!("/api/packet-capture/{PCAP_1}/download").as_str(),
             Some(json!({})),
         ),
-        (
-            Method::POST,
-            format!("/api/packet-capture/{PCAP_1}/stop").as_str(),
-            Some(json!({})),
-        ),
     ] {
         let (st, _) = send_req(&app, method, path, auth, body).await?;
         assert!(
@@ -473,6 +468,17 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         refused["message"],
         "Only a global probe can be added to the monitors of every project."
     );
+    // PCAP_1 has completed: only a running capture is stopped.
+    let (st, refused) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/packet-capture/{PCAP_1}/stop"),
+        auth,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], "This capture has already finished.");
 
     // MonitorTemplateChange lifecycle: start -> get -> stop -> retry
     let (st, started) = send_req(

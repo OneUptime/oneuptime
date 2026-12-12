@@ -11,11 +11,12 @@ use ou_domain_core::monitors_probes::{
     PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
 };
 use ou_domain_core::{
-    AuditLogEntry, CoreDomainConfig, CoreStore, DomainError, MonitorGroupRecord, MonitorRecord,
-    MonitorStatusTimelineRow, MonitorTemplateChangeRecord, MonitorTemplateRecord,
-    PacketCaptureRecord, ProbeRecord, StoredFileRecord,
+    AuditLogEntry, CoreDomainConfig, CoreStore, DomainError, InMemoryProbeNotifier,
+    MonitorGroupRecord, MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
+    MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, StoredFileRecord,
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 use uuid::Uuid;
 
 const NO_ACCESS: &str = "You do not have access to this project.";
@@ -58,6 +59,7 @@ const OWNED_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000004";
 const CAPTURE: &str = "32000000-0000-4000-8000-000000000001";
 const RUNNING_CAPTURE: &str = "32000000-0000-4000-8000-000000000002";
 const PENDING_CAPTURE: &str = "32000000-0000-4000-8000-000000000003";
+const FAILED_CAPTURE: &str = "32000000-0000-4000-8000-000000000008";
 const FOREIGN_CAPTURE: &str = "32000000-0000-4000-8000-000000000009";
 const PCAP_FILE: &str = "33000000-0000-4000-8000-000000000001";
 const FOREIGN_PCAP_FILE: &str = "33000000-0000-4000-8000-000000000009";
@@ -2478,5 +2480,78 @@ async fn only_a_global_probe_is_added_to_every_projects_monitors() -> TestResult
         }
     }
     assert!(stored_monitor(&fx, MONITOR).await?.probe_ids.is_empty());
+    Ok(())
+}
+
+/// Only a running capture is stopped, as in Node: its probe is told and the
+/// stop audited once - asking again changes nothing - while a capture not
+/// started yet is to be deleted instead, and one that has finished is left
+/// as it was.
+#[tokio::test]
+async fn only_a_running_capture_is_stopped() -> TestResult {
+    let notifier = Arc::new(InMemoryProbeNotifier::default());
+    let probe_notifier = notifier.clone();
+    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.probe_notifier = probe_notifier;
+    })?;
+    seed_captures(&fx);
+    fx.store
+        .insert_packet_capture(capture(FAILED_CAPTURE, PROJECT, "Failed", None));
+    let stop = |id: &str| {
+        fx.post(&format!("/api/packet-capture/{id}/stop"))
+            .as_owner()
+            .send()
+    };
+    for _ in 0..2 {
+        let reply = stop(RUNNING_CAPTURE).await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "result": "ok" }));
+    }
+    assert_eq!(
+        stored_capture(&fx, RUNNING_CAPTURE).await?.status,
+        "Stopping"
+    );
+    assert_eq!(*notifier.stopped_captures.read(), [RUNNING_CAPTURE]);
+    assert_eq!(
+        fx.store.list_audit_logs().await?,
+        [AuditLogEntry {
+            sequence: 1,
+            project_id: PROJECT.to_string(),
+            action: "PacketCapture.Stop".to_string(),
+            item_id: RUNNING_CAPTURE.to_string(),
+            actor_type: "User".to_string(),
+            actor_id: Some(OWNER.to_string()),
+            recorded_at_ms: fx.now_ms(),
+        }]
+    );
+
+    stop(PENDING_CAPTURE).await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "This capture has not started yet. Delete it instead.",
+    );
+    for id in [CAPTURE, FAILED_CAPTURE] {
+        stop(id).await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            "This capture has already finished.",
+        );
+    }
+    for id in [FOREIGN_CAPTURE, MISSING] {
+        stop(id)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_NOT_FOUND_MESSAGE);
+    }
+    fx.post("/api/packet-capture/nope/stop")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");
+    assert_eq!(
+        stored_capture(&fx, PENDING_CAPTURE).await?.status,
+        "Pending"
+    );
+    assert_eq!(stored_capture(&fx, CAPTURE).await?.status, "Completed");
+    assert_eq!(stored_capture(&fx, FAILED_CAPTURE).await?.status, "Failed");
+    assert_eq!(*notifier.stopped_captures.read(), [RUNNING_CAPTURE]);
+    assert_eq!(fx.store.list_audit_logs().await?.len(), 1);
     Ok(())
 }
