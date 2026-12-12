@@ -1093,53 +1093,58 @@ pub struct WorkflowVariableReference {
     pub name: String,
 }
 
-/// Scans `args` recursively for `{{local.variables.<name>}}` and `{{global.variables.<name>}}`
-/// references so only referenced OAuth 2.0 variables are refreshed just-in-time.
-pub fn extract_referenced_variables(args: &Value) -> BTreeSet<WorkflowVariableReference> {
-    let mut refs = BTreeSet::new();
-    scan_value_for_var_refs(args, &mut refs);
-    refs
+/// `getWorkflowVariableReferences`: the workflow variables `value` refers
+/// to, `{{local.variables.<name>...}}` and `{{global.variables.<name>...}}`,
+/// in the order they first appear, each once. The path of an
+/// `{{#each ...}}` tag counts. An object or a list is read as the text
+/// `JSON.stringify` makes of it; a number, true or false, or null refers to
+/// nothing. The name is the path's third segment as written: it may hold
+/// white space or an index (`list[0]`), and so name no variable.
+pub fn extract_referenced_variables(value: &Value) -> Vec<WorkflowVariableReference> {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        Value::Array(_) | Value::Object(_) => js::json_stringify(value),
+        _ => return Vec::new(),
+    };
+    let mut references: Vec<WorkflowVariableReference> = Vec::new();
+    let mut position = 0;
+    while let Some(placeholder) = find_next_placeholder(&text, position, false) {
+        position = placeholder.end;
+        let Some(reference) = variable_reference(js::js_trim(placeholder.inner)) else {
+            continue;
+        };
+        if !references.contains(&reference) {
+            references.push(reference);
+        }
+    }
+    references
 }
 
-fn scan_value_for_var_refs(value: &Value, refs: &mut BTreeSet<WorkflowVariableReference>) {
-    match value {
-        Value::String(s) => {
-            let mut pos = 0usize;
-            while let Some(span) = find_next_placeholder(s, pos, false) {
-                let inner = span.inner.trim();
-                if let Some(rest) = inner.strip_prefix("local.variables.") {
-                    let name = rest.split(['.', '[']).next().unwrap_or("").trim();
-                    if !name.is_empty() {
-                        refs.insert(WorkflowVariableReference {
-                            scope: VariableScopeRef::Local,
-                            name: name.to_string(),
-                        });
-                    }
-                } else if let Some(rest) = inner.strip_prefix("global.variables.") {
-                    let name = rest.split(['.', '[']).next().unwrap_or("").trim();
-                    if !name.is_empty() {
-                        refs.insert(WorkflowVariableReference {
-                            scope: VariableScopeRef::Global,
-                            name: name.to_string(),
-                        });
-                    }
-                }
-                pos = span.end;
-            }
-        }
-        Value::Array(arr) => {
-            for item in arr {
-                scan_value_for_var_refs(item, refs);
-            }
-        }
-        Value::Object(map) => {
-            for (k, v) in map {
-                scan_value_for_var_refs(&Value::String(k.clone()), refs);
-                scan_value_for_var_refs(v, refs);
-            }
-        }
-        _ => {}
+/// The variable a placeholder's trimmed inner text refers to, read as
+/// `parseTemplateExpressions` classifies it: an opening tag by the path
+/// after `#each` and its white space, a closing tag, `@index` and `this`
+/// not at all, anything else as a path.
+fn variable_reference(inner: &str) -> Option<WorkflowVariableReference> {
+    let path = match inner.strip_prefix("#each") {
+        // `inner.replace(/^#each\s+/, "").trim()`
+        Some(rest) if rest.starts_with(js::is_js_whitespace) => js::js_trim(rest),
+        Some(_) => inner,
+        None if matches!(inner, "/each" | "@index" | "this") => return None,
+        None => inner,
+    };
+    let segments: Vec<&str> = path.split('.').collect();
+    if segments.len() < 3 || segments[1] != "variables" || segments[2].is_empty() {
+        return None;
     }
+    let scope = match segments[0] {
+        "local" => VariableScopeRef::Local,
+        "global" => VariableScopeRef::Global,
+        _ => return None,
+    };
+    Some(WorkflowVariableReference {
+        scope,
+        name: segments[2].to_string(),
+    })
 }
 
 /// Fresh OAuth 2.0 access token returned by an [`OAuth2TokenRefresher`].
@@ -1482,6 +1487,63 @@ mod tests {
             render(&format!("{{{{#each prims}}}}{blocks};{{{{/each}}}}")),
             format!("{x90};{x90};{x90};{}{};", "x".repeat(27), block.repeat(21))
         );
+    }
+
+    #[test]
+    fn variable_references_are_read_as_node_reads_them() {
+        let local = |name: &str| WorkflowVariableReference {
+            scope: VariableScopeRef::Local,
+            name: name.to_string(),
+        };
+        let global = |name: &str| WorkflowVariableReference {
+            scope: VariableScopeRef::Global,
+            name: name.to_string(),
+        };
+        let cases = [
+            // In order of appearance, each once; an opening tag's path
+            // counts, and the name is the third segment as written.
+            (
+                json!("{{#each local.variables.list}} {{ local.variables. tok }}"),
+                vec![local("list"), local(" tok")],
+            ),
+            (
+                json!("{{local.variables.a}} {{global.variables.b.c}} {{local.variables.a}} {{local.variables.list[0]}}"),
+                vec![local("a"), global("b"), local("list[0]")],
+            ),
+            (json!("{{#each  global.variables.w.q}}"), vec![global("w")]),
+            (json!("{{ global.variables.v }}"), vec![global("v")]),
+            // An object or a list is read as its JSON text, keys included.
+            (
+                json!({ "k": "{{global.variables.z}}", "{{local.variables.key}}": 1 }),
+                vec![global("z"), local("key")],
+            ),
+            (json!(["{{local.variables.x}}"]), vec![local("x")]),
+            // Not a variable: no name, no third segment, another scope, a
+            // tag with no white space, a brace too many, a line break.
+            (json!("{{local.variables.}}"), vec![]),
+            (json!("{{local.variables}}"), vec![]),
+            (json!("{{other.variables.x}}"), vec![]),
+            (json!("{{local.values.x}}"), vec![]),
+            (json!("{{#eachlocal.variables.y}}"), vec![]),
+            (json!("{{{local.variables.t}}}"), vec![]),
+            (
+                json!("{{local.variables.u\n}} {{local.variables.w}}"),
+                vec![local("w")],
+            ),
+            // Loop tags name nothing.
+            (json!("{{/each}} {{@index}} {{this}}"), vec![]),
+            (Value::Null, vec![]),
+            (json!(5), vec![]),
+            (json!("no braces"), vec![]),
+        ];
+        let found: Vec<(Value, Vec<WorkflowVariableReference>)> = cases
+            .iter()
+            .map(|(value, _)| {
+                let references = extract_referenced_variables(value).into_iter().collect();
+                (value.clone(), references)
+            })
+            .collect();
+        assert_eq!(found, cases);
     }
 
     #[test]
