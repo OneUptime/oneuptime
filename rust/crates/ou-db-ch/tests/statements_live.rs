@@ -269,6 +269,12 @@ fn column_filters() -> Vec<(&'static str, &'static str, Value, Answer)> {
             json!({"logBody": {"n": 2}}),
             reads(&["m3"]),
         ),
+        (
+            "IncludesNone on a map key keeps the rows without the key",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "IncludesNone", "value": ["api-1"]}}}),
+            reads(&["l2", "l3", "l4", "l5"]),
+        ),
     ]
 }
 

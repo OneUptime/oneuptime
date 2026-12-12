@@ -1968,32 +1968,33 @@ impl<'a> StatementGenerator<'a> {
                             stmt.push_sql(")");
                             return Ok(());
                         }
-                        "IncludesNone" | "IncludesNoneOrNull" => {
+                        "IncludesNone" => {
+                            // "is none of": a row without the attribute reads
+                            // '' and passes, as in Node.
                             let vals = extract_string_list(raw_val)?;
                             if vals.is_empty() {
                                 return Ok(());
                             }
-                            let allow_null = op_type == "IncludesNoneOrNull";
-                            if allow_null {
-                                stmt.push_sql(" AND (NOT mapContains(");
-                                stmt.push_column_ref(col.key, table_alias);
-                                stmt.push_sql(", ");
-                                stmt.push_text_param(map_key, ParamOptions::plain());
-                                stmt.push_sql(") OR ");
-                            } else {
-                                append_key_prefilter(stmt, false);
-                                stmt.push_sql(" AND mapContains(");
-                                stmt.push_column_ref(col.key, table_alias);
-                                stmt.push_sql(", ");
-                                stmt.push_text_param(map_key, ParamOptions::plain());
-                                stmt.push_sql(") AND ");
-                            }
+                            stmt.push_sql(" AND ");
                             append_subscript(stmt);
                             stmt.push_sql(" NOT IN ");
                             stmt.push_text_in_list(&vals, false);
-                            if allow_null {
-                                stmt.push_sql(")");
+                            return Ok(());
+                        }
+                        "IncludesNoneOrNull" => {
+                            let vals = extract_string_list(raw_val)?;
+                            if vals.is_empty() {
+                                return Ok(());
                             }
+                            stmt.push_sql(" AND (NOT mapContains(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql(", ");
+                            stmt.push_text_param(map_key, ParamOptions::plain());
+                            stmt.push_sql(") OR ");
+                            append_subscript(stmt);
+                            stmt.push_sql(" NOT IN ");
+                            stmt.push_text_in_list(&vals, false);
+                            stmt.push_sql(")");
                             return Ok(());
                         }
                         "Includes" => {
