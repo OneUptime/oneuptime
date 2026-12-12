@@ -43,7 +43,7 @@ pub struct Cli {
 /// Supported subcommands of the `oneuptime` binary.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Run Postgres & ClickHouse schema and data migrations (replaces `packages/App/Migrate.ts`).
+    /// Migrate PostgreSQL and ClickHouse and set the installation up, as `packages/App/Migrate.ts` does.
     Migrate {
         /// Plan migrations without modifying databases.
         #[arg(long)]

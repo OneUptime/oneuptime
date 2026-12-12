@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 axum.workspace = true
 clap.workspace = true
+ou-cache.workspace = true
 ou-codegen.workspace = true
 ou-config.workspace = true
 ou-db-ch.workspace = true
@@ -19,6 +20,7 @@ ou-jobs.workspace = true
 ou-ops.workspace = true
 ou-probe.workspace = true
 ou-runtime.workspace = true
+ou-setup.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
@@ -26,6 +28,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+ou-crypto.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
