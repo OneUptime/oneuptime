@@ -1,0 +1,3511 @@
+//! Core domain types, error envelopes, authentication/RBAC guards, clocks,
+//! storage/provider traits, and in-memory reference implementations for
+//! Phase 5 Wave 3 (Incidents, Alerts, Episodes, Postmortems) and Wave 4
+//! (On-Call Duty Policies, Schedules, Escalations, Mobile Contract).
+
+use crate::schedule_math::{
+    HolidayDates, LayerConfig, RestrictionTimes, ScheduleLayersState, UserOverrideRecord,
+};
+use async_trait::async_trait;
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
+use ou_db_pg::{validate_uuid, DbError, InteractionProps, UserType};
+use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::sync::Arc;
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Unified error type for Incidents & On-Call domain operations and HTTP routes.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum DomainError {
+    /// HTTP 400 Bad Data / Bad Request.
+    #[error("{0}")]
+    BadData(String),
+    /// HTTP 400 Bad Data specifically when single-episode membership blocks adding a record.
+    #[error("{0}")]
+    RecordInAnotherEpisode(String),
+    /// HTTP 401 Not Authenticated.
+    #[error("{0}")]
+    NotAuthenticated(String),
+    /// HTTP 403 Forbidden.
+    #[error("{0}")]
+    Forbidden(String),
+    /// HTTP 404 Not Found.
+    #[error("{0}")]
+    NotFound(String),
+    /// HTTP 409 Conflict (e.g., stale optimistic concurrency version on `save-layers`).
+    #[error("{0}")]
+    Conflict(String),
+    /// HTTP 422 Not Authorized.
+    #[error("{0}")]
+    NotAuthorized(String),
+    /// HTTP 429 Too Many Requests.
+    #[error("{0}")]
+    TooManyRequests(String),
+    /// HTTP 503 Service Unavailable.
+    #[error("{0}")]
+    ServiceUnavailable(String),
+    /// HTTP 500 Internal Server Error.
+    #[error("{0}")]
+    Internal(String),
+}
+
+impl DomainError {
+    /// Maps this error to OneUptime's exact `ExceptionCode`.
+    pub const fn exception_code(&self) -> ExceptionCode {
+        match self {
+            Self::BadData(_) | Self::RecordInAnotherEpisode(_) => ExceptionCode::BadDataException,
+            Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
+            Self::Forbidden(_) => ExceptionCode::ForbiddenException,
+            Self::NotFound(_) => ExceptionCode::NotFoundException,
+            Self::Conflict(_) => ExceptionCode::ConflictException,
+            Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
+            Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
+            Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::Internal(_) => ExceptionCode::ServerException,
+        }
+    }
+
+    /// HTTP status code matching `ExceptionCode`.
+    pub fn status_code(&self) -> StatusCode {
+        StatusCode::from_u16(self.exception_code().http_status())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+impl From<DbError> for DomainError {
+    fn from(err: DbError) -> Self {
+        match err {
+            DbError::BadData(m) => Self::BadData(m),
+            DbError::NameTaken { message, .. } | DbError::ValueTaken { message, .. } => {
+                Self::BadData(message)
+            }
+            DbError::NotAuthenticated(m) => Self::NotAuthenticated(m),
+            DbError::Forbidden(m) => Self::Forbidden(m),
+            DbError::NotFound(m) => Self::NotFound(m),
+            DbError::NotAuthorized(m) => Self::NotAuthorized(m),
+            DbError::TenantNotFound(m) => Self::BadData(m),
+            DbError::SsoRequired(m) => Self::NotAuthorized(m),
+            DbError::PaymentRequired(m) => Self::Forbidden(m),
+            DbError::Conflict(m) => Self::Conflict(m),
+            DbError::TooManyRequests(m) => Self::TooManyRequests(m),
+            DbError::ServiceUnavailable(m) | DbError::QueryTimeout(m) => {
+                Self::ServiceUnavailable(m)
+            }
+            DbError::Database(m) => Self::Internal(m),
+        }
+    }
+}
+
+impl IntoResponse for DomainError {
+    fn into_response(self) -> Response {
+        let mut details = Map::new();
+        if matches!(self, Self::RecordInAnotherEpisode(_)) {
+            details.insert(
+                "errorCode".to_string(),
+                Value::String("RecordInAnotherEpisode".to_string()),
+            );
+        }
+        let details_opt = if details.is_empty() {
+            None
+        } else {
+            Some(&details)
+        };
+        let wire = build_error_response(
+            self.exception_code(),
+            &self.to_string(),
+            ErrorField::Message,
+            details_opt,
+            None,
+            None,
+        );
+        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let mut response = (status, Json(Value::Object(wire.body))).into_response();
+        if let Some(retry_after) = wire.retry_after {
+            if let Ok(val) = HeaderValue::from_str(&retry_after) {
+                response.headers_mut().insert(header::RETRY_AFTER, val);
+            }
+        }
+        response
+    }
+}
+
+/// Applies OneUptime's standard no-cache headers to a response.
+pub fn apply_no_cache_headers(response: &mut Response) {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate, private"),
+    );
+    response
+        .headers_mut()
+        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+}
+
+/// JSON response with standard no-cache headers attached.
+pub fn json_no_cache<T: Serialize>(value: &T) -> Response {
+    let mut resp = (StatusCode::OK, Json(value)).into_response();
+    apply_no_cache_headers(&mut resp);
+    resp
+}
+
+// ============================================================================
+// Clock Abstraction
+// ============================================================================
+
+/// Pluggable UTC clock for deterministic tests and production execution.
+pub trait DomainClock: Send + Sync + fmt::Debug {
+    /// Current UTC timestamp.
+    fn now(&self) -> DateTime<Utc>;
+}
+
+/// Production wall-clock implementation backed by `Utc::now()`.
+#[derive(Debug, Default)]
+pub struct SystemClock;
+
+impl DomainClock for SystemClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+/// Controllable clock for deterministic domain & integration tests.
+#[derive(Debug)]
+pub struct ManualClock {
+    current: RwLock<DateTime<Utc>>,
+}
+
+impl ManualClock {
+    /// Creates a manual clock pinned to `initial`.
+    pub fn new(initial: DateTime<Utc>) -> Self {
+        Self {
+            current: RwLock::new(initial),
+        }
+    }
+
+    /// Moves the clock to `ts`.
+    pub fn set(&self, ts: DateTime<Utc>) {
+        *self.current.write() = ts;
+    }
+
+    /// Advances the clock by `delta`.
+    pub fn advance(&self, delta: chrono::Duration) {
+        let mut guard = self.current.write();
+        *guard += delta;
+    }
+}
+
+impl DomainClock for ManualClock {
+    fn now(&self) -> DateTime<Utc> {
+        *self.current.read()
+    }
+}
+
+// ============================================================================
+// Auth & Permission Helpers (`CommonAPI.ts` + `CallerPermission.ts` Parity)
+// ============================================================================
+
+/// Authenticates an Axum HTTP request using `ou-base-api::authenticate_request`.
+pub async fn authenticate_http(
+    resolver: &dyn AuthResolver,
+    headers: &HeaderMap,
+    path_params: HashMap<String, String>,
+    query_params: HashMap<String, String>,
+    body: Option<Map<String, Value>>,
+) -> Result<InteractionProps, DomainError> {
+    let input = AuthRequestInput {
+        path_params,
+        query_params,
+        headers: headers.clone(),
+        body,
+    };
+    authenticate_request(resolver, &input)
+        .await
+        .map_err(DomainError::from)
+}
+
+/// Validates and normalizes a UUID string to lowercase, returning `BadData(msg)` on error.
+pub fn parse_uuid(raw: &str, msg: &str) -> Result<String, DomainError> {
+    let trimmed = raw.trim();
+    validate_uuid(trimmed).map_err(|_| DomainError::BadData(msg.to_string()))?;
+    Ok(trimmed.to_lowercase())
+}
+
+/// Asserts the request carries credentials (401 on anonymous `UserType::Public`).
+pub fn assert_credentials_present(props: &InteractionProps) -> Result<(), DomainError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    if props.user_type == UserType::Public && props.user_id.is_none() && props.api_key_id.is_none()
+    {
+        return Err(DomainError::NotAuthenticated(
+            "Authentication required.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Asserts a non-anonymous request scoped to a single tenant (`tenant_id`).
+pub fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    let tenant_id = props
+        .tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("Tenant ID is required.".to_string()))?;
+    Ok(tenant_id.to_lowercase())
+}
+
+/// Asserts a human signed-in user session (rejects API keys with 422).
+pub fn assert_authenticated_user(
+    props: &InteractionProps,
+    message: &str,
+) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    if props.user_type == UserType::Api || props.api_key_id.is_some() {
+        return Err(DomainError::NotAuthorized(message.to_string()));
+    }
+    props
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .ok_or_else(|| DomainError::NotAuthenticated("Authentication required.".to_string()))
+}
+
+/// Asserts a signed-in human member of the request's tenant project.
+pub fn assert_authenticated_project_member(
+    props: &InteractionProps,
+) -> Result<(String, String), DomainError> {
+    let user_id = assert_authenticated_user(
+        props,
+        "This endpoint requires a signed-in user session, not an API key.",
+    )?;
+    let project_id = assert_tenant_scoped(props)?;
+    if !props.is_root && !props.is_master_admin && !has_project_access(props, &project_id) {
+        return Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string(),
+        ));
+    }
+    Ok((project_id, user_id))
+}
+
+/// Asserts a signed-in project member OR a project-scoped API key.
+pub fn assert_authenticated_project_principal(
+    props: &InteractionProps,
+) -> Result<String, DomainError> {
+    let project_id = assert_tenant_scoped(props)?;
+    if !props.is_root && !props.is_master_admin && !has_project_access(props, &project_id) {
+        return Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string(),
+        ));
+    }
+    Ok(project_id)
+}
+
+/// Rejects read-only credentials (e.g. read-only MCP delegation or read-only API keys).
+pub fn assert_credential_can_write(props: &InteractionProps) -> Result<(), DomainError> {
+    if props.is_read_only_credential {
+        return Err(DomainError::NotAuthorized(
+            "This credential is read-only and cannot make changes.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns whether `props` has any non-empty permission entry for `project_id`.
+pub fn has_project_access(props: &InteractionProps, project_id: &str) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let key = project_id.to_lowercase();
+    props
+        .user_tenant_access_permission
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+        .is_some_and(|(_, p)| !p.permissions.is_empty())
+}
+
+/// Evaluates `CallerPermission.holdsAnyOf` parity:
+/// - `is_root` / `is_master_admin` always hold permission.
+/// - Checks non-block (`!is_block_permission`) grants in `project_id`.
+/// - An unlabelled `BLOCK` row (`is_block_permission && label_ids.is_empty()`) on a matching
+///   permission revokes that permission.
+pub fn holds_any_permission(props: &InteractionProps, project_id: &str, allowed: &[&str]) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let Some((_, tenant_perm)) = props
+        .user_tenant_access_permission
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(project_id))
+    else {
+        return false;
+    };
+
+    let blocked_unlabelled: HashSet<&str> = tenant_perm
+        .permissions
+        .iter()
+        .filter(|p| p.is_block_permission && p.label_ids.is_empty())
+        .map(|p| p.permission.as_str())
+        .collect();
+
+    tenant_perm.permissions.iter().any(|p| {
+        !p.is_block_permission
+            && allowed.contains(&p.permission.as_str())
+            && !blocked_unlabelled.contains(p.permission.as_str())
+    })
+}
+
+/// Returns every project ID the caller may open (holds `ProjectUser` permission),
+/// matching `OnCallDutyPolicyAPI.getProjectsTheCallerMayOpen`.
+pub fn get_openable_project_ids(props: &InteractionProps) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_id in props.user_tenant_access_permission.keys() {
+        let lower = raw_id.to_lowercase();
+        if validate_uuid(&lower).is_err() || !seen.insert(lower.clone()) {
+            continue;
+        }
+        if holds_any_permission(
+            props,
+            &lower,
+            &["ProjectUser", "ProjectOwner", "ProjectAdmin"],
+        ) {
+            ids.push(lower);
+        }
+    }
+    ids.sort();
+    ids
+}
+
+// ============================================================================
+// Wave 3 Data Models
+// ============================================================================
+
+/// Numbering sequence kinds managed atomically on a `Project`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NumberKind {
+    /// `incidentCounter` / `incidentNumberPrefix` (`INC-`).
+    Incident,
+    /// `alertCounter` / `alertNumberPrefix` (`ALT-`).
+    Alert,
+    /// `scheduledMaintenanceCounter` / `scheduledMaintenanceNumberPrefix` (`SM-`).
+    ScheduledMaintenance,
+    /// `incidentEpisodeCounter` / `incidentEpisodeNumberPrefix` (`IE-`).
+    IncidentEpisode,
+    /// `alertEpisodeCounter` / `alertEpisodeNumberPrefix` (`AE-`).
+    AlertEpisode,
+    /// `securityCaseCounter` / `securityCaseNumberPrefix` (`CASE-`).
+    SecurityCase,
+}
+
+/// Per-sequence counter state stored on a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberSequenceConfig {
+    /// Last assigned counter value.
+    pub counter: i64,
+    /// Optional minimum starting number (`COALESCE(startsAt, 0)`).
+    pub starts_at: Option<i64>,
+    /// Optional prefix (e.g. `"INC-"`). `None` or empty falls back to `"#"`.
+    pub prefix: Option<String>,
+}
+
+/// Project settings needed by Incidents, Alerts, Episodes, Postmortems, and On-Call.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRecord {
+    /// Project UUID.
+    pub id: String,
+    /// Project display name.
+    pub name: String,
+    /// AI kill switch (`Project.enableAi`).
+    pub enable_ai: bool,
+    /// Optional project-level AI context prompt.
+    pub ai_context: Option<String>,
+    /// Optional single-episode membership enforcement for incidents.
+    pub limit_incidents_to_one_episode: bool,
+    /// Optional single-episode membership enforcement for alerts.
+    pub limit_alerts_to_one_episode: bool,
+    /// Products turned off at server/project level (e.g. `"Incidents"`, `"Alerts"`, `"OnCall"`).
+    pub disabled_products: HashSet<String>,
+    /// Atomic numbering counters per kind.
+    pub sequences: HashMap<NumberKind, NumberSequenceConfig>,
+    /// Whether on-call fallback to verified methods is enabled when no rule matches.
+    pub is_on_call_fallback_enabled: bool,
+    /// Whether project requires a phone method for on-call responders.
+    pub require_phone_method_for_on_call: bool,
+}
+
+impl ProjectRecord {
+    /// Creates a new project record with OneUptime defaults.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        let mut sequences = HashMap::new();
+        sequences.insert(
+            NumberKind::Incident,
+            NumberSequenceConfig {
+                counter: 0,
+                starts_at: None,
+                prefix: Some("INC-".to_string()),
+            },
+        );
+        sequences.insert(
+            NumberKind::Alert,
+            NumberSequenceConfig {
+                counter: 0,
+                starts_at: None,
+                prefix: Some("ALT-".to_string()),
+            },
+        );
+        sequences.insert(
+            NumberKind::ScheduledMaintenance,
+            NumberSequenceConfig {
+                counter: 0,
+                starts_at: None,
+                prefix: Some("SM-".to_string()),
+            },
+        );
+        sequences.insert(
+            NumberKind::IncidentEpisode,
+            NumberSequenceConfig {
+                counter: 0,
+                starts_at: None,
+                prefix: Some("IE-".to_string()),
+            },
+        );
+        sequences.insert(
+            NumberKind::AlertEpisode,
+            NumberSequenceConfig {
+                counter: 0,
+                starts_at: None,
+                prefix: Some("AE-".to_string()),
+            },
+        );
+        sequences.insert(
+            NumberKind::SecurityCase,
+            NumberSequenceConfig {
+                counter: 0,
+                starts_at: None,
+                prefix: Some("CASE-".to_string()),
+            },
+        );
+        Self {
+            id: id.into().to_lowercase(),
+            name: name.into(),
+            enable_ai: true,
+            ai_context: None,
+            limit_incidents_to_one_episode: false,
+            limit_alerts_to_one_episode: false,
+            disabled_products: HashSet::new(),
+            sequences,
+            is_on_call_fallback_enabled: true,
+            require_phone_method_for_on_call: false,
+        }
+    }
+}
+
+/// Ordered state definition (IncidentState, AlertState, ScheduledMaintenanceState).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateDefinition {
+    /// State UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Human-readable name (e.g. `"Created"`, `"Acknowledged"`, `"Resolved"`).
+    pub name: String,
+    /// Strict ordering position (ascending). `None` for unplaced states.
+    pub order: Option<i32>,
+    /// True for the initial created state.
+    pub is_created_state: bool,
+    /// True for the acknowledged state.
+    pub is_acknowledged_state: bool,
+    /// True for the resolved / ended state.
+    pub is_resolved_state: bool,
+}
+
+/// Record kind participating in `StateTimelineEngine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StateTimelineRecordKind {
+    /// Incident state timeline.
+    Incident,
+    /// Alert state timeline.
+    Alert,
+    /// Incident episode state timeline.
+    IncidentEpisode,
+    /// Alert episode state timeline.
+    AlertEpisode,
+    /// Scheduled maintenance state timeline.
+    ScheduledMaintenance,
+}
+
+/// One row of a state timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateTimelineRow {
+    /// Timeline row UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Parent record kind.
+    pub record_kind: StateTimelineRecordKind,
+    /// Parent record UUID.
+    pub record_id: String,
+    /// State UUID.
+    pub state_id: String,
+    /// State name snapshot.
+    pub state_name: String,
+    /// Whether this row's state is the created state.
+    pub is_created_state: bool,
+    /// Whether this row's state is a resolved state.
+    pub is_resolved_state: bool,
+    /// When this state took effect.
+    pub starts_at: DateTime<Utc>,
+    /// When this state ended (chained to successor's `starts_at`, `None` for current row).
+    pub ends_at: Option<DateTime<Utc>>,
+    /// Soft-delete timestamp (never kept by retention cleanup).
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// Ownership metadata for privacy-filtered records (private incidents / alerts).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyScope {
+    /// Whether this record is marked private.
+    pub is_private: bool,
+    /// Direct owner user UUIDs.
+    pub owner_user_ids: Vec<String>,
+    /// Owner team UUIDs.
+    pub owner_team_ids: Vec<String>,
+}
+
+/// Stored incident entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncidentRecord {
+    /// Incident UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Incident title.
+    pub title: String,
+    /// Description markdown.
+    pub description: String,
+    /// Current incident state UUID.
+    pub current_incident_state_id: String,
+    /// Incident severity UUID.
+    pub incident_severity_id: Option<String>,
+    /// Numeric counter value.
+    pub incident_number: i64,
+    /// Formatted number with prefix (e.g. `"INC-42"`).
+    pub incident_number_with_prefix: String,
+    /// Declaration timestamp (`declaredAt`).
+    pub declared_at: Option<DateTime<Utc>>,
+    /// Creation timestamp (`createdAt`).
+    pub created_at: DateTime<Utc>,
+    /// Root cause text.
+    pub root_cause: Option<String>,
+    /// Postmortem note markdown.
+    pub postmortem_note: String,
+    /// Attached postmortem file IDs.
+    pub postmortem_attachment_ids: Vec<String>,
+    /// Linked monitor UUIDs.
+    pub monitor_ids: Vec<String>,
+    /// Linked label UUIDs.
+    pub label_ids: Vec<String>,
+    /// Linked service UUIDs.
+    pub service_ids: Vec<String>,
+    /// Linked status page UUIDs.
+    pub status_page_ids: Vec<String>,
+    /// Status page IDs already notified on incident creation.
+    pub status_pages_notified_on_creation: Vec<String>,
+    /// Privacy metadata.
+    pub privacy: PrivacyScope,
+    /// Whether public notes are visible on status pages.
+    pub is_visible_on_status_page: bool,
+}
+
+/// Stored alert entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertRecord {
+    /// Alert UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Alert title.
+    pub title: String,
+    /// Alert description.
+    pub description: String,
+    /// Current alert state UUID.
+    pub current_alert_state_id: String,
+    /// Alert severity UUID.
+    pub alert_severity_id: Option<String>,
+    /// Numeric counter value.
+    pub alert_number: i64,
+    /// Formatted number with prefix (e.g. `"ALT-7"`).
+    pub alert_number_with_prefix: String,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Linked monitor UUID.
+    pub monitor_id: Option<String>,
+    /// Linked label UUIDs.
+    pub label_ids: Vec<String>,
+    /// Linked service UUIDs.
+    pub service_ids: Vec<String>,
+    /// Affected resource identifier.
+    pub affected_resource_id: Option<String>,
+    /// Telemetry series fingerprint.
+    pub series_fingerprint: Option<String>,
+    /// Privacy metadata.
+    pub privacy: PrivacyScope,
+}
+
+/// Episode kind (incident or alert).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EpisodeKind {
+    /// Incident episode.
+    Incident,
+    /// Alert episode.
+    Alert,
+}
+
+/// Stored episode entity (shared structure for IncidentEpisode & AlertEpisode).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeRecord {
+    /// Episode UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Kind (`Incident` or `Alert`).
+    pub kind: EpisodeKind,
+    /// Episode title.
+    pub title: String,
+    /// Current state UUID.
+    pub current_state_id: String,
+    /// Grouping rule UUID that opened this episode (if automatic).
+    pub grouping_rule_id: Option<String>,
+    /// Stored grouping key (`titleHmac:` for private records; `sha256:` if > 500 chars).
+    pub grouping_key: Option<String>,
+    /// Episode number.
+    pub episode_number: i64,
+    /// Formatted number with prefix.
+    pub episode_number_with_prefix: String,
+    /// Postmortem markdown (for IncidentEpisode).
+    pub postmortem_note: String,
+    /// Linked status page IDs.
+    pub status_page_ids: Vec<String>,
+    /// Whether visible on status page.
+    pub is_visible_on_status_page: bool,
+    /// When the episode was created.
+    pub created_at: DateTime<Utc>,
+    /// Last member added timestamp (for inactivity timeout).
+    pub last_activity_at: DateTime<Utc>,
+    /// When resolved (if currently resolved).
+    pub resolved_at: Option<DateTime<Utc>>,
+    /// Reopen timestamps (for flapping detection).
+    pub reopen_timestamps: Vec<DateTime<Utc>>,
+    /// Whether flapping has been flagged.
+    pub is_flapping: bool,
+}
+
+/// Episode membership row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeMemberRecord {
+    /// Member row UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Episode kind.
+    pub kind: EpisodeKind,
+    /// Episode UUID.
+    pub episode_id: String,
+    /// Member record UUID (incident or alert).
+    pub record_id: String,
+    /// Added timestamp.
+    pub added_at: DateTime<Utc>,
+}
+
+/// Stored file blob for attachment endpoints (`FileOwnership` checks `project_id`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRecord {
+    /// File UUID.
+    pub id: String,
+    /// Owning project UUID (strictly checked by `FileOwnership`).
+    pub project_id: String,
+    /// File name.
+    pub name: String,
+    /// MIME type.
+    pub file_type: String,
+    /// Raw file bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// Kind of note supporting attachments and/or public note approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NoteKind {
+    /// Incident public note.
+    IncidentPublicNote,
+    /// Incident internal note.
+    IncidentInternalNote,
+    /// Incident episode public note.
+    IncidentEpisodePublicNote,
+    /// Alert internal note.
+    AlertInternalNote,
+    /// Scheduled maintenance public note.
+    ScheduledMaintenancePublicNote,
+}
+
+/// Stored note record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteRecord {
+    /// Note UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Note kind.
+    pub kind: NoteKind,
+    /// Parent record UUID (incident, incident episode, alert, scheduled maintenance).
+    pub parent_id: String,
+    /// Published / current markdown body.
+    pub note: String,
+    /// Pending edited markdown awaiting re-approval (`discard-edit` clears this).
+    pub pending_edit_note: Option<String>,
+    /// Attached file UUIDs.
+    pub attachment_ids: Vec<String>,
+    /// Whether the note is published to status pages.
+    pub is_published: bool,
+    /// Creator user UUID.
+    pub created_by_user_id: Option<String>,
+}
+
+/// Public note approval status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublicNoteApprovalStatus {
+    /// Waiting on a step's approver.
+    PendingApproval,
+    /// All steps approved and note published.
+    Approved,
+    /// Rejected by an approver; may be resubmitted.
+    Rejected,
+}
+
+/// One step in a project's public note approval policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicNoteApprovalPolicyStep {
+    /// Step order (1-based).
+    pub order: u32,
+    /// Step display name.
+    pub name: String,
+    /// Named approver user UUIDs.
+    pub approver_user_ids: Vec<String>,
+    /// Named approver team UUIDs.
+    pub approver_team_ids: Vec<String>,
+}
+
+/// Public note approval policy for a project and note kind.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicNoteApprovalPolicy {
+    /// Project UUID.
+    pub project_id: String,
+    /// Whether approval is enabled.
+    pub is_enabled: bool,
+    /// Ordered approval steps.
+    pub steps: Vec<PublicNoteApprovalPolicyStep>,
+}
+
+/// Individual step decision history entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicNoteApprovalStepRecord {
+    /// Step order (1-based).
+    pub order: u32,
+    /// Decision (`"Approved"`, `"Rejected"`, or `"Pending"`).
+    pub status: String,
+    /// Acting user UUID.
+    pub decided_by_user_id: Option<String>,
+    /// Comment or rejection reason.
+    pub text: Option<String>,
+    /// Decision timestamp.
+    pub decided_at: Option<DateTime<Utc>>,
+}
+
+/// Stored approval request for a public note.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicNoteApprovalRequestRecord {
+    /// Request UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Note kind.
+    pub note_kind: NoteKind,
+    /// Target note UUID.
+    pub note_id: String,
+    /// Current approval status.
+    pub status: PublicNoteApprovalStatus,
+    /// Current pending step order (1-based).
+    pub current_step_order: u32,
+    /// Per-step decision log.
+    pub step_records: Vec<PublicNoteApprovalStepRecord>,
+}
+
+/// Write source tag (mirrors `WriteSource.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WriteSource {
+    /// Normal user/API write.
+    Api,
+    /// Postmortem collaborative editor write-back (suppresses per-write feed spam).
+    PostmortemEditor,
+}
+
+/// Feed item written for an incident/alert/episode.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedItemRecord {
+    /// Feed row UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Parent record kind (`"Incident"`, `"Alert"`, etc.).
+    pub record_kind: String,
+    /// Parent record UUID.
+    pub record_id: String,
+    /// Human-readable feed summary markdown.
+    pub feed_info_in_markdown: String,
+    /// Optional credited user UUID (kept even for former project members).
+    pub user_id: Option<String>,
+    /// Event category.
+    pub event_type: String,
+    /// Created timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Postmortem action item entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostmortemActionItemRecord {
+    /// Action item UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Incident UUID.
+    pub incident_id: String,
+    /// Action item title.
+    pub title: String,
+    /// Optional due date string.
+    pub due_date: Option<String>,
+    /// Whether completed.
+    pub is_completed: bool,
+}
+
+/// Video call transcript summary status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallSummaryStatus {
+    /// No summary yet.
+    NotStarted,
+    /// Summary running.
+    Running,
+    /// Summary ready.
+    Ready,
+    /// Summary failed.
+    Failed,
+}
+
+/// Root cause suggestion review status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RootCauseSuggestionStatus {
+    /// Suggested by AI, awaiting human review.
+    Suggested,
+    /// Accepted and written to `Incident.rootCause`.
+    Accepted,
+    /// Dismissed by responder.
+    Dismissed,
+}
+
+/// Stored incident video call record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncidentVideoCallRecord {
+    /// Call UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Incident UUID.
+    pub incident_id: String,
+    /// Provider name (e.g. `"Zoom"`, `"GoogleMeet"`).
+    pub provider: String,
+    /// Call title.
+    pub title: String,
+    /// Stored transcript text.
+    pub transcript: Option<String>,
+    /// Transcript source (`"Upload"` or `"Provider"`).
+    pub transcript_source: Option<String>,
+    /// AI summary status.
+    pub call_summary_status: CallSummaryStatus,
+    /// AI summary text.
+    pub call_summary_text: Option<String>,
+    /// Suggested root cause text from AI summary.
+    pub suggested_root_cause: Option<String>,
+    /// Review status of suggested root cause.
+    pub root_cause_suggestion_status: Option<RootCauseSuggestionStatus>,
+    /// Review timestamp.
+    pub root_cause_suggestion_reviewed_at: Option<DateTime<Utc>>,
+    /// Reviewer user UUID.
+    pub root_cause_suggestion_reviewed_by_user_id: Option<String>,
+    /// Workspace channel messages posted for this call's summary.
+    pub posted_channel_names: Vec<String>,
+    /// Channels where deletion failed (simulated/returned on remove).
+    pub undeletable_channel_names: Vec<String>,
+}
+
+/// Affected resource catalog entry for `POST /affected-resources/search`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AffectedResourceEntry {
+    /// Resource UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Kind (`"host"`, `"networkDevice"`, `"kubernetesCluster"`, `"databaseServer"`,
+    /// `"cloudResource"`, `"service"`, `"monitor"`).
+    pub kind: String,
+    /// Display name.
+    pub name: String,
+    /// Optional subtitle/identifier.
+    pub subtitle: Option<String>,
+}
+
+/// Monitor definition (subset needed by `WhoIsTold`, `SubscriberAudience`, and `FireDrill`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorSummary {
+    /// Monitor UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Monitor name.
+    pub name: String,
+    /// Monitor type (e.g. `"Website"`, `"API"`, `"Ping"`).
+    pub monitor_type: String,
+    /// Linked status page IDs.
+    pub status_page_ids: Vec<String>,
+    /// On-call duty policy IDs triggered on failure.
+    pub on_call_policy_ids: Vec<String>,
+    /// Severity ID triggered on failure.
+    pub default_severity_id: Option<String>,
+    /// Monitor group IDs containing this monitor.
+    pub monitor_group_ids: Vec<String>,
+}
+
+/// Status page subscriber summary (for `subscriber-audience` and `public-note-reach`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageSummary {
+    /// Status page UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Status page name.
+    pub name: String,
+    /// Verified email subscribers count.
+    pub email_subscriber_count: usize,
+    /// Verified SMS subscribers count.
+    pub sms_subscriber_count: usize,
+    /// Webhook/Slack/Teams subscribers count.
+    pub webhook_subscriber_count: usize,
+    /// Whether status page sends incident/note notifications.
+    pub enable_notifications: bool,
+}
+
+/// Notification delivery audit row for `GET /who-was-told/{incident,alert}/:id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhoWasToldEntry {
+    /// Entry UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Record kind (`"incident"` or `"alert"`).
+    pub record_kind: String,
+    /// Record UUID.
+    pub record_id: String,
+    /// Channel (`"Email"`, `"SMS"`, `"Call"`, `"Push"`, `"Slack"`, `"MicrosoftTeams"`).
+    pub channel: String,
+    /// Recipient display name or masked address.
+    pub recipient_label: String,
+    /// Status (`"Sent"`, `"Acknowledged"`, `"Failed"`).
+    pub status: String,
+    /// Sent timestamp.
+    pub sent_at: DateTime<Utc>,
+    /// Whether caller needs restricted read permission to see recipient name.
+    pub restricted: bool,
+}
+
+/// AI activity log entry for `IncidentAlertAiActivityAPI`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiActivityLogEntry {
+    /// Log UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Subject kind (`"incident"` or `"alert"`).
+    pub subject_kind: String,
+    /// Subject record UUID.
+    pub subject_id: String,
+    /// Activity kind (`"investigation"`, `"fix"`, `"pullRequest"`, `"command"`).
+    pub kind: String,
+    /// Outcome (`"heldPage"`, `"verifiedFix"`, `"confirmedRootCause"`, `"dismissed"`).
+    pub outcome: String,
+    /// Model identifier.
+    pub model: String,
+    /// Short summary text.
+    pub summary: String,
+    /// Created timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+// ============================================================================
+// Wave 4 Data Models
+// ============================================================================
+
+/// On-call duty policy record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallPolicyRecord {
+    /// Policy UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Policy display name.
+    pub name: String,
+    /// Whether to repeat policy if no one acknowledges.
+    pub repeat_policy_if_no_one_acknowledges: bool,
+    /// Number of additional passes when repeating.
+    pub repeat_policy_if_no_one_acknowledges_no_of_times: u32,
+    /// Optional working hours restriction for the policy itself.
+    pub working_hours: Option<RestrictionTimes>,
+    /// Optional working hours timezone.
+    pub working_hours_timezone: Option<String>,
+    /// Optional working hours holiday calendar ID.
+    pub working_hours_holiday_calendar_id: Option<String>,
+    /// Owner team IDs.
+    pub owner_team_ids: Vec<String>,
+}
+
+/// One escalation rule (level) belonging to an on-call duty policy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EscalationRuleRecord {
+    /// Rule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Parent policy UUID.
+    pub on_call_duty_policy_id: String,
+    /// Display name.
+    pub name: String,
+    /// Ordering (ascending, 1-based; gaps & duplicates tolerated via `(order, id)` sort).
+    pub order: i32,
+    /// Minutes to wait before escalating to next level.
+    pub escalate_after_in_minutes: i64,
+    /// Direct user UUIDs paged on this level.
+    pub user_ids: Vec<String>,
+    /// Team UUIDs paged on this level.
+    pub team_ids: Vec<String>,
+    /// Schedule UUIDs paged on this level (on-call person).
+    pub schedule_ids: Vec<String>,
+    /// Schedule UUIDs whose "next in rotation" backup is paged on this level.
+    pub next_in_rotation_schedule_ids: Vec<String>,
+}
+
+/// On-call schedule record with layers and owner teams.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallScheduleRecord {
+    /// Schedule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Schedule name.
+    pub name: String,
+    /// Optional IANA timezone.
+    pub timezone: Option<String>,
+    /// Layers (in priority order; `order` ascending, lower wins).
+    pub layers: Vec<StoredScheduleLayer>,
+    /// Owner team UUIDs.
+    pub owner_team_ids: Vec<String>,
+    /// Whether schedule covers only its layers' active hours (off-hours wait).
+    pub covers_only_active_hours: bool,
+    /// Cached off-hours end timestamp if currently in off hours.
+    pub roster_off_hours_until: Option<DateTime<Utc>>,
+}
+
+/// One stored schedule layer plus its `layerUser` rows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredScheduleLayer {
+    /// Layer UUID.
+    pub id: String,
+    /// Layer display name.
+    pub name: String,
+    /// Layer priority order (1 = highest).
+    pub order: i32,
+    /// Rotation & restriction configuration.
+    pub config: LayerConfig,
+    /// Assigned users as `(layer_user_id, user_id, order)`.
+    pub layer_users: Vec<StoredScheduleLayerUser>,
+    /// Optional linked holiday calendar UUID.
+    pub holiday_calendar_id: Option<String>,
+}
+
+/// One `OnCallDutyPolicyScheduleLayerUser` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredScheduleLayerUser {
+    /// Row UUID (`layerUserId`).
+    pub id: String,
+    /// User UUID.
+    pub user_id: String,
+    /// Turn order (1-based).
+    pub order: i32,
+}
+
+/// Stored user override entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredUserOverride {
+    /// Override UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Underlying override scheduling record.
+    pub record: UserOverrideRecord,
+}
+
+/// Stored on-call time log stint (`OnCallDutyPolicyTimeLog`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallTimeLogRecord {
+    /// Row UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// User UUID.
+    pub user_id: String,
+    /// Optional policy UUID.
+    pub on_call_duty_policy_id: Option<String>,
+    /// Stint start.
+    pub starts_at: DateTime<Utc>,
+    /// Stint end (`None` if currently ongoing).
+    pub ends_at: Option<DateTime<Utc>>,
+}
+
+/// Masked notification method shown in On-Call Readiness.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessMethodRecord {
+    /// Method row UUID.
+    pub method_id: String,
+    /// Method type (`"Email"`, `"SMS"`, `"Call"`, `"Push"`, `"WhatsApp"`, `"Slack"`, `"Webhook"`).
+    pub method_type: String,
+    /// Pre-masked identifier (never raw phone/email/webhook).
+    pub masked_identifier: String,
+    /// Whether verified.
+    pub is_verified: bool,
+    /// Whether added by admin.
+    pub is_added_by_admin: bool,
+    /// Whether usable unverified.
+    pub is_usable_unverified: bool,
+    /// Whether recent pages failed delivery.
+    pub is_undelivered: bool,
+}
+
+/// Coverage cell in On-Call Readiness.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadinessCoverageCellRecord {
+    /// Rule type (e.g. `"WhenUserIsAssignedToIncident"`).
+    pub rule_type: String,
+    /// Optional severity UUID.
+    pub severity_id: Option<String>,
+    /// Optional severity display name.
+    pub severity_name: Option<String>,
+    /// Whether user has a rule for this cell.
+    pub has_rule: bool,
+    /// Whether user explicitly opted out.
+    pub is_opt_out: bool,
+}
+
+/// Stored user profile & readiness metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserReadinessProfile {
+    /// User UUID.
+    pub user_id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// User full name.
+    pub user_name: String,
+    /// User login email.
+    pub user_email: String,
+    /// User preferred IANA timezone.
+    pub timezone: Option<String>,
+    /// Notification methods (already masked).
+    pub methods: Vec<ReadinessMethodRecord>,
+    /// Coverage grid cells.
+    pub coverage: Vec<ReadinessCoverageCellRecord>,
+    /// Teams the user belongs to in this project.
+    pub team_ids: Vec<String>,
+    /// Last time a setup reminder was sent to this user (for throttling).
+    pub last_setup_reminder_sent_at: Option<DateTime<Utc>>,
+}
+
+/// Stored team metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRecord {
+    /// Team UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Team name.
+    pub name: String,
+    /// Accepted member user UUIDs.
+    pub member_user_ids: Vec<String>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Paging ladder step definition (`POST /paging-ladder/apply`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagingLadderStep {
+    /// Delay in minutes from page start.
+    pub start_after_minutes: u32,
+    /// Notification method type (`"Push"`, `"SMS"`, `"Call"`, `"Email"`, etc.).
+    pub method_type: String,
+    /// Optional specific method row UUID.
+    pub method_id: Option<String>,
+}
+
+/// Holiday calendar record (`HolidayCalendarAPI`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HolidayCalendarRecord {
+    /// Calendar UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Display name.
+    pub name: String,
+    /// Optional external iCalendar URL.
+    pub calendar_url: Option<String>,
+    /// Host portion of URL (safe to expose).
+    pub calendar_host: Option<String>,
+    /// Stored holiday date ranges.
+    pub holidays: Vec<HolidayDates>,
+    /// Last successful read timestamp.
+    pub last_read_at: Option<DateTime<Utc>>,
+    /// Last read attempt timestamp (used for 30s cooldown).
+    pub last_read_attempt_at: Option<DateTime<Utc>>,
+    /// Last read error message.
+    pub last_read_error: Option<String>,
+    /// Last HTTP status from remote calendar link.
+    pub last_read_http_status: Option<u16>,
+    /// Scheduled next read timestamp.
+    pub next_read_at: Option<DateTime<Utc>>,
+}
+
+/// Fire drill history record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FireDrillRecord {
+    /// Drill UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Monitor UUID.
+    pub monitor_id: String,
+    /// Failure event key rehearsed.
+    pub event_key: String,
+    /// User who started the drill.
+    pub started_by_user_id: String,
+    /// Start timestamp.
+    pub started_at: DateTime<Utc>,
+    /// Execution log IDs per policy.
+    pub execution_log_ids: Vec<String>,
+}
+
+// ============================================================================
+// Provider Traits (AI, Transcripts, Notifications)
+// ============================================================================
+
+/// Pluggable AI generation provider (postmortem drafts, notes, call summaries, code tasks).
+#[async_trait]
+pub trait AiDraftProvider: Send + Sync + fmt::Debug {
+    /// Generates a postmortem markdown draft.
+    async fn generate_postmortem(
+        &self,
+        project_id: &str,
+        subject_title: &str,
+        template: Option<&str>,
+    ) -> Result<String, DomainError>;
+
+    /// Generates a public or internal note draft.
+    async fn generate_note(
+        &self,
+        project_id: &str,
+        subject_title: &str,
+        note_type: &str,
+        template: Option<&str>,
+    ) -> Result<String, DomainError>;
+
+    /// Summarizes a video call transcript, optionally suggesting a root cause.
+    async fn summarize_call_transcript(
+        &self,
+        project_id: &str,
+        call_id: &str,
+        transcript: &str,
+    ) -> Result<(String, Option<String>), DomainError>;
+
+    /// Starts an AI code task (`PullRequest` or `Test`) for a postmortem action item.
+    async fn start_code_task(
+        &self,
+        project_id: &str,
+        action_item_id: &str,
+        kind: &str,
+        repository_id: &str,
+        instructions: Option<&str>,
+    ) -> Result<String, DomainError>;
+}
+
+/// Default deterministic reference AI draft provider for tests and local execution.
+#[derive(Debug, Default)]
+pub struct ReferenceAiDraftProvider;
+
+#[async_trait]
+impl AiDraftProvider for ReferenceAiDraftProvider {
+    async fn generate_postmortem(
+        &self,
+        _project_id: &str,
+        subject_title: &str,
+        template: Option<&str>,
+    ) -> Result<String, DomainError> {
+        let tmpl = template.unwrap_or("Standard Postmortem");
+        Ok(format!(
+            "# Postmortem: {subject_title}\n\nTemplate: {tmpl}\n\n## Summary\nAutomated draft generated for {subject_title}."
+        ))
+    }
+
+    async fn generate_note(
+        &self,
+        _project_id: &str,
+        subject_title: &str,
+        note_type: &str,
+        template: Option<&str>,
+    ) -> Result<String, DomainError> {
+        let tmpl = template.unwrap_or("Default");
+        Ok(format!("AI {note_type} note ({tmpl}) for {subject_title}."))
+    }
+
+    async fn summarize_call_transcript(
+        &self,
+        _project_id: &str,
+        _call_id: &str,
+        transcript: &str,
+    ) -> Result<(String, Option<String>), DomainError> {
+        let first_line = transcript
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("No dialogue");
+        let summary = format!("Call summary based on transcript: {first_line}");
+        let suggested_rc = if transcript.to_lowercase().contains("root cause")
+            || transcript.to_lowercase().contains("database")
+            || transcript.to_lowercase().contains("timeout")
+        {
+            Some(format!("Identified from call: {first_line}"))
+        } else {
+            None
+        };
+        Ok((summary, suggested_rc))
+    }
+
+    async fn start_code_task(
+        &self,
+        _project_id: &str,
+        _action_item_id: &str,
+        _kind: &str,
+        _repository_id: &str,
+        _instructions: Option<&str>,
+    ) -> Result<String, DomainError> {
+        Ok(Uuid::new_v4().to_string())
+    }
+}
+
+/// Outcome of reading a call transcript from an external provider (Zoom / Google Meet / Teams).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderTranscriptResult {
+    /// Transcript retrieved from provider.
+    Found {
+        /// Transcript lines/text.
+        text: String,
+        /// Format (`"vtt"`, `"srt"`, `"txt"`).
+        format: String,
+    },
+    /// Transcript unavailable from provider.
+    Unavailable {
+        /// Machine-readable reason.
+        reason: String,
+        /// User-facing explanation.
+        message: String,
+    },
+}
+
+/// Pluggable external video call transcript fetcher.
+#[async_trait]
+pub trait TranscriptProvider: Send + Sync + fmt::Debug {
+    /// Attempts to fetch a transcript from the call's external provider.
+    async fn fetch_from_provider(
+        &self,
+        project_id: &str,
+        call: &IncidentVideoCallRecord,
+    ) -> Result<ProviderTranscriptResult, DomainError>;
+}
+
+/// Reference in-memory transcript provider.
+#[derive(Debug, Default)]
+pub struct ReferenceTranscriptProvider {
+    transcripts: RwLock<HashMap<String, ProviderTranscriptResult>>,
+}
+
+impl ReferenceTranscriptProvider {
+    /// Registers a provider response for `call_id`.
+    pub fn set_response(&self, call_id: impl Into<String>, response: ProviderTranscriptResult) {
+        self.transcripts
+            .write()
+            .insert(call_id.into().to_lowercase(), response);
+    }
+}
+
+#[async_trait]
+impl TranscriptProvider for ReferenceTranscriptProvider {
+    async fn fetch_from_provider(
+        &self,
+        _project_id: &str,
+        call: &IncidentVideoCallRecord,
+    ) -> Result<ProviderTranscriptResult, DomainError> {
+        if let Some(res) = self.transcripts.read().get(&call.id.to_lowercase()) {
+            return Ok(res.clone());
+        }
+        Ok(ProviderTranscriptResult::Unavailable {
+            reason: "NotReady".to_string(),
+            message: format!("No transcript is available from {} yet.", call.provider),
+        })
+    }
+}
+
+/// Recorded outbound dispatch event for assertions and auditing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchedNotification {
+    /// Kind (`"page"`, `"setupReminder"`, `"holidayRefresh"`).
+    pub kind: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Target user or resource UUID.
+    pub target_id: String,
+    /// Summary message.
+    pub message: String,
+}
+
+/// Pluggable notification & external calendar refresh dispatcher.
+#[async_trait]
+pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
+    /// Dispatches an on-call page to `user_id` for an execution log.
+    /// Returns `Ok(true)` if delivered, `Ok(false)` if delivery failed across channels.
+    async fn dispatch_page(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        user_id: &str,
+        message: &str,
+    ) -> Result<bool, DomainError>;
+
+    /// Dispatches an on-call setup reminder email to `user_id`.
+    async fn dispatch_setup_reminder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<(), DomainError>;
+
+    /// Refreshes an external holiday calendar link and returns parsed holidays + HTTP status.
+    async fn refresh_holiday_calendar(
+        &self,
+        calendar: &HolidayCalendarRecord,
+    ) -> Result<(Vec<HolidayDates>, u16), DomainError>;
+}
+
+type HolidayResponseMap = HashMap<String, Result<(Vec<HolidayDates>, u16), String>>;
+
+/// Reference dispatcher recording all dispatches and supporting simulated failures.
+#[derive(Debug, Default)]
+pub struct RecordingNotificationDispatcher {
+    sent: RwLock<Vec<DispatchedNotification>>,
+    undeliverable_users: RwLock<HashSet<String>>,
+    failed_reminder_users: RwLock<HashSet<String>>,
+    holiday_responses: RwLock<HolidayResponseMap>,
+}
+
+impl RecordingNotificationDispatcher {
+    /// Returns all recorded outbound dispatches.
+    pub fn sent(&self) -> Vec<DispatchedNotification> {
+        self.sent.read().clone()
+    }
+
+    /// Marks `user_id` as undeliverable on page dispatch.
+    pub fn set_user_undeliverable(&self, user_id: impl Into<String>, undeliverable: bool) {
+        let key = user_id.into().to_lowercase();
+        let mut guard = self.undeliverable_users.write();
+        if undeliverable {
+            guard.insert(key);
+        } else {
+            guard.remove(&key);
+        }
+    }
+
+    /// Marks `user_id` as failing setup reminder mail delivery.
+    pub fn set_reminder_failure(&self, user_id: impl Into<String>, fails: bool) {
+        let key = user_id.into().to_lowercase();
+        let mut guard = self.failed_reminder_users.write();
+        if fails {
+            guard.insert(key);
+        } else {
+            guard.remove(&key);
+        }
+    }
+
+    /// Configures a canned holiday refresh result for `calendar_id`.
+    pub fn set_holiday_refresh(
+        &self,
+        calendar_id: impl Into<String>,
+        res: Result<(Vec<HolidayDates>, u16), String>,
+    ) {
+        self.holiday_responses
+            .write()
+            .insert(calendar_id.into().to_lowercase(), res);
+    }
+}
+
+#[async_trait]
+impl NotificationDispatcher for RecordingNotificationDispatcher {
+    async fn dispatch_page(
+        &self,
+        project_id: &str,
+        execution_log_id: &str,
+        user_id: &str,
+        message: &str,
+    ) -> Result<bool, DomainError> {
+        let lower = user_id.to_lowercase();
+        if self.undeliverable_users.read().contains(&lower) {
+            return Ok(false);
+        }
+        self.sent.write().push(DispatchedNotification {
+            kind: "page".to_string(),
+            project_id: project_id.to_lowercase(),
+            target_id: lower,
+            message: format!("[{execution_log_id}] {message}"),
+        });
+        Ok(true)
+    }
+
+    async fn dispatch_setup_reminder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<(), DomainError> {
+        let lower = user_id.to_lowercase();
+        if self.failed_reminder_users.read().contains(&lower) {
+            return Err(DomainError::ServiceUnavailable(
+                "SMTP delivery failed".to_string(),
+            ));
+        }
+        self.sent.write().push(DispatchedNotification {
+            kind: "setupReminder".to_string(),
+            project_id: project_id.to_lowercase(),
+            target_id: lower,
+            message: "Please complete your on-call notification setup.".to_string(),
+        });
+        Ok(())
+    }
+
+    async fn refresh_holiday_calendar(
+        &self,
+        calendar: &HolidayCalendarRecord,
+    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
+        let key = calendar.id.to_lowercase();
+        self.sent.write().push(DispatchedNotification {
+            kind: "holidayRefresh".to_string(),
+            project_id: calendar.project_id.to_lowercase(),
+            target_id: key.clone(),
+            message: format!("Refreshing calendar {}", calendar.name),
+        });
+        if let Some(canned) = self.holiday_responses.read().get(&key) {
+            return match canned {
+                Ok(v) => Ok(v.clone()),
+                Err(msg) => Err(DomainError::ServiceUnavailable(msg.clone())),
+            };
+        }
+        Ok((calendar.holidays.clone(), 200))
+    }
+}
+
+// ============================================================================
+// Wave 3 Storage Trait & In-Memory Reference Implementation
+// ============================================================================
+
+/// Storage trait backing all Wave 3 domain engines and HTTP routes.
+#[async_trait]
+pub trait IncidentsStore: Send + Sync + fmt::Debug {
+    /// Loads a project by UUID.
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError>;
+    /// Upserts a project record.
+    async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError>;
+    /// Atomically allocates the next counter value for `(project_id, kind)`:
+    /// `GREATEST(counter + 1, COALESCE(startsAt, 0))` and returns `(counter, prefix)`.
+    async fn take_next_number(
+        &self,
+        project_id: &str,
+        kind: NumberKind,
+    ) -> Result<(i64, Option<String>), DomainError>;
+
+    /// Lists ordered state definitions for `(project_id, record_kind)`.
+    async fn list_states(
+        &self,
+        project_id: &str,
+        record_kind: StateTimelineRecordKind,
+    ) -> Result<Vec<StateDefinition>, DomainError>;
+    /// Upserts a state definition.
+    async fn upsert_state(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        state: StateDefinition,
+    ) -> Result<(), DomainError>;
+
+    /// Lists live (non-deleted) timeline rows for `(record_kind, record_id)`.
+    async fn list_timeline_rows(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+    ) -> Result<Vec<StateTimelineRow>, DomainError>;
+    /// Inserts or updates a timeline row.
+    async fn save_timeline_row(&self, row: StateTimelineRow) -> Result<(), DomainError>;
+    /// Removes a timeline row by ID.
+    async fn delete_timeline_row(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+        row_id: &str,
+    ) -> Result<bool, DomainError>;
+    /// Updates the current state ID on the parent record.
+    async fn set_record_current_state(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+        state_id: &str,
+        resolved_at: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError>;
+
+    /// Loads an incident by UUID.
+    async fn get_incident(&self, incident_id: &str) -> Result<Option<IncidentRecord>, DomainError>;
+    /// Lists all incidents in a project.
+    async fn list_incidents(&self, project_id: &str) -> Result<Vec<IncidentRecord>, DomainError>;
+    /// Upserts an incident.
+    async fn upsert_incident(&self, incident: IncidentRecord) -> Result<(), DomainError>;
+
+    /// Loads an alert by UUID.
+    async fn get_alert(&self, alert_id: &str) -> Result<Option<AlertRecord>, DomainError>;
+    /// Lists all alerts in a project.
+    async fn list_alerts(&self, project_id: &str) -> Result<Vec<AlertRecord>, DomainError>;
+    /// Upserts an alert.
+    async fn upsert_alert(&self, alert: AlertRecord) -> Result<(), DomainError>;
+
+    /// Loads an episode by kind and UUID.
+    async fn get_episode(
+        &self,
+        kind: EpisodeKind,
+        episode_id: &str,
+    ) -> Result<Option<EpisodeRecord>, DomainError>;
+    /// Lists episodes of `kind` in `project_id`.
+    async fn list_episodes(
+        &self,
+        project_id: &str,
+        kind: EpisodeKind,
+    ) -> Result<Vec<EpisodeRecord>, DomainError>;
+    /// Upserts an episode.
+    async fn upsert_episode(&self, episode: EpisodeRecord) -> Result<(), DomainError>;
+
+    /// Lists all episode memberships for a record (across episodes of the same kind).
+    async fn list_memberships_for_record(
+        &self,
+        project_id: &str,
+        kind: EpisodeKind,
+        record_id: &str,
+    ) -> Result<Vec<EpisodeMemberRecord>, DomainError>;
+    /// Lists all members of a given episode.
+    async fn list_members_of_episode(
+        &self,
+        kind: EpisodeKind,
+        episode_id: &str,
+    ) -> Result<Vec<EpisodeMemberRecord>, DomainError>;
+    /// Inserts an episode membership row.
+    async fn add_episode_member(&self, member: EpisodeMemberRecord) -> Result<(), DomainError>;
+
+    /// Loads a stored file blob by UUID.
+    async fn get_file(&self, file_id: &str) -> Result<Option<FileRecord>, DomainError>;
+    /// Stores a file blob.
+    async fn upsert_file(&self, file: FileRecord) -> Result<(), DomainError>;
+
+    /// Loads a note by kind and UUID.
+    async fn get_note(
+        &self,
+        kind: NoteKind,
+        note_id: &str,
+    ) -> Result<Option<NoteRecord>, DomainError>;
+    /// Upserts a note.
+    async fn upsert_note(&self, note: NoteRecord) -> Result<(), DomainError>;
+
+    /// Loads public note approval policy for `(project_id, note_kind)`.
+    async fn get_approval_policy(
+        &self,
+        project_id: &str,
+        note_kind: NoteKind,
+    ) -> Result<Option<PublicNoteApprovalPolicy>, DomainError>;
+    /// Upserts public note approval policy.
+    async fn upsert_approval_policy(
+        &self,
+        note_kind: NoteKind,
+        policy: PublicNoteApprovalPolicy,
+    ) -> Result<(), DomainError>;
+
+    /// Loads public note approval request for `(note_kind, note_id)`.
+    async fn get_approval_request(
+        &self,
+        note_kind: NoteKind,
+        note_id: &str,
+    ) -> Result<Option<PublicNoteApprovalRequestRecord>, DomainError>;
+    /// Upserts a public note approval request.
+    async fn upsert_approval_request(
+        &self,
+        req: PublicNoteApprovalRequestRecord,
+    ) -> Result<(), DomainError>;
+
+    /// Appends one or more feed items (server writes skip membership validation).
+    async fn append_feed_items(&self, items: Vec<FeedItemRecord>) -> Result<(), DomainError>;
+    /// Lists feed items for `(record_kind, record_id)`.
+    async fn list_feed_items(
+        &self,
+        record_kind: &str,
+        record_id: &str,
+    ) -> Result<Vec<FeedItemRecord>, DomainError>;
+
+    /// Lists action items for an incident.
+    async fn list_action_items(
+        &self,
+        incident_id: &str,
+    ) -> Result<Vec<PostmortemActionItemRecord>, DomainError>;
+    /// Gets an action item by UUID.
+    async fn get_action_item(
+        &self,
+        action_item_id: &str,
+    ) -> Result<Option<PostmortemActionItemRecord>, DomainError>;
+    /// Upserts an action item.
+    async fn upsert_action_item(&self, item: PostmortemActionItemRecord)
+        -> Result<(), DomainError>;
+
+    /// Gets a video call by UUID.
+    async fn get_video_call(
+        &self,
+        call_id: &str,
+    ) -> Result<Option<IncidentVideoCallRecord>, DomainError>;
+    /// Upserts a video call.
+    async fn upsert_video_call(&self, call: IncidentVideoCallRecord) -> Result<(), DomainError>;
+
+    /// Lists affected resources in a project.
+    async fn list_affected_resources(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<AffectedResourceEntry>, DomainError>;
+    /// Upserts an affected resource catalog entry.
+    async fn upsert_affected_resource(
+        &self,
+        entry: AffectedResourceEntry,
+    ) -> Result<(), DomainError>;
+
+    /// Gets a monitor by UUID.
+    async fn get_monitor(&self, monitor_id: &str) -> Result<Option<MonitorSummary>, DomainError>;
+    /// Lists all monitors in a project.
+    async fn list_monitors(&self, project_id: &str) -> Result<Vec<MonitorSummary>, DomainError>;
+    /// Upserts a monitor summary.
+    async fn upsert_monitor(&self, monitor: MonitorSummary) -> Result<(), DomainError>;
+
+    /// Lists status pages in a project.
+    async fn list_status_pages(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StatusPageSummary>, DomainError>;
+    /// Upserts a status page summary.
+    async fn upsert_status_page(&self, page: StatusPageSummary) -> Result<(), DomainError>;
+
+    /// Lists notification audit entries for `(record_kind, record_id)`.
+    async fn list_who_was_told(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+    ) -> Result<Vec<WhoWasToldEntry>, DomainError>;
+    /// Appends a notification audit entry.
+    async fn add_who_was_told(&self, entry: WhoWasToldEntry) -> Result<(), DomainError>;
+
+    /// Lists AI activity logs for a project.
+    async fn list_ai_activity_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<AiActivityLogEntry>, DomainError>;
+    /// Appends an AI activity log entry.
+    async fn add_ai_activity_log(&self, entry: AiActivityLogEntry) -> Result<(), DomainError>;
+}
+
+/// Complete thread-safe in-memory reference implementation of `IncidentsStore`.
+#[derive(Debug, Default)]
+pub struct InMemoryIncidentsStore {
+    projects: RwLock<HashMap<String, ProjectRecord>>,
+    states: RwLock<HashMap<(String, StateTimelineRecordKind), Vec<StateDefinition>>>,
+    timelines: RwLock<HashMap<(StateTimelineRecordKind, String), Vec<StateTimelineRow>>>,
+    incidents: RwLock<HashMap<String, IncidentRecord>>,
+    alerts: RwLock<HashMap<String, AlertRecord>>,
+    episodes: RwLock<HashMap<(EpisodeKind, String), EpisodeRecord>>,
+    episode_members: RwLock<Vec<EpisodeMemberRecord>>,
+    files: RwLock<HashMap<String, FileRecord>>,
+    notes: RwLock<HashMap<(NoteKind, String), NoteRecord>>,
+    approval_policies: RwLock<HashMap<(String, NoteKind), PublicNoteApprovalPolicy>>,
+    approval_requests: RwLock<HashMap<(NoteKind, String), PublicNoteApprovalRequestRecord>>,
+    feeds: RwLock<Vec<FeedItemRecord>>,
+    action_items: RwLock<HashMap<String, PostmortemActionItemRecord>>,
+    video_calls: RwLock<HashMap<String, IncidentVideoCallRecord>>,
+    affected_resources: RwLock<Vec<AffectedResourceEntry>>,
+    monitors: RwLock<HashMap<String, MonitorSummary>>,
+    status_pages: RwLock<HashMap<String, StatusPageSummary>>,
+    who_was_told: RwLock<Vec<WhoWasToldEntry>>,
+    ai_logs: RwLock<Vec<AiActivityLogEntry>>,
+}
+
+impl InMemoryIncidentsStore {
+    /// Creates an empty in-memory incidents store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl IncidentsStore for InMemoryIncidentsStore {
+    async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError> {
+        Ok(self
+            .projects
+            .read()
+            .get(&project_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_project(&self, mut project: ProjectRecord) -> Result<(), DomainError> {
+        project.id = project.id.to_lowercase();
+        self.projects.write().insert(project.id.clone(), project);
+        Ok(())
+    }
+
+    async fn take_next_number(
+        &self,
+        project_id: &str,
+        kind: NumberKind,
+    ) -> Result<(i64, Option<String>), DomainError> {
+        let mut projects = self.projects.write();
+        let proj = projects
+            .get_mut(&project_id.to_lowercase())
+            .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+        let seq = proj
+            .sequences
+            .entry(kind)
+            .or_insert_with(|| NumberSequenceConfig {
+                counter: 0,
+                starts_at: None,
+                prefix: None,
+            });
+        // Exact Postgres SQL semantics: GREATEST(counter + 1, COALESCE(startsAt, 0))
+        let next = (seq.counter + 1).max(seq.starts_at.unwrap_or(0));
+        seq.counter = next;
+        Ok((next, seq.prefix.clone()))
+    }
+
+    async fn list_states(
+        &self,
+        project_id: &str,
+        record_kind: StateTimelineRecordKind,
+    ) -> Result<Vec<StateDefinition>, DomainError> {
+        let mut list = self
+            .states
+            .read()
+            .get(&(project_id.to_lowercase(), record_kind))
+            .cloned()
+            .unwrap_or_default();
+        list.sort_by_key(|s| (s.order.unwrap_or(i32::MAX), s.id.clone()));
+        Ok(list)
+    }
+
+    async fn upsert_state(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        mut state: StateDefinition,
+    ) -> Result<(), DomainError> {
+        state.id = state.id.to_lowercase();
+        state.project_id = state.project_id.to_lowercase();
+        let mut guard = self.states.write();
+        let list = guard
+            .entry((state.project_id.clone(), record_kind))
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|s| s.id == state.id) {
+            *existing = state;
+        } else {
+            list.push(state);
+        }
+        Ok(())
+    }
+
+    async fn list_timeline_rows(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+    ) -> Result<Vec<StateTimelineRow>, DomainError> {
+        let mut rows: Vec<StateTimelineRow> = self
+            .timelines
+            .read()
+            .get(&(record_kind, record_id.to_lowercase()))
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.deleted_at.is_none())
+            .collect();
+        rows.sort_by(|a, b| {
+            a.starts_at
+                .cmp(&b.starts_at)
+                .then_with(|| match (a.ends_at, b.ends_at) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (Some(x), Some(y)) => x.cmp(&y),
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(rows)
+    }
+
+    async fn save_timeline_row(&self, mut row: StateTimelineRow) -> Result<(), DomainError> {
+        row.id = row.id.to_lowercase();
+        row.record_id = row.record_id.to_lowercase();
+        row.project_id = row.project_id.to_lowercase();
+        row.state_id = row.state_id.to_lowercase();
+        let mut guard = self.timelines.write();
+        let rows = guard
+            .entry((row.record_kind, row.record_id.clone()))
+            .or_default();
+        if let Some(existing) = rows.iter_mut().find(|r| r.id == row.id) {
+            *existing = row;
+        } else {
+            rows.push(row);
+        }
+        Ok(())
+    }
+
+    async fn delete_timeline_row(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+        row_id: &str,
+    ) -> Result<bool, DomainError> {
+        let mut guard = self.timelines.write();
+        let Some(rows) = guard.get_mut(&(record_kind, record_id.to_lowercase())) else {
+            return Ok(false);
+        };
+        let target = row_id.to_lowercase();
+        let before = rows.len();
+        rows.retain(|r| r.id != target);
+        Ok(rows.len() < before)
+    }
+
+    async fn set_record_current_state(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+        state_id: &str,
+        resolved_at: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError> {
+        let rid = record_id.to_lowercase();
+        let sid = state_id.to_lowercase();
+        match record_kind {
+            StateTimelineRecordKind::Incident => {
+                if let Some(inc) = self.incidents.write().get_mut(&rid) {
+                    inc.current_incident_state_id = sid;
+                }
+            }
+            StateTimelineRecordKind::Alert => {
+                if let Some(alert) = self.alerts.write().get_mut(&rid) {
+                    alert.current_alert_state_id = sid;
+                }
+            }
+            StateTimelineRecordKind::IncidentEpisode => {
+                if let Some(ep) = self.episodes.write().get_mut(&(EpisodeKind::Incident, rid)) {
+                    ep.current_state_id = sid;
+                    ep.resolved_at = resolved_at;
+                }
+            }
+            StateTimelineRecordKind::AlertEpisode => {
+                if let Some(ep) = self.episodes.write().get_mut(&(EpisodeKind::Alert, rid)) {
+                    ep.current_state_id = sid;
+                    ep.resolved_at = resolved_at;
+                }
+            }
+            StateTimelineRecordKind::ScheduledMaintenance => {}
+        }
+        Ok(())
+    }
+
+    async fn get_incident(&self, incident_id: &str) -> Result<Option<IncidentRecord>, DomainError> {
+        Ok(self
+            .incidents
+            .read()
+            .get(&incident_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn list_incidents(&self, project_id: &str) -> Result<Vec<IncidentRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<IncidentRecord> = self
+            .incidents
+            .read()
+            .values()
+            .filter(|i| i.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn upsert_incident(&self, mut incident: IncidentRecord) -> Result<(), DomainError> {
+        incident.id = incident.id.to_lowercase();
+        incident.project_id = incident.project_id.to_lowercase();
+        incident.current_incident_state_id = incident.current_incident_state_id.to_lowercase();
+        self.incidents.write().insert(incident.id.clone(), incident);
+        Ok(())
+    }
+
+    async fn get_alert(&self, alert_id: &str) -> Result<Option<AlertRecord>, DomainError> {
+        Ok(self.alerts.read().get(&alert_id.to_lowercase()).cloned())
+    }
+
+    async fn list_alerts(&self, project_id: &str) -> Result<Vec<AlertRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<AlertRecord> = self
+            .alerts
+            .read()
+            .values()
+            .filter(|a| a.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn upsert_alert(&self, mut alert: AlertRecord) -> Result<(), DomainError> {
+        alert.id = alert.id.to_lowercase();
+        alert.project_id = alert.project_id.to_lowercase();
+        alert.current_alert_state_id = alert.current_alert_state_id.to_lowercase();
+        self.alerts.write().insert(alert.id.clone(), alert);
+        Ok(())
+    }
+
+    async fn get_episode(
+        &self,
+        kind: EpisodeKind,
+        episode_id: &str,
+    ) -> Result<Option<EpisodeRecord>, DomainError> {
+        Ok(self
+            .episodes
+            .read()
+            .get(&(kind, episode_id.to_lowercase()))
+            .cloned())
+    }
+
+    async fn list_episodes(
+        &self,
+        project_id: &str,
+        kind: EpisodeKind,
+    ) -> Result<Vec<EpisodeRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<EpisodeRecord> = self
+            .episodes
+            .read()
+            .iter()
+            .filter(|((k, _), ep)| *k == kind && ep.project_id == pid)
+            .map(|(_, ep)| ep.clone())
+            .collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn upsert_episode(&self, mut episode: EpisodeRecord) -> Result<(), DomainError> {
+        episode.id = episode.id.to_lowercase();
+        episode.project_id = episode.project_id.to_lowercase();
+        episode.current_state_id = episode.current_state_id.to_lowercase();
+        self.episodes
+            .write()
+            .insert((episode.kind, episode.id.clone()), episode);
+        Ok(())
+    }
+
+    async fn list_memberships_for_record(
+        &self,
+        project_id: &str,
+        kind: EpisodeKind,
+        record_id: &str,
+    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let rid = record_id.to_lowercase();
+        Ok(self
+            .episode_members
+            .read()
+            .iter()
+            .filter(|m| m.project_id == pid && m.kind == kind && m.record_id == rid)
+            .cloned()
+            .collect())
+    }
+
+    async fn list_members_of_episode(
+        &self,
+        kind: EpisodeKind,
+        episode_id: &str,
+    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
+        let eid = episode_id.to_lowercase();
+        Ok(self
+            .episode_members
+            .read()
+            .iter()
+            .filter(|m| m.kind == kind && m.episode_id == eid)
+            .cloned()
+            .collect())
+    }
+
+    async fn add_episode_member(&self, mut member: EpisodeMemberRecord) -> Result<(), DomainError> {
+        member.id = member.id.to_lowercase();
+        member.project_id = member.project_id.to_lowercase();
+        member.episode_id = member.episode_id.to_lowercase();
+        member.record_id = member.record_id.to_lowercase();
+        let mut guard = self.episode_members.write();
+        if !guard.iter().any(|m| {
+            m.kind == member.kind
+                && m.episode_id == member.episode_id
+                && m.record_id == member.record_id
+        }) {
+            guard.push(member);
+        }
+        Ok(())
+    }
+
+    async fn get_file(&self, file_id: &str) -> Result<Option<FileRecord>, DomainError> {
+        Ok(self.files.read().get(&file_id.to_lowercase()).cloned())
+    }
+
+    async fn upsert_file(&self, mut file: FileRecord) -> Result<(), DomainError> {
+        file.id = file.id.to_lowercase();
+        file.project_id = file.project_id.to_lowercase();
+        self.files.write().insert(file.id.clone(), file);
+        Ok(())
+    }
+
+    async fn get_note(
+        &self,
+        kind: NoteKind,
+        note_id: &str,
+    ) -> Result<Option<NoteRecord>, DomainError> {
+        Ok(self
+            .notes
+            .read()
+            .get(&(kind, note_id.to_lowercase()))
+            .cloned())
+    }
+
+    async fn upsert_note(&self, mut note: NoteRecord) -> Result<(), DomainError> {
+        note.id = note.id.to_lowercase();
+        note.project_id = note.project_id.to_lowercase();
+        note.parent_id = note.parent_id.to_lowercase();
+        self.notes
+            .write()
+            .insert((note.kind, note.id.clone()), note);
+        Ok(())
+    }
+
+    async fn get_approval_policy(
+        &self,
+        project_id: &str,
+        note_kind: NoteKind,
+    ) -> Result<Option<PublicNoteApprovalPolicy>, DomainError> {
+        Ok(self
+            .approval_policies
+            .read()
+            .get(&(project_id.to_lowercase(), note_kind))
+            .cloned())
+    }
+
+    async fn upsert_approval_policy(
+        &self,
+        note_kind: NoteKind,
+        mut policy: PublicNoteApprovalPolicy,
+    ) -> Result<(), DomainError> {
+        policy.project_id = policy.project_id.to_lowercase();
+        self.approval_policies
+            .write()
+            .insert((policy.project_id.clone(), note_kind), policy);
+        Ok(())
+    }
+
+    async fn get_approval_request(
+        &self,
+        note_kind: NoteKind,
+        note_id: &str,
+    ) -> Result<Option<PublicNoteApprovalRequestRecord>, DomainError> {
+        Ok(self
+            .approval_requests
+            .read()
+            .get(&(note_kind, note_id.to_lowercase()))
+            .cloned())
+    }
+
+    async fn upsert_approval_request(
+        &self,
+        mut req: PublicNoteApprovalRequestRecord,
+    ) -> Result<(), DomainError> {
+        req.id = req.id.to_lowercase();
+        req.project_id = req.project_id.to_lowercase();
+        req.note_id = req.note_id.to_lowercase();
+        self.approval_requests
+            .write()
+            .insert((req.note_kind, req.note_id.clone()), req);
+        Ok(())
+    }
+
+    async fn append_feed_items(&self, items: Vec<FeedItemRecord>) -> Result<(), DomainError> {
+        let mut guard = self.feeds.write();
+        for mut item in items {
+            item.project_id = item.project_id.to_lowercase();
+            item.record_id = item.record_id.to_lowercase();
+            guard.push(item);
+        }
+        Ok(())
+    }
+
+    async fn list_feed_items(
+        &self,
+        record_kind: &str,
+        record_id: &str,
+    ) -> Result<Vec<FeedItemRecord>, DomainError> {
+        let rid = record_id.to_lowercase();
+        Ok(self
+            .feeds
+            .read()
+            .iter()
+            .filter(|f| f.record_kind == record_kind && f.record_id == rid)
+            .cloned()
+            .collect())
+    }
+
+    async fn list_action_items(
+        &self,
+        incident_id: &str,
+    ) -> Result<Vec<PostmortemActionItemRecord>, DomainError> {
+        let iid = incident_id.to_lowercase();
+        let mut items: Vec<PostmortemActionItemRecord> = self
+            .action_items
+            .read()
+            .values()
+            .filter(|i| i.incident_id == iid)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(items)
+    }
+
+    async fn get_action_item(
+        &self,
+        action_item_id: &str,
+    ) -> Result<Option<PostmortemActionItemRecord>, DomainError> {
+        Ok(self
+            .action_items
+            .read()
+            .get(&action_item_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_action_item(
+        &self,
+        mut item: PostmortemActionItemRecord,
+    ) -> Result<(), DomainError> {
+        item.id = item.id.to_lowercase();
+        item.project_id = item.project_id.to_lowercase();
+        item.incident_id = item.incident_id.to_lowercase();
+        self.action_items.write().insert(item.id.clone(), item);
+        Ok(())
+    }
+
+    async fn get_video_call(
+        &self,
+        call_id: &str,
+    ) -> Result<Option<IncidentVideoCallRecord>, DomainError> {
+        Ok(self
+            .video_calls
+            .read()
+            .get(&call_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_video_call(
+        &self,
+        mut call: IncidentVideoCallRecord,
+    ) -> Result<(), DomainError> {
+        call.id = call.id.to_lowercase();
+        call.project_id = call.project_id.to_lowercase();
+        call.incident_id = call.incident_id.to_lowercase();
+        self.video_calls.write().insert(call.id.clone(), call);
+        Ok(())
+    }
+
+    async fn list_affected_resources(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<AffectedResourceEntry>, DomainError> {
+        let pid = project_id.to_lowercase();
+        Ok(self
+            .affected_resources
+            .read()
+            .iter()
+            .filter(|r| r.project_id == pid)
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_affected_resource(
+        &self,
+        mut entry: AffectedResourceEntry,
+    ) -> Result<(), DomainError> {
+        entry.id = entry.id.to_lowercase();
+        entry.project_id = entry.project_id.to_lowercase();
+        let mut guard = self.affected_resources.write();
+        if let Some(existing) = guard
+            .iter_mut()
+            .find(|r| r.id == entry.id && r.kind == entry.kind)
+        {
+            *existing = entry;
+        } else {
+            guard.push(entry);
+        }
+        Ok(())
+    }
+
+    async fn get_monitor(&self, monitor_id: &str) -> Result<Option<MonitorSummary>, DomainError> {
+        Ok(self
+            .monitors
+            .read()
+            .get(&monitor_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn list_monitors(&self, project_id: &str) -> Result<Vec<MonitorSummary>, DomainError> {
+        let pid = project_id.to_lowercase();
+        Ok(self
+            .monitors
+            .read()
+            .values()
+            .filter(|m| m.project_id == pid)
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_monitor(&self, mut monitor: MonitorSummary) -> Result<(), DomainError> {
+        monitor.id = monitor.id.to_lowercase();
+        monitor.project_id = monitor.project_id.to_lowercase();
+        self.monitors.write().insert(monitor.id.clone(), monitor);
+        Ok(())
+    }
+
+    async fn list_status_pages(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StatusPageSummary>, DomainError> {
+        let pid = project_id.to_lowercase();
+        Ok(self
+            .status_pages
+            .read()
+            .values()
+            .filter(|s| s.project_id == pid)
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_status_page(&self, mut page: StatusPageSummary) -> Result<(), DomainError> {
+        page.id = page.id.to_lowercase();
+        page.project_id = page.project_id.to_lowercase();
+        self.status_pages.write().insert(page.id.clone(), page);
+        Ok(())
+    }
+
+    async fn list_who_was_told(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+    ) -> Result<Vec<WhoWasToldEntry>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let rid = record_id.to_lowercase();
+        Ok(self
+            .who_was_told
+            .read()
+            .iter()
+            .filter(|e| e.project_id == pid && e.record_kind == record_kind && e.record_id == rid)
+            .cloned()
+            .collect())
+    }
+
+    async fn add_who_was_told(&self, mut entry: WhoWasToldEntry) -> Result<(), DomainError> {
+        entry.id = entry.id.to_lowercase();
+        entry.project_id = entry.project_id.to_lowercase();
+        entry.record_id = entry.record_id.to_lowercase();
+        self.who_was_told.write().push(entry);
+        Ok(())
+    }
+
+    async fn list_ai_activity_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<AiActivityLogEntry>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut logs: Vec<AiActivityLogEntry> = self
+            .ai_logs
+            .read()
+            .iter()
+            .filter(|l| l.project_id == pid)
+            .cloned()
+            .collect();
+        logs.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(logs)
+    }
+
+    async fn add_ai_activity_log(&self, mut entry: AiActivityLogEntry) -> Result<(), DomainError> {
+        entry.id = entry.id.to_lowercase();
+        entry.project_id = entry.project_id.to_lowercase();
+        entry.subject_id = entry.subject_id.to_lowercase();
+        self.ai_logs.write().push(entry);
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Wave 4 Storage Trait & In-Memory Reference Implementation
+// ============================================================================
+
+/// Storage trait backing all Wave 4 on-call engines and HTTP routes.
+#[async_trait]
+pub trait OnCallStore: Send + Sync + fmt::Debug {
+    /// Loads a policy by UUID.
+    async fn get_policy(&self, policy_id: &str) -> Result<Option<OnCallPolicyRecord>, DomainError>;
+    /// Lists policies in `project_id`.
+    async fn list_policies(&self, project_id: &str)
+        -> Result<Vec<OnCallPolicyRecord>, DomainError>;
+    /// Upserts a policy.
+    async fn upsert_policy(&self, policy: OnCallPolicyRecord) -> Result<(), DomainError>;
+
+    /// Lists escalation rules for `policy_id` (ordered dynamically by `(order, id)`).
+    async fn list_escalation_rules(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<EscalationRuleRecord>, DomainError>;
+    /// Upserts an escalation rule.
+    async fn upsert_escalation_rule(&self, rule: EscalationRuleRecord) -> Result<(), DomainError>;
+    /// Deletes an escalation rule (for testing mid-run edits/deletes).
+    async fn delete_escalation_rule(
+        &self,
+        policy_id: &str,
+        rule_id: &str,
+    ) -> Result<bool, DomainError>;
+
+    /// Loads a schedule by UUID.
+    async fn get_schedule(
+        &self,
+        schedule_id: &str,
+    ) -> Result<Option<OnCallScheduleRecord>, DomainError>;
+    /// Lists schedules in `project_id` ordered by name.
+    async fn list_schedules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallScheduleRecord>, DomainError>;
+    /// Upserts a schedule.
+    async fn upsert_schedule(&self, schedule: OnCallScheduleRecord) -> Result<(), DomainError>;
+    /// Atomically verifies `expected_version` and persists updated layers/users for `schedule_id`.
+    /// Returns `DomainError::Conflict` (409) when the stored version differs.
+    async fn compare_and_save_schedule_layers(
+        &self,
+        schedule_id: &str,
+        expected_version: &str,
+        new_layers: Vec<StoredScheduleLayer>,
+    ) -> Result<ScheduleLayersState, DomainError>;
+
+    /// Lists overrides in `project_id`.
+    async fn list_overrides(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StoredUserOverride>, DomainError>;
+    /// Gets an override by UUID.
+    async fn get_override(
+        &self,
+        override_id: &str,
+    ) -> Result<Option<StoredUserOverride>, DomainError>;
+    /// Upserts an override.
+    async fn upsert_override(&self, ov: StoredUserOverride) -> Result<(), DomainError>;
+
+    /// Lists time logs in `project_id`.
+    async fn list_time_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallTimeLogRecord>, DomainError>;
+    /// Upserts a time log.
+    async fn upsert_time_log(&self, log: OnCallTimeLogRecord) -> Result<(), DomainError>;
+
+    /// Gets a team by UUID.
+    async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError>;
+    /// Lists teams in `project_id`.
+    async fn list_teams(&self, project_id: &str) -> Result<Vec<TeamRecord>, DomainError>;
+    /// Upserts a team.
+    async fn upsert_team(&self, team: TeamRecord) -> Result<(), DomainError>;
+
+    /// Gets a user readiness profile in `project_id`.
+    async fn get_user_readiness(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Option<UserReadinessProfile>, DomainError>;
+    /// Lists all user readiness profiles in `project_id`.
+    async fn list_user_readiness(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<UserReadinessProfile>, DomainError>;
+    /// Upserts a user readiness profile.
+    async fn upsert_user_readiness(&self, profile: UserReadinessProfile)
+        -> Result<(), DomainError>;
+
+    /// Gets a project's default paging ladder.
+    async fn get_default_paging_ladder(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<PagingLadderStep>, DomainError>;
+    /// Sets a project's default paging ladder.
+    async fn set_default_paging_ladder(
+        &self,
+        project_id: &str,
+        steps: Vec<PagingLadderStep>,
+    ) -> Result<(), DomainError>;
+    /// Gets a user's saved paging ladder in `project_id`.
+    async fn get_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<PagingLadderStep>, DomainError>;
+    /// Saves a user's paging ladder in `project_id`.
+    async fn set_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        steps: Vec<PagingLadderStep>,
+    ) -> Result<(), DomainError>;
+
+    /// Gets a holiday calendar by UUID.
+    async fn get_holiday_calendar(
+        &self,
+        calendar_id: &str,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError>;
+    /// Upserts a holiday calendar.
+    async fn upsert_holiday_calendar(
+        &self,
+        calendar: HolidayCalendarRecord,
+    ) -> Result<(), DomainError>;
+
+    /// Gets the latest fire drill for `(project_id, monitor_id)`.
+    async fn get_last_fire_drill(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+    ) -> Result<Option<FireDrillRecord>, DomainError>;
+    /// Saves a fire drill record.
+    async fn add_fire_drill(&self, drill: FireDrillRecord) -> Result<(), DomainError>;
+
+    // ---- Escalation execution logs & user pages ----
+
+    /// Gets an execution log by UUID.
+    async fn get_execution_log(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Option<crate::escalation::ExecutionLogRecord>, DomainError>;
+    /// Lists execution logs for a project.
+    async fn list_execution_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<crate::escalation::ExecutionLogRecord>, DomainError>;
+    /// Upserts an execution log.
+    async fn upsert_execution_log(
+        &self,
+        log: crate::escalation::ExecutionLogRecord,
+    ) -> Result<(), DomainError>;
+    /// Atomic CAS claim for advancing an execution log (`claimEscalationAdvance`).
+    async fn claim_escalation_advance(
+        &self,
+        execution_log_id: &str,
+        expected_last_executed_at: Option<DateTime<Utc>>,
+        new_last_executed_at: DateTime<Utc>,
+    ) -> Result<bool, DomainError>;
+    /// Restores a previously claimed advance if pre-page execution failed.
+    async fn give_back_escalation_advance(
+        &self,
+        execution_log_id: &str,
+        claimed_at: DateTime<Utc>,
+        previous_last_executed_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, DomainError>;
+
+    /// Appends an execution log timeline row.
+    async fn add_execution_log_timeline(
+        &self,
+        row: crate::escalation::ExecutionLogTimelineRecord,
+    ) -> Result<(), DomainError>;
+    /// Lists timeline rows for an execution log.
+    async fn list_execution_log_timelines(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Vec<crate::escalation::ExecutionLogTimelineRecord>, DomainError>;
+
+    /// Gets a `UserOnCallLog` by UUID.
+    async fn get_user_on_call_log(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::escalation::UserOnCallLogRecord>, DomainError>;
+    /// Lists `UserOnCallLog` rows matching a project.
+    async fn list_user_on_call_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError>;
+    /// Upserts a `UserOnCallLog`.
+    async fn upsert_user_on_call_log(
+        &self,
+        log: crate::escalation::UserOnCallLogRecord,
+    ) -> Result<(), DomainError>;
+
+    /// Gets a `UserOnCallLogTimeline` row by UUID.
+    async fn get_user_on_call_log_timeline(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::escalation::UserOnCallLogTimelineRecord>, DomainError>;
+    /// Lists `UserOnCallLogTimeline` rows for a project.
+    async fn list_user_on_call_log_timelines(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<crate::escalation::UserOnCallLogTimelineRecord>, DomainError>;
+    /// Upserts a `UserOnCallLogTimeline` row.
+    async fn upsert_user_on_call_log_timeline(
+        &self,
+        row: crate::escalation::UserOnCallLogTimelineRecord,
+    ) -> Result<(), DomainError>;
+}
+
+/// Complete thread-safe in-memory reference implementation of `OnCallStore`.
+#[derive(Debug, Default)]
+pub struct InMemoryOnCallStore {
+    policies: RwLock<HashMap<String, OnCallPolicyRecord>>,
+    rules: RwLock<HashMap<String, Vec<EscalationRuleRecord>>>,
+    schedules: RwLock<HashMap<String, OnCallScheduleRecord>>,
+    overrides: RwLock<HashMap<String, StoredUserOverride>>,
+    time_logs: RwLock<HashMap<String, OnCallTimeLogRecord>>,
+    teams: RwLock<HashMap<String, TeamRecord>>,
+    readiness: RwLock<HashMap<(String, String), UserReadinessProfile>>,
+    default_ladders: RwLock<HashMap<String, Vec<PagingLadderStep>>>,
+    user_ladders: RwLock<HashMap<(String, String), Vec<PagingLadderStep>>>,
+    holiday_calendars: RwLock<HashMap<String, HolidayCalendarRecord>>,
+    fire_drills: RwLock<Vec<FireDrillRecord>>,
+    execution_logs: RwLock<HashMap<String, crate::escalation::ExecutionLogRecord>>,
+    execution_timelines: RwLock<Vec<crate::escalation::ExecutionLogTimelineRecord>>,
+    user_on_call_logs: RwLock<HashMap<String, crate::escalation::UserOnCallLogRecord>>,
+    user_on_call_timelines: RwLock<HashMap<String, crate::escalation::UserOnCallLogTimelineRecord>>,
+}
+
+impl InMemoryOnCallStore {
+    /// Creates an empty in-memory on-call store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// Converts stored schedule layers into the canonical `ScheduleLayersState` used by versioning.
+pub fn schedule_layers_state_of(schedule: &OnCallScheduleRecord) -> ScheduleLayersState {
+    let mut layers = Vec::with_capacity(schedule.layers.len());
+    let mut layer_users = Vec::new();
+    for layer in &schedule.layers {
+        layers.push(crate::schedule_math::ScheduleLayersStateLayer {
+            id: layer.id.to_lowercase(),
+            order: layer.order,
+        });
+        for lu in &layer.layer_users {
+            layer_users.push(crate::schedule_math::ScheduleLayersStateLayerUser {
+                id: lu.id.to_lowercase(),
+                layer_id: layer.id.to_lowercase(),
+                user_id: lu.user_id.to_lowercase(),
+                order: lu.order,
+            });
+        }
+    }
+    ScheduleLayersState {
+        layers,
+        layer_users,
+    }
+}
+
+#[async_trait]
+impl OnCallStore for InMemoryOnCallStore {
+    async fn get_policy(&self, policy_id: &str) -> Result<Option<OnCallPolicyRecord>, DomainError> {
+        Ok(self.policies.read().get(&policy_id.to_lowercase()).cloned())
+    }
+
+    async fn list_policies(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallPolicyRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<OnCallPolicyRecord> = self
+            .policies
+            .read()
+            .values()
+            .filter(|p| p.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn upsert_policy(&self, mut policy: OnCallPolicyRecord) -> Result<(), DomainError> {
+        policy.id = policy.id.to_lowercase();
+        policy.project_id = policy.project_id.to_lowercase();
+        self.policies.write().insert(policy.id.clone(), policy);
+        Ok(())
+    }
+
+    async fn list_escalation_rules(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<EscalationRuleRecord>, DomainError> {
+        let mut rules = self
+            .rules
+            .read()
+            .get(&policy_id.to_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        rules.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
+        Ok(rules)
+    }
+
+    async fn upsert_escalation_rule(
+        &self,
+        mut rule: EscalationRuleRecord,
+    ) -> Result<(), DomainError> {
+        rule.id = rule.id.to_lowercase();
+        rule.project_id = rule.project_id.to_lowercase();
+        rule.on_call_duty_policy_id = rule.on_call_duty_policy_id.to_lowercase();
+        let mut guard = self.rules.write();
+        let list = guard
+            .entry(rule.on_call_duty_policy_id.clone())
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|r| r.id == rule.id) {
+            *existing = rule;
+        } else {
+            list.push(rule);
+        }
+        Ok(())
+    }
+
+    async fn delete_escalation_rule(
+        &self,
+        policy_id: &str,
+        rule_id: &str,
+    ) -> Result<bool, DomainError> {
+        let mut guard = self.rules.write();
+        let Some(list) = guard.get_mut(&policy_id.to_lowercase()) else {
+            return Ok(false);
+        };
+        let target = rule_id.to_lowercase();
+        let before = list.len();
+        list.retain(|r| r.id != target);
+        Ok(list.len() < before)
+    }
+
+    async fn get_schedule(
+        &self,
+        schedule_id: &str,
+    ) -> Result<Option<OnCallScheduleRecord>, DomainError> {
+        Ok(self
+            .schedules
+            .read()
+            .get(&schedule_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn list_schedules(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallScheduleRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<OnCallScheduleRecord> = self
+            .schedules
+            .read()
+            .values()
+            .filter(|s| s.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn upsert_schedule(&self, mut schedule: OnCallScheduleRecord) -> Result<(), DomainError> {
+        schedule.id = schedule.id.to_lowercase();
+        schedule.project_id = schedule.project_id.to_lowercase();
+        self.schedules.write().insert(schedule.id.clone(), schedule);
+        Ok(())
+    }
+
+    async fn compare_and_save_schedule_layers(
+        &self,
+        schedule_id: &str,
+        expected_version: &str,
+        new_layers: Vec<StoredScheduleLayer>,
+    ) -> Result<ScheduleLayersState, DomainError> {
+        let mut schedules = self.schedules.write();
+        let sched = schedules
+            .get_mut(&schedule_id.to_lowercase())
+            .ok_or_else(|| DomainError::NotFound("On-call schedule not found.".to_string()))?;
+        let current_state = schedule_layers_state_of(sched);
+        let current_version =
+            crate::schedule_math::ScheduleLayersSaveUtil::get_version(&current_state);
+        if current_version != expected_version {
+            return Err(DomainError::Conflict(
+                "Someone else changed these schedule layers after you loaded them. Reload the layers and save your changes again.".to_string(),
+            ));
+        }
+        sched.layers = new_layers;
+        Ok(schedule_layers_state_of(sched))
+    }
+
+    async fn list_overrides(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StoredUserOverride>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<StoredUserOverride> = self
+            .overrides
+            .read()
+            .values()
+            .filter(|o| o.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            a.record
+                .starts_at
+                .cmp(&b.record.starts_at)
+                .then(a.id.cmp(&b.id))
+        });
+        Ok(out)
+    }
+
+    async fn get_override(
+        &self,
+        override_id: &str,
+    ) -> Result<Option<StoredUserOverride>, DomainError> {
+        Ok(self
+            .overrides
+            .read()
+            .get(&override_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_override(&self, mut ov: StoredUserOverride) -> Result<(), DomainError> {
+        ov.id = ov.id.to_lowercase();
+        ov.project_id = ov.project_id.to_lowercase();
+        ov.record.override_user_id = ov.record.override_user_id.to_lowercase();
+        ov.record.route_alerts_to_user_id = ov
+            .record
+            .route_alerts_to_user_id
+            .map(|s| s.to_lowercase())
+            .filter(|s| !s.is_empty());
+        ov.record.on_call_duty_policy_id = ov
+            .record
+            .on_call_duty_policy_id
+            .map(|s| s.to_lowercase())
+            .filter(|s| !s.is_empty());
+        self.overrides.write().insert(ov.id.clone(), ov);
+        Ok(())
+    }
+
+    async fn list_time_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<OnCallTimeLogRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        Ok(self
+            .time_logs
+            .read()
+            .values()
+            .filter(|l| l.project_id == pid)
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_time_log(&self, mut log: OnCallTimeLogRecord) -> Result<(), DomainError> {
+        log.id = log.id.to_lowercase();
+        log.project_id = log.project_id.to_lowercase();
+        log.user_id = log.user_id.to_lowercase();
+        self.time_logs.write().insert(log.id.clone(), log);
+        Ok(())
+    }
+
+    async fn get_team(&self, team_id: &str) -> Result<Option<TeamRecord>, DomainError> {
+        Ok(self.teams.read().get(&team_id.to_lowercase()).cloned())
+    }
+
+    async fn list_teams(&self, project_id: &str) -> Result<Vec<TeamRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        Ok(self
+            .teams
+            .read()
+            .values()
+            .filter(|t| t.project_id == pid)
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_team(&self, mut team: TeamRecord) -> Result<(), DomainError> {
+        team.id = team.id.to_lowercase();
+        team.project_id = team.project_id.to_lowercase();
+        team.member_user_ids = team
+            .member_user_ids
+            .into_iter()
+            .map(|u| u.to_lowercase())
+            .collect();
+        self.teams.write().insert(team.id.clone(), team);
+        Ok(())
+    }
+
+    async fn get_user_readiness(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Option<UserReadinessProfile>, DomainError> {
+        Ok(self
+            .readiness
+            .read()
+            .get(&(project_id.to_lowercase(), user_id.to_lowercase()))
+            .cloned())
+    }
+
+    async fn list_user_readiness(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<UserReadinessProfile>, DomainError> {
+        let pid = project_id.to_lowercase();
+        Ok(self
+            .readiness
+            .read()
+            .iter()
+            .filter(|((p, _), _)| *p == pid)
+            .map(|(_, v)| v.clone())
+            .collect())
+    }
+
+    async fn upsert_user_readiness(
+        &self,
+        mut profile: UserReadinessProfile,
+    ) -> Result<(), DomainError> {
+        profile.project_id = profile.project_id.to_lowercase();
+        profile.user_id = profile.user_id.to_lowercase();
+        self.readiness.write().insert(
+            (profile.project_id.clone(), profile.user_id.clone()),
+            profile,
+        );
+        Ok(())
+    }
+
+    async fn get_default_paging_ladder(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<PagingLadderStep>, DomainError> {
+        Ok(self
+            .default_ladders
+            .read()
+            .get(&project_id.to_lowercase())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn set_default_paging_ladder(
+        &self,
+        project_id: &str,
+        steps: Vec<PagingLadderStep>,
+    ) -> Result<(), DomainError> {
+        self.default_ladders
+            .write()
+            .insert(project_id.to_lowercase(), steps);
+        Ok(())
+    }
+
+    async fn get_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<PagingLadderStep>, DomainError> {
+        Ok(self
+            .user_ladders
+            .read()
+            .get(&(project_id.to_lowercase(), user_id.to_lowercase()))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn set_user_paging_ladder(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        steps: Vec<PagingLadderStep>,
+    ) -> Result<(), DomainError> {
+        self.user_ladders
+            .write()
+            .insert((project_id.to_lowercase(), user_id.to_lowercase()), steps);
+        Ok(())
+    }
+
+    async fn get_holiday_calendar(
+        &self,
+        calendar_id: &str,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
+        Ok(self
+            .holiday_calendars
+            .read()
+            .get(&calendar_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn upsert_holiday_calendar(
+        &self,
+        mut calendar: HolidayCalendarRecord,
+    ) -> Result<(), DomainError> {
+        calendar.id = calendar.id.to_lowercase();
+        calendar.project_id = calendar.project_id.to_lowercase();
+        self.holiday_calendars
+            .write()
+            .insert(calendar.id.clone(), calendar);
+        Ok(())
+    }
+
+    async fn get_last_fire_drill(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+    ) -> Result<Option<FireDrillRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mid = monitor_id.to_lowercase();
+        Ok(self
+            .fire_drills
+            .read()
+            .iter()
+            .filter(|d| d.project_id == pid && d.monitor_id == mid)
+            .max_by_key(|d| d.started_at)
+            .cloned())
+    }
+
+    async fn add_fire_drill(&self, mut drill: FireDrillRecord) -> Result<(), DomainError> {
+        drill.id = drill.id.to_lowercase();
+        drill.project_id = drill.project_id.to_lowercase();
+        drill.monitor_id = drill.monitor_id.to_lowercase();
+        self.fire_drills.write().push(drill);
+        Ok(())
+    }
+
+    async fn get_execution_log(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Option<crate::escalation::ExecutionLogRecord>, DomainError> {
+        Ok(self
+            .execution_logs
+            .read()
+            .get(&execution_log_id.to_lowercase())
+            .cloned())
+    }
+
+    async fn list_execution_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<crate::escalation::ExecutionLogRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<_> = self
+            .execution_logs
+            .read()
+            .values()
+            .filter(|e| e.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn upsert_execution_log(
+        &self,
+        mut log: crate::escalation::ExecutionLogRecord,
+    ) -> Result<(), DomainError> {
+        log.id = log.id.to_lowercase();
+        log.project_id = log.project_id.to_lowercase();
+        self.execution_logs.write().insert(log.id.clone(), log);
+        Ok(())
+    }
+
+    async fn claim_escalation_advance(
+        &self,
+        execution_log_id: &str,
+        expected_last_executed_at: Option<DateTime<Utc>>,
+        new_last_executed_at: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        let mut logs = self.execution_logs.write();
+        let Some(log) = logs.get_mut(&execution_log_id.to_lowercase()) else {
+            return Ok(false);
+        };
+        if log.status != crate::escalation::OnCallDutyPolicyStatus::Executing {
+            return Ok(false);
+        }
+        if log.last_escalation_rule_executed_at != expected_last_executed_at {
+            return Ok(false);
+        }
+        log.last_escalation_rule_executed_at = Some(new_last_executed_at);
+        Ok(true)
+    }
+
+    async fn give_back_escalation_advance(
+        &self,
+        execution_log_id: &str,
+        claimed_at: DateTime<Utc>,
+        previous_last_executed_at: Option<DateTime<Utc>>,
+    ) -> Result<bool, DomainError> {
+        let mut logs = self.execution_logs.write();
+        let Some(log) = logs.get_mut(&execution_log_id.to_lowercase()) else {
+            return Ok(false);
+        };
+        if log.last_escalation_rule_executed_at != Some(claimed_at) {
+            return Ok(false);
+        }
+        log.last_escalation_rule_executed_at = previous_last_executed_at;
+        Ok(true)
+    }
+
+    async fn add_execution_log_timeline(
+        &self,
+        mut row: crate::escalation::ExecutionLogTimelineRecord,
+    ) -> Result<(), DomainError> {
+        row.id = row.id.to_lowercase();
+        row.execution_log_id = row.execution_log_id.to_lowercase();
+        self.execution_timelines.write().push(row);
+        Ok(())
+    }
+
+    async fn list_execution_log_timelines(
+        &self,
+        execution_log_id: &str,
+    ) -> Result<Vec<crate::escalation::ExecutionLogTimelineRecord>, DomainError> {
+        let eid = execution_log_id.to_lowercase();
+        Ok(self
+            .execution_timelines
+            .read()
+            .iter()
+            .filter(|t| t.execution_log_id == eid)
+            .cloned()
+            .collect())
+    }
+
+    async fn get_user_on_call_log(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::escalation::UserOnCallLogRecord>, DomainError> {
+        Ok(self
+            .user_on_call_logs
+            .read()
+            .get(&id.to_lowercase())
+            .cloned())
+    }
+
+    async fn list_user_on_call_logs(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<crate::escalation::UserOnCallLogRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<_> = self
+            .user_on_call_logs
+            .read()
+            .values()
+            .filter(|l| l.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn upsert_user_on_call_log(
+        &self,
+        mut log: crate::escalation::UserOnCallLogRecord,
+    ) -> Result<(), DomainError> {
+        log.id = log.id.to_lowercase();
+        log.project_id = log.project_id.to_lowercase();
+        log.user_id = log.user_id.to_lowercase();
+        log.execution_log_id = log.execution_log_id.to_lowercase();
+        self.user_on_call_logs.write().insert(log.id.clone(), log);
+        Ok(())
+    }
+
+    async fn get_user_on_call_log_timeline(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::escalation::UserOnCallLogTimelineRecord>, DomainError> {
+        Ok(self
+            .user_on_call_timelines
+            .read()
+            .get(&id.to_lowercase())
+            .cloned())
+    }
+
+    async fn list_user_on_call_log_timelines(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<crate::escalation::UserOnCallLogTimelineRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        Ok(self
+            .user_on_call_timelines
+            .read()
+            .values()
+            .filter(|t| t.project_id == pid)
+            .cloned()
+            .collect())
+    }
+
+    async fn upsert_user_on_call_log_timeline(
+        &self,
+        mut row: crate::escalation::UserOnCallLogTimelineRecord,
+    ) -> Result<(), DomainError> {
+        row.id = row.id.to_lowercase();
+        row.project_id = row.project_id.to_lowercase();
+        row.user_id = row.user_id.to_lowercase();
+        row.execution_log_id = row.execution_log_id.to_lowercase();
+        self.user_on_call_timelines
+            .write()
+            .insert(row.id.clone(), row);
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Shared Domain State Container
+// ============================================================================
+
+/// Shared runtime state backing all Wave 3 and Wave 4 engines and HTTP routers.
+pub struct IncidentsDomainState {
+    /// Auth & tenant resolver (`ou-base-api`).
+    pub auth_resolver: Arc<dyn AuthResolver>,
+    /// Wave 3 persistence store.
+    pub incidents_store: Arc<dyn IncidentsStore>,
+    /// Wave 4 persistence store.
+    pub oncall_store: Arc<dyn OnCallStore>,
+    /// AI generation provider.
+    pub ai_provider: Arc<dyn AiDraftProvider>,
+    /// Video call external transcript provider.
+    pub transcript_provider: Arc<dyn TranscriptProvider>,
+    /// Outbound notification & holiday refresh dispatcher.
+    pub notification_dispatcher: Arc<dyn NotificationDispatcher>,
+    /// `ENCRYPTION_SECRET` used for private title HMAC grouping keys and link/keypad tokens.
+    pub encryption_secret: String,
+    /// Optional Twilio webhook auth token for DTMF `call/gather-input` verification.
+    pub twilio_auth_token: Option<String>,
+    /// UTC clock.
+    pub clock: Arc<dyn DomainClock>,
+    /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
+    pub timeline_engine: Arc<crate::state_timeline::StateTimelineEngine>,
+    /// Episode grouping engine (priority rules + HMAC + lock + waiting buffer + flapping).
+    pub grouping_engine: Arc<crate::grouping::EpisodeGroupingEngine>,
+    /// Collaborative postmortem document engine.
+    pub postmortem_engine: Arc<crate::postmortem::PostmortemDocumentEngine>,
+    /// Public note approval engine.
+    pub approval_engine: Arc<crate::postmortem::PublicNoteApprovalEngine>,
+    /// Escalation execution & merged-page engine.
+    pub escalation_engine: Arc<crate::escalation::EscalationEngine>,
+    /// Optional per-project disabled product overrides (mirrors `ServerProductRoutes`).
+    pub server_disabled_products: RwLock<HashSet<String>>,
+    /// Per-user test page rate tracking for basic abuse protection.
+    pub extra_metadata: RwLock<BTreeMap<String, String>>,
+}
+
+impl fmt::Debug for IncidentsDomainState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncidentsDomainState")
+            .field("clock", &self.clock)
+            .field("has_twilio_auth_token", &self.twilio_auth_token.is_some())
+            .finish()
+    }
+}
+
+/// Bundle of in-memory state + reference stores returned by `IncidentsDomainState::in_memory`.
+pub type InMemoryIncidentsBundle = (
+    Arc<IncidentsDomainState>,
+    Arc<InMemoryIncidentsStore>,
+    Arc<InMemoryOnCallStore>,
+    Arc<RecordingNotificationDispatcher>,
+    Arc<ReferenceTranscriptProvider>,
+    Arc<ManualClock>,
+);
+
+impl IncidentsDomainState {
+    /// Builds a complete domain state from explicit trait implementations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        auth_resolver: Arc<dyn AuthResolver>,
+        incidents_store: Arc<dyn IncidentsStore>,
+        oncall_store: Arc<dyn OnCallStore>,
+        ai_provider: Arc<dyn AiDraftProvider>,
+        transcript_provider: Arc<dyn TranscriptProvider>,
+        notification_dispatcher: Arc<dyn NotificationDispatcher>,
+        encryption_secret: impl Into<String>,
+        clock: Arc<dyn DomainClock>,
+    ) -> Arc<Self> {
+        let secret = encryption_secret.into();
+        let timeline_engine = Arc::new(crate::state_timeline::StateTimelineEngine::new(
+            Arc::clone(&incidents_store),
+            Arc::clone(&clock),
+        ));
+        let grouping_engine = Arc::new(crate::grouping::EpisodeGroupingEngine::new(
+            Arc::clone(&incidents_store),
+            Arc::clone(&timeline_engine),
+            secret.clone(),
+            Arc::clone(&clock),
+        ));
+        let postmortem_engine = Arc::new(crate::postmortem::PostmortemDocumentEngine::new(
+            Arc::clone(&incidents_store),
+            Arc::clone(&clock),
+        ));
+        let approval_engine = Arc::new(crate::postmortem::PublicNoteApprovalEngine::new(
+            Arc::clone(&incidents_store),
+            Arc::clone(&clock),
+        ));
+        let escalation_engine = Arc::new(crate::escalation::EscalationEngine::new(
+            Arc::clone(&oncall_store),
+            Arc::clone(&notification_dispatcher),
+            Arc::clone(&clock),
+        ));
+        Arc::new(Self {
+            auth_resolver,
+            incidents_store,
+            oncall_store,
+            ai_provider,
+            transcript_provider,
+            notification_dispatcher,
+            encryption_secret: secret,
+            twilio_auth_token: None,
+            clock,
+            timeline_engine,
+            grouping_engine,
+            postmortem_engine,
+            approval_engine,
+            escalation_engine,
+            server_disabled_products: RwLock::new(HashSet::new()),
+            extra_metadata: RwLock::new(BTreeMap::new()),
+        })
+    }
+
+    /// Convenience constructor wiring all in-memory reference stores & providers.
+    pub fn in_memory(
+        auth_resolver: Arc<dyn AuthResolver>,
+        encryption_secret: impl Into<String>,
+    ) -> InMemoryIncidentsBundle {
+        let incidents_store = Arc::new(InMemoryIncidentsStore::new());
+        let oncall_store = Arc::new(InMemoryOnCallStore::new());
+        let dispatcher = Arc::new(RecordingNotificationDispatcher::default());
+        let transcripts = Arc::new(ReferenceTranscriptProvider::default());
+        let clock = Arc::new(ManualClock::new(Utc::now()));
+        let state = Self::new(
+            auth_resolver,
+            incidents_store.clone(),
+            oncall_store.clone(),
+            Arc::new(ReferenceAiDraftProvider),
+            transcripts.clone(),
+            dispatcher.clone(),
+            encryption_secret,
+            clock.clone(),
+        );
+        (
+            state,
+            incidents_store,
+            oncall_store,
+            dispatcher,
+            transcripts,
+            clock,
+        )
+    }
+
+    /// Checks whether a server/project product (`"Incidents"`, `"Alerts"`, `"OnCall"`) is enabled.
+    pub async fn assert_product_enabled(
+        &self,
+        project_id: Option<&str>,
+        product: &str,
+    ) -> Result<(), DomainError> {
+        if self.server_disabled_products.read().contains(product) {
+            return Err(DomainError::BadData(format!(
+                "{product} is currently disabled on this server."
+            )));
+        }
+        if let Some(pid) = project_id {
+            if let Some(project) = self.incidents_store.get_project(pid).await? {
+                if project.disabled_products.contains(product) {
+                    return Err(DomainError::BadData(format!(
+                        "{product} is currently disabled for this project."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}

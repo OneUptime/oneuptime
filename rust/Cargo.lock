@@ -2036,6 +2036,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-domain-incidents"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "chrono-tz",
+ "hex",
+ "hmac",
+ "http",
+ "http-body-util",
+ "ou-base-api",
+ "ou-crypto",
+ "ou-db-pg",
+ "ou-wire",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ou-domain-platform"
 version = "18.7.0"
 dependencies = [
