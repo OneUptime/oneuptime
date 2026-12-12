@@ -10,14 +10,14 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
-    AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeMemberRecord,
-    EpisodeRecord, EscalationRuleRecord, FileRecord, InMemoryIncidentsStore, InMemoryOnCallStore,
-    IncidentRecord, IncidentVideoCallRecord, IncidentsDomainState, IncidentsStore, MonitorSummary,
-    NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord,
-    PrivacyScope, ProjectRecord, ProviderTranscriptResult, PublicNoteApprovalPolicy,
-    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
-    ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
-    StateTimelineRecordKind, StatusPageSummary, WhoWasToldEntry,
+    AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
+    EpisodeMemberRecord, EpisodeRecord, EscalationRuleRecord, FileRecord, InMemoryIncidentsStore,
+    InMemoryOnCallStore, IncidentRecord, IncidentVideoCallRecord, IncidentsDomainState,
+    IncidentsStore, MonitorSummary, NoteKind, NoteRecord, OnCallPolicyRecord, OnCallStore,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
+    PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
+    PublicNoteApprovalStatus, ReferenceTranscriptProvider, RootCauseSuggestionStatus,
+    StateDefinition, StateTimelineRecordKind, StatusPageSummary, WhoWasToldEntry,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -4256,5 +4256,104 @@ async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
         .post(records, &owner, ask(("windowEnd", json!(""))))
         .await?;
     assert_eq!(ids_of(&body["records"]).len(), 2);
+    Ok(())
+}
+
+// ============================================================================
+// `POST /affected-resources/search`
+// ============================================================================
+
+fn resource(id: &str, kind: &str, name: &str) -> AffectedResourceEntry {
+    AffectedResourceEntry {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        kind: kind.to_string(),
+        name: name.to_string(),
+        subtitle: None,
+    }
+}
+
+/// `AffectedResourceSearch` reads each kind with the caller's props: a kind the caller may not
+/// read (by its model's read permissions) is answered as unreadable and lists nothing.
+#[tokio::test]
+async fn affected_resources_list_only_kinds_the_caller_may_read() -> TestResult {
+    let w = World::new().await?;
+    let kinds = [
+        "host",
+        "networkDevice",
+        "kubernetesCluster",
+        "databaseServer",
+        "cloudResource",
+        "service",
+        "monitor",
+    ];
+    for (n, kind) in kinds.iter().enumerate() {
+        w.store
+            .upsert_affected_resource(resource(
+                &format!("a0000000-0000-4000-8000-00000000000{n}"),
+                kind,
+                "Checkout",
+            ))
+            .await?;
+    }
+    w.store
+        .upsert_affected_resource(resource(
+            "a0000000-0000-4000-8000-000000000009",
+            "printer",
+            "Checkout",
+        ))
+        .await?;
+    let readable = |body: &Value| -> Vec<(String, bool, u64)> {
+        body["groups"]
+            .as_array()
+            .map(|groups| {
+                groups
+                    .iter()
+                    .map(|g| {
+                        (
+                            g["kind"].as_str().unwrap_or_default().to_string(),
+                            g["readable"] == true,
+                            g["totalCount"].as_u64().unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let all_kinds = json!({ "kinds": ["host", "networkDevice", "kubernetesCluster", "databaseServer", "cloudResource", "service", "monitor", "printer"] });
+
+    let (status, body) = w
+        .post("/affected-resources/search", &w.owner()?, all_kinds.clone())
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let mut expected: Vec<(String, bool, u64)> =
+        kinds.iter().map(|k| (k.to_string(), true, 1)).collect();
+    expected.push(("printer".to_string(), false, 0));
+    assert_eq!(readable(&body), expected);
+
+    let reader = w.sign_in(
+        MEMBER,
+        &["ProjectUser", "ReadHost", "ReadService", "MonitorViewer"],
+    )?;
+    let (_, body) = w
+        .post("/affected-resources/search", &reader, all_kinds)
+        .await?;
+    let expected: Vec<(String, bool, u64)> = [
+        "host",
+        "networkDevice",
+        "kubernetesCluster",
+        "databaseServer",
+        "cloudResource",
+        "service",
+        "monitor",
+        "printer",
+    ]
+    .iter()
+    .map(|k| {
+        let may = matches!(*k, "host" | "service" | "monitor");
+        (k.to_string(), may, u64::from(may))
+    })
+    .collect();
+    assert_eq!(readable(&body), expected);
     Ok(())
 }

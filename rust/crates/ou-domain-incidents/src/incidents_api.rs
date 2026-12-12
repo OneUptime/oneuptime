@@ -2785,6 +2785,40 @@ async fn review_root_cause_suggestion(
 // AffectedResourceSearchAPI, WhoIsToldAPI, WhoWasToldAPI, AI Activity API
 // ============================================================================
 
+/// Whether the caller may read affected resources of `kind`, by the read permissions of the
+/// model Node reads that kind from (`Host`, `NetworkDevice`, `KubernetesCluster`,
+/// `DatabaseServer`, `CloudResource`, `Service`, `Monitor`). A kind the store names but Node
+/// has no model for is read by nobody.
+fn may_read_affected_resources(kind: &str, props: &InteractionProps, project_id: &str) -> bool {
+    const SETTINGS_READERS: [&str; 7] = [
+        "ProjectOwner",
+        "ProjectAdmin",
+        "ProjectMember",
+        "Viewer",
+        "SettingsAdmin",
+        "SettingsMember",
+        "SettingsViewer",
+    ];
+    let own_permission = match kind {
+        "host" => "ReadHost",
+        "networkDevice" => "ReadNetworkDevice",
+        "kubernetesCluster" => "ReadKubernetesCluster",
+        "databaseServer" => "ReadDatabaseServer",
+        "cloudResource" => "ReadCloudResource",
+        "service" => "ReadService",
+        "monitor" => return MONITOR_READ.is_held(props, project_id),
+        _ => return false,
+    };
+    let mut permissions = SETTINGS_READERS.to_vec();
+    permissions.push(own_permission);
+    holds_any_permission(props, project_id, &permissions)
+}
+
+/// `POST /affected-resources/search`, for a principal of the project. Each kind is read as
+/// `AffectedResourceSearch` reads it, with the caller's props: a kind they may not read is
+/// answered as unreadable, with nothing of it listed. The request and the answer are the
+/// store's own, not yet Node's (`search`, `kinds` named as `AffectedResourceKind` and
+/// required, `countKinds`, 15 a kind by default; `kinds`, `counts` and `unreadableKinds`).
 async fn search_affected_resources(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -2839,10 +2873,12 @@ async fn search_affected_resources(
 
     let mut groups = Vec::new();
     for kind in requested_kinds {
+        let readable = may_read_affected_resources(&kind, &props, &project_id);
         let mut matched: Vec<_> = all
             .iter()
             .filter(|r| {
-                r.kind.eq_ignore_ascii_case(&kind)
+                readable
+                    && r.kind.eq_ignore_ascii_case(&kind)
                     && (query_text.is_empty() || r.name.to_lowercase().contains(&query_text))
             })
             .cloned()
@@ -2853,7 +2889,7 @@ async fn search_affected_resources(
         groups.push(json!({
             "kind": kind,
             "totalCount": total,
-            "readable": true,
+            "readable": readable,
             "items": matched,
         }));
     }
