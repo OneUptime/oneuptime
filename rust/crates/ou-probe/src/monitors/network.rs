@@ -1227,9 +1227,21 @@ mod tests {
     }
 
     /// Writes an executable `/bin/sh` script `name` into `dir`.
+    ///
+    /// A child process writes it, so this process never holds it open for writing:
+    /// exec'ing a file fails with ETXTBSY ("Text file busy") while any process has it
+    /// open for writing, and a child another test thread forks right then keeps a copy
+    /// of every descriptor open here until it execs.
     fn write_script(dir: &Path, name: &str, body: &str) -> std::io::Result<PathBuf> {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0""#])
+            .arg(&path)
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .status()?
+            .success()
+            .then_some(())
+            .ok_or(std::io::Error::other("could not write the script"))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
         Ok(path)
     }
