@@ -436,7 +436,7 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
             .body(Body::from(consent_frame.clone()))?,
     )
     .await?;
-    let (st, hdrs, _) = send(
+    let (st, hdrs, b) = send(
         &app,
         Request::builder()
             .method(Method::POST)
@@ -447,7 +447,16 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
     )
     .await?;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-    assert!(hdrs.get("retry-after").is_some());
+    let retry_after: u64 = hdrs
+        .get("retry-after")
+        .ok_or("no retry-after")?
+        .to_str()?
+        .parse()?;
+    // Node's sendChunkDirective: "throttle", why, and when, also in the body.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?,
+        json!({"directive": "throttle", "configEpoch": 1, "reason": "rate-limited", "retryAfterSeconds": retry_after})
+    );
 
     // 4. GET /session-replay/v1/config ETag + Vary + 304 Not Modified
     let (st, hdrs, _) = send(
@@ -1609,5 +1618,53 @@ async fn source_maps_upload_validation_vlq_edge_cases_and_stack_formats() -> Tes
         .await?
         .is_empty());
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_replay_chunk_that_cannot_be_stored_is_throttled_as_node_does() -> TestResult {
+    // A blob store whose root has become a file: every write fails.
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("blobs");
+    let blob = BlobStore::from_config(&BlobBackendConfig::LocalFs {
+        root_dir: root.clone(),
+    })?;
+    std::fs::remove_dir(&root)?;
+    std::fs::write(&root, b"not a directory")?;
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let storage = SessionReplayChunkStorage::new(blob, buffer.clone(), true);
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::browser("k-t", "proj-t", "replay-t"));
+    let state = SessionReplayState::new(keys, storage);
+    let mut policy = SessionReplayAppPolicy::enabled("proj-t", "app-t");
+    policy.config_epoch = 7;
+    state.upsert_policy(policy);
+    let app = session_replay::router(state);
+
+    let frame = make_replay_frame(
+        json!({
+            "v": 1, "appIdentifier": "app-t", "sessionId": "s", "tabId": "t", "chunkIndex": 0,
+            "payloadEncoding": "identity", "payloadBytes": 1, "consentState": "Granted"
+        }),
+        b"a",
+    );
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/session-replay/v1/chunk")
+        .header("x-oneuptime-token", "replay-t")
+        .header("x-oneuptime-app-identifier", "app-t")
+        .body(Body::from(frame))?;
+    let (status, headers, body) = send(&app, req).await?;
+    // Node's answer to a chunk it could not stage.
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("30")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)?,
+        json!({"directive": "throttle", "configEpoch": 7, "reason": "staging-failed", "retryAfterSeconds": 30})
+    );
+    assert!(buffer.rows_for_table("RumSessionChunkV1").is_empty());
     Ok(())
 }

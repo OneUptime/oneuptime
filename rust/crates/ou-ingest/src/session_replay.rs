@@ -763,6 +763,26 @@ fn replay_204(directive: &'static str, config_epoch: u64, reason: &'static str) 
     resp
 }
 
+/// Node's sendChunkDirective for a chunk to send again later: the
+/// "throttle" directive, why, and when, in the body and in Retry-After.
+fn replay_throttle(
+    status: StatusCode,
+    config_epoch: u64,
+    reason: &str,
+    retry_after_seconds: u64,
+) -> Response {
+    let body = json!({
+        "directive": "throttle",
+        "configEpoch": config_epoch,
+        "reason": reason,
+        "retryAfterSeconds": retry_after_seconds,
+    });
+    let mut resp = (status, Json(body)).into_response();
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_seconds));
+    resp
+}
+
 async fn session_replay_chunk(
     State(state): State<SessionReplayState>,
     headers: HeaderMap,
@@ -874,18 +894,12 @@ async fn session_replay_chunk(
         &format!("{}:{app_id}", key_policy.project_id),
         app_policy.max_requests_per_minute,
     ) {
-        let mut resp = (
+        return replay_throttle(
             StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({
-                "directive": "continue",
-                "configEpoch": app_policy.config_epoch,
-                "reason": "rate-limited",
-            })),
-        )
-            .into_response();
-        resp.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
-        return resp;
+            app_policy.config_epoch,
+            "rate-limited",
+            retry_after,
+        );
     }
 
     if !app_policy.enabled {
@@ -934,24 +948,20 @@ async fn session_replay_chunk(
             hit_cap = true;
             continue;
         }
-        if let Err(err) = state
+        let stored = state
             .chunk_storage
             .store_frame(&key_policy.project_id, frame)
-            .await
-        {
-            let mut resp = (
+            .await;
+        if stored.is_err() {
+            // Node stages the chunk on a queue and a worker stores it; here it
+            // is stored before answering, and a chunk that could not be is
+            // answered as Node answers one it could not stage.
+            return replay_throttle(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "directive": "continue",
-                    "configEpoch": app_policy.config_epoch,
-                    "reason": "storage-unavailable",
-                    "message": err,
-                })),
-            )
-                .into_response();
-            resp.headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-            return resp;
+                app_policy.config_epoch,
+                "staging-failed",
+                30,
+            );
         }
         stored_count += 1;
     }
