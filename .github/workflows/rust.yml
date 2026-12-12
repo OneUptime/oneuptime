@@ -159,10 +159,12 @@ jobs:
           echo "The test servers did not come up in two minutes."
           exit 1
 
-      # Every test runs once, instrumented: a failing test fails this step.
+      # Every test runs once, instrumented: a failing test fails this step,
+      # after the rest have run, so one run names every failure. A test that
+      # hangs is stopped after five minutes (rust/.config/nextest.toml).
       - name: Run the tests with coverage (cargo-llvm-cov nextest)
         working-directory: rust
-        run: cargo llvm-cov nextest --workspace --all-features --summary-only
+        run: cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only
 
       # What `oneuptime migrate` makes of an empty database is what the Node
       # release's migrate job makes of one (rust/crates/ou-db-pg/baseline), so
