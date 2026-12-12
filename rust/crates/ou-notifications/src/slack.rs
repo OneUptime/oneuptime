@@ -13,7 +13,7 @@ use ou_markdown::{
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -110,23 +110,41 @@ pub struct BuiltSlackBlocks {
     pub blocks_without_images: Vec<Value>,
 }
 
-/// Builds a Block Kit `image` block referencing a private uploaded `slack_file.id`.
-pub fn slack_image_block(file_id: &str, alt_text: &str) -> Value {
-    let truncated: String = alt_text.chars().take(BLOCK_TEXT_MAX_LENGTH).collect();
-    let mut block = json!({
-        "type": "image",
-        "slack_file": { "id": file_id },
-        "alt_text": if truncated.is_empty() { "Image" } else { truncated.as_str() }
-    });
-    if !truncated.is_empty() {
-        if let Some(obj) = block.as_object_mut() {
-            obj.insert(
-                "title".to_owned(),
-                json!({ "type": "plain_text", "text": truncated }),
-            );
+/// The first `max_units` UTF-16 code units of `text`, as JavaScript's
+/// `text.slice(0, max_units)` keeps them (never half a surrogate pair).
+fn slice_utf16(text: &str, max_units: usize) -> &str {
+    let mut units = 0usize;
+    for (idx, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > max_units {
+            return &text[..idx];
         }
     }
-    block
+    text
+}
+
+/// Builds a Block Kit `image` block referencing a private uploaded `slack_file.id`
+/// (Node `SlackInlineImages.getImageBlock`: alt text and title cut to 2,000 UTF-16 units).
+pub fn slack_image_block(file_id: &str, alt_text: &str) -> Value {
+    let truncated = slice_utf16(alt_text, BLOCK_TEXT_MAX_LENGTH);
+    if truncated.is_empty() {
+        return json!({
+            "type": "image",
+            "slack_file": { "id": file_id },
+            "alt_text": "Image"
+        });
+    }
+    json!({
+        "type": "image",
+        "slack_file": { "id": file_id },
+        "alt_text": truncated,
+        "title": { "type": "plain_text", "text": truncated }
+    })
+}
+
+/// A button's non-empty `value`, if it carries one.
+fn button_value(button: &SlackButton) -> Option<&String> {
+    button.value.as_ref().filter(|v| !v.is_empty())
 }
 
 /// Builds Slack Block Kit JSON blocks with strict Slack limits (`50` message / `100` modal),
@@ -192,27 +210,29 @@ pub fn build_slack_blocks(
                 let inline_limit = if buttons.len() > 5 { 4 } else { buttons.len() };
                 for btn in &buttons[..inline_limit] {
                     let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
-                    let mut el = json!({
-                        "type": "button",
-                        "text": { "type": "plain_text", "text": label, "emoji": true },
-                        "action_id": btn.action_id,
-                    });
-                    if let Some(obj) = el.as_object_mut() {
-                        if let Some(v) = &btn.value {
-                            obj.insert("value".to_owned(), Value::String(v.clone()));
-                        }
-                        if let Some(u) = &btn.url {
-                            obj.insert("url".to_owned(), Value::String(u.clone()));
-                        }
-                        if let Some(st) = btn
-                            .style
-                            .as_deref()
-                            .filter(|s| *s == "primary" || *s == "danger")
-                        {
-                            obj.insert("style".to_owned(), Value::String(st.to_owned()));
-                        }
+                    let mut el = Map::new();
+                    el.insert("type".to_owned(), json!("button"));
+                    el.insert(
+                        "text".to_owned(),
+                        json!({ "type": "plain_text", "text": label, "emoji": true }),
+                    );
+                    el.insert("action_id".to_owned(), json!(btn.action_id));
+                    // Slack refuses a button whose value is empty: one that carries
+                    // nothing is sent without it (Node `SlackUtil.getButtonBlock`).
+                    if let Some(v) = button_value(btn) {
+                        el.insert("value".to_owned(), json!(v));
                     }
-                    elements.push(el);
+                    if let Some(u) = &btn.url {
+                        el.insert("url".to_owned(), json!(u));
+                    }
+                    if let Some(st) = btn
+                        .style
+                        .as_deref()
+                        .filter(|s| *s == "primary" || *s == "danger")
+                    {
+                        el.insert("style".to_owned(), json!(st));
+                    }
+                    elements.push(Value::Object(el));
                 }
                 if buttons.len() > 5 {
                     let options: Vec<Value> = buttons[inline_limit..]
@@ -220,14 +240,19 @@ pub fn build_slack_blocks(
                         .take(5)
                         .map(|btn| {
                             let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
-                            let mut opt = json!({
-                                "text": { "type": "plain_text", "text": label, "emoji": true },
-                                "value": btn.value.clone().unwrap_or_else(|| btn.action_id.clone()),
-                            });
-                            if let (Some(obj), Some(u)) = (opt.as_object_mut(), &btn.url) {
-                                obj.insert("url".to_owned(), Value::String(u.clone()));
+                            let mut opt = Map::new();
+                            opt.insert(
+                                "text".to_owned(),
+                                json!({ "type": "plain_text", "text": label, "emoji": true }),
+                            );
+                            opt.insert(
+                                "value".to_owned(),
+                                json!(button_value(btn).unwrap_or(&btn.action_id)),
+                            );
+                            if let Some(u) = &btn.url {
+                                opt.insert("url".to_owned(), json!(u));
                             }
-                            opt
+                            Value::Object(opt)
                         })
                         .collect();
                     elements.push(json!({
@@ -510,8 +535,10 @@ impl SlackClient {
             ("length", image.byte_length.to_string()),
         ];
         if !alt_text.is_empty() {
-            let trimmed: String = alt_text.chars().take(UPLOAD_ALT_TEXT_MAX_LENGTH).collect();
-            ticket_form.push(("alt_txt", trimmed));
+            ticket_form.push((
+                "alt_txt",
+                slice_utf16(alt_text, UPLOAD_ALT_TEXT_MAX_LENGTH).to_owned(),
+            ));
         }
 
         // Step 1: files.getUploadURLExternal
