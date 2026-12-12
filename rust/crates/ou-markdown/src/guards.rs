@@ -819,65 +819,110 @@ fn is_ws_or_none(b: Option<u8>) -> bool {
     matches!(b, None | Some(b' ' | b'\t' | b'\n' | b'\r'))
 }
 
-/// Counts quote (`>`) and list (`- `, `* `, `+ `, `1. `, `1) `) nesting markers
-/// at the start of `line`, plus whether the line starts a new list item or heading.
-fn measure_line_prefix(line: &str) -> (usize, bool) {
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    let mut depth = 0usize;
-    let mut starts_unit = false;
-
-    while i < bytes.len() {
-        let mut spaces = 0usize;
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-            spaces += 1;
-            i += 1;
+/// Whether `line` is a thematic break: three or more `*`, `-` or `_`, all
+/// the same, with only spaces and tabs between them (Node's `isThematicBreak`).
+fn is_thematic_break(line: &str) -> bool {
+    let mut marker = 0u8;
+    let mut count = 0usize;
+    for b in line.bytes() {
+        if b == b' ' || b == b'\t' {
+            continue;
         }
-        if spaces >= 4 || i >= bytes.len() {
+        if !matches!(b, b'*' | b'-' | b'_') || (count > 0 && b != marker) {
+            return false;
+        }
+        marker = b;
+        count += 1;
+    }
+    count >= 3
+}
+
+/// Where the content of `line` starts after its markers, how deep it nests -
+/// its quote (`>`) and list (`- `, `* `, `+ `, `1. `, `1) `) markers, or its
+/// indentation in fours once it has one - and whether it starts a list item
+/// or a heading, as Node's `readLineStart` reads it. A thematic break is all
+/// markers and nests nothing.
+fn measure_line_prefix(line: &str) -> (usize, usize, bool) {
+    if is_thematic_break(line) {
+        return (line.len(), 0, false);
+    }
+    let bytes = line.as_bytes();
+    // The character after a marker: a space, a tab or the end of the line.
+    let ends_marker = |pos: usize| bytes.get(pos).is_none_or(|&b| b == b' ' || b == b'\t');
+    let mut index = 0usize;
+    let mut depth = 0usize;
+    // The indentation of the first list marker or heading, once there is one.
+    let mut first_marker_indentation: Option<usize> = None;
+    // The columns of white space before and between the markers (a tab is 4).
+    let mut columns = 0usize;
+
+    loop {
+        let mut after = index;
+        while after < bytes.len() && (bytes[after] == b' ' || bytes[after] == b'\t') {
+            columns += if bytes[after] == b'\t' { 4 } else { 1 };
+            after += 1;
+        }
+        if after >= bytes.len() {
+            index = after;
             break;
         }
-        let b = bytes[i];
-        if b == b'>' {
+        let indentation = after - index;
+        let b = bytes[after];
+        if b == b'>' && first_marker_indentation.is_none() && indentation <= 3 {
             depth += 1;
-            i += 1;
-            if bytes.get(i) == Some(&b' ') {
-                i += 1;
+            index = after + 1;
+            if bytes.get(index).is_some_and(|&c| c == b' ' || c == b'\t') {
+                index += 1;
             }
             continue;
         }
-        if matches!(b, b'-' | b'*' | b'+') {
-            let next = bytes.get(i + 1).copied();
-            if next.is_none() || matches!(next, Some(b' ' | b'\t')) {
-                depth += 1;
-                starts_unit = true;
-                i += 1;
-                if i < bytes.len() {
-                    i += 1;
-                }
-                continue;
+        if b == b'>' && first_marker_indentation.is_some() {
+            // A quote inside a list item: it nests as deep.
+            depth += 1;
+            index = after + 1;
+            continue;
+        }
+        if matches!(b, b'-' | b'*' | b'+') && ends_marker(after + 1) {
+            depth += 1;
+            first_marker_indentation.get_or_insert(indentation);
+            index = after + 1;
+            continue;
+        }
+        let mut digits_end = after;
+        while digits_end < bytes.len()
+            && digits_end - after < 9
+            && bytes[digits_end].is_ascii_digit()
+        {
+            digits_end += 1;
+        }
+        if digits_end > after
+            && matches!(bytes.get(digits_end), Some(b'.' | b')'))
+            && ends_marker(digits_end + 1)
+        {
+            depth += 1;
+            first_marker_indentation.get_or_insert(indentation);
+            index = digits_end + 1;
+            continue;
+        }
+        if b == b'#' && first_marker_indentation.is_none() && indentation <= 3 {
+            let hashes = bytes[after..].iter().take_while(|&&c| c == b'#').count();
+            if hashes <= 6 && ends_marker(after + hashes) {
+                first_marker_indentation = Some(indentation);
             }
         }
-        if b.is_ascii_digit() {
-            let mut d = i;
-            while d < bytes.len() && d - i < 9 && bytes[d].is_ascii_digit() {
-                d += 1;
-            }
-            if matches!(bytes.get(d), Some(b'.' | b')'))
-                && matches!(bytes.get(d + 1), None | Some(b' ' | b'\t'))
-            {
-                depth += 1;
-                starts_unit = true;
-                i = (d + 2).min(bytes.len());
-                continue;
-            }
-        }
-        if b == b'#' {
-            starts_unit = true;
-        }
+        index = after;
         break;
     }
 
-    (depth, starts_unit)
+    let has_text = index < bytes.len();
+    let nesting_depth = match first_marker_indentation {
+        Some(_) => depth.max(columns / 4),
+        None if depth > 0 => depth.max(columns / 4),
+        None => depth,
+    };
+    let starts_unit =
+        first_marker_indentation.is_some_and(|indentation| indentation <= 3) && has_text;
+    (index, nesting_depth, starts_unit)
 }
 
 /// Counts inline Markdown starter characters in `slice` in linear time.
@@ -954,7 +999,7 @@ pub fn get_word_punctuation_work(slice: &str) -> usize {
 fn has_line_nested_deeper_than(text: &str, max_depth: usize) -> bool {
     for line in text.split('\n') {
         let stripped = line.strip_suffix('\r').unwrap_or(line);
-        let (depth, _) = measure_line_prefix(stripped);
+        let (_, depth, _) = measure_line_prefix(stripped);
         if depth > max_depth {
             return true;
         }
@@ -1087,7 +1132,8 @@ fn read_segments(text: &str, limits: SlowMarkdownLimits) -> Vec<Segment> {
             if l_raw.bytes().all(|b| b == b' ' || b == b'\t') {
                 break;
             }
-            let (depth, starts_unit) = measure_line_prefix(l_raw);
+            let (content_start, depth, starts_unit) = measure_line_prefix(l_raw);
+            let content = &l_raw[content_start..];
             if starts_unit && unit_lines > 0 {
                 flush_unit(
                     &mut unit_chars,
@@ -1100,15 +1146,25 @@ fn read_segments(text: &str, limits: SlowMarkdownLimits) -> Vec<Segment> {
                 );
             }
             max_depth = max_depth.max(depth);
-            let pipes = l_raw.bytes().filter(|&b| b == b'|').count();
+            // The "|" no backslash escapes, after the line's markers (Node's
+            // getPipeCount).
+            let pipes = content
+                .bytes()
+                .enumerate()
+                .filter(|&(at, b)| {
+                    b == b'|'
+                        && (at + content_start == 0
+                            || l_raw.as_bytes()[at + content_start - 1] != b'\\')
+                })
+                .count();
             max_cells = max_cells.max(pipes);
 
             let line_starters = get_inline_character_count(
-                l_raw,
+                content,
                 limits.count_url_literals,
                 limits.count_word_underscores,
             );
-            let line_word_work = get_word_punctuation_work(l_raw);
+            let line_word_work = get_word_punctuation_work(content);
             unit_chars = unit_chars.saturating_add(l_raw.len() + 1);
             unit_inline_starters = unit_inline_starters.saturating_add(line_starters);
             unit_word_work = unit_word_work.saturating_add(line_word_work);
@@ -1145,11 +1201,13 @@ fn read_segments(text: &str, limits: SlowMarkdownLimits) -> Vec<Segment> {
 fn segment_lines(seg: Segment, hold_code_content: bool) -> usize {
     match seg {
         Segment::Run(r) => r.lines,
+        // Its fences, and its content: one line when that is held back, as in
+        // Node's getCodeBlockLines.
         Segment::Code(c) => {
-            if hold_code_content {
-                3
+            2 + if hold_code_content {
+                c.content_lines.min(1)
             } else {
-                c.content_lines.saturating_add(2)
+                c.content_lines
             }
         }
     }
@@ -1200,7 +1258,9 @@ fn choose_segments_to_hold_back(
                 }
             })
             .collect();
-        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+        // The costliest first and, of those that cost the same, the last
+        // first: the start of the text stays in view, as in Node.
+        candidates.sort_by_key(|&(idx, work)| std::cmp::Reverse((work, idx)));
         for (idx, work) in candidates {
             if total_inline_work <= limits.max_inline_work {
                 break;
@@ -1225,7 +1285,7 @@ fn choose_segments_to_hold_back(
             .filter(|(idx, _)| !held.contains(idx))
             .map(|(idx, &s)| (idx, segment_lines(s, limits.hold_back_code_block_content)))
             .collect();
-        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+        candidates.sort_by_key(|&(idx, lines)| std::cmp::Reverse((lines, idx)));
         for (idx, lines) in candidates {
             if total_lines <= limits.max_lines {
                 break;
