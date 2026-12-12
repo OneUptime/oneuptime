@@ -81,3 +81,105 @@ fn ordered_list_start_past_a_double_reads_as_infinity() {
         "-Infinity. a"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Reading markup as Node's `replaceHtmlMarkup` (packages/Common/Types/HtmlMarkup.ts) reads it
+// with `rawTextElements`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_less_than_whose_tag_never_ends_is_dropped_and_its_text_kept() {
+    assert_eq!(plain("x <3 y"), "x 3 y");
+    assert_eq!(plain("<p>a <broken"), "a broken");
+}
+
+#[test]
+fn a_less_than_after_the_last_greater_than_is_dropped() {
+    assert_eq!(plain("<p>a</p> b < c"), "a\n\nb c");
+}
+
+#[test]
+fn a_tag_that_never_ends_leaves_the_tags_after_it_read() {
+    // The quote opens a value no quote closes: the "<" goes, and the paragraphs stay.
+    assert_eq!(
+        plain(r#"<a b="x<p>one</p><p>two</p>"#),
+        "a b=\"x\n\none\n\ntwo"
+    );
+}
+
+#[test]
+fn a_quote_opens_a_value_only_after_an_equals_sign() {
+    assert_eq!(plain("<p it's>quoted</p>after"), "quoted\n\nafter");
+}
+
+#[test]
+fn a_greater_than_in_a_quoted_value_does_not_end_the_tag() {
+    assert_eq!(plain(r#"<p title="a>b">x</p>"#), "x");
+    assert_eq!(plain(r#"<p data-x = "1>2">x</p>"#), "x");
+}
+
+#[test]
+fn a_comment_written_with_an_empty_close_ends_at_once() {
+    assert_eq!(plain("<!-->shown<p>p</p>"), "shown\n\np");
+    assert_eq!(plain("<!--->shown"), "shown");
+}
+
+#[test]
+fn a_comment_that_never_closes_is_dropped_on_its_own() {
+    assert_eq!(
+        plain("<!-- never closed <p>hidden?</p>"),
+        "!-- never closed\n\nhidden?"
+    );
+    // Nor does any comment after it close.
+    assert_eq!(plain("<!-- x <!-- y <b>z</b>"), "!-- x !-- y z");
+}
+
+#[test]
+fn comments_one_after_another_each_end_at_their_own_close() {
+    assert_eq!(plain("<!-- a --><!-- b -->c"), "c");
+}
+
+#[test]
+fn a_script_runs_to_its_end_tag_in_any_letter_case() {
+    assert_eq!(plain("<SCRIPT>alert(1)</script >shown"), "shown");
+    assert_eq!(plain("<style>a</STYLE foo>b"), "b");
+}
+
+#[test]
+fn iframe_noembed_and_noframes_are_never_shown() {
+    assert_eq!(plain("<iframe src=x>frame</iframe>after"), "after");
+    assert_eq!(plain("<noembed>n</noembed>m"), "m");
+    assert_eq!(plain("<noframes>n</noframes>m"), "m");
+}
+
+#[test]
+fn a_style_no_end_tag_follows_is_an_ordinary_tag() {
+    assert_eq!(plain("<style>p{}"), "p{}");
+    // "</style" before a "<" is not its end tag.
+    assert_eq!(plain("<style>p{}</style<p>y</p>"), "p{}y");
+    // Nor is one found for a later start tag.
+    assert_eq!(plain("<style>a<style>b"), "ab");
+}
+
+#[test]
+fn a_script_end_tag_that_never_ends_is_text() {
+    assert_eq!(plain("<script>a</script"), "a/script");
+}
+
+#[test]
+fn what_a_textarea_holds_is_read_on_its_own() {
+    // The script in it ends at the textarea's end tag, not at its own.
+    assert_eq!(plain("<textarea><script>x</textarea>y</script>"), "xy");
+    assert_eq!(plain("<textarea><p>in</textarea>after"), "in\n\nafter");
+    assert_eq!(plain("<xmp><b>bold</b></xmp>after"), "boldafter");
+}
+
+#[test]
+fn a_title_is_never_shown() {
+    assert_eq!(plain("<title>x<</title>b"), "b");
+}
+
+#[test]
+fn tag_names_are_read_in_any_letter_case() {
+    assert_eq!(plain("<P>a</P>b"), "a\n\nb");
+}

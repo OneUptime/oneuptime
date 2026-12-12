@@ -12,6 +12,7 @@ use base64::Engine as _;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 use uuid::Uuid;
 
@@ -1644,96 +1645,307 @@ impl TextWriter {
     }
 }
 
-/// Tokenizes HTML linearly into alternating `(text_slice, Option<markup_slice>)`.
-fn tokenize_html(html: &str) -> Vec<(&str, Option<&str>)> {
-    let bytes = html.as_bytes();
-    let mut out = Vec::new();
-    let mut pos = 0usize;
+// ---------------------------------------------------------------------------
+// Reading an email's HTML as Node's `replaceHtmlMarkup` (packages/Common/Types/HtmlMarkup.ts)
+// reads it with `rawTextElements`, as `EmailPlainText.fromHtml` does:
+//
+// - every `<` opens markup; a comment ends at the first `-->` after its `<!-` (`<!-->` and
+//   `<!--->` end at once), a tag at its first `>` outside a quoted attribute value;
+// - a `<` whose markup never ends is dropped on its own, and the text after it stays;
+// - `script`, `style`, `iframe`, `noembed` and `noframes` are markup whole, start tag to the
+//   `>` of their end tag; what `title`, `textarea` and `xmp` hold is read on its own, so
+//   nothing in it runs past their end tag; a start tag no end tag follows is an ordinary tag.
+//
+// It reads in time that grows with the length of the HTML alone, as Node's does.
+// ---------------------------------------------------------------------------
 
-    while pos < bytes.len() {
-        let Some(rel_lt) = html[pos..].find('<') else {
-            out.push((&html[pos..], None));
-            return out;
-        };
-        let lt = pos + rel_lt;
-        let text_before = &html[pos..lt];
+/// What the reading leaves where each tag or comment was (Node's `TAG_MARK`). The text is
+/// parted at it afterwards, as Node parts it.
+const TAG_MARK: char = '\0';
 
-        // Comment `<!-- ... -->`
-        if html[lt..].starts_with("<!--") {
-            let end = html[lt + 4..]
-                .find("-->")
-                .map_or(bytes.len(), |r| lt + 4 + r + 3);
-            out.push((text_before, Some(&html[lt..end])));
-            pos = end;
+const COMMENT_OPEN: &str = "<!--";
+const COMMENT_CLOSE: &str = "-->";
+
+/// The elements read by name, and whether what one holds is never shown - markup whole, start
+/// tag to end tag - rather than text, read on its own.
+const NAMED_ELEMENTS: [(&str, bool); 8] = [
+    ("script", true),
+    ("style", true),
+    ("iframe", true),
+    ("noembed", true),
+    ("noframes", true),
+    ("title", false),
+    ("textarea", false),
+    ("xmp", false),
+];
+
+/// Whether a tag's name ends at this byte, as a browser's tokenizer reads one: at ASCII
+/// whitespace, a `/` or the `>`.
+const fn ends_tag_name(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | b'\x0C' | b'\r' | b' ' | b'/' | b'>')
+}
+
+/// Whether `html` holds `name` at `at`, in any letter case, and then the end of a name.
+fn names_at(html: &str, at: usize, name: &str) -> bool {
+    let written = &html.as_bytes()[at..];
+    written
+        .get(..name.len())
+        .is_some_and(|written_name| written_name.eq_ignore_ascii_case(name.as_bytes()))
+        && written.get(name.len()).copied().is_some_and(ends_tag_name)
+}
+
+/// Where the first end tag of `name` at or after `from` starts: `</`, the name in any letter
+/// case, then the end of a name.
+fn find_end_tag(html: &str, from: usize, name: &str) -> Option<usize> {
+    let mut search = from;
+    while let Some(found) = html[search..].find("</") {
+        let at = search + found;
+        if names_at(html, at + 2, name) {
+            return Some(at);
+        }
+        search = at + 2;
+    }
+    None
+}
+
+/// Where the tag whose body starts at `body` (just after its `<`) ends: just past its first
+/// `>` outside a quoted attribute value, or `None` when it never ends. A quote opens a value
+/// only where one can start - after `=` and any whitespace - and the value runs to the next
+/// quote of its kind; anywhere else a quote is text in the tag.
+fn scan_tag_end(html: &str, body: usize) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut value_next = false;
+    for (offset, c) in html[body..].char_indices() {
+        if let Some(open_quote) = quote {
+            if c == open_quote {
+                quote = None;
+            }
             continue;
         }
-
-        // Find closing `>` respecting quoted attribute values.
-        let mut cur = lt + 1;
-        let mut quote: Option<u8> = None;
-        let mut gt = None;
-        while cur < bytes.len() {
-            let b = bytes[cur];
-            if let Some(q) = quote {
-                if b == q {
-                    quote = None;
-                }
-            } else if b == b'"' || b == b'\'' {
-                quote = Some(b);
-            } else if b == b'>' {
-                gt = Some(cur);
-                break;
+        match c {
+            '>' => return Some(body + offset + 1),
+            '"' | '\'' if value_next => {
+                quote = Some(c);
+                value_next = false;
             }
-            cur += 1;
+            '=' => value_next = true,
+            c if is_js_whitespace(c) => {}
+            _ => value_next = false,
         }
+    }
+    None
+}
 
-        let Some(gt_idx) = gt else {
-            out.push((&html[pos..], None));
-            return out;
-        };
+/// [`scan_tag_end`] for every body position from `from` on, worked out once from the end of
+/// the text (Node's `findTagEnds`): once one tag is found never to end, every later one is
+/// looked up here, so a text of `<` that never end is still read in linear time.
+#[derive(Debug)]
+struct TagEnds {
+    /// The body position entry 0 is.
+    from: usize,
+    /// For each byte from `from` on (read at character starts), where a tag whose body
+    /// starts there ends.
+    ends: Vec<Option<NonZeroUsize>>,
+}
 
-        let tag_slice = &html[lt..=gt_idx];
-        // For raw text elements (`<style>`, `<script>`, ...), consume through matching end tag.
-        if !tag_slice.starts_with("</")
-            && !tag_slice.starts_with("<!")
-            && !tag_slice.ends_with("/>")
-        {
-            let name_end = tag_slice[1..]
-                .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
-                .map_or(tag_slice.len(), |r| 1 + r);
-            let tag_name = tag_slice[1..name_end].to_ascii_lowercase();
-            if is_raw_text_tag(&tag_name) {
-                let close_pat = format!("</{tag_name}");
-                let mut search = gt_idx + 1;
-                let mut raw_end = bytes.len();
-                while search + close_pat.len() <= bytes.len() {
-                    if let Some(r) = html[search..].find('<') {
-                        let cpos = search + r;
-                        if html.len() >= cpos + close_pat.len()
-                            && html.as_bytes()[cpos..cpos + close_pat.len()]
-                                .eq_ignore_ascii_case(close_pat.as_bytes())
-                        {
-                            if let Some(cgt) = html[cpos + close_pat.len()..].find('>') {
-                                raw_end = cpos + close_pat.len() + cgt + 1;
-                                break;
-                            }
-                        }
-                        search = cpos + 1;
+impl TagEnds {
+    fn new(html: &str, from: usize) -> Self {
+        // The end, read from a position outside any attribute value.
+        let mut ends: Vec<Option<NonZeroUsize>> = vec![None; html.len() - from + 1];
+        // The end, read from the next position after an "=", where a quote opens a value.
+        let mut next_value_end: Option<NonZeroUsize> = None;
+        // The nearest quote of each kind after the position being read.
+        let mut next_double_quote: Option<usize> = None;
+        let mut next_single_quote: Option<usize> = None;
+
+        for (entry, c) in html[from..].char_indices().rev() {
+            let next_end = ends[entry + c.len_utf8()];
+            let (end, value_end) = match c {
+                '>' => {
+                    let end = NonZeroUsize::new(from + entry + 1);
+                    (end, end)
+                }
+                '=' => (next_value_end, next_value_end),
+                '"' | '\'' => {
+                    let next_quote = if c == '"' {
+                        &mut next_double_quote
                     } else {
-                        break;
-                    }
+                        &mut next_single_quote
+                    };
+                    // The value runs to the next quote of its kind; the tag goes on after it.
+                    let value_end = next_quote.and_then(|close| ends[close + 1]);
+                    *next_quote = Some(entry);
+                    (next_end, value_end)
                 }
-                out.push((text_before, Some(&html[lt..raw_end])));
-                pos = raw_end;
-                continue;
-            }
+                c if is_js_whitespace(c) => (next_end, next_value_end),
+                // Anything else after an "=" is an unquoted value, which no quote opens.
+                _ => (next_end, next_end),
+            };
+            ends[entry] = end;
+            next_value_end = value_end;
         }
 
-        out.push((text_before, Some(tag_slice)));
-        pos = gt_idx + 1;
+        Self { from, ends }
     }
 
-    out
+    fn end_of(&self, body: usize) -> Option<usize> {
+        self.ends[body - self.from].map(NonZeroUsize::get)
+    }
+}
+
+/// Where a named element whose start tag was read ends.
+#[derive(Debug, Clone, Copy)]
+enum ElementEnd {
+    /// A hidden element: just past the `>` of its end tag.
+    Whole(usize),
+    /// A text element: where its end tag starts.
+    Text(usize),
+}
+
+/// What one reading of a text keeps track of (the locals of Node's `replaceHtmlMarkup`).
+#[derive(Debug)]
+struct Reading<'h> {
+    html: &'h str,
+    /// Where every tag ends, from the body of the first tag found never to end on.
+    tag_ends: Option<TagEnds>,
+    /// Whether a comment was found never to close: no `-->` is left for a later one either,
+    /// and the text after it is not searched again.
+    no_comment_close: bool,
+    /// For each named element, whether a start tag was found that no end tag follows: then
+    /// none follows a later one either.
+    no_end_tag: [bool; NAMED_ELEMENTS.len()],
+}
+
+impl<'h> Reading<'h> {
+    const fn new(html: &'h str) -> Self {
+        Self {
+            html,
+            tag_ends: None,
+            no_comment_close: false,
+            no_end_tag: [false; NAMED_ELEMENTS.len()],
+        }
+    }
+
+    /// Where the comment at `open` ends: just past the first `-->` after its `<!-`.
+    fn comment_end(&mut self, open: usize) -> Option<usize> {
+        if self.no_comment_close {
+            return None;
+        }
+        let search_from = open + 2;
+        let close = self.html[search_from..].find(COMMENT_CLOSE);
+        self.no_comment_close = close.is_none();
+        close.map(|at| search_from + at + COMMENT_CLOSE.len())
+    }
+
+    /// Where the tag at `open` ends ([`scan_tag_end`]), looked up in [`TagEnds`] once a tag
+    /// was found never to end.
+    fn tag_end(&mut self, open: usize) -> Option<usize> {
+        if let Some(ends) = &self.tag_ends {
+            return ends.end_of(open + 1);
+        }
+        let end = scan_tag_end(self.html, open + 1);
+        if end.is_none() {
+            self.tag_ends = Some(TagEnds::new(self.html, open + 1));
+        }
+        end
+    }
+
+    /// Where the named element whose start tag ends at `tag_end` ends, or `None` when no end
+    /// tag follows - the start tag is then an ordinary tag.
+    fn element_end(&mut self, element: usize, tag_end: usize) -> Option<ElementEnd> {
+        if self.no_end_tag[element] {
+            return None;
+        }
+        let (name, hidden) = NAMED_ELEMENTS[element];
+        let end = find_end_tag(self.html, tag_end, name).and_then(|end_tag_at| {
+            if !hidden {
+                return Some(ElementEnd::Text(end_tag_at));
+            }
+            let after_name = end_tag_at + 2 + name.len();
+            self.html[after_name..]
+                .find('>')
+                .map(|at| ElementEnd::Whole(after_name + at + 1))
+        });
+        if end.is_none() {
+            self.no_end_tag[element] = true;
+        }
+        end
+    }
+}
+
+/// An email's HTML read as text with a [`TAG_MARK`] where each tag or comment was, and those
+/// tags and comments as they are written.
+#[derive(Debug, Default)]
+struct MarkupReader<'a> {
+    marked: String,
+    tags: Vec<&'a str>,
+}
+
+impl<'a> MarkupReader<'a> {
+    fn markup(&mut self, markup: &'a str) {
+        self.marked.push(TAG_MARK);
+        self.tags.push(markup);
+    }
+
+    fn read(&mut self, html: &'a str, raw_text_elements: bool) {
+        let Some(first_open) = html.find('<') else {
+            self.marked.push_str(html);
+            return;
+        };
+        // No markup that starts after the last ">" can end; with no ">" after the first "<",
+        // none ends at all and every "<" goes on its own.
+        let last_greater_than = match html.rfind('>') {
+            Some(at) if at > first_open => at,
+            _ => {
+                html.split('<').for_each(|text| self.marked.push_str(text));
+                return;
+            }
+        };
+
+        let mut reading = Reading::new(html);
+        let mut index = 0;
+        while let Some(found) = html[index..].find('<') {
+            let open = index + found;
+            self.marked.push_str(&html[index..open]);
+            // A "<" whose markup never ends goes on its own, and the text after it stays.
+            index = open + 1;
+            if open > last_greater_than {
+                continue;
+            }
+            if html[open..].starts_with(COMMENT_OPEN) {
+                if let Some(end) = reading.comment_end(open) {
+                    self.markup(&html[open..end]);
+                    index = end;
+                }
+                continue;
+            }
+            let Some(tag_end) = reading.tag_end(open) else {
+                continue;
+            };
+            let element = NAMED_ELEMENTS
+                .iter()
+                .position(|&(name, _)| raw_text_elements && names_at(html, open + 1, name));
+            match element.and_then(|element| reading.element_end(element, tag_end)) {
+                Some(ElementEnd::Whole(end)) => {
+                    self.markup(&html[open..end]);
+                    index = end;
+                }
+                Some(ElementEnd::Text(end_tag_at)) => {
+                    // Its content is read on its own, its end tag next. A run of "<" that ends
+                    // the content goes, as Node's reading drops it.
+                    let content = html[tag_end..end_tag_at].trim_end_matches('<');
+                    self.markup(&html[open..tag_end]);
+                    self.read(content, false);
+                    index = end_tag_at;
+                }
+                None => {
+                    self.markup(&html[open..tag_end]);
+                    index = tag_end;
+                }
+            }
+        }
+        self.marked.push_str(&html[index..]);
+    }
 }
 
 /// Linear HTML-to-plain-text converter for `multipart/alternative` emails.
@@ -1748,7 +1960,9 @@ impl EmailPlainText {
             return String::new();
         }
         let max_len = max_length.unwrap_or(MAX_EMAIL_TEXT_PART_LENGTH);
-        let tokens = tokenize_html(html);
+        let mut reader = MarkupReader::default();
+        reader.read(html, true);
+        let MarkupReader { marked, tags } = reader;
 
         let mut writer = TextWriter::new();
         let mut open: Vec<OpenEl> = Vec::new();
@@ -1799,7 +2013,8 @@ impl EmailPlainText {
                 }
             };
 
-        for (text, markup_opt) in tokens {
+        for (index, text) in marked.split(TAG_MARK).enumerate() {
+            let markup_opt = tags.get(index).copied();
             let currently_hidden = open.last().is_some_and(|e| e.is_hidden);
             let currently_pre = open.last().is_some_and(|e| e.is_pre);
 
