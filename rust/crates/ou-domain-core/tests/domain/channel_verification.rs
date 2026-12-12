@@ -486,3 +486,25 @@ async fn a_code_stops_working_at_its_expiry_instant() -> TestResult {
     assert_eq!(row(&fx, kind, ROW).await?.verification_failed_attempts, 0);
     Ok(())
 }
+
+/// A send time in the future means a clock went backwards, not that the
+/// caller may send freely: Node answers it with the whole cooldown ("treats
+/// a future send time as a full cooldown"), not the cooldown plus the skew.
+#[tokio::test]
+async fn a_send_time_in_the_future_is_a_whole_cooldown() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::WhatsApp;
+    let mut skewed = channel(kind, ROW, OWNER);
+    skewed.verification_code_sent_at_ms = Some(fx.now_ms() + 10_000);
+    fx.store.insert_notification_channel(skewed);
+
+    let refused = resend(&fx, kind, ROW).await?;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        refused.message().starts_with("Please wait 60 seconds "),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(row(&fx, kind, ROW).await?.verification_code_digest, None);
+    Ok(())
+}

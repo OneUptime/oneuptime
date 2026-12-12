@@ -284,18 +284,15 @@ pub async fn issue_channel_verification_code(
     }
 
     let now_ms = state.now_ms();
-    let cooldown_ms = state
-        .config
-        .verification_resend_cooldown_seconds
-        .saturating_mul(1_000);
-    if let Some(sent_at) = channel.verification_code_sent_at_ms {
-        let elapsed = now_ms.saturating_sub(sent_at);
-        if elapsed < cooldown_ms {
-            let remaining_secs = ((cooldown_ms - elapsed) + 999) / 1_000;
-            return Err(DomainError::TooManyRequests(format!(
-                "Please wait {remaining_secs} seconds before requesting a new verification code."
-            )));
-        }
+    let remaining_secs = resend_retry_after_seconds(
+        channel.verification_code_sent_at_ms,
+        now_ms,
+        state.config.verification_resend_cooldown_seconds,
+    );
+    if remaining_secs > 0 {
+        return Err(DomainError::TooManyRequests(format!(
+            "Please wait {remaining_secs} seconds before requesting a new verification code."
+        )));
     }
 
     let code = generate_six_digit_code();
@@ -319,6 +316,28 @@ pub async fn issue_channel_verification_code(
         .upsert_notification_channel(channel.clone())
         .await?;
     Ok((channel, code))
+}
+
+/// Seconds before another code may be sent to a row last sent to at
+/// `sent_at_ms`, or 0 when a send is allowed now (Node's
+/// `getResendRetryAfterSeconds`): at least 1 while the cooldown runs, and the
+/// whole cooldown when the send time is in the future - a clock went
+/// backwards, which is no reason to send freely.
+fn resend_retry_after_seconds(sent_at_ms: Option<i64>, now_ms: i64, cooldown_seconds: i64) -> i64 {
+    let Some(sent_at_ms) = sent_at_ms else {
+        return 0;
+    };
+    let elapsed_ms = now_ms.saturating_sub(sent_at_ms);
+    if elapsed_ms < 0 {
+        return cooldown_seconds;
+    }
+    let remaining_ms = cooldown_seconds
+        .saturating_mul(1_000)
+        .saturating_sub(elapsed_ms);
+    if remaining_ms <= 0 {
+        return 0;
+    }
+    (remaining_ms + 999) / 1_000
 }
 
 async fn load_owned_member_channel(
