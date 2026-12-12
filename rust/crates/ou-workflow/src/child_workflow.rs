@@ -13,8 +13,8 @@ use crate::components::{ChildWorkflowInvoker, ComponentRunContext, ComponentRunO
 use crate::engine::{QueuedWorkflowJob, WorkflowQueue, WorkflowStore};
 use crate::js;
 use crate::types::{
-    ExecuteWorkflowRequest, WorkflowError, WorkflowRunAs, WorkflowRunAsAuthority,
-    MAX_WORKFLOW_CALL_DEPTH,
+    ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError, WorkflowRunAs,
+    WorkflowRunAsAuthority, MAX_WORKFLOW_CALL_DEPTH,
 };
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
@@ -93,6 +93,37 @@ fn is_uuid(text: &str) -> bool {
             .iter()
             .zip([8, 4, 4, 4, 12])
             .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether a run of `workflow` may start with the call chain and caller
+/// `req` gives it.
+///
+/// A run a Run Workflow step queued was checked when it was queued
+/// ([`EngineChildInvoker`], as Node's `executeWorkflow`). Node checks
+/// nothing more when the child starts; it is checked again here, so a job
+/// queued some other way, or a workflow raised in the meantime, cannot get
+/// past the cycle, depth and Run As rules.
+pub(crate) fn assert_run_may_start(
+    req: &ExecuteWorkflowRequest,
+    workflow: &WorkflowDefinition,
+) -> Result<(), WorkflowError> {
+    if req.call_chain.contains(&workflow.id) {
+        return Err(WorkflowError::CyclicWorkflow(format!(
+            "Cyclic sub-workflow call detected for workflow '{}'.",
+            workflow.id
+        )));
+    }
+    if req.call_chain.len() >= MAX_WORKFLOW_CALL_DEPTH {
+        return Err(WorkflowError::BadData(format!(
+            "Maximum sub-workflow call depth ({MAX_WORKFLOW_CALL_DEPTH}) exceeded."
+        )));
+    }
+    match &req.caller_run_as {
+        Some(caller) => {
+            WorkflowRunAsAuthority::assert_may_start(caller, &workflow.run_as, Some(&workflow.name))
+        }
+        None => Ok(()),
+    }
 }
 
 /// Queues the workflow a Run Workflow step names, after the checks Node's

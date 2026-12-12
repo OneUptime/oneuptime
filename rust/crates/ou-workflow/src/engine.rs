@@ -11,7 +11,7 @@
 //! resume state in its own shape. This engine logs a step's own lines and its
 //! failure, and keeps traces and resume state in the shapes in `types.rs`.
 
-use crate::child_workflow::EngineChildInvoker;
+use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
     default_dns_lookup, ApprovalRecord, ApprovalStatus, ApprovalStore, BaseModelStore,
     ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry, ComponentRunContext,
@@ -28,9 +28,8 @@ use crate::template::{
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
-    WorkflowLogRecord, WorkflowNode, WorkflowRunAsAuthority, WorkflowStatus,
-    WorkflowStepTraceEntry, WorkflowVariable, DEFAULT_SCRIPT_TIMEOUT_MS,
-    DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
+    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -572,30 +571,8 @@ impl WorkflowEngine {
             .await?
             .ok_or_else(|| WorkflowError::NotFound("Workflow not found".to_string()))?;
 
-        // A run a Run Workflow step queued was checked when it was queued
-        // (`EngineChildInvoker`, as Node's `executeWorkflow`). Node checks
-        // nothing more when the child starts; it is checked again here, so a
-        // job queued some other way, or a workflow raised in the meantime,
-        // cannot get past the cycle, depth and Run As rules.
-        if req.call_chain.contains(&workflow.id) {
-            return Err(WorkflowError::CyclicWorkflow(format!(
-                "Cyclic sub-workflow call detected for workflow '{}'.",
-                workflow.id
-            )));
-        }
-        if req.call_chain.len() >= MAX_WORKFLOW_CALL_DEPTH {
-            return Err(WorkflowError::BadData(format!(
-                "Maximum sub-workflow call depth ({MAX_WORKFLOW_CALL_DEPTH}) exceeded."
-            )));
-        }
-
-        if let Some(ref caller_run_as) = req.caller_run_as {
-            WorkflowRunAsAuthority::assert_may_start(
-                caller_run_as,
-                &workflow.run_as,
-                Some(&workflow.name),
-            )?;
-        }
+        // The cycle, depth and Run As rules, met again by a queued child.
+        assert_run_may_start(&req, &workflow)?;
 
         let log_id = req
             .workflow_log_id
