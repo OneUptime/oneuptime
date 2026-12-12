@@ -87,8 +87,8 @@ fn runs_no_replica(replicas: &str) -> bool {
     !replicas.is_empty() && is_javascript_zero(replicas)
 }
 
-/// The bundled Runner as stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The bundled Runner as stored. Not `Debug`: it holds the Runner's key.
+#[derive(Clone, PartialEq, Eq)]
 struct StoredRunner {
     key: String,
     is_global_runner: bool,

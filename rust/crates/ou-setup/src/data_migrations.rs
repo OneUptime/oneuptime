@@ -107,12 +107,25 @@ pub struct DataMigrationReport {
 }
 
 /// What `UpdateGlobalConfigFromEnv` writes, should it run.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct GlobalConfigUpdate<'a> {
     /// The mail and Twilio settings, or why they cannot be written.
     pub messaging: Result<&'a Map<String, Value>, &'a str>,
     /// The ClickHouse page's settings.
     pub capacity: &'a CapacitySeed,
+}
+
+impl std::fmt::Debug for GlobalConfigUpdate<'_> {
+    /// The columns, not their values: they hold credentials.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let columns = self
+            .messaging
+            .map(|values| values.keys().map(String::as_str).collect::<Vec<_>>());
+        f.debug_struct("GlobalConfigUpdate")
+            .field("messaging", &columns)
+            .field("capacity", self.capacity)
+            .finish()
+    }
 }
 
 /// What the data migration step reads and writes.
@@ -494,6 +507,8 @@ mod tests {
         );
 
         let recorder = recorder_of(&pool).await;
+        assert!(format!("{step:?}").contains("messaging: Ok([\"smtpUsername\"])"));
+        assert!(!format!("{step:?}").contains("fixture-user"));
         let report = run_data_migrations(&pool, &recorder, &step).await?;
         assert_eq!(report.ran, [UPDATE_GLOBAL_CONFIG_FROM_ENV]);
         assert_eq!(report.migrated_by, None);
@@ -538,6 +553,9 @@ mod tests {
         );
 
         let recorder = recorder_of(&pool).await;
+        // Its settings are never said, but for their columns.
+        assert!(format!("{step:?}")
+            .contains("messaging: Err(\"Hostname [nope] is not in valid format.\")"));
         let failed = run_data_migrations(&pool, &recorder, &step).await;
         assert_eq!(
             failed,

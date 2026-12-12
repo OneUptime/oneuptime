@@ -52,8 +52,9 @@ pub enum LlmProviderAction {
     Create,
 }
 
-/// The provider as stored, read with the key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The provider as stored, read with the key. Not `Debug`: it holds the
+/// API key.
+#[derive(Clone, PartialEq, Eq)]
 struct StoredProvider {
     name: String,
     description: String,
