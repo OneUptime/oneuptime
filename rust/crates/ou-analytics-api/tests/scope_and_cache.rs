@@ -22,6 +22,115 @@ fn make_headers(pairs: &[(&str, &str)]) -> Result<HeaderMap, Box<dyn std::error:
     Ok(map)
 }
 
+/// A project API key as Node writes one: a UUID.
+const KEY: &str = "5f1c9a7e-3b2d-4c8e-9a1f-0e2d3c4b5a69";
+
+fn key_from_authorization(value: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    Ok(extract_api_key_from_headers(&make_headers(&[(
+        "authorization",
+        value,
+    )])?))
+}
+
+fn basic(engine: &impl Engine, user_and_password: &str) -> String {
+    format!("Basic {}", engine.encode(user_and_password))
+}
+
+#[test]
+fn an_authorization_header_yields_an_api_key_only_as_node_reads_one(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    let key = Some(KEY.to_string());
+
+    // A bearer token is a key when it is a UUID, the scheme in any case and
+    // the words split by any run of whitespace.
+    assert_eq!(key_from_authorization(&format!("Bearer {KEY}"))?, key);
+    assert_eq!(key_from_authorization(&format!("BEARER {KEY}"))?, key);
+    assert_eq!(key_from_authorization(&format!(" bearer\t {KEY} "))?, key);
+    let upper = KEY.to_ascii_uppercase();
+    assert_eq!(
+        key_from_authorization(&format!("Bearer {upper}"))?,
+        Some(upper)
+    );
+    // A signed-in session's token, or anything else that is no UUID, is no key.
+    for value in [
+        "Bearer tok-abc",
+        "Bearer 5f1c9a7e-3b2d-4c8e-9a1f-0e2d3c4b5a6",
+        "Bearer 5f1c9a7e-3b2d-4c8e-9a1f-0e2d3c4b5a6z",
+        "Bearer 5f1c9a7e33b2d-4c8e-9a1f-0e2d3c4b5a69",
+        "Bearer",
+        "   ",
+        "Token 5f1c9a7e-3b2d-4c8e-9a1f-0e2d3c4b5a69",
+    ] {
+        assert_eq!(key_from_authorization(value)?, None, "{value}");
+    }
+    assert_eq!(
+        key_from_authorization(&format!("Bearer {KEY} {KEY}"))?,
+        None
+    );
+
+    // Basic auth: the password when it is a key, else the user name.
+    assert_eq!(
+        key_from_authorization(&basic(&STANDARD, &format!("grafana:{KEY}")))?,
+        key
+    );
+    assert_eq!(
+        key_from_authorization(&basic(&STANDARD, &format!("{KEY}:")))?,
+        key
+    );
+    assert_eq!(key_from_authorization(&basic(&STANDARD, KEY))?, key);
+    assert_eq!(
+        key_from_authorization(&basic(&STANDARD, &format!("{KEY}:not-a-key")))?,
+        key
+    );
+    assert_eq!(
+        key_from_authorization(&basic(&STANDARD, "user:basic-pw"))?,
+        None
+    );
+    assert_eq!(key_from_authorization("basic")?, None);
+
+    // The base64 is read as Node's Buffer reads it: the URL-safe alphabet and
+    // missing padding are taken ("~~~???" spells `-` and `_` there) ...
+    let url_safe = basic(&URL_SAFE_NO_PAD, &format!("~~~???:{KEY}"));
+    assert!(url_safe.contains('-') && url_safe.contains('_'));
+    assert_eq!(key_from_authorization(&url_safe)?, key);
+    // ... decoding stops at the first `=` ...
+    let padded = basic(&STANDARD, &format!("user:{KEY}"));
+    assert!(padded.ends_with('='));
+    assert_eq!(key_from_authorization(&format!("{padded}QUJD"))?, key);
+    // ... characters outside the alphabet are skipped ...
+    let encoded = STANDARD.encode(format!("user:{KEY}"));
+    let (head, tail) = encoded.split_at(8);
+    assert_eq!(
+        key_from_authorization(&format!("Basic {head}*.{tail}"))?,
+        key
+    );
+    // ... and a last lone symbol, less than a byte, is dropped.
+    let whole_groups = basic(&STANDARD_NO_PAD, &format!("ab:{KEY}"));
+    assert_eq!(key_from_authorization(&format!("{whole_groups}Q"))?, key);
+
+    // An ApiKey header already sent is kept; a blank one is not sent at all.
+    let both = make_headers(&[
+        ("apikey", "secret-key-1"),
+        ("authorization", &format!("Bearer {KEY}")),
+    ])?;
+    assert_eq!(
+        extract_api_key_from_headers(&both).as_deref(),
+        Some("secret-key-1")
+    );
+    let blank = make_headers(&[("apikey", " "), ("authorization", &format!("Bearer {KEY}"))])?;
+    assert_eq!(extract_api_key_from_headers(&blank), key);
+
+    // A caller whose only credential is a session token holds no key.
+    let session = parse_caller_headers(&make_headers(&[(
+        "authorization",
+        "Bearer eyJhbGciOi.x.y",
+    )])?)?;
+    assert_eq!(session.api_key, None);
+    assert!(session.is_anonymous());
+    Ok(())
+}
+
 #[test]
 fn header_parsing_auth_modes_and_conflict_checks() -> Result<(), Box<dyn std::error::Error>> {
     // Direct apikey header
@@ -57,21 +166,6 @@ fn header_parsing_auth_modes_and_conflict_checks() -> Result<(), Box<dyn std::er
     assert_eq!(ctx1.blocked_resource_ids, vec!["svc-bad".to_string()]);
     assert_eq!(ctx1.llm_restricted_service_ids, vec!["svc-llm".to_string()]);
     assert!(ctx1.denied_columns.contains("body"));
-
-    // Bearer token
-    let h_bearer = make_headers(&[("authorization", "Bearer tok-abc")])?;
-    assert_eq!(
-        extract_api_key_from_headers(&h_bearer).as_deref(),
-        Some("tok-abc")
-    );
-
-    // Basic auth password as API key
-    let basic = base64::engine::general_purpose::STANDARD.encode("user:basic-pw");
-    let h_basic = make_headers(&[("authorization", &format!("Basic {basic}"))])?;
-    assert_eq!(
-        extract_api_key_from_headers(&h_basic).as_deref(),
-        Some("basic-pw")
-    );
 
     // Empty headers -> anonymous
     let anon = parse_caller_headers(&HeaderMap::new())?;

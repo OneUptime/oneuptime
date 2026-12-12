@@ -265,7 +265,7 @@ impl ScopeError {
 pub struct CallerContext {
     /// Active single-tenant project ID (`tenantid` header or resolved from API key).
     pub tenant_id: Option<String>,
-    /// Project API key (`apikey`, `Authorization: Bearer`, or Basic auth password).
+    /// Project API key (`apikey`, or a key sent as a bearer token or basic-auth password or user name).
     pub api_key: Option<String>,
     /// Multi-tenant query flag (`is-multi-tenant-query: true`).
     pub is_multi_tenant_query: bool,
@@ -338,8 +338,8 @@ impl CallerContext {
     }
 }
 
-/// Extracts an API key from `apikey` header, `Authorization: Bearer <key>`, or
-/// `Authorization: Basic base64(user:<key>)` (`CompatibleQueryAuthorization`).
+/// Extracts an API key from the `apikey` header or, when that is not sent, from
+/// the `Authorization` header (`apiKeyFromAuthorizationHeader`).
 pub fn extract_api_key_from_headers(headers: &HeaderMap) -> Option<String> {
     if let Some(val) = headers
         .get(HEADER_API_KEY)
@@ -350,32 +350,74 @@ pub fn extract_api_key_from_headers(headers: &HeaderMap) -> Option<String> {
         return Some(val.to_string());
     }
     let auth = headers.get("authorization").and_then(|v| v.to_str().ok())?;
-    let trimmed = auth.trim();
-    if let Some(bearer) = trimmed
-        .strip_prefix("Bearer ")
-        .or_else(|| trimmed.strip_prefix("bearer "))
-    {
-        let token = bearer.trim();
-        if !token.is_empty() {
-            return Some(token.to_string());
-        }
-    }
-    if let Some(basic_b64) = trimmed
-        .strip_prefix("Basic ")
-        .or_else(|| trimmed.strip_prefix("basic "))
-    {
-        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(basic_b64.trim()) {
-            if let Ok(pair) = String::from_utf8(decoded) {
-                if let Some((_, password)) = pair.split_once(':') {
-                    let pw = password.trim();
-                    if !pw.is_empty() {
-                        return Some(pw.to_string());
-                    }
-                }
+    read_api_key_from_authorization(auth)
+}
+
+/// Length of a project API key: a UUID written out (`CompatibleQueryAuthorization.UUID_LENGTH`).
+const API_KEY_LENGTH: usize = 36;
+
+/// Whether `value` is a project API key: 36 characters that
+/// `ObjectID.isValidUUID` takes (8-4-4-4-12 hex digits, either case).
+fn is_api_key(value: &str) -> bool {
+    value.len() == API_KEY_LENGTH
+        && value.bytes().enumerate().all(|(idx, byte)| match idx {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// The project API key a client sent in an `Authorization` header: a bearer
+/// token, or a basic-auth password (or user name, for a client that fills only
+/// that one). The scheme is read in any case. A credential that is no key, such
+/// as a signed-in session's token, yields nothing
+/// (`CompatibleQueryAuthorization.readApiKeyFromAuthorization`).
+pub fn read_api_key_from_authorization(authorization: &str) -> Option<String> {
+    let mut words = authorization.split_whitespace();
+    let scheme = words.next()?.to_ascii_lowercase();
+    let credential = words.collect::<Vec<_>>().join(" ");
+    match scheme.as_str() {
+        "bearer" => is_api_key(&credential).then_some(credential),
+        "basic" => {
+            let decoded = decode_base64_as_node(&credential);
+            let text = String::from_utf8_lossy(&decoded);
+            let (user, password) = text.split_once(':').unwrap_or((text.as_ref(), ""));
+            if is_api_key(password) {
+                Some(password.to_string())
+            } else {
+                is_api_key(user).then_some(user.to_string())
             }
         }
+        _ => None,
     }
-    None
+}
+
+/// Base64 read as Node's `Buffer.from(text, "base64")` reads it: either
+/// alphabet (`+/` or `-_`), padding optional, decoding stopping at the first
+/// `=`, and any other character skipped. A last lone symbol holds less than a
+/// byte and is dropped.
+fn decode_base64_as_node(text: &str) -> Vec<u8> {
+    const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone),
+    );
+    let mut symbols: Vec<u8> = Vec::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'=' => break,
+            b'-' => symbols.push(b'+'),
+            b'_' => symbols.push(b'/'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => symbols.push(byte),
+            _ => {}
+        }
+    }
+    if symbols.len() % 4 == 1 {
+        symbols.pop();
+    }
+    // Every symbol is in the alphabet and no group is short of a byte, so this
+    // decodes; an empty result stands for nothing decoded either way.
+    LENIENT.decode(&symbols).unwrap_or_default()
 }
 
 /// Parses caller headers (`tenantid`, `apikey`, `is-multi-tenant-query`, optional
