@@ -329,7 +329,9 @@ pub fn classify_ingress_route(
     }
 
     // 2. Custom-domain HTTP (port 7849) redirects 301 to HTTPS when BILLING_ENABLED=true,
-    //    except /.well-known/* (which stays plaintext).
+    //    except /.well-known/* (which stays plaintext). nginx's HTTP server leaves a few of its
+    //    locations out of the redirect (/status-page-api/, /public-dashboard, the form's CNAME
+    //    check, ...); a status page's API is not sent in the clear here.
     if !is_primary && !is_tls && billing_enabled && !path_matches_prefix(path, "/.well-known") {
         return IngressRouteDecision {
             target: UpstreamTarget::Spa,
@@ -1444,7 +1446,9 @@ pub fn accepted_encodings(accept_encoding: Option<&str>) -> Vec<PrecompressedEnc
         let mut weight = 1.0_f64;
         for param in pieces {
             // `parameter.split("=")`: its first part the key, its second the value, none
-            // read as "" - a bare `q` weighs 0, and `q=0.5=1` weighs 0.5.
+            // read as "" - a bare `q` weighs 0, and `q=0.5=1` weighs 0.5. A weight in hex,
+            // octal or binary (`q=0x1`), which JavaScript's Number reads, is a refusal here:
+            // no client writes one.
             let mut key_value = param.split('=');
             if !key_value
                 .next()
