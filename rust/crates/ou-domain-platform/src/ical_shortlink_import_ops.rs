@@ -1603,7 +1603,7 @@ fn ensure_can_create_for_source(
         .any(|k| principal.creatable_resource_kinds.contains(*k));
     if !allowed {
         return Err(PlatformError::NotAuthorized(
-            "You do not have permission to create any resource imported from this tool."
+            "You may not create anything an import brings over. Ask a Project Owner or Project Admin to run the import."
                 .to_string(),
         ));
     }

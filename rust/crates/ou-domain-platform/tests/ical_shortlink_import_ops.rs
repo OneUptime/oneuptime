@@ -2066,3 +2066,33 @@ async fn an_import_naming_no_known_tool_is_refused_in_nodes_words() -> TestResul
     }
     Ok(())
 }
+
+/// ToolImportAPIAccess.assertCanImportAnything: someone who may create
+/// nothing the tool brings over is refused, with Node's words.
+#[tokio::test]
+async fn an_import_its_caller_may_create_nothing_for_is_refused_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(state);
+    let mut no_create = member_headers("charlie", &project_id, "ReadMonitor");
+    no_create.push(("x-creatable-kinds", "none"));
+    for (path, body) in [
+        (
+            "/api/tool-import/read",
+            json!({ "source": "PagerDuty", "apiKey": "k" }),
+        ),
+        (
+            "/api/tool-import/upload",
+            json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
+        ),
+    ] {
+        let resp = send_json(&router, Method::POST, path, &no_create, &body).await?;
+        assert_eq!(resp.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        assert_eq!(
+            resp.json()?["message"],
+            "You may not create anything an import brings over. Ask a Project Owner or Project Admin to run the import.",
+            "{path}"
+        );
+    }
+    Ok(())
+}
