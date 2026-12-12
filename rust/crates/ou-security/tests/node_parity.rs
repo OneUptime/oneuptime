@@ -403,3 +403,52 @@ async fn blocked_users_and_projects_are_refused_in_nodes_words() -> TestResult {
     }
     Ok(())
 }
+
+/// `McpOAuthRateLimit.resolveCredentialKey` reads `Authorization` with
+/// `/^Bearer\s+(.+)$/i` and trims the token, so every spelling of one bearer token
+/// is billed to one key, the key its `x-api-key` would be billed to.
+#[test]
+fn every_spelling_of_one_bearer_token_is_one_credential_key() -> TestResult {
+    let key_of = |name: &'static str, value: &'static str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(name, axum::http::HeaderValue::from_static(value));
+        McpOAuthRateLimit::resolve_credential_key(&headers)
+    };
+    let expected = key_of("x-api-key", "token-1").ok_or("no key")?;
+    assert_eq!(expected.len(), 32);
+    for value in [
+        "Bearer token-1",
+        "bearer token-1",
+        "Bearer\ttoken-1",
+        "BEARER \t token-1",
+    ] {
+        assert_eq!(
+            key_of("authorization", value).as_deref(),
+            Some(expected.as_str()),
+            "{value:?}"
+        );
+    }
+    assert_eq!(
+        key_of("apikey", " token-1 ").as_deref(),
+        Some(expected.as_str())
+    );
+    // Not a bearer token: the header as it is.
+    assert_ne!(
+        key_of("authorization", "Bearertoken-1"),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        key_of("authorization", "Bearer"),
+        key_of("x-api-key", "Bearer")
+    );
+    assert_eq!(
+        key_of("authorization", "Basic dXNlcg=="),
+        key_of("x-api-key", "Basic dXNlcg==")
+    );
+    assert_eq!(key_of("authorization", "   "), None);
+    assert_eq!(
+        McpOAuthRateLimit::resolve_credential_key(&axum::http::HeaderMap::new()),
+        None
+    );
+    Ok(())
+}

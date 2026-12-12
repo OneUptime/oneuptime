@@ -904,6 +904,18 @@ pub async fn count_client_request<S: Copy>(
     Ok(None)
 }
 
+/// The token of an `Authorization` value `/^Bearer\s+(.+)$/i` matches, trimmed, as
+/// `McpOAuthRateLimit.resolveCredentialKey` reads it; `None` for any other value.
+fn bearer_token(authorization: &str) -> Option<&str> {
+    let scheme = authorization.get(..6)?;
+    let rest = authorization.get(6..)?;
+    let token = rest.trim();
+    (scheme.eq_ignore_ascii_case("bearer")
+        && rest.starts_with(char::is_whitespace)
+        && !token.is_empty())
+    .then_some(token)
+}
+
 /// Builds a standardized HTTP 429 (`Retry-After`) or 503 JSON error response, in the
 /// envelope `Response.sendErrorResponse` answers a rate limiter's refusal with:
 /// `{ "message": ... }`.
@@ -1775,21 +1787,13 @@ impl McpOAuthRateLimit {
                 .map(ToString::to_string)
         };
 
-        let credential = single("x-api-key")
-            .or_else(|| single("apikey"))
-            .or_else(|| {
-                single("authorization").map(|auth| {
-                    if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
-                        auth[7..].trim().to_string()
-                    } else {
-                        auth
-                    }
-                })
-            })?;
-
-        if credential.is_empty() {
-            return None;
-        }
+        let credential = match single("x-api-key").or_else(|| single("apikey")) {
+            Some(key) => key,
+            None => {
+                let auth = single("authorization")?;
+                bearer_token(&auth).unwrap_or(&auth).to_string()
+            }
+        };
         let digest = hex::encode(Sha256::digest(credential.as_bytes()));
         Some(digest[..32].to_string())
     }
