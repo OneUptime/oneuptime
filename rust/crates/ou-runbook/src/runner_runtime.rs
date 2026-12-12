@@ -26,11 +26,13 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
+use std::os::unix::process::ExitStatusExt as _;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{watch, Semaphore};
@@ -53,8 +55,9 @@ pub const DEFAULT_JOB_HEARTBEAT_INTERVAL_MS: u64 = 10_000;
 pub const PRE_SPAWN_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
 /// Default metrics HTTP port (`PORT`).
 pub const DEFAULT_RUNNER_METRICS_PORT: u16 = 3875;
-/// Maximum output bytes captured from a `Bash` or `SSH` step (50 KiB).
-pub const MAX_BASH_OUTPUT_BYTES: usize = 50 * 1024;
+/// Maximum output bytes kept from a `Bash`, `JavaScript`, `SSH` or MCP step
+/// (Node's `MAX_OUTPUT_BYTES`, Runner/Config.ts).
+pub const MAX_BASH_OUTPUT_BYTES: usize = 50_000;
 /// Maximum output bytes captured from a `Kubectl` step (1 MiB).
 pub const MAX_KUBECTL_OUTPUT_BYTES: usize = 1024 * 1024;
 /// Number of result submission attempts with exponential backoff (0.5s–8s).
@@ -979,6 +982,128 @@ fn lossy_environment(vars: Vec<(OsString, OsString)>) -> BTreeMap<String, String
         .collect()
 }
 
+/// How a command the Runner ran for a step ended, as Node's host driver
+/// reports it (`executeSpawnedCommand`, Runner/Sandbox/RunnerSandboxDriver.ts).
+#[derive(Debug)]
+enum CommandRun {
+    /// It could not be started (Node's `spawnError`).
+    NotStarted(String),
+    /// It ended, by itself or killed.
+    Ended {
+        /// What it printed on stdout, at most the cap given.
+        stdout: String,
+        /// What it printed on stderr, at most the cap given.
+        stderr: String,
+        /// Its exit code; `None` when a signal ended it.
+        exit_code: Option<i32>,
+        /// Its timeout ran out, or a SIGKILL ended it.
+        killed: bool,
+    },
+}
+
+/// Runs `command` as Node's host driver does: no stdin, in a process group
+/// of its own, killed with that whole group at `timeout_ms` (no timeout
+/// for 0), and once its output is closed whatever it left running in the
+/// group is killed too (`reapProcessGroupOnClose`). Each stream keeps its
+/// first `max_stream_bytes` bytes, decoded as UTF-8 once it has ended (Node
+/// decodes each chunk as it arrives, which can split a character between
+/// two chunks into two replacement characters).
+async fn run_command(
+    mut command: Command,
+    program: &str,
+    timeout_ms: u64,
+    max_stream_bytes: usize,
+) -> CommandRun {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => return CommandRun::NotStarted(spawn_error(program, &err)),
+    };
+    let group = child.id();
+    let stdout = tokio::spawn(read_capped(child.stdout.take(), max_stream_bytes));
+    let stderr = tokio::spawn(read_capped(child.stderr.take(), max_stream_bytes));
+    // Ended: exited, and both streams closed (Node's "close").
+    let closed = async move {
+        let status = child.wait().await.ok();
+        (
+            status,
+            stdout.await.unwrap_or_default(),
+            stderr.await.unwrap_or_default(),
+        )
+    };
+    tokio::pin!(closed);
+    let mut timed_out = false;
+    let (status, stdout, stderr) = if timeout_ms == 0 {
+        closed.await
+    } else {
+        tokio::select! {
+            ended = &mut closed => ended,
+            () = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
+                timed_out = true;
+                kill_process_group(group).await;
+                closed.await
+            }
+        }
+    };
+    kill_process_group(group).await;
+    CommandRun::Ended {
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        exit_code: status.and_then(|status| status.code()),
+        killed: timed_out || status.and_then(|status| status.signal()) == Some(9),
+    }
+}
+
+/// Node's message for a command that could not start: `spawn <program>
+/// <errno>`, with the errno names of the two ways a missing or unusable
+/// program fails; any other failure is described in the system's words.
+fn spawn_error(program: &str, err: &std::io::Error) -> String {
+    let reason = match err.kind() {
+        std::io::ErrorKind::NotFound => "ENOENT".to_string(),
+        std::io::ErrorKind::PermissionDenied => "EACCES".to_string(),
+        _ => err.to_string(),
+    };
+    format!("spawn {program} {reason}")
+}
+
+/// Reads `pipe` to its end, keeping its first `max_bytes` bytes.
+async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>, max_bytes: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let Some(mut pipe) = pipe else { return kept };
+    let mut chunk = [0u8; 8_192];
+    while let Ok(read) = pipe.read(&mut chunk).await {
+        if read == 0 {
+            break;
+        }
+        let room = max_bytes.saturating_sub(kept.len());
+        kept.extend_from_slice(&chunk[..read.min(room)]);
+    }
+    kept
+}
+
+/// SIGKILLs every process of the group `group` leads, as Node's
+/// `process.kill(-pid, "SIGKILL")`. Sent with bash's own `kill`: the Runner
+/// runs no unsafe code to signal a group itself, and bash is what a step
+/// runs anyway. A group that is already gone is no error.
+async fn kill_process_group(group: Option<u32>) {
+    let Some(group) = group else { return };
+    let _ = Command::new("bash")
+        .arg("-c")
+        .arg("kill -s KILL -- \"-$1\" 2>/dev/null")
+        .arg("bash")
+        .arg(group.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
 /// Step execution context passed to `RunnerStepExecutor`.
 #[derive(Debug)]
 pub struct RunnerStepExecutor {
@@ -1085,6 +1210,11 @@ impl RunnerStepExecutor {
         }
     }
 
+    /// Node's `runBash` (Runner/Utils/RunBash.ts): the script runs with
+    /// bash in its own process group, without the Runner's own settings;
+    /// its stdout and stderr are kept apart, each to `MAX_BASH_OUTPUT_BYTES`,
+    /// and reported as `[stdout]` then `[stderr]`; at its timeout (none for
+    /// 0) the whole group is killed.
     async fn execute_bash(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
         let base_env = self.base_environment();
         let mut clean_env = without_runner_own_environment(&base_env);
@@ -1096,58 +1226,56 @@ impl RunnerStepExecutor {
         let input_env = build_runbook_input_env(inputs_map, job.trigger.as_deref());
         clean_env.extend(input_env);
 
-        let mut cmd = Command::new("bash");
-        cmd.arg("-c")
+        let mut command = Command::new("bash");
+        command
+            .arg("-c")
             .arg(&job.script)
             .env_clear()
-            .envs(clean_env)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .envs(clean_env);
 
-        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
-        match cmd.spawn() {
-            Ok(child) => match tokio::time::timeout(timeout, child.wait_with_output()).await {
-                Ok(Ok(out)) => {
-                    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-                    if !out.stderr.is_empty() {
-                        if !combined.is_empty() && !combined.ends_with('\n') {
-                            combined.push('\n');
-                        }
-                        combined.push_str(&String::from_utf8_lossy(&out.stderr));
-                    }
-                    let truncated = truncate_bytes(&combined, MAX_BASH_OUTPUT_BYTES);
-                    let code = out.status.code();
-                    let success = out.status.success();
-                    RunnerJobResult {
-                        success,
-                        output: truncated,
-                        exit_code: code,
-                        error_message: if success {
-                            None
-                        } else {
-                            Some(format!("Bash step exited with code {:?}", code))
-                        },
-                    }
+        let (stdout, stderr, exit_code, killed) =
+            match run_command(command, "bash", job.timeout_in_ms, MAX_BASH_OUTPUT_BYTES).await {
+                CommandRun::NotStarted(error) => {
+                    return RunnerJobResult {
+                        success: false,
+                        output: String::new(),
+                        exit_code: None,
+                        error_message: Some(error),
+                    };
                 }
-                Ok(Err(e)) => RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(format!("Bash wait error: {e}")),
-                },
-                Err(_) => RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some("Bash step timed out.".to_string()),
-                },
-            },
-            Err(e) => RunnerJobResult {
+                CommandRun::Ended {
+                    stdout,
+                    stderr,
+                    exit_code,
+                    killed,
+                } => (stdout, stderr, exit_code, killed),
+            };
+        let output = truncate_bytes(
+            &[("[stdout]", stdout), ("[stderr]", stderr)]
+                .iter()
+                .filter(|(_, text)| !text.is_empty())
+                .map(|(header, text)| format!("{header}\n{text}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            MAX_BASH_OUTPUT_BYTES,
+        );
+        if killed {
+            return RunnerJobResult {
                 success: false,
-                output: String::new(),
+                output,
                 exit_code: None,
-                error_message: Some(format!("Failed to spawn bash: {e}")),
-            },
+                error_message: Some(format!("Killed (timeout {}ms)", job.timeout_in_ms)),
+            };
+        }
+        let success = exit_code == Some(0);
+        RunnerJobResult {
+            success,
+            output,
+            exit_code,
+            error_message: (!success).then(|| match exit_code {
+                Some(code) => format!("Exit code {code}"),
+                None => "Exit code ?".to_string(),
+            }),
         }
     }
 
@@ -1545,20 +1673,20 @@ impl RunnerStepExecutor {
     }
 }
 
-/// Truncates `text` to at most `max_bytes` UTF-8 bytes on a clean char boundary.
+/// `text` cut to at most `max_bytes` bytes of UTF-8, with a line that says it
+/// was cut, as Node's `truncateToBytes` (Runner/Utils/OutputTruncation.ts):
+/// a character the cut splits is kept as U+FFFD, as Node decodes it.
 pub fn truncate_bytes(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
+    match text.as_bytes().get(..max_bytes) {
+        Some(kept) if kept.len() < text.len() => {
+            format!("{}\n... [output truncated]", String::from_utf8_lossy(kept))
+        }
+        _ => text.to_string(),
     }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n... [output truncated]", &text[..end])
 }
 
 // ============================================================================
-// Active Job Execution with Pre-Spawn Heartbeat & 10s Lease Renewal
+// Running a Claimed Job: Start, Lease Renewal and Result Delivery
 // ============================================================================
 
 /// Node's `JOB_LEASE_MS` (RunbookExecutor.ts): how long after the server last

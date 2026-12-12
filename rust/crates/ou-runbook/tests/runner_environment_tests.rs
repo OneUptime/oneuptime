@@ -99,7 +99,8 @@ async fn steps_run_when_the_runner_environment_is_not_utf8() -> TestResult {
     );
     // Decoded as Node decodes `process.env`: each bad byte becomes U+FFFD.
     assert!(
-        stdout.contains("bash-output:value=fo\u{FFFD}o|OU_RUNBOOK_\u{FFFD}NAME_OF_IT=kept"),
+        stdout
+            .contains("bash-output:[stdout]|value=fo\u{FFFD}o|OU_RUNBOOK_\u{FFFD}NAME_OF_IT=kept"),
         "{stdout}"
     );
     assert!(
