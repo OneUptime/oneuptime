@@ -19,7 +19,7 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
-use crate::caller::{thrown, with_callers, Caller, EeAuth};
+use crate::caller::{thrown, unexplained, with_callers, Caller, EeAuth};
 
 /// Pinned Stripe API version (`Stripe-Version` header).
 pub const PINNED_STRIPE_VERSION: &str = "2022-08-01";
@@ -762,6 +762,12 @@ impl BillingProvider for StripeBillingProvider {
     async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError> {
         let path = format!("/customers/{customer_id}");
         let val = self.get_with_429_retry(&path).await?;
+        // A deleted customer is answered as one (`CUSTOMER_NOT_FOUND`).
+        if val["deleted"].as_bool() == Some(true) {
+            return Err(BillingError::InvalidInput(
+                "Customer not found.".to_string(),
+            ));
+        }
         Ok(val["balance"].as_i64().unwrap_or(0))
     }
 }
@@ -839,37 +845,43 @@ async fn billing_webhook_handler(
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
+    // `BillingAPI`'s `/billing/webhook`, in its order and words.
     if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
+        let answer = serde_json::json!({ "message": "Billing is not enabled" });
+        return (StatusCode::OK, Json(answer)).into_response();
     }
-    let Some(sig) = headers
+    if state.webhook_secret.is_empty() {
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "Billing webhook secret is not configured",
+        );
+    }
+    let signature = headers
         .get("stripe-signature")
         .and_then(|v| v.to_str().ok())
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Missing stripe-signature header"})),
-        )
-            .into_response();
+        .filter(|signature| !signature.is_empty());
+    let Some(signature) = signature else {
+        return thrown(StatusCode::BAD_REQUEST, "Missing Stripe signature header");
     };
-    if let Err(err) = verify_stripe_webhook_signature(
-        &raw_body,
-        sig,
-        &state.webhook_secret,
-        Utc::now().timestamp(),
-    ) {
-        return (
+    if raw_body.is_empty() {
+        return thrown(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": err.to_string()})),
-        )
-            .into_response();
+            "Missing raw body for webhook verification",
+        );
     }
-    let Ok(event) = serde_json::from_slice::<StripeWebhookEvent>(&raw_body) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "Invalid webhook event JSON"})),
-        )
-            .into_response();
+    // stripe-node's `constructEvent` refuses a signature with a
+    // `StripeSignatureVerificationError`, and a body that is not an event with a
+    // `SyntaxError`: neither is one of OneUptime's exceptions, so Node answers
+    // its unexplained 500.
+    let now = Utc::now().timestamp();
+    let verified =
+        verify_stripe_webhook_signature(&raw_body, signature, &state.webhook_secret, now);
+    let event = verified
+        .ok()
+        .and_then(|_| serde_json::from_slice::<StripeWebhookEvent>(&raw_body).ok());
+    let Some(event) = event else {
+        tracing::error!("A Stripe webhook was refused: not signed by Stripe, or not an event.");
+        return unexplained(&headers);
     };
     match event.event_type.as_str() {
         "payment_method.attached"
@@ -928,6 +940,7 @@ async fn pay_as_you_go_status_handler(
 async fn customer_balance_handler(
     State(state): State<Arc<BillingApiState>>,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
 ) -> Response {
     let session = match caller.signed_in().await {
         Ok(session) => session,
@@ -966,10 +979,13 @@ async fn customer_balance_handler(
             Json(serde_json::json!({ "balance": balance_in_cents as f64 / 100.0 })),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        // Node's provider refuses a deleted customer with a `BadDataException`;
+        // anything else Stripe answers reaches its error handler as a raw
+        // `StripeError`, answered as a failure it cannot explain.
+        Err(BillingError::InvalidInput(message)) => thrown(StatusCode::BAD_REQUEST, &message),
+        Err(err) => {
+            tracing::error!(error = %err, "Reading a project's Stripe balance failed.");
+            unexplained(&headers)
+        }
     }
 }

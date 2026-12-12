@@ -23,7 +23,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Path, Query, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -32,6 +32,8 @@ use ou_base_api::{
     ResolvedApiKey, HEADER_MCP_DELEGATION,
 };
 use ou_db_pg::{DbError, InteractionProps, UserTenantAccessPermission, UserType};
+use ou_wire::pagination::is_valid_request_id;
+use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use uuid::Uuid;
 
 /// The headers ou-ee once read as its caller. Client-sent copies never reach a handler.
@@ -402,6 +404,21 @@ pub(crate) fn thrown_error(err: &DbError) -> Response {
 /// `{ "message": message }`.
 pub(crate) fn sent(status: StatusCode, message: &str) -> Response {
     refusal(MESSAGE, status.as_u16(), message)
+}
+
+/// Node's answer to a failure that is none of OneUptime's exceptions - a raw
+/// `StripeError`, a `SyntaxError` - (`sendUnexplainedError`): `500 {"error"}`
+/// saying only that the server ran into a problem, with the request's
+/// reference when its `X-Request-Id` is one OneUptime keeps.
+pub(crate) fn unexplained(headers: &HeaderMap) -> Response {
+    let request_id = headers
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|id| is_valid_request_id(id));
+    let code = ExceptionCode::ServerException;
+    let answer = build_error_response(code, "", ErrorField::Error, None, request_id, None);
+    let body = serde_json::Value::Object(answer.body);
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 /// Node's refusal: `status` and `{ <field>: message }`.

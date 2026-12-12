@@ -24,6 +24,7 @@ ou-config.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-security.workspace = true
+ou-wire.workspace = true
 parking_lot.workspace = true
 reqwest.workspace = true
 serde.workspace = true

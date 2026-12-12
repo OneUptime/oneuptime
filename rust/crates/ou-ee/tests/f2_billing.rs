@@ -1081,6 +1081,17 @@ async fn a_balance_read_waits_out_429s() -> TestResult {
         vec![reply(200, json!({"id": "cus_2"}))],
     );
     assert_eq!(stripe.get_customer_balance("cus_2").await?, 0);
+    // Stripe answers a deleted customer with a stub, which is no balance.
+    mock.on(
+        "GET /customers/cus_gone",
+        vec![reply(200, json!({"id": "cus_gone", "deleted": true}))],
+    );
+    assert_eq!(
+        stripe.get_customer_balance("cus_gone").await,
+        Err(BillingError::InvalidInput(
+            "Customer not found.".to_string()
+        ))
+    );
     Ok(())
 }
 
@@ -1284,7 +1295,13 @@ async fn the_webhook_route_takes_only_events_signed_with_the_secret() -> TestRes
 
     let (status, body) = send(&app, webhook(b"{}", None)?).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body, json!({"error": "Missing stripe-signature header"}));
+    assert_eq!(body, json!({"error": "Missing Stripe signature header"}));
+    let (status, body) = send(&app, webhook(b"", Some("t=1,v1=00"))?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"error": "Missing raw body for webhook verification"})
+    );
 
     let forged = sign_stripe_webhook_payload(
         br#"{"id":"evt_f","type":"invoice.payment_failed"}"#,
@@ -1299,20 +1316,54 @@ async fn the_webhook_route_takes_only_events_signed_with_the_secret() -> TestRes
         )?,
     )
     .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        body,
-        json!({"error": "invalid webhook signature: no matching v1 signature"})
-    );
+    // stripe-node refuses both with an error that is not OneUptime's, which
+    // Node answers as a failure it cannot explain.
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, json!({"error": UNEXPLAINED}));
 
     let not_an_event: &'static [u8] = br#"{"object":"not an event"}"#;
     let sig = sign_stripe_webhook_payload(not_an_event, "whsec_routes", now)?;
-    let (status, body) = send(&app, webhook(not_an_event, Some(&sig))?).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body, json!({"error": "Invalid webhook event JSON"}));
+    let mut request = webhook(not_an_event, Some(&sig))?;
+    request
+        .headers_mut()
+        .insert("x-request-id", "abcdef12-3456".parse()?);
+    let (status, body) = send(&app, request).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        json!({
+            "error": "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: abcdef12.",
+            "reference": "abcdef12",
+        })
+    );
     assert!(state.handled_events.read().is_empty());
+
+    // Without a secret, nothing is checked; with billing off, nothing is done.
+    let unconfigured = Arc::new(BillingApiState {
+        is_billing_enabled: true,
+        webhook_secret: String::new(),
+        provider: Arc::new(FixedBalance(Ok(0))),
+        payg_allowed: RwLock::new(HashMap::new()),
+        project_customers: RwLock::new(HashMap::new()),
+        handled_events: RwLock::new(Vec::new()),
+    });
+    let (app, _) = billing_app(unconfigured);
+    let (status, body) = send(&app, webhook(b"{}", None)?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"error": "Billing webhook secret is not configured"})
+    );
+    let (app, _) = billing_app(billing_state(false, Ok(0)));
+    let (status, body) = send(&app, webhook(b"{}", None)?).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"message": "Billing is not enabled"}));
     Ok(())
 }
+
+/// Node's answer to a failure it cannot explain (`sendUnexplainedError`).
+const UNEXPLAINED: &str =
+    "The server ran into a problem it could not explain, so this did not finish. Try again in a moment.";
 
 #[tokio::test]
 async fn signed_events_are_acknowledged_and_billing_ones_recorded() -> TestResult {
@@ -1351,13 +1402,17 @@ async fn signed_events_are_acknowledged_and_billing_ones_recorded() -> TestResul
     Ok(())
 }
 
-/// Node mounts `BillingAPI` whatever billing says: with billing off, the gate says
-/// every project may (`canUsePayAsYouGo`), and the balance route says billing is off.
+/// Node mounts `BillingAPI` whatever billing says: with billing off, the webhook
+/// takes nothing, the gate says every project may (`canUsePayAsYouGo`), and the
+/// balance route says billing is off.
 #[tokio::test]
 async fn with_billing_off_the_routes_answer_as_node_does() -> TestResult {
     let (app, ids) = billing_app(billing_state(false, Ok(0)));
-    let (status, _) = send(&app, webhook(b"{}", Some("t=1,v1=00"))?).await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = send(&app, webhook(b"{}", Some("t=1,v1=00"))?).await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({"message": "Billing is not enabled"}))
+    );
     let admin = ids.master_admin()?;
     for project in [PAYG, CARD] {
         let (status, body) = send(
@@ -1626,7 +1681,9 @@ async fn a_project_without_a_stripe_customer_has_no_balance_to_read() -> TestRes
 }
 
 #[tokio::test]
-async fn a_stripe_failure_reading_the_balance_is_a_bad_gateway() -> TestResult {
+async fn a_stripe_failure_reading_the_balance_is_answered_as_node_answers_it() -> TestResult {
+    // A raw StripeError reaches Node's error handler: a failure it cannot
+    // explain, which says nothing of what Stripe answered.
     let (app, ids) = billing_app(billing_state(
         true,
         Err(BillingError::StripeApi {
@@ -1642,10 +1699,25 @@ async fn a_stripe_failure_reading_the_balance_is_a_bad_gateway() -> TestResult {
         )?,
     )
     .await?;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        body,
-        json!({"error": "stripe api error (status 0): connection refused"})
-    );
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, json!({"error": UNEXPLAINED}));
+
+    // A deleted customer is Node's BadDataException.
+    let (app, ids) = billing_app(billing_state(
+        true,
+        Err(BillingError::InvalidInput(
+            "Customer not found.".to_string(),
+        )),
+    ));
+    let (status, body) = send(
+        &app,
+        get(
+            "/billing/customer-balance",
+            &[ids.master_admin()?, tenant(PAYG)],
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error": "Customer not found."}));
     Ok(())
 }

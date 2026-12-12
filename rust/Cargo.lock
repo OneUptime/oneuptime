@@ -2299,6 +2299,7 @@ dependencies = [
  "ou-http-kit",
  "ou-security",
  "ou-testkit",
+ "ou-wire",
  "parking_lot",
  "reqwest",
  "serde",

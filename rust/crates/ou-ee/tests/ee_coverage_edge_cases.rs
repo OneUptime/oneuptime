@@ -846,7 +846,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
             )
             .await?
             .status(),
-        StatusCode::NOT_FOUND
+        StatusCode::OK
     );
     let billed_project = "7a1c3e5f-2b4d-4f6a-8c9e-1d3f5a7b9c20";
     let bill_err_state = Arc::new(BillingApiState {
@@ -876,7 +876,7 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
             )
             .await?
             .status(),
-        StatusCode::BAD_GATEWAY
+        StatusCode::INTERNAL_SERVER_ERROR
     );
     assert_eq!(
         bill_err
