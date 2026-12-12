@@ -815,7 +815,8 @@ fn map_engine_error(err: EngineError) -> Response {
         EngineError::RunbookDisabled | EngineError::NoSteps => {
             json_error(StatusCode::BAD_REQUEST, &err.to_string())
         }
-        EngineError::Conflict(msg) => json_error(StatusCode::CONFLICT, &msg),
+        // A step action the run's state refuses (Node's BadDataException).
+        EngineError::Conflict(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
         EngineError::InvalidInputs(r) => map_inputs_refusal(r),
         EngineError::QueueDispatchFailed(msg) => json_error(StatusCode::SERVICE_UNAVAILABLE, &msg),
         EngineError::Governance(g) => json_error(StatusCode::BAD_REQUEST, &g.to_string()),
@@ -906,25 +907,29 @@ async fn handle_operator_run_runbook(
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManualStepRequest {
-    version: Option<u64>,
-    note: Option<String>,
+/// The text a step action carries in `field` (Node reads `notes` to
+/// complete and `reason` to skip), when it is text; a body that is not a
+/// JSON object carries none.
+fn step_action_note(body: &Bytes, field: &str) -> Option<String> {
+    serde_json::from_slice::<Value>(body)
+        .unwrap_or(Value::Null)
+        .get(field)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
 }
 
 async fn handle_complete_manual_step(
     State(state): State<Arc<RunbookServerState>>,
     Path((execution_id_str, step_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(req): Json<ManualStepRequest>,
+    body: Bytes,
 ) -> Response {
     handle_manual_step_action(
         state,
         execution_id_str,
         step_id,
         headers,
-        req,
+        step_action_note(&body, "notes"),
         ManualStepAction::Complete,
     )
     .await
@@ -934,25 +939,28 @@ async fn handle_skip_manual_step(
     State(state): State<Arc<RunbookServerState>>,
     Path((execution_id_str, step_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(req): Json<ManualStepRequest>,
+    body: Bytes,
 ) -> Response {
     handle_manual_step_action(
         state,
         execution_id_str,
         step_id,
         headers,
-        req,
+        step_action_note(&body, "reason"),
         ManualStepAction::Skip,
     )
     .await
 }
 
+/// Node's RunbookAPI `advanceStep`: no version is asked of the client (the
+/// run's own state guards the write), a run or step that is not there is
+/// one 404, and a refused action is a 400 (`map_engine_error`).
 async fn handle_manual_step_action(
     state: Arc<RunbookServerState>,
     execution_id_str: String,
     step_id: String,
     headers: HeaderMap,
-    req: ManualStepRequest,
+    note: Option<String>,
     action: ManualStepAction,
 ) -> Response {
     let principal = match extract_operator_principal(&headers) {
@@ -968,6 +976,19 @@ async fn handle_manual_step_action(
     let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
     };
+    // Node looks the run and its step up before deciding anything: a run or
+    // a step of it that is not there is one 404, whatever state the run is
+    // in (another project's run is refused by the engine).
+    let is_known = state
+        .engine
+        .get_execution(execution_id)
+        .is_some_and(|exec| {
+            exec.project_id != principal.project_id
+                || exec.step_executions.iter().any(|s| s.step.id == step_id)
+        });
+    if !is_known {
+        return json_error(StatusCode::NOT_FOUND, "Step or execution not found");
+    }
 
     match state
         .engine
@@ -976,22 +997,14 @@ async fn handle_manual_step_action(
             principal.project_id,
             &step_id,
             action,
-            req.version,
+            None,
             Some(principal.user_id),
-            req.note,
+            note,
             Utc::now(),
         )
         .await
     {
-        Ok(exec) => (
-            StatusCode::OK,
-            Json(json!({
-                "runbookExecutionId": exec.id,
-                "status": exec.status,
-                "version": exec.version,
-            })),
-        )
-            .into_response(),
+        Ok(_) => (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response(),
         Err(err) => map_engine_error(err),
     }
 }

@@ -11,7 +11,7 @@ use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, InMemoryRunbookQueue, Runbook, RunbookExecutionEngine, RunbookExecutionStatus,
-    RunbookServerState, RunbookStep, RunbookStepType,
+    RunbookServerState, RunbookStep, RunbookStepExecutionStatus, RunbookStepType,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -467,5 +467,125 @@ async fn cancelling_a_run_answers_the_status_it_is_left_in() -> TestResult {
             json!({ "message": "OneUptime could not find this runbook run. It may have been deleted." })
         )
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_is_completed_or_skipped_as_node_does() -> TestResult {
+    let operator = Operator::new();
+    let run = operator
+        .started_run(vec![
+            step("check", RunbookStepType::Manual),
+            step("approve", RunbookStepType::Manual),
+        ])
+        .await?;
+    let action =
+        |step_id: &str, action: &str| format!("/runbook/execution/{run}/step/{step_id}/{action}");
+    let ok = (StatusCode::OK, json!({ "status": "ok" }));
+
+    // Complete reads `notes`; no version is asked of the client.
+    let (status, body) = operator
+        .post(
+            &action("check", "complete"),
+            Some(EXECUTE),
+            json!({ "notes": "dashboards are green", "note": "not read", "version": 999 }),
+        )
+        .await?;
+    assert_eq!((status, body), ok);
+    let resumed = operator.engine.get_execution(run).ok_or("run gone")?;
+    // Handed back to the queue, as a run waiting to be picked up.
+    assert_eq!(resumed.status, RunbookExecutionStatus::Scheduled);
+    assert_eq!(
+        resumed.step_executions[0].status,
+        RunbookStepExecutionStatus::Completed
+    );
+    assert_eq!(
+        resumed.step_executions[0].note.as_deref(),
+        Some("dashboards are green")
+    );
+
+    // A step that is not waiting is refused as Node refuses a step action.
+    let (status, body) = operator
+        .post(&action("check", "complete"), Some(EXECUTE), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["message"].is_string());
+
+    // Skip reads `reason`.
+    operator.engine.run_execution(run, Utc::now()).await?;
+    let (status, body) = operator
+        .post(
+            &action("approve", "skip"),
+            Some(EXECUTE),
+            json!({ "reason": "not needed tonight", "notes": "not read" }),
+        )
+        .await?;
+    assert_eq!((status, body), ok);
+    let skipped = operator.engine.get_execution(run).ok_or("run gone")?;
+    assert_eq!(
+        skipped.step_executions[1].status,
+        RunbookStepExecutionStatus::Skipped
+    );
+    assert_eq!(
+        skipped.step_executions[1].note.as_deref(),
+        Some("not needed tonight")
+    );
+
+    // Only text is a note, and no body at all is no note.
+    let quiet = operator
+        .started_run(vec![
+            step("a", RunbookStepType::Manual),
+            step("b", RunbookStepType::Manual),
+        ])
+        .await?;
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/execution/{quiet}/step/a/complete"),
+            Some(EXECUTE),
+            json!({ "notes": 42 }),
+        )
+        .await?;
+    assert_eq!((status, body), ok);
+    operator.engine.run_execution(quiet, Utc::now()).await?;
+    let project = operator.project_id.to_string();
+    let response = operator
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/runbook/execution/{quiet}/step/b/skip"))
+                .header("x-user-id", operator.user_id.as_str())
+                .header("x-project-id", project.as_str())
+                .header("x-permissions", EXECUTE)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let notes = operator
+        .engine
+        .get_execution(quiet)
+        .ok_or("run gone")?
+        .step_executions
+        .iter()
+        .map(|s| s.note.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(notes, vec![None, None]);
+
+    // A step or a run that is not there.
+    for uri in [
+        action("nope", "complete"),
+        format!("/runbook/execution/{}/step/check/skip", Uuid::new_v4()),
+    ] {
+        let (status, body) = operator.post(&uri, Some(EXECUTE), json!({})).await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::NOT_FOUND,
+                json!({ "message": "Step or execution not found" })
+            ),
+            "{uri}"
+        );
+    }
     Ok(())
 }

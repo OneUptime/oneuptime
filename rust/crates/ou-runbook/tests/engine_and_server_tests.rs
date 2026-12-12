@@ -518,17 +518,6 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     );
     let paused_version = exec.version;
 
-    // Optimistic CAS: wrong version returns 409 Conflict!
-    let (st_cas, _, _) = send_req(
-        &app,
-        Method::POST,
-        &format!("/runbook/execution/{exec_id}/step/manual/complete"),
-        &op_hdrs,
-        serde_json::to_vec(&json!({ "version": paused_version + 99 }))?,
-    )
-    .await?;
-    assert_eq!(st_cas, StatusCode::CONFLICT);
-
     // Queue dispatch failure -> 503 AND rolls back execution status & version atomically!
     queue.fail_next_enqueue("postgres queue unavailable");
     let (st_rb, _, _) = send_req(

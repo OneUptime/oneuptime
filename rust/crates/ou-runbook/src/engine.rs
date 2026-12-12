@@ -1540,7 +1540,9 @@ impl RunbookExecutionEngine {
             };
             step_state.note = note.clone();
             step_state.completed_at = Some(now);
-            exec.status = RunbookExecutionStatus::Running;
+            // Handed back to the queue: Scheduled until a worker picks it up
+            // (Node's advanceStep), so a lost resume job is requeued.
+            exec.status = RunbookExecutionStatus::Scheduled;
             exec.version += 1;
             (snapshot, exec.clone())
         };
