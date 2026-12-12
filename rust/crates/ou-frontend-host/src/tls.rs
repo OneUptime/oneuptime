@@ -1588,14 +1588,17 @@ fn read_bounded_pem_file(path: &Path, setting: &str) -> Result<String, CertFindi
             ),
         });
     }
-    fs::read_to_string(path).map_err(|err| CertFinding {
+    // As UTF-8 that takes any byte, as HostCertificate.js reads it: OpenSSL reads the PEM
+    // blocks of a file whatever text is around them, in whatever encoding.
+    let bytes = fs::read(path).map_err(|err| CertFinding {
         id: "own-certificate-file-unreadable".to_string(),
         level: CertFindingLevel::Stop,
         message: format!(
             "{setting} names {}, which cannot be read ({err}).",
             path.display()
         ),
-    })
+    })?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Reads and validates primary-host certificate and key files on disk (`<= 1 MiB` each).

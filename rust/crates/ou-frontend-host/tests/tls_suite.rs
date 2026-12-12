@@ -618,3 +618,65 @@ fn own_certificate_files_are_said_as_host_certificate_js_says_them() -> TestResu
     );
     Ok(())
 }
+
+/// HostCertificate.js reads the files as UTF-8 that tolerates any byte, and OpenSSL reads
+/// the PEM blocks whatever text is around them: a comment in Latin-1 is no reason to refuse
+/// a certificate. A file the ingress may not open or read is said as such.
+#[test]
+fn own_certificate_files_are_read_whatever_bytes_surround_their_pem() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let now = Utc::now();
+    let dir = tempdir()?;
+    let good = pair_for_days(now, 90)?;
+    let certificate = dir.path().join("tls.crt");
+    let key = dir.path().join("tls.key");
+    let mut latin1 = b"# Zertifikat f\xfcr oneuptime.example.com, \xa9 Acme\n".to_vec();
+    latin1.extend_from_slice(good.certificate_pem.as_bytes());
+    std::fs::write(&certificate, &latin1)?;
+    std::fs::write(&key, &good.private_key_pem)?;
+    let validation = validate_own_cert_files(&certificate, &key, HOST, now);
+    assert!(
+        validation.has_finding("own-certificate-valid"),
+        "{:?}",
+        validation.findings
+    );
+    assert!(validation.is_servable());
+
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o000))?;
+    let unreadable_key = validate_own_cert_files(&certificate, &key, HOST, now);
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+    let said = format!(
+        "SSL_CERTIFICATE_KEY_FILE names {}, which cannot be read (Permission denied (os error 13)).",
+        key.display()
+    );
+    assert_eq!(
+        findings_of(&unreadable_key),
+        [(
+            "own-certificate-file-unreadable",
+            CertFindingLevel::Stop,
+            said.as_str()
+        )]
+    );
+
+    let closed = dir.path().join("closed");
+    std::fs::create_dir(&closed)?;
+    let inside = closed.join("tls.crt");
+    std::fs::write(&inside, &good.certificate_pem)?;
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000))?;
+    let unreadable_folder = validate_own_cert_files(&inside, &key, HOST, now);
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700))?;
+    let said = format!(
+        "SSL_CERTIFICATE_FILE names {}, which cannot be read (Permission denied (os error 13)).",
+        inside.display()
+    );
+    assert_eq!(
+        findings_of(&unreadable_folder),
+        [(
+            "own-certificate-file-unreadable",
+            CertFindingLevel::Stop,
+            said.as_str()
+        )]
+    );
+    Ok(())
+}
