@@ -40,6 +40,7 @@ members = [
     "crates/ou-frontend-host",
     "crates/ou-ee",
     "crates/ou-codegen",
+    "crates/ou-testkit",
     "bins/oneuptime",
     "bins/oneuptime-home",
     "bins/oneuptime-runner",
@@ -139,6 +140,7 @@ ou-runtime = { version = "18.7.0", path = "crates/ou-runtime" }
 ou-sandbox = { version = "18.7.0", path = "crates/ou-sandbox" }
 ou-schema-ir = { version = "18.7.0", path = "crates/ou-schema-ir" }
 ou-security = { version = "18.7.0", path = "crates/ou-security" }
+ou-testkit = { version = "18.7.0", path = "crates/ou-testkit" }
 ou-wire = { version = "18.7.0", path = "crates/ou-wire" }
 
 [profile.release]

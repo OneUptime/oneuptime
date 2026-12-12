@@ -1991,6 +1991,7 @@ name = "ou-config"
 version = "18.7.0"
 dependencies = [
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]
@@ -2023,7 +2024,9 @@ dependencies = [
  "crc32fast",
  "flate2",
  "hex",
+ "ou-db-ch",
  "ou-schema-ir",
+ "ou-testkit",
  "ou-wire",
  "parking_lot",
  "percent-encoding",
@@ -2042,18 +2045,23 @@ version = "18.7.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "hex",
  "ou-cache",
  "ou-crypto",
+ "ou-db-pg",
  "ou-schema-ir",
+ "ou-testkit",
  "ou-wire",
  "parking_lot",
  "rand 0.8.8",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -2647,6 +2655,18 @@ dependencies = [
  "thiserror",
  "tokio",
  "tower",
+ "uuid",
+]
+
+[[package]]
+name = "ou-testkit"
+version = "18.7.0"
+dependencies = [
+ "reqwest",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "url",
  "uuid",
 ]
 
