@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 /// Supported session replay wire protocol version.
 pub const SESSION_REPLAY_WIRE_VERSION: u32 = 1;
@@ -667,7 +667,7 @@ pub struct SessionReplayState {
     /// Per-application policies keyed by lowercase `appIdentifier`.
     pub policies: Arc<RwLock<HashMap<String, SessionReplayAppPolicy>>>,
     /// Per-project/app rate-limit counter windows `(window_start, count)`.
-    rate_windows: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
+    rate_windows: Arc<Mutex<HashMap<(String, i64), u32>>>,
     /// Loader script served at `GET /session-replay/v1/recorder.js`.
     pub loader_js: String,
     /// Versioned recorder script served at `/session-replay/latest/recorder.{hash}.js` and `recorder.js`.
@@ -704,21 +704,28 @@ impl SessionReplayState {
             .insert(policy.app_identifier.to_ascii_lowercase(), policy);
     }
 
+    /// Counts a chunk request against `limit` per wall-clock minute, as
+    /// Node's SessionReplayRateLimiter counts, and answers the seconds to
+    /// wait when it is over: the rest of the minute plus 0-14 s of jitter, so
+    /// refused recorders do not all return on the minute. (Node counts
+    /// chunks per project against SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE
+    /// in Valkey, with daily and monthly byte budgets; this counts requests
+    /// per application against its policy, in this process.)
     fn consume_rate_limit(&self, key: &str, limit: u32) -> Option<u64> {
         if limit == 0 {
             return None;
         }
-        let now = Instant::now();
+        let now_ms = Utc::now().timestamp_millis();
+        let minute = now_ms.div_euclid(60_000);
         let mut guard = self.rate_windows.lock();
-        let entry = guard.entry(key.to_string()).or_insert((now, 0));
-        if now.duration_since(entry.0) >= Duration::from_secs(60) {
-            *entry = (now, 0);
+        guard.retain(|(_, counted), _| *counted == minute);
+        let count = guard.entry((key.to_string(), minute)).or_insert(0);
+        if *count >= limit {
+            let seconds_into_window = now_ms.rem_euclid(60_000) / 1000;
+            let jitter = u64::from(Uuid::new_v4().as_bytes()[0] % 15);
+            return Some((60 - seconds_into_window).max(1).unsigned_abs() + jitter);
         }
-        if entry.1 >= limit {
-            let elapsed = now.duration_since(entry.0).as_secs();
-            return Some(60u64.saturating_sub(elapsed).max(1));
-        }
-        entry.1 += 1;
+        *count += 1;
         None
     }
 }

@@ -55,6 +55,17 @@ fn make_replay_frame(envelope: Value, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Waits, if need be, until at least five seconds of this wall-clock minute
+/// are left: session replay counts chunks per minute.
+async fn clear_of_minute_boundary() -> Result<(), Box<dyn std::error::Error>> {
+    let into_minute = chrono::Utc::now().timestamp().rem_euclid(60);
+    if into_minute >= 55 {
+        let wait = u64::try_from(61 - into_minute)?;
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+    Ok(())
+}
+
 async fn send(
     app: &axum::Router,
     req: Request<Body>,
@@ -382,6 +393,7 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
     pol.require_consent = true;
     pol.max_requests_per_minute = 2;
     state.upsert_policy(pol.clone());
+    clear_of_minute_boundary().await?;
 
     let consent_frame = make_replay_frame(
         json!({"v":1,"appIdentifier":"gated-app","sessionId":"s","tabId":"t","chunkIndex":0,"payloadEncoding":"identity","payloadBytes":1,"consentState":"Unknown"}),
@@ -447,11 +459,18 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
     )
     .await?;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-    let retry_after: u64 = hdrs
+    let retry_after: i64 = hdrs
         .get("retry-after")
         .ok_or("no retry-after")?
         .to_str()?
         .parse()?;
+    // Node's SessionReplayRateLimiter: the rest of this wall-clock minute,
+    // and 0-14 seconds of jitter.
+    let left_in_minute = 60 - chrono::Utc::now().timestamp().rem_euclid(60);
+    assert!(
+        (left_in_minute..left_in_minute + 15).contains(&retry_after),
+        "{retry_after} with {left_in_minute}s left"
+    );
     // Node's sendChunkDirective: "throttle", why, and when, also in the body.
     assert_eq!(
         serde_json::from_slice::<Value>(&b)?,
