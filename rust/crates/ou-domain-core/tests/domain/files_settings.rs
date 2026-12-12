@@ -4,12 +4,15 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_base_api::ProjectAuthState;
+use ou_db_pg::PlanType;
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE,
     SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
 };
 use ou_domain_core::{
-    CoreDomainConfig, CoreStore, CustomFieldRecordEntry, GlobalConfigState, ServerAlertDestination,
+    CoreDomainConfig, CoreStore, CustomFieldCopier, CustomFieldDefinitionEntry,
+    CustomFieldOptionCount, CustomFieldRecordEntry, GlobalConfigState, ServerAlertDestination,
     StoredFileRecord, UserRecord, UserWebAuthnCredential,
 };
 use serde_json::{json, Value};
@@ -1536,5 +1539,378 @@ async fn the_master_api_key_is_shown_once_and_kept_as_a_hash() -> TestResult {
         fx.store.get_global_config().await?.master_api_key_hash,
         Some(hash)
     );
+    Ok(())
+}
+
+/// The addresses a firewall lets OneUptime's probes and webhooks in from,
+/// for anybody to read, at the root and under `/api` (Node's
+/// `IPWhitelistAPI`): the configured list, without blanks.
+#[tokio::test]
+async fn the_ip_allow_list_is_read_by_anybody_at_the_root_and_under_the_api() -> TestResult {
+    let fx = Fixture::new()?;
+    for uri in ["/ip-whitelist", "/api/ip-whitelist"] {
+        let reply = fx.get(uri).send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "ipWhitelist": [] }), "{uri}");
+    }
+    let config = CoreDomainConfig {
+        ip_whitelist_csv: " 203.0.113.7, ,198.51.100.0/24 ,".to_string(),
+        ..CoreDomainConfig::default()
+    };
+    let fx = Fixture::build(config, |_| {})?;
+    for uri in ["/ip-whitelist", "/api/ip-whitelist"] {
+        let reply = fx.get(uri).send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({ "ipWhitelist": ["203.0.113.7", "198.51.100.0/24"] }),
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+/// The custom field tables whose fields tell how often each option is used.
+const OPTION_USAGE_TABLES: [&str; 11] = [
+    "/incident-custom-field",
+    "/alert-custom-field",
+    "/monitor-custom-field",
+    "/scheduled-maintenance-custom-field",
+    "/status-page-custom-field",
+    "/on-call-duty-policy-custom-field",
+    "/service-custom-field",
+    "/inventory-item-custom-field",
+    "/team-custom-field",
+    "/team-member-custom-field",
+    "/security-case-custom-field",
+];
+
+const FIELD: &str = "cf000000-0000-4000-8000-000000000001";
+
+fn definition(table_path: &str, project: &str) -> CustomFieldDefinitionEntry {
+    CustomFieldDefinitionEntry {
+        id: FIELD.to_string(),
+        project_id: project.to_string(),
+        table_path: table_path.to_string(),
+        values: vec![
+            CustomFieldOptionCount {
+                value: "High".to_string(),
+                count: 3,
+            },
+            CustomFieldOptionCount {
+                value: "Low".to_string(),
+                count: 0,
+            },
+        ],
+        copied_by: vec![CustomFieldCopier {
+            resource: "Alert".to_string(),
+            field_name: "Priority".to_string(),
+        }],
+    }
+}
+
+fn option_usage(table_path: &str, field: &str) -> String {
+    format!("/api{table_path}/{field}/option-usage")
+}
+
+/// How many records hold each option of a field, and which fields of other
+/// resources copy it, asked with GET or POST by whoever may open the
+/// field's project - read-only credentials too - and never cached (Node's
+/// `CustomFieldDefinitionAPI`).
+#[tokio::test]
+async fn a_fields_option_usage_is_read_by_whoever_may_open_its_project() -> TestResult {
+    let fx = Fixture::new()?;
+    let usage = json!({
+        "values": [{ "value": "High", "count": 3 }, { "value": "Low", "count": 0 }],
+        "copiedBy": [{ "resource": "Alert", "fieldName": "Priority" }],
+    });
+    for table_path in OPTION_USAGE_TABLES {
+        fx.store
+            .insert_custom_field_definition(definition(table_path, PROJECT));
+        let uri = option_usage(table_path, FIELD);
+        for call in [fx.get(&uri).as_owner(), fx.post(&uri).as_member()] {
+            let reply = call.send().await?;
+            reply.assert_ok();
+            assert_eq!(reply.json, usage, "{uri}");
+            assert_eq!(
+                reply.header("cache-control"),
+                Some("no-store, no-cache, must-revalidate")
+            );
+        }
+    }
+    let uri = option_usage("/incident-custom-field", &FIELD.to_uppercase());
+    for call in [
+        fx.get(&uri).as_master(),
+        fx.get(&uri).as_master_api_key().project(PROJECT),
+        fx.get(&uri).as_api_key(),
+        fx.get(&uri).as_read_only_api_key(),
+        fx.get(&uri).as_read_only_mcp(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, usage);
+    }
+    Ok(())
+}
+
+/// A field's option usage takes a field id and a project, is refused to
+/// whoever may not open the project, and is not found for a field of
+/// another project or of another table.
+#[tokio::test]
+async fn a_fields_option_usage_is_kept_to_its_own_project_and_table() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_custom_field_definition(definition("/incident-custom-field", PROJECT));
+    let uri = option_usage("/incident-custom-field", FIELD);
+    fx.get(&option_usage("/incident-custom-field", "not-a-field"))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid custom field definition ID.",
+        );
+    fx.get(&uri)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, SIGN_IN_FIRST);
+    fx.get(&uri)
+        .bearer(&fx.owner)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    fx.get(&uri).as_outsider().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You do not have access to this project.",
+    );
+    let not_found = "Custom field definition not found.";
+    for call in [
+        fx.get(&option_usage("/alert-custom-field", FIELD))
+            .as_owner(),
+        fx.get(&option_usage(
+            "/incident-custom-field",
+            "cf000000-0000-4000-8000-000000000099",
+        ))
+        .as_owner(),
+        fx.get(&uri).bearer(&fx.master).project(OTHER_PROJECT),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, not_found);
+    }
+    Ok(())
+}
+
+const RECHARGE: &str = "/api/notification/recharge";
+const NO_RECHARGE_PERMISSION: &str = "User does not have permission to recharge. You need any one of these permissions - ProjectOwner, CanManageProjectBilling";
+
+async fn balance(fx: &Fixture, project: &str) -> Res<i64> {
+    Ok(fx
+        .store
+        .get_project(project)
+        .await?
+        .ok_or("no project")?
+        .sms_or_call_balance_cents)
+}
+
+/// The owner of a project, or somebody who manages its billing, adds
+/// between 20 and 1000 to its SMS and call balance, signed in themselves;
+/// a number or a numeric string is taken, for the project the request
+/// names or the one in its body.
+#[tokio::test]
+async fn a_projects_owner_recharges_its_sms_and_call_balance() -> TestResult {
+    let fx = Fixture::new()?;
+    let reply = fx
+        .post(RECHARGE)
+        .as_owner()
+        .json(json!({ "amount": 25 }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "recharged": true, "amount": 25.0, "balanceInCents": 7500 })
+    );
+    let reply = fx
+        .post(RECHARGE)
+        .bearer(&fx.owner)
+        .json(json!({ "amount": " 1000 ", "projectId": PROJECT }))
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({ "recharged": true, "amount": 1000.0, "balanceInCents": 107500 })
+    );
+    grant(&fx.resolver, MEMBER, PROJECT, &["ManageProjectBilling"]);
+    let reply = fx
+        .post(RECHARGE)
+        .as_member()
+        .json(json!({ "amount": 20.5 }))
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({ "recharged": true, "amount": 20.5, "balanceInCents": 109550 })
+    );
+    let reply = fx
+        .post(RECHARGE)
+        .as_master()
+        .json(json!({ "amount": 30, "projectId": OTHER_PROJECT }))
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({ "recharged": true, "amount": 30.0, "balanceInCents": 8000 })
+    );
+    assert_eq!(balance(&fx, PROJECT).await?, 109550);
+    Ok(())
+}
+
+/// A recharge is refused to anybody but a signed-in person who may manage
+/// the project's billing, for an amount that is not a number from 20 to
+/// 1000, and for a project that is not named or not there. The balance
+/// stays as it was.
+#[tokio::test]
+async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> TestResult {
+    let fx = Fixture::new()?;
+    let fifty = json!({ "amount": 50 });
+    for (call, status, message) in [
+        (
+            fx.post(RECHARGE).json(fifty.clone()),
+            StatusCode::UNAUTHORIZED,
+            SIGN_IN_FIRST,
+        ),
+        (
+            fx.post(RECHARGE).as_api_key().json(fifty.clone()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+        ),
+        (
+            fx.post(RECHARGE).as_read_only_mcp().json(fifty.clone()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This credential is read-only and cannot perform write operations.",
+        ),
+        (
+            fx.post(RECHARGE).as_member().json(fifty.clone()),
+            StatusCode::BAD_REQUEST,
+            NO_RECHARGE_PERMISSION,
+        ),
+        (
+            fx.post(RECHARGE).as_outsider().json(fifty.clone()),
+            StatusCode::BAD_REQUEST,
+            NO_RECHARGE_PERMISSION,
+        ),
+        (
+            fx.post(RECHARGE)
+                .as_owner()
+                .json(json!({ "amount": 50, "projectId": OTHER_PROJECT })),
+            StatusCode::BAD_REQUEST,
+            NO_RECHARGE_PERMISSION,
+        ),
+        (
+            fx.post(RECHARGE).bearer(&fx.owner).json(fifty.clone()),
+            StatusCode::BAD_REQUEST,
+            "Invalid projectId",
+        ),
+        (
+            fx.post(RECHARGE)
+                .as_owner()
+                .json(json!({ "amount": 50, "projectId": "not-a-project" })),
+            StatusCode::BAD_REQUEST,
+            "Invalid projectId",
+        ),
+        (
+            fx.post(RECHARGE)
+                .as_master()
+                .json(json!({ "amount": 50, "projectId": UNKNOWN_PROJECT })),
+            StatusCode::NOT_FOUND,
+            "Project not found.",
+        ),
+        (
+            fx.post(RECHARGE).as_owner().raw(b"[50]"),
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
+    for (amount, message) in [
+        (json!(null), "Invalid amount"),
+        (json!("fifty"), "Invalid amount"),
+        (json!(true), "Invalid amount"),
+        (json!(0), "Invalid amount"),
+        (json!(-25), "Invalid amount"),
+        (json!(1000.01), "Amount cannot be greater than 1000"),
+        (json!("19.99"), "Amount cannot be less than 20"),
+    ] {
+        fx.post(RECHARGE)
+            .as_owner()
+            .json(json!({ "amount": amount }))
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    assert_eq!(balance(&fx, PROJECT).await?, 5000);
+    assert_eq!(balance(&fx, OTHER_PROJECT).await?, 5000);
+    Ok(())
+}
+
+/// What Auto Recharge of a project's SMS and call balance would do now -
+/// Off, Ready or Failed, anything else read as Off - for any signed-in
+/// member of the project.
+#[tokio::test]
+async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/notification/auto-recharge-state";
+    for call in [fx.get(uri).as_member(), fx.get(uri).as_master()] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json, json!({ "state": "Ready" }));
+    }
+    for (stored, read) in [
+        ("Failed", "Failed"),
+        ("Off", "Off"),
+        ("Ready", "Ready"),
+        ("Charging", "Off"),
+    ] {
+        let mut project = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
+        project.auto_recharge_state = stored.to_string();
+        fx.store.upsert_project(project).await?;
+        let reply = fx.get(uri).as_owner().send().await?;
+        assert_eq!(reply.json, json!({ "state": read }), "{stored}");
+    }
+
+    fx.resolver.add_project(ProjectAuthState {
+        project_id: UNKNOWN_PROJECT.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    for (call, status, message) in [
+        (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+        (
+            fx.get(uri).bearer(&fx.member),
+            StatusCode::BAD_REQUEST,
+            "Project ID is required.",
+        ),
+        (
+            fx.get(uri).as_api_key(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+        ),
+        (
+            fx.get(uri).as_outsider(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You are not a member of this project.",
+        ),
+        (
+            fx.get(uri).bearer(&fx.master).project(UNKNOWN_PROJECT),
+            StatusCode::NOT_FOUND,
+            "Project not found.",
+        ),
+    ] {
+        call.send().await?.assert_error(status, message);
+    }
     Ok(())
 }
