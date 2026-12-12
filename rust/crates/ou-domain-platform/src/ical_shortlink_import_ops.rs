@@ -212,45 +212,40 @@ pub fn ics_fold_line(line: &str) -> String {
     }
     let mut pieces: Vec<String> = Vec::new();
     let mut current = String::new();
-    let mut current_octets: usize = 0;
     let mut budget: usize = ICALENDAR_MAX_LINE_OCTETS;
 
     for ch in line.chars() {
-        let octets = ch.len_utf8();
-        if current_octets + octets > budget && !current.is_empty() {
+        // No character is longer than a budget, so a piece cut here holds one.
+        if current.len() + ch.len_utf8() > budget {
             pieces.push(std::mem::take(&mut current));
-            current_octets = 0;
             budget = ICALENDAR_MAX_LINE_OCTETS - 1;
         }
         current.push(ch);
-        current_octets += octets;
     }
-    if !current.is_empty() {
-        pieces.push(current);
-    }
+    // The line is longer than a budget: the last piece holds its last character.
+    pieces.push(current);
     pieces.join("\r\n ")
 }
 
-/// Reverses RFC 5545 line folding (`\r\n ` or `\r\n\t`).
+/// Reverses RFC 5545 line folding (`\r\n ` or `\r\n\t`), as `ICalendar.unfold`'s
+/// `/\r\n[ \t]/g` does.
 pub fn ics_unfold(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    let bytes = body.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if i + 2 < bytes.len()
-            && bytes[i] == b'\r'
-            && bytes[i + 1] == b'\n'
-            && (bytes[i + 2] == b' ' || bytes[i + 2] == b'\t')
+    let mut rest = body;
+    loop {
+        if let Some(after) = rest
+            .strip_prefix("\r\n ")
+            .or_else(|| rest.strip_prefix("\r\n\t"))
         {
-            i += 3;
+            rest = after;
             continue;
         }
-        if let Some(ch) = body[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
+        let mut chars = rest.chars();
+        let Some(ch) = chars.next() else {
             break;
-        }
+        };
+        out.push(ch);
+        rest = chars.as_str();
     }
     out
 }

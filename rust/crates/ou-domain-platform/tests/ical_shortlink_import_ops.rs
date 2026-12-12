@@ -2246,3 +2246,56 @@ fn a_refresh_interval_is_validated_as_icalendar_ts_does() -> TestResult {
     }
     Ok(())
 }
+
+/// ICalendar.serialize writes an optional property only when it has a
+/// value: absent and empty ones are both left out.
+#[test]
+fn a_calendar_leaves_out_what_is_absent_or_empty() -> TestResult {
+    let stamp = dt(2026, 5, 1, 9, 0, 0)?;
+    let event = |text: Option<&str>| ICalendarEvent {
+        uid: "shift-1@oneuptime".to_string(),
+        dt_stamp: stamp,
+        start: stamp,
+        end: stamp + Duration::hours(8),
+        summary: "On call".to_string(),
+        description: text.map(ToString::to_string),
+        location: text.map(ToString::to_string),
+        url: text.map(ToString::to_string),
+        last_modified: None,
+        sequence: None,
+        status: None,
+        transparency: None,
+        categories: vec![],
+    };
+    let meta = |text: Option<&str>| ICalendarMeta {
+        product_id: "-//OneUptime//Test//EN".to_string(),
+        name: text.map(ToString::to_string),
+        display_name: text.map(ToString::to_string),
+        description: text.map(ToString::to_string),
+        timezone: text.map(ToString::to_string),
+        refresh_interval: None,
+        last_modified: None,
+    };
+    let expected = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//OneUptime//Test//EN\r\n\
+        CALSCALE:GREGORIAN\r\nBEGIN:VEVENT\r\nUID:shift-1@oneuptime\r\n\
+        DTSTAMP:20260501T090000Z\r\nDTSTART:20260501T090000Z\r\nDTEND:20260501T170000Z\r\n\
+        SUMMARY:On call\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    assert_eq!(serialize_icalendar(&meta(None), &[event(None)])?, expected);
+    assert_eq!(
+        serialize_icalendar(&meta(Some("")), &[event(Some(""))])?,
+        expected
+    );
+    Ok(())
+}
+
+/// ICalendar.unfold is one left-to-right pass of /\r\n[ \t]/g: removing a
+/// fold never makes another.
+#[test]
+fn unfolding_removes_each_fold_once_left_to_right() {
+    assert_eq!(ics_unfold("\r\r\n \n\t"), "\r\n\t");
+    assert_eq!(ics_unfold("A\r\n \r\n\tB\r\n"), "AB\r\n");
+    assert_eq!(ics_unfold("end\r\n"), "end\r\n");
+    assert_eq!(ics_unfold(""), "");
+    let long = format!("DESCRIPTION:{}", "é".repeat(80));
+    assert_eq!(ics_unfold(&ics_fold_line(&long)), long);
+}
