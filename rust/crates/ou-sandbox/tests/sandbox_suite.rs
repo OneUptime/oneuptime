@@ -13,12 +13,12 @@ use ou_sandbox::{
     compute_hash_bytes, compute_hmac_bytes, generate_totp_code, random_bytes, random_int,
     random_uuid, resolve_effective_request_url, sanitize_error_message, validate_and_strip_config,
     BoundedJsDriver, DefaultTotpProvider, DnsLookup, HashAlgorithm, HttpBridge, HttpBridgeRequest,
-    HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge, SandboxError, SandboxOptions,
-    SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider, MAX_CAPTURED_METRICS,
-    MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES,
-    MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES, MAX_MEMORY_LIMIT_BYTES,
-    MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES, MAX_SCRIPT_ERROR_MESSAGE_LEN,
-    MIN_MEMORY_LIMIT_BYTES,
+    HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge, SandboxError,
+    SandboxOptions, SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider,
+    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
+    MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
+    MAX_MEMORY_LIMIT_BYTES, MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES,
+    MAX_SCRIPT_ERROR_MESSAGE_LEN, MIN_MEMORY_LIMIT_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -798,23 +798,32 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
 
     // 4. URL > 16 KiB, Config > 256 KiB, cumulative request > 10 MiB, cumulative response > 10 MiB, > 100 concurrent
     let tracker = Arc::new(HttpBudgetTracker::default());
+    let get = |url: usize, config: usize| HttpCallSize::WithoutBody { url, config };
     assert!(tracker
-        .reserve_request(MAX_HTTP_URL_BYTES + 1, 0, 0)
+        .reserve_request(get(MAX_HTTP_URL_BYTES + 1, 0))
         .is_err());
     assert!(tracker
-        .reserve_request(100, 0, MAX_HTTP_CONFIG_BYTES + 1)
+        .reserve_request(HttpCallSize::WithBody {
+            url: 100,
+            data: 0,
+            config: MAX_HTTP_CONFIG_BYTES + 1
+        })
         .is_err());
     assert!(tracker
-        .reserve_request(100, MAX_HTTP_REQUEST_BYTES + 1, 0)
+        .reserve_request(HttpCallSize::WithBody {
+            url: 100,
+            data: MAX_HTTP_REQUEST_BYTES + 1,
+            config: 0
+        })
         .is_err());
 
     // 100 concurrent in-flight cap
     let mut guards = Vec::new();
     for _ in 0..MAX_PENDING_HTTP_REQUESTS {
-        guards.push(tracker.reserve_request(16, 0, 0)?);
+        guards.push(tracker.reserve_request(get(16, 0))?);
     }
     assert_eq!(tracker.active_requests(), MAX_PENDING_HTTP_REQUESTS);
-    assert!(tracker.reserve_request(16, 0, 0).is_err());
+    assert!(tracker.reserve_request(get(16, 0)).is_err());
     drop(guards);
     assert_eq!(tracker.active_requests(), 0);
 

@@ -141,6 +141,104 @@ async fn a_request_past_its_timeout_fails_in_axios_words() {
     );
 }
 
+/// A server answering 200 at once, or 431 for a URL past Node's 16 KiB of
+/// request head, as the server VMRunner was asked against does.
+#[derive(Debug)]
+struct HeadLimited;
+
+#[async_trait]
+impl HttpBridge for HeadLimited {
+    async fn execute(
+        &self,
+        request: HttpBridgeRequest,
+    ) -> Result<HttpBridgeResponse, SandboxError> {
+        Ok(HttpBridgeResponse {
+            status: if request.url.len() > 16 * 1024 {
+                431
+            } else {
+                200
+            },
+            status_text: String::new(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })
+    }
+}
+
+/// A call is counted as VMRunner's shim hands it over, before its URL is
+/// read: the URL as given, and the data and config as JSON, escapes and
+/// all. A `get`'s config holds its data; a `request` has room for its data
+/// and config together, then for its config without its data; every call of
+/// the run shares one total. Every answer is VMRunner's.
+#[tokio::test]
+async fn a_request_is_counted_as_vmrunner_counts_it() {
+    let config_too_big = "HTTP request config exceeded the allowed size.";
+    let total_spent = "Sandbox HTTP requests exceeded the allowed cumulative request size.";
+    let cases = [
+        ("await axios.get(url, { data: 'x'.repeat(300 * KiB) })", config_too_big),
+        ("await axios.get(url, { data: 'x'.repeat(250 * KiB) })", "sent"),
+        (
+            "await axios.request({ url, method: 'post', data: 'x'.repeat(10.3 * MiB) })",
+            "HTTP request data exceeded the allowed size.",
+        ),
+        (
+            "await axios.request({ url, method: 'post', data: 'x'.repeat(10.1 * MiB) })",
+            total_spent,
+        ),
+        (
+            "await axios.request({ url, headers: { 'x-a': 'x'.repeat(300 * KiB) } })",
+            config_too_big,
+        ),
+        (
+            "await axios.post(url, 'x'.repeat(6 * MiB)); await axios.post(url, 'x'.repeat(6 * MiB))",
+            total_spent,
+        ),
+        (
+            "await axios.post(url, 'x', { headers: { 'x-a': 'x'.repeat(300 * KiB) } })",
+            config_too_big,
+        ),
+        (
+            "await axios.post(url, 'x'.repeat(10.1 * MiB))",
+            "HTTP request body exceeded the allowed size.",
+        ),
+        (
+            "await axios.get(url + '?q=' + 'x'.repeat(17 * KiB))",
+            "HTTP request URL exceeded the allowed size.",
+        ),
+        (
+            "await axios.get('ftp://x', { data: 'x'.repeat(300 * KiB) })",
+            config_too_big,
+        ),
+        (
+            "await axios.post(url, '\\n'.repeat(5.5 * MiB))",
+            "HTTP request body exceeded the allowed size.",
+        ),
+        (
+            "await axios.request({ url: url + '?q=' + 'x'.repeat(17 * KiB) })",
+            "Request failed with status code 431",
+        ),
+        (
+            "await axios(url + '?q=' + 'x'.repeat(17 * KiB))",
+            "Request failed with status code 431",
+        ),
+    ];
+    for (call, answer) in cases {
+        let result = SandboxRunner::new()
+            .run_code(
+                &format!(
+                    "const url = 'http://example.com/status/200'; const KiB = 1024, MiB = 1024 * 1024;
+                     try {{ {call}; return 'sent'; }} catch (e) {{ return e.message; }}"
+                ),
+                SandboxOptions {
+                    http_bridge: Some(Arc::new(HeadLimited)),
+                    ..SandboxOptions::default()
+                },
+            )
+            .await;
+        assert_eq!(result.return_value, json!(answer), "{call}: {result:?}");
+    }
+}
+
 /// A run of `code` with a 300 ms timeout and no step limit.
 async fn run_for_300ms(code: &str) -> SandboxResult {
     SandboxRunner::new()

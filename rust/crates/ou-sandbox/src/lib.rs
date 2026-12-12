@@ -22,7 +22,7 @@ pub use host::{
 };
 pub use http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, DnsLookup, HttpBridge,
-    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge,
+    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge,
     SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
     MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };

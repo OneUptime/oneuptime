@@ -627,6 +627,37 @@ impl SanitizedAxiosConfig {
     }
 }
 
+/// One axios call of a script's, sized as VMRunner's shim hands it to the
+/// host: the URL as given, and the data and config as JSON, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpCallSize {
+    /// `post`, `put` or `patch`, which hand over their data and their config
+    /// apart.
+    WithBody {
+        /// The URL given.
+        url: usize,
+        /// The data, when it is truthy.
+        data: usize,
+        /// The config.
+        config: usize,
+    },
+    /// `request`, or axios called itself, whose config holds its URL and its
+    /// data.
+    Request {
+        /// The config.
+        config: usize,
+        /// The config without its data.
+        config_without_data: usize,
+    },
+    /// Any other call, whose config holds its data.
+    WithoutBody {
+        /// The URL given.
+        url: usize,
+        /// The config.
+        config: usize,
+    },
+}
+
 /// Per-execution monotonic HTTP resource budget tracker enforcing `VMHttpBridge.ts` limits.
 #[derive(Debug)]
 pub struct HttpBudgetTracker {
@@ -673,62 +704,74 @@ impl HttpBudgetTracker {
         }
     }
 
-    /// Acquires an in-flight slot (enforcing `max_pending_requests`) and reserves
-    /// URL + body + config bytes monotonically against `max_request_bytes`.
+    /// Counts `call` against the run's limits as VMRunner does, and takes a
+    /// slot among the pending requests for it: its URL, data and config each
+    /// within theirs, every call of the run within `max_request_bytes`
+    /// together (a total never given back), then a free slot, then, for a
+    /// `request`, its config without its data within `max_config_bytes`.
     pub fn reserve_request(
         self: &Arc<Self>,
-        url_bytes: usize,
-        body_bytes: usize,
-        config_bytes: usize,
+        call: HttpCallSize,
     ) -> Result<InFlightHttpGuard, SandboxError> {
-        if url_bytes > self.max_url_bytes {
-            return Err(SandboxError::HttpError(
-                "HTTP request URL exceeded the allowed size.".to_string(),
-            ));
+        let refused = |message: &str| Err(SandboxError::HttpError(message.to_string()));
+        let (url, arg1, arg2) = match call {
+            HttpCallSize::WithBody { url, data, config } => (url, data, config),
+            HttpCallSize::Request { config, .. } => (0, config, 0),
+            HttpCallSize::WithoutBody { url, config } => (url, config, 0),
+        };
+        if url > self.max_url_bytes {
+            return refused("HTTP request URL exceeded the allowed size.");
         }
-        if body_bytes > self.max_request_bytes {
-            return Err(SandboxError::HttpError(
-                "HTTP request body exceeded the allowed size.".to_string(),
-            ));
-        }
-        if config_bytes > self.max_config_bytes {
-            return Err(SandboxError::HttpError(
-                "HTTP request config exceeded the allowed size.".to_string(),
-            ));
-        }
-
-        // Concurrency slot check (atomic compare-exchange loop).
-        loop {
-            let current = self.in_flight.load(Ordering::SeqCst);
-            if current >= self.max_pending_requests {
-                return Err(SandboxError::HttpError(
-                    "Too many pending HTTP requests".to_string(),
-                ));
+        let too_big = match call {
+            HttpCallSize::WithBody { data, .. } if data > self.max_request_bytes => {
+                Some("HTTP request body exceeded the allowed size.")
             }
-            if self
-                .in_flight
-                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
+            HttpCallSize::WithBody { config, .. } | HttpCallSize::WithoutBody { config, .. }
+                if config > self.max_config_bytes =>
             {
-                break;
+                Some("HTTP request config exceeded the allowed size.")
             }
+            HttpCallSize::Request { config, .. }
+                if config > self.max_request_bytes.saturating_add(self.max_config_bytes) =>
+            {
+                Some("HTTP request data exceeded the allowed size.")
+            }
+            _ => None,
+        };
+        if let Some(message) = too_big {
+            return refused(message);
         }
 
+        let call_bytes = url.saturating_add(arg1).saturating_add(arg2);
+        {
+            let mut used = self.used_request_bytes.lock();
+            if used.saturating_add(call_bytes) > self.max_request_bytes {
+                return refused(
+                    "Sandbox HTTP requests exceeded the allowed cumulative request size.",
+                );
+            }
+            *used = used.saturating_add(call_bytes);
+        }
+
+        // A slot among the pending requests, if one is free.
+        self.in_flight
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                (current < self.max_pending_requests).then_some(current + 1)
+            })
+            .map_err(|_| SandboxError::HttpError("Too many pending HTTP requests".to_string()))?;
         let guard = InFlightHttpGuard {
             tracker: Arc::clone(self),
         };
 
-        let op_bytes = url_bytes
-            .saturating_add(body_bytes)
-            .saturating_add(config_bytes);
-        let mut used = self.used_request_bytes.lock();
-        if used.saturating_add(op_bytes) > self.max_request_bytes {
-            return Err(SandboxError::HttpError(
-                "Sandbox HTTP requests exceeded the allowed cumulative request size.".to_string(),
-            ));
+        match call {
+            HttpCallSize::Request {
+                config_without_data,
+                ..
+            } if config_without_data > self.max_config_bytes => {
+                refused("HTTP request config exceeded the allowed size.")
+            }
+            _ => Ok(guard),
         }
-        *used = used.saturating_add(op_bytes);
-        Ok(guard)
     }
 
     /// Returns the remaining response byte budget before issuing a call.

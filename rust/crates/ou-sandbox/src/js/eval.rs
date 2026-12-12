@@ -9,7 +9,7 @@ use crate::error::SandboxError;
 use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
     json_is_truthy, resolve_request_target, validate_and_strip_config, HttpBridgeRequest,
-    HttpBridgeResponse,
+    HttpBridgeResponse, HttpCallSize,
 };
 use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
@@ -2034,15 +2034,43 @@ impl Evaluator {
         if let Some(path) = function_at {
             return Err(axios::function_refused(&path));
         }
-        // Here VMRunner's shim hands the request to the host and waits.
+        // Here VMRunner's shim hands the request to the host and waits: the
+        // data of post, put and patch, when it is truthy, and the config.
         self.host.begin_wait();
-
+        let data_json = match raw_body_val.filter(|body| body.is_truthy()) {
+            Some(body) => body.to_json(&self.host.memory)?,
+            None => None,
+        };
         let config_json = match raw_config_val {
             Some(config) => config.to_json(&self.host.memory)?,
             None => None,
         };
         let config_map: Option<&Map<String, Value>> =
             config_json.as_ref().and_then(Value::as_object);
+
+        // Counted against the run's limits before anything is read from it.
+        let url_bytes = positional_url.as_deref().map_or(0, str::len);
+        let config_bytes = config_json.as_ref().map_or(0, json_len);
+        let call = if has_body_arg {
+            HttpCallSize::WithBody {
+                url: url_bytes,
+                data: data_json.as_ref().map_or(0, json_len),
+                config: config_bytes,
+            }
+        } else if lower_method == "request" {
+            let mut without_data = config_map.cloned().unwrap_or_default();
+            without_data.remove("data");
+            HttpCallSize::Request {
+                config: config_bytes,
+                config_without_data: json_len(&Value::Object(without_data)),
+            }
+        } else {
+            HttpCallSize::WithoutBody {
+                url: url_bytes,
+                config: config_bytes,
+            }
+        };
+        let _in_flight_guard = self.host.http_budget.reserve_request(call)?;
 
         let mut sanitized = validate_and_strip_config(config_map)?;
         let (effective_url, mut target) =
@@ -2077,13 +2105,9 @@ impl Evaluator {
             lower_method.to_ascii_uppercase()
         };
 
-        // The data of post, put and patch, when it is truthy; any other call
-        // sends its config's.
+        // The data of post, put and patch; any other call sends its config's.
         let body_value: Option<Value> = if has_body_arg {
-            match raw_body_val.filter(|body| body.is_truthy()) {
-                Some(body) => body.to_json(&self.host.memory)?,
-                None => None,
-            }
+            data_json
         } else {
             config_map.and_then(|m| m.get("data")).cloned()
         };
@@ -2123,24 +2147,7 @@ impl Evaluator {
             );
         }
 
-        // Measure config bytes excluding `data` (as VMHttpBridge.ts does).
-        let config_bytes = if let Some(cfg) = config_map {
-            let mut cfg_no_body = cfg.clone();
-            cfg_no_body.remove("data");
-            serde_json::to_vec(&cfg_no_body)
-                .map(|b| b.len())
-                .unwrap_or(0)
-        } else {
-            0
-        };
-
-        let _in_flight_guard = self.host.http_budget.reserve_request(
-            final_url.len(),
-            body_bytes.as_ref().map_or(0, Vec::len),
-            config_bytes,
-        )?;
-
-        // axios refuses a body over `maxBodyLength` once the call is counted, before it sends anything.
+        // axios refuses a body over `maxBodyLength` before it sends anything.
         if body_bytes
             .as_ref()
             .is_some_and(|body| body.len() > sanitized.max_body_length)
@@ -2900,6 +2907,21 @@ fn safe_integer(name: &str, number: f64) -> Result<i64, SandboxError> {
 
 /// JavaScript's `parseInt(text, radix)`: the integer the longest run of
 /// digits after any sign reads as.
+/// The bytes `value` takes as JSON, counted without writing it out.
+fn json_len(value: &Value) -> usize {
+    struct Counter(usize);
+    impl std::fmt::Write for Counter {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 += text.len();
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    // Counting cannot fail.
+    let _ = std::fmt::Write::write_fmt(&mut counter, format_args!("{value}"));
+    counter.0
+}
+
 fn parse_int(text: &str, radix: Option<&JsValue>) -> f64 {
     let text = text.trim_start();
     let (sign, text) = match text.strip_prefix('-') {
