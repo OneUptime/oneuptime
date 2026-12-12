@@ -82,6 +82,7 @@ jobs:
           - Probe Test
           - Resource AI Agent Test
           - Runner Test
+          - Rust Database Baseline
           - Rust Test
           - Terraform Provider E2E Tests
           - Terraform Provider Generation
