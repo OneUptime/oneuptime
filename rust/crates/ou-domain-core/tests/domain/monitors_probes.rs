@@ -2495,6 +2495,44 @@ async fn moving_monitors_takes_two_global_probes() -> TestResult {
     Ok(())
 }
 
+/// Moving monitors leaves a monitor the destination already runs as it
+/// was, on both probes, as in Node; every other monitor of the probe moved
+/// from, whatever its project, moves to the destination.
+#[tokio::test]
+async fn moving_monitors_keeps_those_already_on_both_probes() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    fx.store.insert_monitor(on_probes(
+        monitor(MONITOR, PROJECT, "API", "API"),
+        &[GLOBAL_PROBE, OTHER_GLOBAL_PROBE],
+    ));
+    fx.store.insert_monitor(on_probes(
+        monitor(SECOND_MONITOR, PROJECT, "Site", "Website"),
+        &[PROJECT_PROBE, GLOBAL_PROBE],
+    ));
+    fx.store.insert_monitor(on_probes(
+        monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"),
+        &[GLOBAL_PROBE],
+    ));
+    let reply = fx
+        .post(&format!("/api/probe/{GLOBAL_PROBE}/move-monitors"))
+        .as_master()
+        .json(json!({ "toProbeId": OTHER_GLOBAL_PROBE }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["movedMonitors"], 2);
+    assert_eq!(
+        probes_of(&fx, &[MONITOR, SECOND_MONITOR, FOREIGN_MONITOR]).await?,
+        [
+            vec![GLOBAL_PROBE, OTHER_GLOBAL_PROBE],
+            vec![PROJECT_PROBE, OTHER_GLOBAL_PROBE],
+            vec![OTHER_GLOBAL_PROBE],
+        ]
+    );
+    Ok(())
+}
+
 /// Only a global probe goes on the monitors of every project, as in Node:
 /// asking how many it would go on is refused for any other, as adding it
 /// is, and nothing is written then.

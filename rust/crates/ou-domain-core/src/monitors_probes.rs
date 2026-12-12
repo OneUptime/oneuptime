@@ -1568,22 +1568,22 @@ async fn probe_move_monitors(
     let monitors = state.store.list_all_monitors().await?;
     let mut moved = 0usize;
     for mut m in monitors {
-        if m.probe_ids
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(&from_probe_id))
-        {
-            m.probe_ids
-                .retain(|p| !p.eq_ignore_ascii_case(&from_probe_id));
-            if !m
-                .probe_ids
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(&to_probe_id))
-            {
-                m.probe_ids.push(to_probe_id.clone());
-            }
-            state.store.upsert_monitor(m).await?;
-            moved += 1;
+        let runs_on = |probe: &str| m.probe_ids.iter().any(|p| p.eq_ignore_ascii_case(probe));
+        // A monitor the destination already runs is left as it was, on both
+        // probes: Node moves only the others
+        // (`MOVE_GLOBAL_PROBE_MONITORS_STATEMENT`).
+        if !runs_on(&from_probe_id) || runs_on(&to_probe_id) {
+            continue;
         }
+        for p in m
+            .probe_ids
+            .iter_mut()
+            .filter(|p| p.eq_ignore_ascii_case(&from_probe_id))
+        {
+            p.clone_from(&to_probe_id);
+        }
+        state.store.upsert_monitor(m).await?;
+        moved += 1;
     }
     Ok(Json(json!({
         "fromProbeId": from_probe_id,
