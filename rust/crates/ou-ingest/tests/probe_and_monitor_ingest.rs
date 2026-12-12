@@ -1999,3 +1999,60 @@ async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
     assert!(jobs.snapshot().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn server_monitors_take_their_agent_version_and_a_new_key_as_node_does() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    let record = |key: &str| ServerMonitorRecord {
+        monitor_id: "sm-1".to_string(),
+        secret_key: key.to_string(),
+        watched_processes: Vec::new(),
+    };
+    // Registering a monitor again replaces it: its old key stops working.
+    state.register_server_monitor(record("k-old"));
+    state.register_server_monitor(record("k-new"));
+    let app = monitor_ingest::router(state.clone());
+    for (key, expected) in [
+        ("k-old", StatusCode::BAD_REQUEST),
+        ("k-new", StatusCode::OK),
+    ] {
+        let req = Request::builder()
+            .uri(format!("/server-monitor/secret-key/verify/{key}"))
+            .body(Body::empty())?;
+        assert_eq!(send(&app, req).await?.0, expected, "{key}");
+    }
+
+    // Node's withAgentVersion: the header fills serverMonitorResponse's
+    // agentVersion only when that is an object without a version of its own.
+    let cases = [
+        (json!({"other": 1}), json!({"other": 1})),
+        (
+            json!({"serverMonitorResponse": {"agentVersion": " 1.0 "}}),
+            json!({"serverMonitorResponse": {"agentVersion": " 1.0 "}}),
+        ),
+        (
+            json!({"serverMonitorResponse": {"agentVersion": "  "}}),
+            json!({"serverMonitorResponse": {"agentVersion": "2.0"}}),
+        ),
+        (
+            json!({"serverMonitorResponse": {"agentVersion": 5}}),
+            json!({"serverMonitorResponse": {"agentVersion": "2.0"}}),
+        ),
+        (
+            json!({"serverMonitorResponse": [1]}),
+            json!({"serverMonitorResponse": [1]}),
+        ),
+    ];
+    for (sent, stored) in cases {
+        jobs.clear();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/server-monitor/response/ingest/k-new")
+            .header("x-oneuptime-agent-version", " 2.0 ")
+            .body(Body::from(sent.to_string()))?;
+        assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+        let job = jobs.snapshot().pop().ok_or("expected a job")?;
+        assert_eq!(job.payload["serverMonitorResponse"], stored, "{sent}");
+    }
+    Ok(())
+}
