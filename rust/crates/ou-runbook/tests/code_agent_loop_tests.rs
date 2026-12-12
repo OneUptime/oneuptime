@@ -79,3 +79,42 @@ fn the_detector_says_why_in_nodes_words() {
         Some("5 rounds of tool calls in a row returned nothing new")
     );
 }
+
+#[test]
+fn arguments_written_differently_are_one_call() {
+    // Node's canonicalArguments: arguments sent as JSON text are read as JSON, however
+    // their keys are ordered or spaced, and any other text is compared trimmed.
+    let mut detector = AgentLoopDetector::new();
+    let verdicts: Vec<AgentLoopVerdict> = [
+        json!({ "path": "a.txt", "range": [1, null, true] }),
+        json!("{\"range\":[1,null,true],\"path\":\"a.txt\"}"),
+        json!("  { \"path\": \"a.txt\", \"range\": [ 1, null, true ] }\n"),
+    ]
+    .into_iter()
+    .map(|arguments| detector.record_round(&[call("read_file", arguments, "Error: no", true)]))
+    .collect();
+    assert_eq!(
+        verdicts,
+        [
+            AgentLoopVerdict::Continue,
+            AgentLoopVerdict::Continue,
+            AgentLoopVerdict::Stop
+        ]
+    );
+
+    let mut detector = AgentLoopDetector::new();
+    let verdicts: Vec<AgentLoopVerdict> =
+        [json!("not json"), json!(" not json\t"), json!("not json")]
+            .into_iter()
+            .map(|arguments| detector.record_round(&[call("search", arguments, "Error: no", true)]))
+            .collect();
+    assert_eq!(verdicts.last(), Some(&AgentLoopVerdict::Stop));
+
+    // A JSON string in the text is that string, and other values are themselves.
+    let mut detector = AgentLoopDetector::new();
+    let verdicts: Vec<AgentLoopVerdict> = [json!("\"x\""), json!("x"), json!(7), json!(false)]
+        .into_iter()
+        .map(|arguments| detector.record_round(&[call("search", arguments, "Error: no", true)]))
+        .collect();
+    assert_eq!(verdicts, [AgentLoopVerdict::Continue; 4]);
+}

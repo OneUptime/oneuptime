@@ -1950,13 +1950,29 @@ pub fn fingerprint_text(text: &str) -> String {
     format!("{:x}{:x}:{}", h2, h1, text.encode_utf16().count())
 }
 
-/// Canonicalizes a JSON value with sorted object keys so equivalent arguments hash identically.
+/// A tool call's arguments written one way however the model wrote them, as Node's
+/// `canonicalArguments` writes them: arguments sent as JSON text are read as JSON, so
+/// `{"b":1,"a":2}` and `{ "a": 2, "b": 1 }` are one call, and other text is compared
+/// trimmed.
+pub fn canonical_arguments(value: &Value) -> String {
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            serde_json::from_str::<Value>(trimmed)
+                .map_or_else(|_| trimmed.to_string(), |parsed| canonical_json(&parsed))
+        }
+        other => canonical_json(other),
+    }
+}
+
+/// A JSON value written with its object keys sorted, so equal values are written alike
+/// (Node's `stableStringify`).
+///
+/// A number is written as it was read. Two spellings of one number (`1` and `1.0`),
+/// equal to JavaScript, are two calls here; the arguments come from OneUptime as
+/// JavaScript wrote them, which spells each number one way, so they never meet.
 pub fn canonical_json(val: &Value) -> String {
     match val {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()),
         Value::Array(items) => {
             let inner: Vec<String> = items.iter().map(canonical_json).collect();
             format!("[{}]", inner.join(","))
@@ -1966,13 +1982,12 @@ pub fn canonical_json(val: &Value) -> String {
             keys.sort();
             let pairs: Vec<String> = keys
                 .into_iter()
-                .map(|k| {
-                    let k_json = serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string());
-                    format!("{k_json}:{}", canonical_json(&map[k]))
-                })
+                .map(|k| format!("{}:{}", Value::from(k.as_str()), canonical_json(&map[k])))
                 .collect();
             format!("{{{}}}", pairs.join(","))
         }
+        // null, a boolean, a number or a string: as JSON writes it.
+        scalar => scalar.to_string(),
     }
 }
 
@@ -2021,7 +2036,7 @@ impl AgentLoopDetector {
             let key = format!(
                 "{}\0{}\0{}",
                 call.name,
-                fingerprint_text(&canonical_json(&call.arguments)),
+                fingerprint_text(&canonical_arguments(&call.arguments)),
                 fingerprint_text(&call.output)
             );
             if self.seen_results.insert(key.clone()) {
