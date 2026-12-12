@@ -1,0 +1,1005 @@
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use http_body_util::BodyExt;
+use ou_ingest::auth::{IngestSignal, TelemetryKeyPolicy, TelemetryState};
+use ou_ingest::compatible;
+use ou_ingest::wire::{snappy_compress_block, ProtoWriter};
+use serde_json::{json, Value};
+use std::io::Write;
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn send(
+    app: &axum::Router,
+    req: Request<Body>,
+) -> Result<(StatusCode, axum::http::HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
+    Ok((status, headers, bytes))
+}
+
+fn build_prom_write_request(metric: &str, value: f64, ts_ms: i64) -> Vec<u8> {
+    let mut lbl1 = ProtoWriter::new();
+    lbl1.write_string_field(1, "__name__");
+    lbl1.write_string_field(2, metric);
+
+    let mut lbl2 = ProtoWriter::new();
+    lbl2.write_string_field(1, "env");
+    lbl2.write_string_field(2, "prod");
+
+    let mut samp = ProtoWriter::new();
+    samp.write_f64_field(1, value);
+    samp.write_varint_field(2, ts_ms as u64);
+
+    let mut ts = ProtoWriter::new();
+    ts.write_bytes_field(1, &lbl1.into_bytes());
+    ts.write_bytes_field(1, &lbl2.into_bytes());
+    ts.write_bytes_field(2, &samp.into_bytes());
+
+    let mut wr = ProtoWriter::new();
+    wr.write_bytes_field(1, &ts.into_bytes());
+    wr.into_bytes()
+}
+
+fn build_loki_push_proto(labels: &str, line: &str, secs: i64, nanos: u32) -> Vec<u8> {
+    let mut ts = ProtoWriter::new();
+    ts.write_varint_field(1, secs as u64);
+    ts.write_varint_field(2, u64::from(nanos));
+
+    let mut entry = ProtoWriter::new();
+    entry.write_bytes_field(1, &ts.into_bytes());
+    entry.write_string_field(2, line);
+
+    let mut stream = ProtoWriter::new();
+    stream.write_string_field(1, labels);
+    stream.write_bytes_field(2, &entry.into_bytes());
+
+    let mut req = ProtoWriter::new();
+    req.write_bytes_field(1, &stream.into_bytes());
+    req.into_bytes()
+}
+
+#[tokio::test]
+async fn prometheus_remote_write_snappy_raw_and_503_shed() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "prom-key"));
+    let app = compatible::router(state.clone());
+
+    let proto = build_prom_write_request("http_requests_total", 42.5, 1_700_000_000_000);
+    let snappy = snappy_compress_block(&proto);
+
+    // 1. Snappy compressed under /telemetry prefix with Bearer auth
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/telemetry/prometheus/api/v1/write")
+        .header("authorization", "Bearer prom-key")
+        .header("content-encoding", "snappy")
+        .body(Body::from(snappy.clone()))?;
+    let (status, _, _) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // 2. Raw protobuf with Basic auth under root prefix
+    let basic = format!("Basic {}", BASE64_STD.encode("user:prom-key"));
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", &basic)
+        .body(Body::from(proto.clone()))?;
+    let (status, _, _) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // 3. Snappy without Content-Encoding header
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("x-oneuptime-token", "prom-key")
+        .body(Body::from(snappy))?;
+    let (status, _, _) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let rows = buffer.rows_for_table("MetricItemV3");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], "http_requests_total");
+    assert_eq!(rows[0]["value"], 42.5);
+    assert_eq!(rows[0]["attributes"]["env"], "prod");
+
+    // 4. Shedding returns 503 text/plain with Retry-After (not 429!)
+    state.shedding.set_shed(IngestSignal::Metrics, Some(7));
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", "Bearer prom-key")
+        .body(Body::from(proto.clone()))?;
+    let (status, hdrs, body) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        hdrs.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("7")
+    );
+    assert!(hdrs
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("text/plain")));
+    assert!(!body.is_empty());
+    state.shedding.set_shed(IngestSignal::Metrics, None);
+
+    // 5. Malformed protobuf -> 400; Unauthorized -> 401; Buffer backpressure -> 503
+    let bad_req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", "Bearer prom-key")
+        .body(Body::from(vec![0x00, 0xff]))?;
+    assert_eq!(send(&app, bad_req).await?.0, StatusCode::BAD_REQUEST);
+
+    let unauth = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .body(Body::from(proto.clone()))?;
+    assert_eq!(send(&app, unauth).await?.0, StatusCode::UNAUTHORIZED);
+
+    buffer.set_backpressure(Some(503));
+    let bp_req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", "Bearer prom-key")
+        .body(Body::from(proto.clone()))?;
+    assert_eq!(send(&app, bp_req).await?.0, StatusCode::SERVICE_UNAVAILABLE);
+    buffer.set_backpressure(None);
+
+    // Ingestion disabled -> 204
+    state.shedding.set_ingestion_disabled(true);
+    let dis_req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .body(Body::from(proto))?;
+    assert_eq!(send(&app, dis_req).await?.0, StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn loki_push_json_and_snappy_protobuf() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "loki-key"));
+    let app = compatible::router(state.clone());
+
+    // 1. JSON push with Basic auth
+    let basic = format!("Basic {}", BASE64_STD.encode("tenant:loki-key"));
+    let json_body = json!({
+        "streams": [{
+            "stream": { "app": "checkout", "level": "error" },
+            "values": [["1700000000000000000", "payment declined"]]
+        }]
+    })
+    .to_string();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/loki/api/v1/push")
+        .header("authorization", &basic)
+        .header("content-type", "application/json")
+        .body(Body::from(json_body))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::NO_CONTENT);
+
+    // 2. Protobuf snappy push (no Content-Encoding header, as Promtail/Alloy sends)
+    let proto = build_loki_push_proto(
+        r#"{app="orders", level="warn"}"#,
+        "retry attempt 1",
+        1_700_000_001,
+        500,
+    );
+    let snappy_proto = snappy_compress_block(&proto);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/telemetry/loki/api/v1/push")
+        .header("authorization", "Bearer loki-key")
+        .header("content-type", "application/x-protobuf")
+        .body(Body::from(snappy_proto))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::NO_CONTENT);
+
+    let rows = buffer.rows_for_table("LogItemV3");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["body"], "payment declined");
+    assert_eq!(rows[0]["severityText"], "ERROR");
+    assert_eq!(rows[1]["body"], "retry attempt 1");
+    assert_eq!(rows[1]["attributes"]["app"], "orders");
+
+    // 3. Shed -> 429; bad JSON -> 400
+    state.shedding.set_shed(IngestSignal::Logs, Some(4));
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/loki/api/v1/push")
+        .header("authorization", "Bearer loki-key")
+        .body(Body::from("{}"))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::TOO_MANY_REQUESTS);
+    state.shedding.set_shed(IngestSignal::Logs, None);
+
+    let bad = Request::builder()
+        .method(Method::POST)
+        .uri("/loki/api/v1/push")
+        .header("authorization", "Bearer loki-key")
+        .body(Body::from("{not-json"))?;
+    assert_eq!(send(&app, bad).await?.0, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn splunk_hec_events_raw_health_errors_and_shed() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "splunk-key"));
+    let app = compatible::router(state.clone());
+
+    // 1. Health endpoint needs no token
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .uri("/services/collector/health")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let hjson: Value = serde_json::from_slice(&b)?;
+    assert_eq!(hjson["code"], 17);
+
+    // 2. Auth errors: missing -> 401 code 2, wrong -> 403 code 4
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/services/collector/event")
+            .body(Body::from(r#"{"event":"hi"}"#))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["code"], 2);
+
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/services/collector/event")
+            .header("authorization", "Splunk bad-key")
+            .body(Body::from(r#"{"event":"hi"}"#))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["code"], 4);
+
+    // 3. Concatenated JSON log + metric events on /services/collector/event/1.0
+    let concat_body = concat!(
+        r#"{"time":1700000000.5,"host":"web-1","source":"app","sourcetype":"json","index":"main","event":{"message":"order placed"}}"#,
+        r#"{"time":1700000001,"event":"metric","fields":{"metric_name":"cpu.load","_value":0.75,"metric_name:mem.used":512}}"#
+    );
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/services/collector/event/1.0")
+        .header("authorization", "Splunk splunk-key")
+        .body(Body::from(concat_body))?;
+    let (st, _, b) = send(&app, req).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["code"], 0);
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 2);
+
+    // 4. Array events on /services/collector + raw lines on /services/collector/raw
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/services/collector")
+        .header("authorization", "Bearer splunk-key")
+        .body(Body::from(r#"[{"event":"arr-log"}]"#))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/services/collector/raw?host=h1&source=s1")
+        .header("authorization", "Splunk splunk-key")
+        .body(Body::from("raw line 1\n\nraw line 2\n"))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 4);
+
+    // 5. Validation error codes: noData (5), invalidDataFormat (6), eventFieldRequired (12), eventFieldBlank (13)
+    for (body_str, expected_code) in [
+        ("   ", 5),
+        ("[]", 5),
+        ("{bad", 6),
+        ("[123]", 6),
+        (r#"{"host":"a"}"#, 12),
+        (r#"{"event":"   "}"#, 13),
+        (r#"{"event":null}"#, 13),
+        (r#"{"event":{}}"#, 13),
+        (r#"{"event":[]}"#, 13),
+    ] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/services/collector/event")
+            .header("authorization", "Splunk splunk-key")
+            .body(Body::from(body_str))?;
+        let (st, _, b) = send(&app, req).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "for body {body_str}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&b)?["code"],
+            expected_code,
+            "for body {body_str}"
+        );
+    }
+
+    // 6. Shedding -> 503 JSON {"text":"Server is busy","code":9} + Retry-After
+    state.shedding.set_shed(IngestSignal::Logs, Some(8));
+    state.shedding.set_shed(IngestSignal::Metrics, Some(8));
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/services/collector/event")
+        .header("authorization", "Splunk splunk-key")
+        .body(Body::from(r#"{"event":"hi"}"#))?;
+    let (st, hdrs, b) = send(&app, req).await?;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        hdrs.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("8")
+    );
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["code"], 9);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/services/collector/raw")
+        .header("authorization", "Splunk splunk-key")
+        .body(Body::from("line"))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::SERVICE_UNAVAILABLE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
+    let app = compatible::router(state.clone());
+
+    // 1. Root /api/v2/logs WITHOUT DD-API-KEY -> 404 (steps aside)
+    let no_dd = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v2/logs")
+        .body(Body::from(r#"[{"message":"ignored"}]"#))?;
+    assert_eq!(send(&app, no_dd).await?.0, StatusCode::NOT_FOUND);
+
+    // 2. Root /api/v2/logs WITH DD-API-KEY -> 202 + LogItemV3
+    let with_dd = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v2/logs")
+        .header("dd-api-key", "dd-key")
+        .body(Body::from(
+            r#"[{"message":"dd root log","service":"api","hostname":"h1","ddtags":"env:prod","status":"warn"}]"#,
+        ))?;
+    assert_eq!(send(&app, with_dd).await?.0, StatusCode::ACCEPTED);
+
+    // 3. /datadog/api/v2/logs gzipped
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(br#"{"message":"dd gzip log"}"#)?;
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/telemetry/datadog/api/v2/logs")
+        .header("dd-api-key", "dd-key")
+        .header("content-encoding", "gzip")
+        .body(Body::from(gz.finish()?))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::ACCEPTED);
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 2);
+
+    // 4. Series v1, Series v2, Sketches, Check run
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/datadog/api/v1/series")
+        .header("dd-api-key", "dd-key")
+        .body(Body::from(
+            r#"{"series":[{"metric":"cpu.user","points":[[1700000000,12.5]],"tags":["env:prod","bare"],"host":"h1"}]}"#,
+        ))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::ACCEPTED);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/datadog/api/v2/series")
+        .header("dd-api-key", "dd-key")
+        .body(Body::from(
+            r#"{"series":[{"metric":"mem.free","points":[{"timestamp":1700000000,"value":99.0}],"tags":["tier:web"]}]}"#,
+        ))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::ACCEPTED);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/datadog/api/beta/sketches")
+        .header("dd-api-key", "dd-key")
+        .body(Body::from(
+            r#"{"sketches":[{"metric":"req.latency","avg":42.0}]}"#,
+        ))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::ACCEPTED);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/datadog/api/v1/check_run")
+        .header("dd-api-key", "dd-key")
+        .body(Body::from(
+            r#"[{"check":"app.ok","status":0,"host_name":"h1","tags":["svc:api"]}]"#,
+        ))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::ACCEPTED);
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 4);
+
+    // 5. Validate (200 valid & 403 invalid), intake, metadata, stats
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .uri("/datadog/api/v1/validate")
+            .header("dd-api-key", "dd-key")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["valid"], true);
+
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .uri("/datadog/api/v1/validate")
+            .header("dd-api-key", "wrong")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    for (uri, expected) in [
+        ("/datadog/intake", StatusCode::ACCEPTED),
+        ("/datadog/api/v1/metadata", StatusCode::ACCEPTED),
+        ("/datadog/api/v0.2/stats", StatusCode::OK),
+    ] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("dd-api-key", "dd-key")
+            .body(Body::from("{}"))?;
+        assert_eq!(send(&app, req).await?.0, expected, "for {uri}");
+    }
+
+    // 6. Traces: agent v0.2 + tracer PUT/POST v0.3, v0.4, v0.5 (with Basic/Bearer)
+    let trace_body = r#"[[{"name":"http.request","service":"api","trace_id":101,"span_id":202,"duration":500000}]]"#;
+    let basic = format!("Basic {}", BASE64_STD.encode("dd:dd-key"));
+    for (method, uri, auth_hdr, auth_val) in [
+        (
+            Method::POST,
+            "/datadog/api/v0.2/traces",
+            "dd-api-key",
+            "dd-key",
+        ),
+        (
+            Method::PUT,
+            "/datadog/v0.3/traces",
+            "authorization",
+            basic.as_str(),
+        ),
+        (
+            Method::POST,
+            "/datadog/v0.3/traces",
+            "authorization",
+            "Bearer dd-key",
+        ),
+        (Method::PUT, "/datadog/v0.4/traces", "dd-api-key", "dd-key"),
+        (Method::POST, "/datadog/v0.4/traces", "dd-api-key", "dd-key"),
+        (Method::PUT, "/datadog/v0.5/traces", "dd-api-key", "dd-key"),
+        (Method::POST, "/datadog/v0.5/traces", "dd-api-key", "dd-key"),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(auth_hdr, auth_val)
+            .body(Body::from(trace_body))?;
+        assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+    }
+    assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 7);
+
+    // 7. Shedding paths
+    state.shedding.set_shed(IngestSignal::Traces, Some(3));
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/datadog/api/v0.2/traces")
+        .header("dd-api-key", "dd-key")
+        .body(Body::from(trace_body))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::browser(
+        "k-br",
+        "proj-1",
+        "sentry-pub-key",
+    ));
+    let app = compatible::router(state.clone());
+
+    // 1. Envelope via X-Sentry-Auth containing exception + transaction + log message
+    let exc_item = r#"{"exception":{"values":[{"type":"TypeError","value":"undefined is not a function"}]},"release":"1.2.3","environment":"prod"}"#;
+    let tx_item = r#"{"transaction":"GET /checkout","contexts":{"trace":{"trace_id":"abc","span_id":"def"}},"spans":[{"op":"db"}]}"#;
+    let msg_item =
+        r#"{"message":{"formatted":"user clicked pay"},"level":"warning","platform":"javascript"}"#;
+    let envelope = format!(
+        "{{\"event_id\":\"ev-123\"}}\n{{\"type\":\"event\",\"length\":{}}}\n{}\n{{\"type\":\"transaction\"}}\n{}\n{{\"type\":\"event\"}}\n{}\n",
+        exc_item.len(),
+        exc_item,
+        tx_item,
+        msg_item,
+    );
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/telemetry/sentry/api/42/envelope")
+        .header(
+            "x-sentry-auth",
+            "Sentry sentry_version=7, sentry_key=sentry-pub-key, sentry_client=sentry.js/8",
+        )
+        .body(Body::from(envelope))?;
+    let (st, _, b) = send(&app, req).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["id"], "ev-123");
+
+    assert_eq!(buffer.rows_for_table("ExceptionItemV3").len(), 1);
+    assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 1);
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+
+    // 2. Store API via `?sentry_key=` query parameter
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/sentry/api/42/store?sentry_key=sentry-pub-key")
+        .body(Body::from(
+            r#"{"event_id":"store-1","type":"transaction","transaction":"POST /pay","contexts":{"trace":{"trace_id":"1","span_id":"2"}}}"#,
+        ))?;
+    let (st, _, b) = send(&app, req).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["id"], "store-1");
+    assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 2);
+
+    // 3. Bad envelope / bad store JSON / shedding
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/sentry/api/42/envelope?sentry_key=sentry-pub-key")
+        .body(Body::from("not-json"))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::BAD_REQUEST);
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/sentry/api/42/store?sentry_key=sentry-pub-key")
+        .body(Body::from("not-json"))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::BAD_REQUEST);
+
+    state.shedding.set_shed(IngestSignal::Traces, Some(6));
+    state.shedding.set_shed(IngestSignal::Logs, Some(6));
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/sentry/api/42/envelope?sentry_key=sentry-pub-key")
+        .body(Body::from("{}\n"))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+#[tokio::test]
+async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
+    let (state, store, buf, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k-ce",
+        "proj-ce",
+        "compat-edge-key",
+    ));
+    let app = compatible::router(state.clone());
+
+    // 1. Prometheus: unknown fields skipped & missing __name__ defaults to "prometheus_metric"
+    let mut lbl = ProtoWriter::new();
+    lbl.write_string_field(1, "env");
+    lbl.write_string_field(2, "staging");
+    lbl.write_varint_field(9, 1);
+    let mut samp = ProtoWriter::new();
+    samp.write_f64_field(1, 7.5);
+    samp.write_varint_field(2, 1_700_000_000_000);
+    samp.write_varint_field(9, 1);
+    let mut ts = ProtoWriter::new();
+    ts.write_bytes_field(1, &lbl.into_bytes());
+    ts.write_bytes_field(2, &samp.into_bytes());
+    ts.write_varint_field(9, 1);
+    let mut wr = ProtoWriter::new();
+    wr.write_bytes_field(1, &ts.into_bytes());
+    wr.write_varint_field(9, 1);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/prometheus/api/v1/write")
+                .header("authorization", "Bearer compat-edge-key")
+                .body(Body::from(wr.into_bytes()))?,
+        )
+        .await?
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        buf.rows_for_table("MetricItemV3")[0]["name"],
+        "prometheus_metric"
+    );
+
+    // 2. Loki: missing streams array -> 400, severity label, proto unknown fields
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/loki/api/v1/push")
+                .header("authorization", "Bearer compat-edge-key")
+                .body(Body::from(r#"{"notStreams":[]}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/loki/api/v1/push")
+                .header("authorization", "Bearer compat-edge-key")
+                .body(Body::from(
+                    json!({"streams": [{"stream": {"severity": "WARN"}, "values": [["1700000000000000000", "sev log"]]}]})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    // Loki protobuf with unknown fields in Timestamp, Entry, Stream, PushRequest
+    let mut ts_p = ProtoWriter::new();
+    ts_p.write_varint_field(1, 1_700_000_000);
+    ts_p.write_varint_field(9, 1);
+    let mut ent_p = ProtoWriter::new();
+    ent_p.write_bytes_field(1, &ts_p.into_bytes());
+    ent_p.write_string_field(2, "proto unknown skip");
+    ent_p.write_varint_field(9, 1);
+    let mut st_p = ProtoWriter::new();
+    st_p.write_string_field(1, "{app=\"x\"}");
+    st_p.write_bytes_field(2, &ent_p.into_bytes());
+    st_p.write_varint_field(9, 1);
+    let mut pr_p = ProtoWriter::new();
+    pr_p.write_bytes_field(1, &st_p.into_bytes());
+    pr_p.write_varint_field(9, 1);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/loki/api/v1/push")
+                .header("authorization", "Bearer compat-edge-key")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(pr_p.into_bytes()))?,
+        )
+        .await?
+        .0,
+        StatusCode::NO_CONTENT
+    );
+
+    // 3. Splunk: malformed JSON array, numeric/msg/log/object events, raw with host+source, buffer 503
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/services/collector")
+                .header("authorization", "Splunk compat-edge-key")
+                .body(Body::from("[{bad"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/services/collector")
+                .header("authorization", "Splunk compat-edge-key")
+                .body(Body::from(
+                    json!([
+                        {"event": 12345},
+                        {"event": {"msg": "from-msg"}},
+                        {"event": {"log": "from-log"}},
+                        {"event": {"other": 1}}
+                    ])
+                    .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/services/collector/raw?host=h1&source=app.log")
+                .header("authorization", "Splunk compat-edge-key")
+                .body(Body::from("raw line 1\n"))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Splunk buffer 503 for logs, metrics, and raw
+    buf.set_backpressure(Some(503));
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/services/collector")
+                .header("authorization", "Splunk compat-edge-key")
+                .body(Body::from(r#"{"event":"log fail"}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/services/collector")
+                .header("authorization", "Splunk compat-edge-key")
+                .body(Body::from(
+                    r#"{"event":"metric","fields":{"metric_name":"m","_value":1}}"#
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/services/collector/raw")
+                .header("authorization", "Splunk compat-edge-key")
+                .body(Body::from("line fail"))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    buf.set_backpressure(None);
+
+    // 4. Datadog edge cases: x-oneuptime-token auth, bad JSON, primitive JSON, single check_run,
+    //    bare tags without ':', tracerPayloads + spans + traceId/spanId + single-object trace
+    for uri in [
+        "/datadog/api/v2/logs",
+        "/datadog/api/v1/series",
+        "/datadog/api/v2/series",
+        "/datadog/api/v1/check_run",
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("x-oneuptime-token", "compat-edge-key")
+                    .body(Body::from("not-json"))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/datadog/api/v2/logs")
+                .header("x-oneuptime-token", "compat-edge-key")
+                .body(Body::from("42"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/datadog/api/v1/check_run")
+                .header("dd-api-key", "compat-edge-key")
+                .body(Body::from(
+                    json!({"check": "db", "status": 0, "tags": ["prod", "env:us"]}).to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/datadog/api/v1/check_run")
+                .header("dd-api-key", "compat-edge-key")
+                .body(Body::from("123"))?,
+        )
+        .await?
+        .0,
+        StatusCode::ACCEPTED
+    );
+    // Datadog traces: tracerPayloads object with spans[] using traceId/spanId, and single span object
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/datadog/api/v0.2/traces")
+                .header("dd-api-key", "compat-edge-key")
+                .body(Body::from(
+                    json!({"tracerPayloads": [{"spans": [{"traceId": "t1", "spanId": "s1", "name": "op"}]}]})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/datadog/v0.5/traces")
+                .header("dd-api-key", "compat-edge-key")
+                .body(Body::from(json!({"name": "single-span"}).to_string()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // 5. Sentry edge cases: x-oneuptime-token fallback, auto event_id, malformed item header,
+    //    truncated payload, unknown item type, trailing newline
+    let env_unknown = "{}\n{\"type\":\"attachment\",\"length\":4}\n{}\n\n\n";
+    let (st_s, _, b_s) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/sentry/api/1/envelope")
+            .header("x-oneuptime-token", "compat-edge-key")
+            .body(Body::from(env_unknown))?,
+    )
+    .await?;
+    assert_eq!(st_s, StatusCode::OK);
+    assert!(!serde_json::from_slice::<Value>(&b_s)?["id"]
+        .as_str()
+        .unwrap_or("")
+        .is_empty());
+
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/sentry/api/1/envelope")
+                .header("x-oneuptime-token", "compat-edge-key")
+                .body(Body::from("{}\nnot-json-hdr\n"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/sentry/api/1/envelope")
+                .header("x-oneuptime-token", "compat-edge-key")
+                .body(Body::from("{}\n{\"type\":\"event\",\"length\":999}\nabc"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/sentry/api/1/store")
+                .header("x-oneuptime-token", "compat-edge-key")
+                .body(Body::from(json!({"message": "auto-id"}).to_string()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // 5b. Datadog unauthorized metadata/stats & shedding on logs/v1/v2
+    for uri in ["/datadog/intake", "/datadog/api/v0.2/stats"] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .body(Body::from("{}"))?,
+            )
+            .await?
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    state.shedding.set_shed(IngestSignal::Logs, Some(5));
+    state.shedding.set_shed(IngestSignal::Metrics, Some(5));
+    for uri in [
+        "/datadog/api/v2/logs",
+        "/datadog/api/v1/series",
+        "/datadog/api/v2/series",
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("dd-api-key", "compat-edge-key")
+                    .body(Body::from("{}"))?,
+            )
+            .await?
+            .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    state.shedding.set_shed(IngestSignal::Logs, None);
+    state.shedding.set_shed(IngestSignal::Metrics, None);
+
+    // 6. Ingestion disabled fast-path across every compatible endpoint
+    state.shedding.set_ingestion_disabled(true);
+    for (uri, expected) in [
+        ("/prometheus/api/v1/write", StatusCode::NO_CONTENT),
+        ("/loki/api/v1/push", StatusCode::NO_CONTENT),
+        ("/services/collector", StatusCode::OK),
+        ("/services/collector/raw", StatusCode::OK),
+        ("/datadog/api/v2/logs", StatusCode::ACCEPTED),
+        ("/datadog/api/v1/series", StatusCode::ACCEPTED),
+        ("/datadog/api/v2/series", StatusCode::ACCEPTED),
+        ("/datadog/api/beta/sketches", StatusCode::ACCEPTED),
+        ("/datadog/api/v1/check_run", StatusCode::ACCEPTED),
+        ("/datadog/api/v0.2/traces", StatusCode::OK),
+        ("/sentry/api/1/envelope", StatusCode::OK),
+        ("/sentry/api/1/store", StatusCode::OK),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .body(Body::from("{}"))?,
+            )
+            .await?
+            .0,
+            expected,
+            "ingestion disabled on {uri}"
+        );
+    }
+
+    Ok(())
+}

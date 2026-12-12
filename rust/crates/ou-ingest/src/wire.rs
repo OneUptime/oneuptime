@@ -1,0 +1,953 @@
+//! Wire-format primitives for `ou-ingest`:
+//! - Pure-Rust bounded Snappy block decoder (Prometheus Remote Write & Loki)
+//! - Pure-Rust zero-unsafe Protobuf wire reader & writer
+//! - Bounded gzip/deflate decompression
+//! - RFC 7578 `multipart/form-data` parser
+//! - Constant-time HMAC-SHA1 / HMAC-SHA256 / SHA-256 helpers
+//! - ClickHouse `JSONEachRow` batch writer helper
+
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use flate2::read::{GzDecoder, ZlibDecoder};
+use hmac::{Hmac, Mac};
+use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
+use serde_json::{json, Value};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use subtle::ConstantTimeEq;
+use thiserror::Error;
+use uuid::Uuid;
+
+/// Maximum recursion depth for nested protobuf messages.
+pub const MAX_PROTO_DEPTH: usize = 64;
+
+/// Maximum copy length of a single Snappy element (2- or 4-byte offset copy).
+const SNAPPY_MAX_COPY_LENGTH: usize = 64;
+
+/// Errors returned by wire-format decoders and encoders.
+#[derive(Debug, Error)]
+pub enum WireCodecError {
+    /// Snappy compressed block is malformed.
+    #[error("invalid snappy block: {0}")]
+    InvalidSnappy(String),
+    /// Decompressed output exceeded configured ceiling.
+    #[error("payload exceeds maximum size of {max_bytes} bytes")]
+    TooLarge {
+        /// Configured byte ceiling.
+        max_bytes: usize,
+    },
+    /// Unsupported `Content-Encoding`.
+    #[error("unsupported content encoding: {0}")]
+    UnsupportedEncoding(String),
+    /// Gzip or deflate decompression failed.
+    #[error("decompression failed: {0}")]
+    Decompression(String),
+    /// Malformed protobuf wire input.
+    #[error("invalid protobuf wire format: {0}")]
+    InvalidProtobuf(String),
+    /// Malformed multipart/form-data request.
+    #[error("invalid multipart body: {0}")]
+    InvalidMultipart(String),
+    /// ClickHouse ingest buffer write error.
+    #[error("ingest buffer error: {0}")]
+    Buffer(#[from] ClickHouseError),
+}
+
+// ============================================================================
+// 1. Bounded Snappy Block Decompressor (matches SnappyBlock.ts)
+// ============================================================================
+
+/// Reads the 32-bit varint uncompressed length preamble of a Snappy block.
+fn read_snappy_preamble(input: &[u8]) -> Result<(usize, usize), WireCodecError> {
+    let mut length: u64 = 0;
+    let mut shift: u32 = 0;
+    let mut pos: usize = 0;
+
+    loop {
+        let Some(&byte) = input.get(pos) else {
+            return Err(WireCodecError::InvalidSnappy(
+                "uncompressed length truncated".to_string(),
+            ));
+        };
+        if pos >= 5 {
+            return Err(WireCodecError::InvalidSnappy(
+                "uncompressed length exceeds 32-bit varint".to_string(),
+            ));
+        }
+        pos += 1;
+        length |= u64::from(byte & 0x7f) << shift;
+        shift += 7;
+        if (byte & 0x80) == 0 {
+            break;
+        }
+    }
+
+    if length > u64::from(u32::MAX) {
+        return Err(WireCodecError::InvalidSnappy(
+            "uncompressed length exceeds u32::MAX".to_string(),
+        ));
+    }
+
+    let len_usize = usize::try_from(length)
+        .map_err(|_| WireCodecError::InvalidSnappy("length overflow".to_string()))?;
+    Ok((len_usize, pos))
+}
+
+/// Decompresses a Snappy block-format buffer with strict pre-allocation bounds.
+pub fn snappy_decompress(input: &[u8], max_output_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
+    let (declared_len, mut in_pos) = read_snappy_preamble(input)?;
+    if declared_len > max_output_bytes {
+        return Err(WireCodecError::TooLarge {
+            max_bytes: max_output_bytes,
+        });
+    }
+
+    // No element emits more than 64 bytes per 3 input bytes (2-byte copy).
+    let remaining = input.len().saturating_sub(in_pos);
+    let max_possible = remaining.div_ceil(3).saturating_mul(SNAPPY_MAX_COPY_LENGTH);
+    if declared_len > max_possible {
+        return Err(WireCodecError::InvalidSnappy(
+            "declared length exceeds maximum representable output".to_string(),
+        ));
+    }
+
+    let mut output = vec![0u8; declared_len];
+    let mut out_pos: usize = 0;
+
+    while in_pos < input.len() {
+        let tag = input[in_pos];
+        in_pos += 1;
+        match tag & 0x03 {
+            0 => {
+                // Literal
+                let mut len = usize::from(tag >> 2);
+                if len >= 60 {
+                    let extra = len - 59;
+                    if in_pos.saturating_add(extra) > input.len() {
+                        return Err(WireCodecError::InvalidSnappy(
+                            "literal length truncated".to_string(),
+                        ));
+                    }
+                    let mut val: usize = 0;
+                    for i in 0..extra {
+                        val |= usize::from(input[in_pos + i]) << (8 * i);
+                    }
+                    in_pos += extra;
+                    len = val;
+                }
+                len = len.saturating_add(1);
+                if in_pos.saturating_add(len) > input.len() {
+                    return Err(WireCodecError::InvalidSnappy(
+                        "literal runs past end of input".to_string(),
+                    ));
+                }
+                if out_pos.saturating_add(len) > output.len() {
+                    return Err(WireCodecError::InvalidSnappy(
+                        "literal exceeds declared length".to_string(),
+                    ));
+                }
+                output[out_pos..out_pos + len].copy_from_slice(&input[in_pos..in_pos + len]);
+                in_pos += len;
+                out_pos += len;
+            }
+            1 => {
+                // Copy with 1-byte offset
+                let Some(&lo) = input.get(in_pos) else {
+                    return Err(WireCodecError::InvalidSnappy(
+                        "1-byte copy offset truncated".to_string(),
+                    ));
+                };
+                in_pos += 1;
+                let len = 4 + usize::from((tag >> 2) & 0x07);
+                let offset = (usize::from(tag >> 5) << 8) | usize::from(lo);
+                snappy_apply_copy(&mut output, &mut out_pos, offset, len)?;
+            }
+            2 => {
+                // Copy with 2-byte offset
+                if in_pos + 2 > input.len() {
+                    return Err(WireCodecError::InvalidSnappy(
+                        "2-byte copy offset truncated".to_string(),
+                    ));
+                }
+                let len = 1 + usize::from(tag >> 2);
+                let offset = usize::from(u16::from_le_bytes([input[in_pos], input[in_pos + 1]]));
+                in_pos += 2;
+                snappy_apply_copy(&mut output, &mut out_pos, offset, len)?;
+            }
+            _ => {
+                // Copy with 4-byte offset
+                if in_pos + 4 > input.len() {
+                    return Err(WireCodecError::InvalidSnappy(
+                        "4-byte copy offset truncated".to_string(),
+                    ));
+                }
+                let len = 1 + usize::from(tag >> 2);
+                let offset_u32 = u32::from_le_bytes([
+                    input[in_pos],
+                    input[in_pos + 1],
+                    input[in_pos + 2],
+                    input[in_pos + 3],
+                ]);
+                let offset = usize::try_from(offset_u32)
+                    .map_err(|_| WireCodecError::InvalidSnappy("offset overflow".to_string()))?;
+                in_pos += 4;
+                snappy_apply_copy(&mut output, &mut out_pos, offset, len)?;
+            }
+        }
+    }
+
+    if out_pos != output.len() {
+        return Err(WireCodecError::InvalidSnappy(format!(
+            "decoded {out_pos} bytes, expected {}",
+            output.len()
+        )));
+    }
+
+    Ok(output)
+}
+
+fn snappy_apply_copy(
+    output: &mut [u8],
+    out_pos: &mut usize,
+    offset: usize,
+    len: usize,
+) -> Result<(), WireCodecError> {
+    if offset == 0 || offset > *out_pos {
+        return Err(WireCodecError::InvalidSnappy(
+            "copy points before start of output".to_string(),
+        ));
+    }
+    if out_pos.saturating_add(len) > output.len() {
+        return Err(WireCodecError::InvalidSnappy(
+            "copy exceeds declared length".to_string(),
+        ));
+    }
+    let from = *out_pos - offset;
+    for i in 0..len {
+        let byte = output[from + i];
+        output[*out_pos + i] = byte;
+    }
+    *out_pos += len;
+    Ok(())
+}
+
+/// Encodes raw bytes into a valid Snappy block (literal chunks) — useful for
+/// wire-format round trips and protocol tests.
+pub fn snappy_compress_block(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() + 16);
+    // Write 32-bit varint uncompressed length
+    let mut len = input.len() as u64;
+    loop {
+        let mut byte = (len & 0x7f) as u8;
+        len >>= 7;
+        if len != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if len == 0 {
+            break;
+        }
+    }
+
+    if input.is_empty() {
+        return out;
+    }
+
+    let mut pos = 0;
+    while pos < input.len() {
+        let chunk_len = (input.len() - pos).min(65_536);
+        let len_minus_one = chunk_len - 1;
+        if len_minus_one < 60 {
+            out.push((len_minus_one as u8) << 2);
+        } else if len_minus_one <= 0xff {
+            out.push(60u8 << 2);
+            out.push(len_minus_one as u8);
+        } else {
+            out.push(61u8 << 2);
+            out.extend_from_slice(&(len_minus_one as u16).to_le_bytes());
+        }
+        out.extend_from_slice(&input[pos..pos + chunk_len]);
+        pos += chunk_len;
+    }
+    out
+}
+
+// ============================================================================
+// 2. Bounded Gzip / Deflate / HTTP Content-Encoding Decoding
+// ============================================================================
+
+/// Decompresses a gzip stream up to `max_bytes`, failing fast with `TooLarge`.
+pub fn gunzip_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
+    let decoder = GzDecoder::new(input);
+    read_bounded(decoder, max_bytes)
+}
+
+/// Decompresses a zlib/deflate stream up to `max_bytes`.
+pub fn inflate_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
+    let decoder = ZlibDecoder::new(input);
+    read_bounded(decoder, max_bytes)
+}
+
+fn read_bounded<R: Read>(reader: R, max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
+    let mut limited = reader.take(max_bytes.saturating_add(1) as u64);
+    let mut out = Vec::new();
+    limited
+        .read_to_end(&mut out)
+        .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+    if out.len() > max_bytes {
+        return Err(WireCodecError::TooLarge { max_bytes });
+    }
+    Ok(out)
+}
+
+/// Returns true if `bytes` start with the two-byte gzip magic header (`0x1f 0x8b`).
+pub fn is_gzip_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b
+}
+
+/// Decodes an HTTP body according to `Content-Encoding` (`identity`, `gzip`,
+/// `deflate`, or optional `snappy`) while enforcing wire and decoded byte caps.
+pub fn decode_http_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    max_wire_bytes: usize,
+    max_decoded_bytes: usize,
+    allow_snappy: bool,
+) -> Result<Vec<u8>, WireCodecError> {
+    if raw.len() > max_wire_bytes {
+        return Err(WireCodecError::TooLarge {
+            max_bytes: max_wire_bytes,
+        });
+    }
+    let encoding = header_str(headers, "content-encoding")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match encoding.as_str() {
+        "" | "identity" => {
+            if raw.len() > max_decoded_bytes {
+                return Err(WireCodecError::TooLarge {
+                    max_bytes: max_decoded_bytes,
+                });
+            }
+            Ok(raw.to_vec())
+        }
+        "gzip" | "x-gzip" => gunzip_bounded(raw, max_decoded_bytes),
+        "deflate" => inflate_bounded(raw, max_decoded_bytes),
+        "snappy" if allow_snappy => snappy_decompress(raw, max_decoded_bytes),
+        other => Err(WireCodecError::UnsupportedEncoding(other.to_string())),
+    }
+}
+
+// ============================================================================
+// 3. Minimal Zero-Unsafe Protobuf Wire Reader & Writer
+// ============================================================================
+
+/// Zero-unsafe bounded Protobuf wire reader.
+#[derive(Debug, Clone)]
+pub struct ProtoReader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> ProtoReader<'a> {
+    /// Creates a new `ProtoReader` over `buf`.
+    pub fn new(buf: &'a [u8]) -> Self {
+        Self {
+            buf,
+            pos: 0,
+            depth: 0,
+        }
+    }
+
+    fn with_depth(buf: &'a [u8], depth: usize) -> Result<Self, WireCodecError> {
+        if depth > MAX_PROTO_DEPTH {
+            return Err(WireCodecError::InvalidProtobuf(
+                "maximum nesting depth exceeded".to_string(),
+            ));
+        }
+        Ok(Self { buf, pos: 0, depth })
+    }
+
+    /// Returns true if there are unread bytes remaining.
+    pub fn has_remaining(&self) -> bool {
+        self.pos < self.buf.len()
+    }
+
+    /// Reads an unsigned 64-bit base-128 varint.
+    pub fn read_varint(&mut self) -> Result<u64, WireCodecError> {
+        let mut value: u64 = 0;
+        let mut shift: u32 = 0;
+        for _ in 0..10 {
+            let Some(&byte) = self.buf.get(self.pos) else {
+                return Err(WireCodecError::InvalidProtobuf(
+                    "unexpected EOF reading varint".to_string(),
+                ));
+            };
+            self.pos += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            if (byte & 0x80) == 0 {
+                return Ok(value);
+            }
+            shift += 7;
+        }
+        Err(WireCodecError::InvalidProtobuf(
+            "varint exceeds 10 bytes".to_string(),
+        ))
+    }
+
+    /// Reads a protobuf tag `(field_number, wire_type)`.
+    pub fn read_tag(&mut self) -> Result<(u32, u8), WireCodecError> {
+        let raw = self.read_varint()?;
+        let tag = u32::try_from(raw)
+            .map_err(|_| WireCodecError::InvalidProtobuf("tag overflows u32".to_string()))?;
+        let field = tag >> 3;
+        if field == 0 {
+            return Err(WireCodecError::InvalidProtobuf(
+                "field number 0 is invalid".to_string(),
+            ));
+        }
+        let wire_type = (tag & 0x07) as u8;
+        Ok((field, wire_type))
+    }
+
+    /// Reads a zigzag-encoded signed 64-bit integer (`sint64`).
+    pub fn read_sint64(&mut self) -> Result<i64, WireCodecError> {
+        let n = self.read_varint()?;
+        Ok(((n >> 1) as i64) ^ (-((n & 1) as i64)))
+    }
+
+    /// Reads a 64-bit IEEE-754 little-endian double (`wire_type == 1`).
+    pub fn read_f64(&mut self) -> Result<f64, WireCodecError> {
+        let slice = self.read_exact_slice(8)?;
+        Ok(f64::from_le_bytes([
+            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+        ]))
+    }
+
+    /// Reads a 64-bit unsigned fixed integer (`wire_type == 1`).
+    pub fn read_fixed64(&mut self) -> Result<u64, WireCodecError> {
+        let slice = self.read_exact_slice(8)?;
+        Ok(u64::from_le_bytes([
+            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+        ]))
+    }
+
+    /// Reads a 32-bit unsigned fixed integer (`wire_type == 5`).
+    pub fn read_fixed32(&mut self) -> Result<u32, WireCodecError> {
+        let slice = self.read_exact_slice(4)?;
+        Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    }
+
+    /// Reads a length-delimited byte slice (`wire_type == 2`).
+    pub fn read_bytes(&mut self) -> Result<&'a [u8], WireCodecError> {
+        let len_u64 = self.read_varint()?;
+        let len = usize::try_from(len_u64)
+            .map_err(|_| WireCodecError::InvalidProtobuf("length overflow".to_string()))?;
+        self.read_exact_slice(len)
+    }
+
+    /// Reads a UTF-8 string (`wire_type == 2`).
+    pub fn read_string(&mut self) -> Result<String, WireCodecError> {
+        let bytes = self.read_bytes()?;
+        String::from_utf8(bytes.to_vec())
+            .map_err(|e| WireCodecError::InvalidProtobuf(format!("invalid UTF-8 string: {e}")))
+    }
+
+    /// Reads a length-delimited embedded sub-message with incremented nesting depth.
+    pub fn read_submessage(&mut self) -> Result<ProtoReader<'a>, WireCodecError> {
+        let bytes = self.read_bytes()?;
+        ProtoReader::with_depth(bytes, self.depth + 1)
+    }
+
+    /// Skips an unknown field according to its wire type.
+    pub fn skip_field(&mut self, wire_type: u8) -> Result<(), WireCodecError> {
+        match wire_type {
+            0 => {
+                let _ = self.read_varint()?;
+                Ok(())
+            }
+            1 => {
+                let _ = self.read_exact_slice(8)?;
+                Ok(())
+            }
+            2 => {
+                let _ = self.read_bytes()?;
+                Ok(())
+            }
+            5 => {
+                let _ = self.read_exact_slice(4)?;
+                Ok(())
+            }
+            other => Err(WireCodecError::InvalidProtobuf(format!(
+                "unsupported wire type {other}"
+            ))),
+        }
+    }
+
+    fn read_exact_slice(&mut self, len: usize) -> Result<&'a [u8], WireCodecError> {
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or_else(|| WireCodecError::InvalidProtobuf("buffer offset overflow".to_string()))?;
+        if end > self.buf.len() {
+            return Err(WireCodecError::InvalidProtobuf(
+                "unexpected EOF in length-delimited field".to_string(),
+            ));
+        }
+        let slice = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(slice)
+    }
+}
+
+/// Zero-unsafe Protobuf wire encoder.
+#[derive(Debug, Default, Clone)]
+pub struct ProtoWriter {
+    buf: Vec<u8>,
+}
+
+impl ProtoWriter {
+    /// Creates an empty `ProtoWriter`.
+    pub fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+
+    /// Consumes the writer and returns the encoded bytes.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.buf
+    }
+
+    /// Appends a base-128 varint.
+    pub fn write_raw_varint(&mut self, mut value: u64) {
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            self.buf.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Appends a field tag `(field_number, wire_type)`.
+    pub fn write_tag(&mut self, field_number: u32, wire_type: u8) {
+        let tag = (u64::from(field_number) << 3) | u64::from(wire_type & 0x07);
+        self.write_raw_varint(tag);
+    }
+
+    /// Appends a varint field (`wire_type = 0`).
+    pub fn write_varint_field(&mut self, field_number: u32, value: u64) {
+        self.write_tag(field_number, 0);
+        self.write_raw_varint(value);
+    }
+
+    /// Appends a double field (`wire_type = 1`).
+    pub fn write_f64_field(&mut self, field_number: u32, value: f64) {
+        self.write_tag(field_number, 1);
+        self.buf.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Appends a length-delimited byte field (`wire_type = 2`).
+    pub fn write_bytes_field(&mut self, field_number: u32, bytes: &[u8]) {
+        self.write_tag(field_number, 2);
+        self.write_raw_varint(bytes.len() as u64);
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// Appends a UTF-8 string field (`wire_type = 2`).
+    pub fn write_string_field(&mut self, field_number: u32, value: &str) {
+        self.write_bytes_field(field_number, value.as_bytes());
+    }
+}
+
+// ============================================================================
+// 4. Pure-Rust RFC 7578 Multipart Form Parser
+// ============================================================================
+
+/// A file part extracted from a `multipart/form-data` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultipartFile {
+    /// Form field name.
+    pub field_name: String,
+    /// Original filename reported in `Content-Disposition`.
+    pub file_name: String,
+    /// Raw file bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// Parsed fields and file parts of a `multipart/form-data` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedMultipart {
+    /// Non-file text fields `(name, value)`.
+    pub fields: Vec<(String, String)>,
+    /// Uploaded file parts.
+    pub files: Vec<MultipartFile>,
+}
+
+impl ParsedMultipart {
+    /// Returns the first trimmed text value for `name`.
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Extracts the `boundary=` parameter from a `Content-Type: multipart/form-data; ...` header.
+pub fn extract_multipart_boundary(content_type: &str) -> Option<String> {
+    let lower = content_type.to_ascii_lowercase();
+    if !lower.contains("multipart/form-data") {
+        return None;
+    }
+    for part in content_type.split(';').skip(1) {
+        let trimmed = part.trim();
+        if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("boundary=") {
+            let val = trimmed[9..].trim().trim_matches('"');
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Parses a `multipart/form-data` payload into text fields and file parts.
+pub fn parse_multipart_form(
+    content_type: &str,
+    body: &[u8],
+    max_files: usize,
+) -> Result<ParsedMultipart, WireCodecError> {
+    let boundary = extract_multipart_boundary(content_type).ok_or_else(|| {
+        WireCodecError::InvalidMultipart("missing multipart/form-data boundary".to_string())
+    })?;
+
+    let delimiter = format!("--{boundary}").into_bytes();
+    let mut result = ParsedMultipart::default();
+    let mut pos = find_subsequence(body, &delimiter, 0).ok_or_else(|| {
+        WireCodecError::InvalidMultipart("opening boundary not found".to_string())
+    })?;
+
+    loop {
+        pos += delimiter.len();
+        if body.get(pos..pos + 2) == Some(b"--") {
+            break;
+        }
+        if body.get(pos..pos + 2) == Some(b"\r\n") {
+            pos += 2;
+        } else if body.get(pos) == Some(&b'\n') {
+            pos += 1;
+        } else {
+            return Err(WireCodecError::InvalidMultipart(
+                "malformed boundary separator".to_string(),
+            ));
+        }
+
+        let next_delim = find_subsequence(body, &delimiter, pos).ok_or_else(|| {
+            WireCodecError::InvalidMultipart("closing boundary not found".to_string())
+        })?;
+        let mut part_end = next_delim;
+        if part_end >= 2 && body.get(part_end - 2..part_end) == Some(b"\r\n") {
+            part_end -= 2;
+        } else if part_end >= 1 && body.get(part_end - 1) == Some(&b'\n') {
+            part_end -= 1;
+        }
+
+        let part = &body[pos..part_end];
+        let (header_bytes, payload) = if let Some(sep) = find_subsequence(part, b"\r\n\r\n", 0) {
+            (&part[..sep], &part[sep + 4..])
+        } else if let Some(sep) = find_subsequence(part, b"\n\n", 0) {
+            (&part[..sep], &part[sep + 2..])
+        } else {
+            return Err(WireCodecError::InvalidMultipart(
+                "part missing header separator".to_string(),
+            ));
+        };
+
+        let header_str = std::str::from_utf8(header_bytes).map_err(|_| {
+            WireCodecError::InvalidMultipart("part headers are not valid UTF-8".to_string())
+        })?;
+        let (field_name, file_name) = parse_content_disposition(header_str)?;
+
+        if let Some(fname) = file_name {
+            if result.files.len() >= max_files {
+                return Err(WireCodecError::TooLarge {
+                    max_bytes: max_files,
+                });
+            }
+            result.files.push(MultipartFile {
+                field_name,
+                file_name: fname,
+                bytes: payload.to_vec(),
+            });
+        } else {
+            let text = String::from_utf8_lossy(payload).into_owned();
+            result.fields.push((field_name, text));
+        }
+
+        pos = next_delim;
+    }
+
+    Ok(result)
+}
+
+fn find_subsequence(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    if needle.is_empty() || start >= haystack.len() {
+        return None;
+    }
+    haystack[start..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|idx| start + idx)
+}
+
+fn parse_content_disposition(headers: &str) -> Result<(String, Option<String>), WireCodecError> {
+    let mut name: Option<String> = None;
+    let mut filename: Option<String> = None;
+
+    for line in headers.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-disposition") {
+                for param in v.split(';').skip(1) {
+                    let trimmed = param.trim();
+                    if let Some((pk, pv)) = trimmed.split_once('=') {
+                        let pk_lower = pk.trim().to_ascii_lowercase();
+                        let cleaned = pv.trim().trim_matches('"').to_string();
+                        if pk_lower == "name" {
+                            name = Some(cleaned);
+                        } else if pk_lower == "filename" {
+                            filename = Some(cleaned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let field_name = name.ok_or_else(|| {
+        WireCodecError::InvalidMultipart("part missing Content-Disposition name".to_string())
+    })?;
+    Ok((field_name, filename))
+}
+
+// ============================================================================
+// 5. Constant-Time Crypto & Signature Verification
+// ============================================================================
+
+/// Constant-time equality comparison on arbitrary byte slices.
+pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}
+
+/// Lowercase hex-encoded SHA-256 digest of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex::encode(digest)
+}
+
+/// Lowercase hex-encoded HMAC-SHA1 of `payload` keyed by `secret`.
+pub fn hmac_sha1_hex(secret: &[u8], payload: &[u8]) -> String {
+    type HmacSha1 = Hmac<Sha1>;
+    // HMAC accepts keys of any length; new_from_slice only fails for fixed-size primitives.
+    if let Ok(mut mac) = HmacSha1::new_from_slice(secret) {
+        mac.update(payload);
+        hex::encode(mac.finalize().into_bytes())
+    } else {
+        String::new()
+    }
+}
+
+/// Constant-time verification of a hex-encoded HMAC-SHA1 signature.
+pub fn verify_hmac_sha1_hex(secret: &[u8], payload: &[u8], presented_hex: &str) -> bool {
+    let cleaned = presented_hex.trim();
+    let Ok(presented) = hex::decode(cleaned) else {
+        return false;
+    };
+    type HmacSha1 = Hmac<Sha1>;
+    let Ok(mut mac) = HmacSha1::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(payload);
+    let expected = mac.finalize().into_bytes();
+    ct_eq_bytes(&expected, &presented)
+}
+
+/// Lowercase hex-encoded HMAC-SHA256 of `payload` keyed by `secret`.
+pub fn hmac_sha256_hex(secret: &[u8], payload: &[u8]) -> String {
+    type HmacSha256 = Hmac<Sha256>;
+    if let Ok(mut mac) = HmacSha256::new_from_slice(secret) {
+        mac.update(payload);
+        hex::encode(mac.finalize().into_bytes())
+    } else {
+        String::new()
+    }
+}
+
+/// Constant-time verification of a hex-encoded HMAC-SHA256 signature (optional `sha256=` prefix).
+pub fn verify_hmac_sha256_hex(secret: &[u8], payload: &[u8], presented_sig: &str) -> bool {
+    let cleaned = presented_sig.trim();
+    let hex_part = cleaned
+        .strip_prefix("sha256=")
+        .or_else(|| cleaned.strip_prefix("SHA256="))
+        .unwrap_or(cleaned);
+    let Ok(presented) = hex::decode(hex_part) else {
+        return false;
+    };
+    type HmacSha256 = Hmac<Sha256>;
+    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
+        return false;
+    };
+    mac.update(payload);
+    let expected = mac.finalize().into_bytes();
+    ct_eq_bytes(&expected, &presented)
+}
+
+// ============================================================================
+// 6. HTTP Header, Auth Extraction & ClickHouse Batch Helpers
+// ============================================================================
+
+/// Reads a UTF-8 header value by case-insensitive name.
+pub fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+/// Extracts `<token>` from `Authorization: Bearer <token>`.
+pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    let auth = header_str(headers, "authorization")?.trim();
+    if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
+        let token = auth[7..].trim();
+        if !token.is_empty() {
+            return Some(token.to_string());
+        }
+    }
+    None
+}
+
+/// Extracts `(username, password)` from `Authorization: Basic <base64>`.
+pub fn extract_basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
+    let auth = header_str(headers, "authorization")?.trim();
+    if auth.len() <= 6 || !auth[..6].eq_ignore_ascii_case("basic ") {
+        return None;
+    }
+    let decoded = BASE64_STD.decode(auth[6..].trim()).ok()?;
+    let text = String::from_utf8(decoded).ok()?;
+    let (user, pass) = text.split_once(':')?;
+    Some((user.to_string(), pass.to_string()))
+}
+
+/// Extracts a token from `Authorization: Splunk <token>`.
+pub fn extract_splunk_token(headers: &HeaderMap) -> Option<String> {
+    let auth = header_str(headers, "authorization")?.trim();
+    if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("splunk ") {
+        let token = auth[7..].trim();
+        if !token.is_empty() {
+            return Some(token.to_string());
+        }
+    }
+    None
+}
+
+/// Validates whether `s` is a well-formed RFC 4122 UUID.
+pub fn is_valid_uuid(s: &str) -> bool {
+    Uuid::parse_str(s.trim()).is_ok()
+}
+
+/// Writes `rows` as ClickHouse `JSONEachRow` NDJSON into an `ou_db_ch::IngestBuffer`.
+pub async fn write_ch_rows(
+    buffer: &dyn IngestBuffer,
+    table: &str,
+    rows: &[Value],
+) -> Result<(), ClickHouseError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut payload = Vec::with_capacity(rows.len() * 128);
+    for row in rows {
+        let line = serde_json::to_string(row)
+            .map_err(|e| ClickHouseError::Protocol(format!("json encode failed: {e}")))?;
+        payload.extend_from_slice(line.as_bytes());
+        payload.push(b'\n');
+    }
+    buffer
+        .append(&WalRecord {
+            table: table.to_string(),
+            payload,
+        })
+        .await
+}
+
+/// Builds a JSON `{ "message": ... }` error response with the given HTTP status.
+pub fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "message": message.into() }))).into_response()
+}
+
+/// Builds a JSON `{ "message": ... }` error response with a `Retry-After` header.
+pub fn json_error_with_retry_after(
+    status: StatusCode,
+    message: impl Into<String>,
+    retry_after_seconds: u64,
+) -> Response {
+    let mut resp = json_error(status, message);
+    if let Ok(val) = HeaderValue::from_str(&retry_after_seconds.max(1).to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
+/// Maps a [`WireCodecError`] into a standard JSON HTTP error response.
+pub fn map_wire_codec_error(err: WireCodecError) -> Response {
+    match err {
+        WireCodecError::TooLarge { max_bytes } => json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("Payload exceeds maximum size of {max_bytes} bytes."),
+        ),
+        WireCodecError::UnsupportedEncoding(enc) => json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("Unsupported Content-Encoding: {enc}."),
+        ),
+        WireCodecError::Buffer(_) => {
+            json_error_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, "Ingest buffer busy.", 5)
+        }
+        other => json_error(StatusCode::BAD_REQUEST, other.to_string()),
+    }
+}
+
+/// Decodes an HTTP request body (respecting `Content-Encoding` and max sizes),
+/// mapping codec errors directly to standard HTTP error responses.
+pub fn decode_body_http(
+    headers: &HeaderMap,
+    raw: &[u8],
+    max_wire_bytes: usize,
+    max_decoded_bytes: usize,
+    allow_snappy: bool,
+) -> Result<Vec<u8>, Response> {
+    decode_http_body(
+        headers,
+        raw,
+        max_wire_bytes,
+        max_decoded_bytes,
+        allow_snappy,
+    )
+    .map_err(map_wire_codec_error)
+}
+
+/// Writes ClickHouse `JSONEachRow` records via `IngestBuffer`, returning `503`
+/// with `Retry-After: 5` on buffer failure.
+pub async fn write_rows_http(
+    buffer: &dyn IngestBuffer,
+    table: &str,
+    rows: &[Value],
+) -> Result<(), Response> {
+    write_ch_rows(buffer, table, rows)
+        .await
+        .map_err(|err| map_wire_codec_error(WireCodecError::Buffer(err)))
+}

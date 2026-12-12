@@ -1,0 +1,2981 @@
+use axum::body::{Body, Bytes};
+use axum::http::{Method, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use http_body_util::BodyExt;
+use ou_ingest::auth::{
+    CloudStreamConnection, IngestSignal, IoTDeviceCredential, OidcClaims,
+    ProductAnalyticsAppPolicy, TelemetryKeyPolicy, TelemetryState,
+};
+use ou_ingest::secondary::{
+    self, parse_syslog_message, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener,
+    FIREHOSE_MAX_WIRE_BYTES, MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED,
+    MQTT_CONNACK_BAD_CREDENTIALS, MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES,
+    PRODUCT_ANALYTICS_MAX_BATCH_BYTES, PUBSUB_MAX_WIRE_BYTES,
+};
+use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn send(
+    app: &axum::Router,
+    req: Request<Body>,
+) -> Result<(StatusCode, axum::http::HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
+    Ok((status, headers, bytes))
+}
+
+#[tokio::test]
+async fn fluent_and_syslog_http_udp_tcp_ingest() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "sec-key"));
+    let app = secondary::router(state.clone());
+
+    // 1. Fluent: JSON object, array, concatenated JSON stream, NDJSON, text/plain, gzip, msgpack 400
+    for (ct, body) in [
+        (
+            "application/json",
+            r#"{"message":"obj log","level":"warn"}"#,
+        ),
+        ("application/json", r#"[{"log":"arr1"},{"msg":"arr2"}]"#),
+        ("application/json", r#"{"message":"s1"}{"message":"s2"}"#),
+        (
+            "application/x-ndjson",
+            "{\"message\":\"nd1\"}\nplain line\n",
+        ),
+        ("text/plain", "line a\nline b\n"),
+    ] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/telemetry/fluentd/v1/logs")
+            .header("x-oneuptime-token", "sec-key")
+            .header("content-type", ct)
+            .body(Body::from(body))?;
+        assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+    }
+
+    // Gzip Fluent body
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(br#"{"message":"gz fluent"}"#)?;
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/fluentd/v1/logs")
+        .header("x-oneuptime-token", "sec-key")
+        .header("content-type", "application/json")
+        .header("content-encoding", "gzip")
+        .body(Body::from(gz.finish()?))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+
+    // Reject msgpack with 400
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/fluentd/v1/logs")
+        .header("x-oneuptime-token", "sec-key")
+        .header("content-type", "application/x-msgpack")
+        .body(Body::from(vec![0x81, 0xa1, b'a', 0x01]))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::BAD_REQUEST);
+
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 10);
+
+    // 2. Syslog parser (RFC 5424 with escaped SD, RFC 3164 with host/tag/pid, no-host tag, CEF, key=value, raw)
+    let rfc5424 = parse_syslog_message(
+        "<165>1 2026-03-01T12:00:00Z host1 myapp 1234 ID47 [exampleSDID@32473 iut=\"3\" msg=\"a\\\"b\\\\c\\]d\"] \u{feff}BOM message",
+    )
+    .ok_or("parse 5424")?;
+    assert_eq!(rfc5424.facility, Some(20));
+    assert_eq!(rfc5424.severity, Some(5));
+    assert_eq!(rfc5424.version, Some(1));
+    assert_eq!(rfc5424.hostname.as_deref(), Some("host1"));
+    assert_eq!(rfc5424.app_name.as_deref(), Some("myapp"));
+    assert_eq!(rfc5424.proc_id.as_deref(), Some("1234"));
+    assert_eq!(rfc5424.msg_id.as_deref(), Some("ID47"));
+    assert_eq!(rfc5424.message, "BOM message");
+    assert_eq!(
+        rfc5424
+            .structured_data
+            .get("exampleSDID@32473")
+            .and_then(|m| m.get("msg"))
+            .map(String::as_str),
+        Some("a\"b\\c]d")
+    );
+
+    let rfc3164 = parse_syslog_message("<34>Oct 11 22:14:15 mymachine su[42]: 'su root' failed")
+        .ok_or("parse 3164")?;
+    assert_eq!(rfc3164.hostname.as_deref(), Some("mymachine"));
+    assert_eq!(rfc3164.app_name.as_deref(), Some("su"));
+    assert_eq!(rfc3164.proc_id.as_deref(), Some("42"));
+    assert_eq!(rfc3164.message, "'su root' failed");
+
+    let no_host = parse_syslog_message("<14>May 29 12:17:20 SNTP[7]: sync ok").ok_or("no_host")?;
+    assert_eq!(no_host.hostname, None);
+    assert_eq!(no_host.app_name.as_deref(), Some("SNTP"));
+
+    let cef = parse_syslog_message("<14>May 29 12:17:20 fw1 CEF:0|Vendor|Prod|1.0|100|Login|5|")
+        .ok_or("cef")?;
+    assert_eq!(cef.hostname.as_deref(), Some("fw1"));
+    assert!(cef.message.starts_with("CEF:0|"));
+
+    let kv =
+        parse_syslog_message("<14>May 29 12:17:20 fw1 action=allow src=10.0.0.1").ok_or("kv")?;
+    assert_eq!(kv.app_name, None);
+    assert!(kv.message.contains("action=allow"));
+
+    assert!(parse_syslog_message("   ").is_none());
+    assert!(parse_syslog_message("plain fallback line").is_some());
+
+    // HTTP Syslog
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/syslog/v1/logs")
+        .header("x-oneuptime-token", "sec-key")
+        .body(Body::from(
+            "<165>1 2026-03-01T12:00:00Z h1 app - - - hello http syslog\n",
+        ))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+
+    // Live UDP & TCP Syslog listeners
+    let listener_buf = Arc::new(ou_ingest::auth::MemoryIngestBuffer::new());
+    let syslog_srv = Arc::new(SyslogListener::new("proj-1", listener_buf.clone()));
+    let _ = format!("{syslog_srv:?}");
+
+    let udp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+    let udp_addr = udp_sock.local_addr()?;
+    let (udp_tx, udp_rx) = tokio::sync::oneshot::channel();
+    let udp_srv = Arc::clone(&syslog_srv);
+    let udp_task = tokio::spawn(async move {
+        let _ = udp_srv.serve_udp(udp_sock, udp_rx).await;
+    });
+    let udp_client = UdpSocket::bind("127.0.0.1:0").await?;
+    udp_client
+        .send_to(
+            b"<134>1 2026-03-01T12:00:00Z u1 app - - - udp msg\n",
+            udp_addr,
+        )
+        .await?;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let _ = udp_tx.send(());
+    let _ = udp_task.await;
+
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp_addr = tcp_listener.local_addr()?;
+    let (tcp_tx, tcp_rx) = tokio::sync::oneshot::channel();
+    let tcp_srv = Arc::clone(&syslog_srv);
+    let tcp_task = tokio::spawn(async move {
+        let _ = tcp_srv.serve_tcp(tcp_listener, tcp_rx).await;
+    });
+    let mut tcp_client = TcpStream::connect(tcp_addr).await?;
+    let octet_msg = b"<134>1 2026-03-01T12:00:00Z t1 app - - - octet msg";
+    let framed = format!("{} ", octet_msg.len());
+    tcp_client.write_all(framed.as_bytes()).await?;
+    tcp_client.write_all(octet_msg).await?;
+    tcp_client
+        .write_all(b"<34>Oct 11 22:14:15 h2 sshd: line framed tcp\n")
+        .await?;
+    tcp_client.shutdown().await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = tcp_tx.send(());
+    let _ = tcp_task.await;
+
+    assert_eq!(listener_buf.rows_for_table("LogItemV3").len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn mqtt_v311_broker_tcp_and_websocket_auth_revocation_will_and_device_scope() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    let server_key_id = "11111111-1111-4111-8111-111111111111";
+    let server_secret = "22222222-2222-4222-8222-222222222222";
+    let browser_secret = "33333333-3333-4333-8333-333333333333";
+    let dev_cred_id = "44444444-4444-4444-8444-444444444444";
+    let dev_secret = "55555555-5555-4555-8555-555555555555";
+
+    store.upsert_key(TelemetryKeyPolicy::server(
+        server_key_id,
+        "proj-1",
+        server_secret,
+    ));
+    store.upsert_key(TelemetryKeyPolicy::browser(
+        "66666666-6666-4666-8666-666666666666",
+        "proj-1",
+        browser_secret,
+    ));
+    store.upsert_iot_device(IoTDeviceCredential::new(
+        dev_cred_id,
+        "proj-1",
+        "sensors",
+        "therm-1",
+        dev_secret,
+    ));
+
+    // Codec round-trip check
+    for pkt in [
+        MqttPacket::PingReq,
+        MqttPacket::PingResp,
+        MqttPacket::Disconnect,
+        MqttPacket::ConnAck {
+            session_present: false,
+            return_code: 0,
+        },
+        MqttPacket::PubAck { packet_id: 7 },
+        MqttPacket::SubAck {
+            packet_id: 9,
+            return_codes: vec![MQTT_SUBACK_FAILURE],
+        },
+    ] {
+        let enc = pkt.encode();
+        let (dec, used) = MqttPacket::decode(&enc).map_err(|e| e.to_string())?;
+        assert_eq!(dec, pkt);
+        assert_eq!(used, enc.len());
+    }
+
+    let broker = Arc::new(MqttBroker::new(store.clone(), buffer.clone(), 2));
+    let _ = format!("{broker:?}");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (tx_stop, rx_stop) = tokio::sync::oneshot::channel();
+    let broker_srv = Arc::clone(&broker);
+    let srv_task = tokio::spawn(async move {
+        let _ = broker_srv.serve_tcp(listener, rx_stop).await;
+    });
+
+    // 1. Bad credentials & Browser key -> CONNACK rc=4
+    for bad_pass in ["wrong-key", browser_secret] {
+        let mut s = TcpStream::connect(addr).await?;
+        let conn = MqttPacket::Connect {
+            client_id: "c-bad".to_string(),
+            username: None,
+            password: Some(bad_pass.as_bytes().to_vec()),
+            will: None,
+            keep_alive: 30,
+        };
+        s.write_all(&conn.encode()).await?;
+        let mut resp = [0u8; 4];
+        s.read_exact(&mut resp).await?;
+        let (ack, _) = MqttPacket::decode(&resp)?;
+        assert_eq!(
+            ack,
+            MqttPacket::ConnAck {
+                session_present: false,
+                return_code: MQTT_CONNACK_BAD_CREDENTIALS
+            }
+        );
+    }
+
+    // 2. Server key session: CONNECT rc=0, PUBLISH QoS 1 -> PUBACK, PINGREQ -> PINGRESP, SUBSCRIBE -> SUBACK 0x80, ungraceful close -> Last Will!
+    {
+        let mut s = TcpStream::connect(addr).await?;
+        let conn = MqttPacket::Connect {
+            client_id: "gw-1".to_string(),
+            username: None,
+            password: Some(server_secret.as_bytes().to_vec()),
+            will: Some((
+                "oneuptime/sensors/gw-1/status".to_string(),
+                b"offline".to_vec(),
+            )),
+            keep_alive: 30,
+        };
+        s.write_all(&conn.encode()).await?;
+        let mut ack_buf = [0u8; 4];
+        s.read_exact(&mut ack_buf).await?;
+        assert_eq!(
+            MqttPacket::decode(&ack_buf)?.0,
+            MqttPacket::ConnAck {
+                session_present: false,
+                return_code: MQTT_CONNACK_ACCEPTED
+            }
+        );
+
+        // QoS 1 JSON metrics publish -> PUBACK
+        let pub1 = MqttPacket::Publish {
+            topic: "oneuptime/sensors/gw-1/metrics".to_string(),
+            qos: 1,
+            packet_id: Some(11),
+            payload: br#"{"temp_c":23.5,"humidity":45}"#.to_vec(),
+        };
+        s.write_all(&pub1.encode()).await?;
+        let mut pa = [0u8; 4];
+        s.read_exact(&mut pa).await?;
+        assert_eq!(
+            MqttPacket::decode(&pa)?.0,
+            MqttPacket::PubAck { packet_id: 11 }
+        );
+
+        // PINGREQ -> PINGRESP
+        s.write_all(&MqttPacket::PingReq.encode()).await?;
+        let mut pr = [0u8; 2];
+        s.read_exact(&mut pr).await?;
+        assert_eq!(MqttPacket::decode(&pr)?.0, MqttPacket::PingResp);
+
+        // SUBSCRIBE -> SUBACK denied (0x80)
+        let sub = MqttPacket::Subscribe {
+            packet_id: 22,
+            topics: vec!["oneuptime/#".to_string(), "other/topic".to_string()],
+        };
+        s.write_all(&sub.encode()).await?;
+        let mut sa = [0u8; 6];
+        s.read_exact(&mut sa).await?;
+        assert_eq!(
+            MqttPacket::decode(&sa)?.0,
+            MqttPacket::SubAck {
+                packet_id: 22,
+                return_codes: vec![MQTT_SUBACK_FAILURE, MQTT_SUBACK_FAILURE]
+            }
+        );
+        // Drop socket WITHOUT DISCONNECT -> triggers Last Will (`iot_device_up = 0.0`)
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let rows = buffer.rows_for_table("MetricItemV3");
+    assert!(rows.iter().any(|r| r["name"] == "temp_c"));
+    assert!(rows
+        .iter()
+        .any(|r| r["name"] == "iot_device_up" && r["value"] == 0.0));
+
+    // 3. Per-device auth + topic isolation + mid-session revocation + max_connections rc=3
+    let mut dev1 = TcpStream::connect(addr).await?;
+    dev1.write_all(
+        &MqttPacket::Connect {
+            client_id: "therm-1".to_string(),
+            username: Some(dev_cred_id.to_string()),
+            password: Some(dev_secret.as_bytes().to_vec()),
+            will: None,
+            keep_alive: 30,
+        }
+        .encode(),
+    )
+    .await?;
+    let mut ack1 = [0u8; 4];
+    dev1.read_exact(&mut ack1).await?;
+    assert_eq!(ack1[3], MQTT_CONNACK_ACCEPTED);
+
+    // Open 2nd connection to saturate max_connections=2, then 3rd gets CONNACK rc=3!
+    let mut dev2 = TcpStream::connect(addr).await?;
+    dev2.write_all(
+        &MqttPacket::Connect {
+            client_id: "gw-2".to_string(),
+            username: None,
+            password: Some(server_secret.as_bytes().to_vec()),
+            will: None,
+            keep_alive: 30,
+        }
+        .encode(),
+    )
+    .await?;
+    let mut ack2 = [0u8; 4];
+    dev2.read_exact(&mut ack2).await?;
+    assert_eq!(ack2[3], MQTT_CONNACK_ACCEPTED);
+    assert_eq!(broker.active_connections(), 2);
+
+    let mut over = TcpStream::connect(addr).await?;
+    over.write_all(
+        &MqttPacket::Connect {
+            client_id: "gw-over".to_string(),
+            username: None,
+            password: Some(server_secret.as_bytes().to_vec()),
+            will: None,
+            keep_alive: 30,
+        }
+        .encode(),
+    )
+    .await?;
+    let mut ack_over = [0u8; 4];
+    over.read_exact(&mut ack_over).await?;
+    assert_eq!(ack_over[3], MQTT_CONNACK_UNAVAILABLE);
+
+    // Device publishes in-scope numeric metric (accepted) and out-of-scope topic (dropped)
+    let before_count = buffer.rows_for_table("MetricItemV3").len();
+    dev1.write_all(
+        &MqttPacket::Publish {
+            topic: "oneuptime/sensors/therm-1/battery".to_string(),
+            qos: 1,
+            packet_id: Some(30),
+            payload: b"87.5".to_vec(),
+        }
+        .encode(),
+    )
+    .await?;
+    let mut pa_ok = [0u8; 4];
+    dev1.read_exact(&mut pa_ok).await?;
+    assert_eq!(
+        MqttPacket::decode(&pa_ok)?.0,
+        MqttPacket::PubAck { packet_id: 30 }
+    );
+
+    dev1.write_all(
+        &MqttPacket::Publish {
+            topic: "oneuptime/other-fleet/therm-1/battery".to_string(),
+            qos: 1,
+            packet_id: Some(31),
+            payload: b"99.0".to_vec(),
+        }
+        .encode(),
+    )
+    .await?;
+    let mut pa_drop = [0u8; 4];
+    dev1.read_exact(&mut pa_drop).await?;
+    assert_eq!(
+        buffer.rows_for_table("MetricItemV3").len(),
+        before_count + 1
+    );
+
+    // Revoke device credential mid-session -> next PUBLISH closes connection cleanly
+    let mut revoked_cred =
+        IoTDeviceCredential::new(dev_cred_id, "proj-1", "sensors", "therm-1", dev_secret);
+    revoked_cred.enabled = false;
+    store.upsert_iot_device(revoked_cred);
+    dev1.write_all(
+        &MqttPacket::Publish {
+            topic: "oneuptime/sensors/therm-1/battery".to_string(),
+            qos: 1,
+            packet_id: Some(32),
+            payload: b"50".to_vec(),
+        }
+        .encode(),
+    )
+    .await?;
+    let mut eof_buf = [0u8; 4];
+    assert_eq!(dev1.read(&mut eof_buf).await?, 0);
+
+    // Clean DISCONNECT on dev2
+    dev2.write_all(&MqttPacket::Disconnect.encode()).await?;
+    let _ = tx_stop.send(());
+    let _ = srv_task.await;
+
+    // 4. WebSocket `/mqtt` upgrade over live Axum server
+    let ws_app = secondary::router_with_mqtt(
+        state,
+        Arc::new(MqttBroker::new(store.clone(), buffer.clone(), 16)),
+    );
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ws_addr = ws_listener.local_addr()?;
+    let (ws_stop_tx, ws_stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let ws_task = tokio::spawn(async move {
+        let _ = axum::serve(ws_listener, ws_app)
+            .with_graceful_shutdown(async move {
+                let _ = ws_stop_rx.await;
+            })
+            .await;
+    });
+
+    // Minimal RFC 6455 masked binary frame test against GET /mqtt
+    let mut ws_stream = TcpStream::connect(ws_addr).await?;
+    let upgrade_req = format!(
+        "GET /mqtt HTTP/1.1\r\nHost: {ws_addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n"
+    );
+    ws_stream.write_all(upgrade_req.as_bytes()).await?;
+    let mut hdr_buf = [0u8; 512];
+    let n = ws_stream.read(&mut hdr_buf).await?;
+    let hdr_text = std::str::from_utf8(&hdr_buf[..n])?;
+    assert!(hdr_text.contains("101 Switching Protocols"));
+
+    // Send masked binary WebSocket frame carrying MQTT CONNECT
+    let conn_bytes = MqttPacket::Connect {
+        client_id: "ws-client".to_string(),
+        username: None,
+        password: Some(server_secret.as_bytes().to_vec()),
+        will: None,
+        keep_alive: 30,
+    }
+    .encode();
+    ws_stream
+        .write_all(&ws_masked_binary_frame(&conn_bytes))
+        .await?;
+    let mut ws_ack = [0u8; 16];
+    let rn = ws_stream.read(&mut ws_ack).await?;
+    assert!(rn >= 6);
+    assert_eq!(&ws_ack[2..6], &[0x20, 0x02, 0x00, MQTT_CONNACK_ACCEPTED]);
+
+    let pub_bytes = MqttPacket::Publish {
+        topic: "oneuptime/sensors/ws-1/status".to_string(),
+        qos: 1,
+        packet_id: Some(77),
+        payload: b"online".to_vec(),
+    }
+    .encode();
+    ws_stream
+        .write_all(&ws_masked_binary_frame(&pub_bytes))
+        .await?;
+    let mut ws_pa = [0u8; 16];
+    let rn2 = ws_stream.read(&mut ws_pa).await?;
+    assert!(rn2 >= 6);
+    assert_eq!(
+        MqttPacket::decode(&ws_pa[2..6])?.0,
+        MqttPacket::PubAck { packet_id: 77 }
+    );
+    ws_stream
+        .write_all(&ws_masked_binary_frame(&MqttPacket::Disconnect.encode()))
+        .await?;
+
+    // Second WS session: CONNECT with Last Will + ungraceful WS Close frame triggers Will publish!
+    {
+        let mut ws2 = TcpStream::connect(ws_addr).await?;
+        let upgrade_req2 = format!(
+            "GET /mqtt HTTP/1.1\r\nHost: {ws_addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n"
+        );
+        ws2.write_all(upgrade_req2.as_bytes()).await?;
+        let mut h2 = [0u8; 512];
+        let _ = ws2.read(&mut h2).await?;
+        let conn2 = MqttPacket::Connect {
+            client_id: "ws-will".to_string(),
+            username: None,
+            password: Some(server_secret.as_bytes().to_vec()),
+            will: Some(("oneuptime/sensors/ws-will/lwt".to_string(), b"0".to_vec())),
+            keep_alive: 30,
+        }
+        .encode();
+        ws2.write_all(&ws_masked_binary_frame(&conn2)).await?;
+        let mut ack2 = [0u8; 16];
+        let _ = ws2.read(&mut ack2).await?;
+        // Send masked Text frame (ignored) then masked Close frame (opcode 0x8) without MQTT DISCONNECT
+        ws2.write_all(&[0x81, 0x82, 0x11, 0x22, 0x33, 0x44, b'h' ^ 0x11, b'i' ^ 0x22])
+            .await?;
+        ws2.write_all(&[0x88, 0x80, 0x11, 0x22, 0x33, 0x44]).await?;
+        let mut eof = [0u8; 16];
+        let _ = ws2.read(&mut eof).await;
+    }
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let _ = ws_stop_tx.send(());
+    let _ = ws_task.await;
+    Ok(())
+}
+
+fn ws_masked_binary_frame(payload: &[u8]) -> Vec<u8> {
+    let mask = [0x11u8, 0x22, 0x33, 0x44];
+    let mut frame = vec![0x82u8]; // FIN + Binary opcode
+    assert!(payload.len() < 126);
+    frame.push(0x80 | (payload.len() as u8));
+    frame.extend_from_slice(&mask);
+    for (i, &b) in payload.iter().enumerate() {
+        frame.push(b ^ mask[i % 4]);
+    }
+    frame
+}
+
+#[tokio::test]
+async fn cloud_streams_firehose_pubsub_azure_and_vercel() -> TestResult {
+    let (state, store, buffer, _, oidc) = TelemetryState::in_memory();
+    store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-secret"));
+    store.upsert_cloud_stream(CloudStreamConnection::gcp(
+        "gcp-1",
+        "proj-1",
+        "gcp-aud-key",
+        "push@proj.iam.gserviceaccount.com",
+    ));
+    let mut vercel_key = TelemetryKeyPolicy::server("vk-1", "proj-1", "vercel-token");
+    vercel_key.vercel_webhook_secret = Some("vercel-hmac-sec".to_string());
+    store.upsert_key(vercel_key);
+
+    oidc.register_token(
+        "good-oidc-jwt",
+        OidcClaims {
+            audience: "gcp-aud-key".to_string(),
+            email: "push@proj.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    oidc.register_token(
+        "wrong-sa-jwt",
+        OidcClaims {
+            audience: "gcp-aud-key".to_string(),
+            email: "attacker@evil.iam.gserviceaccount.com".to_string(),
+        },
+    );
+
+    let app = secondary::router(state.clone());
+
+    // 1. AWS Firehose Metrics + CloudWatch Logs gzipped record + dedup + 413 wire cap + auth error
+    let metric_rec = BASE64_STD.encode(r#"{"metric_name":"CPUUtilization","value":{"sum":81.2}}"#);
+    let fh_metrics_body = json!({
+        "requestId": "req-fh-1",
+        "timestamp": 1700000000000i64,
+        "records": [{ "data": metric_rec }]
+    })
+    .to_string();
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/aws-firehose/v1/metrics")
+            .header("x-amz-firehose-access-key", "fh-secret")
+            .header("x-amz-firehose-request-id", "req-fh-1")
+            .body(Body::from(fh_metrics_body.clone()))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let fh_resp: Value = serde_json::from_slice(&b)?;
+    assert_eq!(fh_resp["requestId"], "req-fh-1");
+    assert!(fh_resp.get("errorMessage").is_none());
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 1);
+
+    // Duplicate requestId -> 200 without duplicating rows
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/metrics")
+                .header("x-amz-firehose-access-key", "fh-secret")
+                .header("x-amz-firehose-request-id", "req-fh-1")
+                .body(Body::from(fh_metrics_body))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 1);
+
+    // Firehose CloudWatch Logs gzipped DATA_MESSAGE
+    let mut cw_gz = GzEncoder::new(Vec::new(), Compression::fast());
+    cw_gz.write_all(
+        br#"{"messageType":"DATA_MESSAGE","logGroup":"/aws/lambda/pay","logEvents":[{"message":"payment ok"}]}"#,
+    )?;
+    let cw_b64 = BASE64_STD.encode(cw_gz.finish()?);
+    let fh_logs_body = json!({
+        "requestId": "req-fh-2",
+        "records": [{ "data": cw_b64 }]
+    })
+    .to_string();
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-secret")
+                .body(Body::from(fh_logs_body))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+
+    // Firehose 401 wrong key & 413 wire limit
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "bad-key")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-secret")
+                .body(Body::from(vec![b'x'; FIREHOSE_MAX_WIRE_BYTES + 1]))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    // 2. GCP Pub/Sub logs: valid 204, dedup 204, wrong SA 401, > 1 MiB 413
+    let gcp_entry = BASE64_STD.encode(r#"{"severity":"ERROR","textPayload":"gke pod crash"}"#);
+    let pubsub_body = json!({
+        "message": {
+            "data": gcp_entry,
+            "messageId": "m-1",
+            "attributes": { "env": "prod" }
+        },
+        "subscription": "projects/p/subscriptions/s"
+    })
+    .to_string();
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer good-oidc-jwt")
+                .body(Body::from(pubsub_body.clone()))?,
+        )
+        .await?
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    // Dedup same messageId -> 204 without writing again
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer good-oidc-jwt")
+                .body(Body::from(pubsub_body.clone()))?,
+        )
+        .await?
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 2);
+
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer wrong-sa-jwt")
+                .body(Body::from(pubsub_body))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer good-oidc-jwt")
+                .body(Body::from(vec![b'x'; PUBSUB_MAX_WIRE_BYTES + 1]))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    // 3. AzureEventHubsProcessor (Diagnostic logs + Azure Monitor metrics)
+    let az_proc = AzureEventHubsProcessor::new(buffer.clone());
+    let _ = format!("{az_proc:?}");
+    let az_batch = br#"{"records":[
+        {"time":"2026-03-01T00:00:00Z","resourceId":"/subs/1/vm/a","category":"AuditLogs","operationName":"SignIn","level":"Warning"},
+        {"time":"2026-03-01T00:00:00Z","resourceId":"/subs/1/vm/a","metricName":"Percentage CPU","average":63.4}
+    ]}"#;
+    let summary = az_proc
+        .process_records("proj-1", &[az_batch, b"not-json"])
+        .await?;
+    assert_eq!(summary.logs_written, 1);
+    assert_eq!(summary.metrics_written, 1);
+
+    // 4. Vercel Log Drain: HMAC-SHA1 valid (array + NDJSON) and mismatch -> 403
+    let vercel_payload = br#"[{"message":"edge fn ok","level":"info"}]"#;
+    let good_sig = hmac_sha1_hex(b"vercel-hmac-sec", vercel_payload);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/vercel/v1/logs")
+                .header("x-oneuptime-token", "vercel-token")
+                .header("x-vercel-signature", &good_sig)
+                .body(Body::from(vercel_payload.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/vercel/v1/logs")
+                .header("x-oneuptime-token", "vercel-token")
+                .header("x-vercel-signature", "deadbeef")
+                .body(Body::from(vercel_payload.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    let srv_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    store.upsert_key(TelemetryKeyPolicy::server(srv_id, "proj-1", "srv-secret"));
+    let mut pinned = TelemetryKeyPolicy::server(
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "proj-1",
+        "pinned-secret",
+    );
+    pinned.pinned_service_name = Some("billing".to_string());
+    store.upsert_key(pinned);
+    store.upsert_key(TelemetryKeyPolicy::browser(
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        "proj-1",
+        "browser-secret",
+    ));
+    store.set_cluster_key("cluster-secret-key-xyz");
+    state.analytics_apps.write().insert(
+        "shop-app".to_string(),
+        ProductAnalyticsAppPolicy {
+            project_id: "proj-1".to_string(),
+            app_identifier: "shop-app".to_string(),
+            enabled: true,
+            require_consent: true,
+            allowed_origins: vec!["https://shop.example".to_string()],
+        },
+    );
+    state.analytics_apps.write().insert(
+        "off-app".to_string(),
+        ProductAnalyticsAppPolicy {
+            project_id: "proj-1".to_string(),
+            app_identifier: "off-app".to_string(),
+            enabled: false,
+            require_consent: false,
+            allowed_origins: Vec::new(),
+        },
+    );
+
+    let app = secondary::router(state.clone());
+
+    // 1. Pyroscope /ingest (folded text + raw pprof protobuf) & /push.v1.PusherService/Push (Connect proto & JSON)
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/ingest?name=api%7Benv%3Dprod%7D&format=folded")
+                .header("authorization", "Bearer srv-secret")
+                .body(Body::from("main;handle_req;db_query 42\nmain;render 8\n"))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Build minimal pprof protobuf (Sample { value = [15] }, string_table = ["", "main"])
+    let mut pprof_samp = ProtoWriter::new();
+    pprof_samp.write_varint_field(2, 15);
+    let mut pprof = ProtoWriter::new();
+    pprof.write_bytes_field(2, &pprof_samp.into_bytes());
+    pprof.write_string_field(6, "");
+    pprof.write_string_field(6, "main");
+    let pprof_bytes = pprof.into_bytes();
+
+    // Connect PushRequest protobuf
+    let mut lbl = ProtoWriter::new();
+    lbl.write_string_field(1, "service_name");
+    lbl.write_string_field(2, "checkout");
+    let mut raw_s = ProtoWriter::new();
+    raw_s.write_bytes_field(1, &pprof_bytes);
+    let mut series = ProtoWriter::new();
+    series.write_bytes_field(1, &lbl.into_bytes());
+    series.write_bytes_field(2, &raw_s.into_bytes());
+    let mut push_req = ProtoWriter::new();
+    push_req.write_bytes_field(1, &series.into_bytes());
+
+    let basic = format!("Basic {}", BASE64_STD.encode("u:srv-secret"));
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/push.v1.PusherService/Push")
+                .header("authorization", &basic)
+                .header("content-type", "application/proto")
+                .body(Body::from(push_req.into_bytes()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    let push_json = json!({
+        "series": [{
+            "labels": [{"name": "service_name", "value": "web"}],
+            "samples": [{"rawProfile": BASE64_STD.encode("a;b 5")}]
+        }]
+    })
+    .to_string();
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/push.v1.PusherService/Push")
+                .header("x-oneuptime-token", "srv-secret")
+                .header("content-type", "application/json")
+                .body(Body::from(push_json))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(buffer.rows_for_table("ProfileItemV3").len(), 3);
+    assert_eq!(buffer.rows_for_table("ProfileSampleItemV3").len(), 4);
+
+    // 2. Change Events (ingested + skipped)
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/change-events/v1/ingest")
+            .header("x-oneuptime-token", "srv-secret")
+            .body(Body::from(
+                r#"[{"title":"Deploy v2.1","service":"api"},{"no_title":true}]"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let ce: Value = serde_json::from_slice(&b)?;
+    assert_eq!(ce["ingested"], 1);
+    assert_eq!(ce["skipped"], 1);
+    assert_eq!(buffer.rows_for_table("ChangeEventV1").len(), 1);
+
+    // 3. Security Events (OCSF, UDM, CrowdSec, NeuVector, generic via Basic & ?format=)
+    let sec_events = json!([
+        {"class_uid": 3002, "category_uid": 3, "message": "SSH login", "severity": "High"},
+        {"metadata": {"event_type": "USER_LOGIN"}, "security_result": {"severity": "CRITICAL"}},
+        {"scenario": "crowdsecurity/ssh-bf", "decisions": [{"type": "ban"}]},
+        {"cluster_name": "prod", "workload_name": "web", "name": "CVE alert", "level": "Error"},
+        {"title": "Generic finding", "severity": "Low"}
+    ])
+    .to_string();
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/security-events/v1/ingest")
+                .header("authorization", &basic)
+                .body(Body::from(sec_events))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(buffer.rows_for_table("SecurityEventItemV1").len(), 5);
+
+    // 4. OpenLineage + dbt artifacts + Kubernetes Cost
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/openlineage/api/v1/lineage")
+            .header("authorization", "Bearer srv-secret")
+            .body(Body::from(
+                r#"{"eventType":"COMPLETE","job":{"namespace":"prod","name":"etl_orders"}}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["accepted"], 1);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/openlineage/api/v1/lineage")
+                .header("authorization", "Bearer srv-secret")
+                .body(Body::from(r#"{"job":{}}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/dbt/v1/artifacts")
+            .header("authorization", "Bearer srv-secret")
+            .body(Body::from(
+                r#"{"project":"analytics","manifest":{"nodes":{"m1":{}},"sources":{"s1":{}}},"run_results":{"results":[{"status":"pass"}]}}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let dbt_sum: Value = serde_json::from_slice(&b)?;
+    assert_eq!(dbt_sum["modelsMatched"], 1);
+    assert_eq!(dbt_sum["resultsRecorded"], 1);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/dbt/v1/artifacts")
+                .header("authorization", "Bearer srv-secret")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/kubernetes-cost/ingest")
+                .header("x-oneuptime-token", "srv-secret")
+                .body(Body::from(
+                    r#"{"clusterName":"prod-eks","allocations":[{"namespace":"payments","totalCost":12.34}]}"#,
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(buffer.rows_for_table("KubernetesCostAllocationV1").len(), 1);
+
+    // 5. Product Analytics Events `/session-replay/v1/events`: 202 accepted, 202 dup, 204 stop, 409 consent, 403 origin
+    let pa_body = r#"{"batchId":"b-1","consentState":"Granted","events":[{"name":"page_view"}]}"#;
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "browser-secret")
+                .header("x-oneuptime-app-identifier", "shop-app")
+                .header("origin", "https://shop.example")
+                .body(Body::from(pa_body))?,
+        )
+        .await?
+        .0,
+        StatusCode::ACCEPTED
+    );
+    // Duplicate batchId -> 202 without writing twice
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "browser-secret")
+                .header("x-oneuptime-app-identifier", "shop-app")
+                .body(Body::from(pa_body))?,
+        )
+        .await?
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(buffer.rows_for_table("RumProductAnalyticsEventV1").len(), 1);
+
+    // Missing consent -> 409; Disabled app -> 204 stop; Disallowed origin -> 403
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "browser-secret")
+                .header("x-oneuptime-app-identifier", "shop-app")
+                .body(Body::from(
+                    r#"{"batchId":"b-2","consentState":"Unknown","events":[]}"#
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (st204, hdr204, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/session-replay/v1/events")
+            .header("x-oneuptime-token", "browser-secret")
+            .header("x-oneuptime-app-identifier", "off-app")
+            .body(Body::from(r#"{"events":[]}"#))?,
+    )
+    .await?;
+    assert_eq!(st204, StatusCode::NO_CONTENT);
+    assert_eq!(
+        hdr204
+            .get("x-oneuptime-replay-reason")
+            .and_then(|v| v.to_str().ok()),
+        Some("disabled")
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "browser-secret")
+                .header("x-oneuptime-app-identifier", "shop-app")
+                .header("origin", "https://evil.example")
+                .body(Body::from(pa_body))?,
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // 6. Fivetran HMAC-SHA256 webhook (200 valid, 403 mismatch) & Airbyte webhook
+    let ft_body = br#"{"event":"sync_end","status":"SUCCESSFUL"}"#;
+    let ft_sig = hmac_sha256_hex(b"srv-secret", ft_body);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/fivetran/v1/webhook/{srv_id}"))
+                .header("x-fivetran-signature-256", &ft_sig)
+                .body(Body::from(ft_body.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/fivetran/v1/webhook/{srv_id}"))
+                .header("x-fivetran-signature-256", "deadbeef")
+                .body(Body::from(ft_body.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/airbyte/v1/webhook/srv-secret")
+                .body(Body::from(r#"{"data":{"succeeded":true}}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // 7. OpAMP `/opamp/v1`: unpinned Server key, application/x-protobuf, max 1 MiB, ServerToAgent protobuf response
+    let mut agent_msg = ProtoWriter::new();
+    agent_msg.write_bytes_field(1, b"host-uid-001");
+    agent_msg.write_varint_field(2, 7);
+    let (st, hdrs, resp_proto) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/telemetry/opamp/v1")
+            .header("x-oneuptime-token", "srv-secret")
+            .header("content-type", "application/x-protobuf")
+            .body(Body::from(agent_msg.into_bytes()))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("application/x-protobuf")
+    );
+    let mut pr = ProtoReader::new(&resp_proto);
+    assert_eq!(pr.read_tag()?, (1, 2));
+    assert_eq!(pr.read_bytes()?, b"host-uid-001");
+
+    // OpAMP errors: pinned key -> 422, non-protobuf -> 415, >1 MiB -> 413
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/opamp/v1")
+                .header("x-oneuptime-token", "pinned-secret")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(vec![0x0a, 0x01, b'a']))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/opamp/v1")
+                .header("x-oneuptime-token", "srv-secret")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/opamp/v1")
+                .header("x-oneuptime-token", "srv-secret")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(vec![0u8; OPAMP_MAX_BYTES + 1]))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    // 8. dSYMs upload & Android agent log sessions
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/dsyms/v1/upload")
+                .header("authorization", "Bearer srv-secret")
+                .body(Body::from(
+                    r#"{"serviceName":"ios-app","symbols":[{"uuid":"u1"}]}"#
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/android-agent/v1/log-sessions")
+                .header("x-oneuptime-token", "srv-secret")
+                .body(Body::from(r#"{"hostName":"pixel-9","sessions":[]}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/android-agent/v1/log-sessions")
+                .header("x-oneuptime-token", "srv-secret")
+                .body(Body::from(r#"{"hostName":""}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // 9. Internal Telemetry Writer (`/telemetry-writer/insert`, shed rate, queue size)
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry-writer/insert")
+                .header("x-oneuptime-cluster-key", "wrong")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry-writer/insert")
+                .header("x-oneuptime-cluster-key", "cluster-secret-key-xyz")
+                .body(Body::from(
+                    r#"{"tableName":"LogItemV3","rows":[{"body":"from-writer"}]}"#
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // NDJSON insert
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry-writer/insert")
+                .header("x-oneuptime-cluster-key", "cluster-secret-key-xyz")
+                .header("content-type", "application/x-ndjson")
+                .body(Body::from(
+                    "{\"tableName\":\"LogItemV3\"}\n{\"body\":\"ndjson-writer\"}\n"
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Saturated inflight gate -> 429 & shedCount increments
+    state.shedding.set_writer_limits(0, 100);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry-writer/insert")
+                .header("x-oneuptime-cluster-key", "cluster-secret-key-xyz")
+                .body(Body::from(r#"{"tableName":"LogItemV3","rows":[]}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .uri("/metrics/telemetry-writer-shed-rate")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["shedCount"], 1);
+
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .uri("/metrics/queue-size")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["queueSize"], 0);
+
+    // Forwarding enabled -> 503
+    state.shedding.set_writer_forwarding_enabled(true);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/telemetry-writer/insert")
+                .header("x-oneuptime-cluster-key", "cluster-secret-key-xyz")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // Shedding on Fluent -> 429
+    state.shedding.set_shed(IngestSignal::Logs, Some(10));
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/fluentd/v1/logs")
+                .header("x-oneuptime-token", "srv-secret")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResult {
+    let (state, store, buf, _, oidc) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-e1", "proj-e", "srv-edge"));
+    let mut browser_k = TelemetryKeyPolicy::browser("k-br-e", "proj-e", "br-edge");
+    browser_k.allowed_origins = vec!["https://ok.test".to_string()];
+    store.upsert_key(browser_k);
+    store.upsert_cloud_stream(CloudStreamConnection::aws("fh-ok", "proj-e", "fh-key-ok"));
+    let mut fh_dis = CloudStreamConnection::aws("fh-dis", "proj-e", "fh-key-dis");
+    fh_dis.enabled = false;
+    store.upsert_cloud_stream(fh_dis);
+    store.upsert_cloud_stream(CloudStreamConnection::gcp(
+        "ps-ok",
+        "proj-e",
+        "https://ou.test/pubsub-ok",
+        "sa@proj.iam.gserviceaccount.com",
+    ));
+    let mut ps_dis = CloudStreamConnection::gcp(
+        "ps-dis",
+        "proj-e",
+        "https://ou.test/pubsub-dis",
+        "sa@proj.iam.gserviceaccount.com",
+    );
+    ps_dis.enabled = false;
+    store.upsert_cloud_stream(ps_dis);
+    oidc.register_token(
+        "tok-ok",
+        OidcClaims {
+            audience: "https://ou.test/pubsub-ok".to_string(),
+            email: "sa@proj.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    oidc.register_token(
+        "tok-dis",
+        OidcClaims {
+            audience: "https://ou.test/pubsub-dis".to_string(),
+            email: "sa@proj.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    oidc.register_token(
+        "tok-unknown",
+        OidcClaims {
+            audience: "https://ou.test/unknown-aud".to_string(),
+            email: "sa@proj.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    let app = secondary::router(state.clone());
+
+    // 1. Fluent edge cases: non-UTF8, malformed JSON, empty body, primitive JSON, all severity texts
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/fluentd/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .body(Body::from(vec![0xffu8, 0xfe]))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/fluentd/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .body(Body::from("{not-json"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/fluentd/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .body(Body::from("   "))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/fluentd/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .body(Body::from(
+                    r#"[42,{"level":"TRACE","message":123},{"level":"DEBUG","msg":"d"},{"level":"FATAL","log":"f"},{"level":"CUSTOM","body":"c"}]"#,
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Top-level primitive JSON on Fluent
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/fluentd/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .body(Body::from("12345"))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // 2. Syslog HTTP JSON array + RFC 3164/5424 parser edge cases (all months, severities, SD escapes, tags, CEF)
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/syslog/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .body(Body::from(
+                    json!([
+                        "<0>1 2026-01-01T00:00:00Z h1 app 10 ID47 [sd@1 k=\"v\"] fatal sd msg",
+                        "<7>Feb  2 03:04:05 host1 app[9]: debug line",
+                        "<14>Mar  3 03:04:05 lonelyword",
+                        {"raw": "<11>Mar  3 03:04:05 host2 app: raw line"},
+                        {"message": "<12>Apr  4 03:04:05 host3 app: msg line"},
+                        999
+                    ])
+                    .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    for (line, check_non_empty) in [
+        ("<0>Jan  1 00:00:00 h a: emerg", true),
+        ("<1>Feb  1 00:00:00 h a: alert", true),
+        ("<2>Mar  1 00:00:00 h a: crit", true),
+        ("<3>Apr  1 00:00:00 h a: err", true),
+        ("<4>May  1 00:00:00 h a: warn", true),
+        ("<5>Jun  1 00:00:00 h a: notice", true),
+        ("<6>Jul  1 00:00:00 h a: info", true),
+        ("<7>Aug  1 00:00:00 h a: debug", true),
+        ("<14>Sep 10 01:02:03 h a: sep", true),
+        ("<14>Oct 10 01:02:03 h a: oct", true),
+        ("<14>Nov 10 01:02:03 h a: nov", true),
+        ("<14>Dec 10 01:02:03 h a: dec", true),
+        ("<14>Jan  5 01:02:03 CEF:0|Vendor|Prod|1|100|Event|5|src=1.2.3.4", true),
+        ("<14>Jan  5 01:02:03 myapp[77]: no-host tag", true),
+        ("<14>Jan  5 01:02:03 lonelytag:", true),
+        ("<14>Jan  5 01:02:03 h1 app:inline msg", true),
+        ("<14>Jan  5 01:02:03 h1 appname[42] space-tag msg", true),
+        ("<14>Jan  5 01:02:03 h1 k=v kv-msg", true),
+        ("<14>Jan  5 01:02:03 h1 bareword", true),
+        ("<14>Jan  5 01:02:03 h1 baretag: ", true),
+        ("<14>Jan  5 01:02:03 h1 [badpid: msg", true),
+        ("<14>Jan  5 01:02:03 h1 app[abc]: non-numeric pid", true),
+        ("<999>Jan  5 01:02:03 h1 a: bad pri", true),
+        ("<165>1 2026-01-01T00:00:00Z h app 10 m [sd@1 k=\"a\\\"b\\\\c\\]d\" u=unquoted] [empty@2] body", true),
+        ("<165>1 2026-01-01T00:00:00Z h app - - -", true),
+        ("<165>1 2026-01-01T00:00:00Z h app - - [unterminated k=\"v", true),
+        ("<165>1 2026-01-01T00:00:00Z h", true),
+        ("<165>1 2026-01-01T00:00:00Z h app - - plain-no-sd", true),
+        ("<165>1 2026-01-01T00:00:00Z h app - - [sd@1 k=\"h\u{00e9}llo\"] utf8", true),
+        ("<165>1 2026-01-01T00:00:00Z h app - - [sd@1 k=\"v\"]", true),
+        ("<14>Jan 99 00:00:00 h a: bad-day", true),
+        ("<14>Jan  1 00:00:00 h app[]: empty-pid", true),
+        ("   ", false),
+    ] {
+        let parsed = parse_syslog_message(line);
+        assert_eq!(parsed.is_some(), check_non_empty, "line: {line}");
+    }
+
+    // 3. MQTT codec encode/decode edge cases + malformed packet errors + broker edge cases
+    for bad in [
+        &[][..],
+        &[0x10],
+        &[0x10, 0x80],                         // truncated remaining length
+        &[0x10, 0x80, 0x80, 0x80, 0x80, 0x01], // > 4 byte remaining length
+        &[0x30, 0xff, 0xff, 0x3f],             // exceeds MQTT_MAX_PACKET_BYTES
+        &[0x10, 0x20, 0x00],                   // incomplete body
+        &[0xf0, 0x00],                         // unknown type
+        &[0x10, 0x04, 0x00, 0x02, b'X', b'Y'], // non-MQTT proto
+        &[0x10, 0x08, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x05, 0x00], // wrong version 5
+        &[
+            0x10, 0x0d, 0x00, 0x04, b'M', b'Q', b'T', b'T', 0x04, 0x00, 0x00, 0x3c, 0x00, 0x05,
+            b'x',
+        ], // truncated bin payload
+        &[0x32, 0x03, 0x00, 0x01, b't'],       // QoS 1 publish missing packet_id
+        &[0x30, 0x01, 0x00],                   // truncated publish topic len
+        &[0x82, 0x01, 0x00],                   // truncated subscribe
+        &[0x82, 0x05, 0x00, 0x01, 0x00, 0x01, b'a'], // missing SUBSCRIBE QoS byte
+        &[0x20, 0x01, 0x00],                   // truncated connack
+        &[0x40, 0x01, 0x00],                   // truncated puback
+        &[0x90, 0x01, 0x00],                   // truncated suback
+    ] {
+        assert!(MqttPacket::decode(bad).is_err(), "expected err for {bad:?}");
+    }
+    // Roundtrip PingReq, PingResp, Disconnect, ConnAck, PubAck, SubAck, Subscribe, Publish QoS 1
+    for pkt in [
+        MqttPacket::PingReq,
+        MqttPacket::PingResp,
+        MqttPacket::Disconnect,
+        MqttPacket::ConnAck {
+            session_present: true,
+            return_code: MQTT_CONNACK_ACCEPTED,
+        },
+        MqttPacket::PubAck { packet_id: 42 },
+        MqttPacket::SubAck {
+            packet_id: 7,
+            return_codes: vec![MQTT_SUBACK_FAILURE],
+        },
+        MqttPacket::Subscribe {
+            packet_id: 8,
+            topics: vec!["a/b".to_string()],
+        },
+        MqttPacket::Publish {
+            topic: "sensors/s1".to_string(),
+            qos: 1,
+            packet_id: Some(9),
+            payload: vec![b'1'; 200], // exercises multi-byte remaining length encoding (> 127)
+        },
+    ] {
+        let enc = pkt.encode();
+        let (dec, used) = MqttPacket::decode(&enc)
+            .map_err(|e| format!("failed to decode roundtrip packet: {e}"))?;
+        assert_eq!(used, enc.len());
+        assert_eq!(dec, pkt);
+    }
+
+    // Broker TCP edge cases: publish before CONNECT closes, double CONNECT closes, non-UTF8/complex JSON metric payloads
+    let broker = Arc::new(MqttBroker::new(store.clone(), buf.clone(), 10));
+    let tcp_l = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp_addr = tcp_l.local_addr()?;
+    let (tx_stop, rx_stop) = tokio::sync::oneshot::channel();
+    let srv_b = broker.clone();
+    let tcp_task = tokio::spawn(async move {
+        let _ = srv_b.serve_tcp(tcp_l, rx_stop).await;
+    });
+
+    // (a) Send PUBLISH before CONNECT -> broker closes cleanly
+    {
+        let mut s = TcpStream::connect(tcp_addr).await?;
+        s.write_all(
+            &MqttPacket::Publish {
+                topic: "t".to_string(),
+                qos: 0,
+                packet_id: None,
+                payload: b"1".to_vec(),
+            }
+            .encode(),
+        )
+        .await?;
+        let mut tmp = [0u8; 8];
+        assert_eq!(s.read(&mut tmp).await?, 0);
+    }
+    // (b) Send SUBSCRIBE before CONNECT, PINGREQ before CONNECT, malformed packet
+    for pkt_bytes in [
+        MqttPacket::Subscribe {
+            packet_id: 1,
+            topics: vec!["x".to_string()],
+        }
+        .encode(),
+        MqttPacket::PingReq.encode(),
+        vec![0xf0, 0x00],
+    ] {
+        let mut s = TcpStream::connect(tcp_addr).await?;
+        s.write_all(&pkt_bytes).await?;
+        let mut tmp = [0u8; 8];
+        assert_eq!(s.read(&mut tmp).await?, 0);
+    }
+    // (c) Valid CONNECT, publish non-UTF8 + JSON with bool/nested/null/string + double CONNECT
+    {
+        let mut s = TcpStream::connect(tcp_addr).await?;
+        s.write_all(
+            &MqttPacket::Connect {
+                client_id: "c-edge".to_string(),
+                username: Some("srv-edge".to_string()),
+                password: None,
+                will: None,
+                keep_alive: 60,
+            }
+            .encode(),
+        )
+        .await?;
+        let mut ack = [0u8; 4];
+        s.read_exact(&mut ack).await?;
+        assert_eq!(ack[3], MQTT_CONNACK_ACCEPTED);
+        for payload in [
+            vec![0xffu8, 0xfe],
+            b"".to_vec(),
+            b"\"just-a-string\"".to_vec(),
+            b"[1, 2, 3]".to_vec(),
+            b"true".to_vec(),
+            br#"{"temp":21.5,"ok":true,"nested":{"v":2},"skip":"txt","arr":[1]}"#.to_vec(),
+            br#"{"value":99}"#.to_vec(),
+        ] {
+            s.write_all(
+                &MqttPacket::Publish {
+                    topic: "iot/edge".to_string(),
+                    qos: 0,
+                    packet_id: None,
+                    payload,
+                }
+                .encode(),
+            )
+            .await?;
+        }
+        // Unexpected PubAck packet from client (ignored while authed)
+        s.write_all(&MqttPacket::PubAck { packet_id: 1 }.encode())
+            .await?;
+        // Double CONNECT closes connection
+        s.write_all(
+            &MqttPacket::Connect {
+                client_id: "c-edge".to_string(),
+                username: Some("srv-edge".to_string()),
+                password: None,
+                will: None,
+                keep_alive: 60,
+            }
+            .encode(),
+        )
+        .await?;
+        let mut tmp = [0u8; 8];
+        assert_eq!(s.read(&mut tmp).await?, 0);
+    }
+    // (d) Disabled device credential, wrong password device credential (UUID), empty creds, disabled server key -> CONNACK rc=4
+    let dev_dis_id = "55555555-5555-4555-8555-555555555555";
+    let dev_act_id = "66666666-6666-4666-8666-666666666666";
+    let dev_sec_ok = "77777777-7777-4777-8777-777777777777";
+    let dev_sec_bad = "88888888-8888-4888-8888-888888888888";
+    let mut dev_dis =
+        IoTDeviceCredential::new(dev_dis_id, "proj-e", "fleet-a", "d-dis", dev_sec_ok);
+    dev_dis.enabled = false;
+    store.upsert_iot_device(dev_dis);
+    store.upsert_iot_device(IoTDeviceCredential::new(
+        dev_act_id, "proj-e", "fleet-a", "d-act", dev_sec_ok,
+    ));
+    let mut dis_srv = TelemetryKeyPolicy::server("k-dis-mqtt", "proj-e", "srv-dis-mqtt");
+    dis_srv.enabled = false;
+    store.upsert_key(dis_srv);
+    for (u, p) in [
+        (Some(dev_dis_id), Some(dev_sec_ok)),
+        (Some(dev_act_id), Some(dev_sec_bad)),
+        (None, None),
+        (Some("srv-dis-mqtt"), None),
+    ] {
+        let mut s = TcpStream::connect(tcp_addr).await?;
+        s.write_all(
+            &MqttPacket::Connect {
+                client_id: "c-bad".to_string(),
+                username: u.map(ToString::to_string),
+                password: p.map(|x| x.as_bytes().to_vec()),
+                will: None,
+                keep_alive: 30,
+            }
+            .encode(),
+        )
+        .await?;
+        let mut ack = [0u8; 4];
+        s.read_exact(&mut ack).await?;
+        assert_eq!(ack[3], MQTT_CONNACK_BAD_CREDENTIALS);
+    }
+    // (e) Active device revoked mid-session -> publish closes connection
+    {
+        let mut s = TcpStream::connect(tcp_addr).await?;
+        s.write_all(
+            &MqttPacket::Connect {
+                client_id: "c-rev-dev".to_string(),
+                username: Some(dev_act_id.to_string()),
+                password: Some(dev_sec_ok.as_bytes().to_vec()),
+                will: None,
+                keep_alive: 30,
+            }
+            .encode(),
+        )
+        .await?;
+        let mut ack = [0u8; 4];
+        s.read_exact(&mut ack).await?;
+        assert_eq!(ack[3], MQTT_CONNACK_ACCEPTED);
+        let mut dev_rev =
+            IoTDeviceCredential::new(dev_act_id, "proj-e", "fleet-a", "d-act", dev_sec_ok);
+        dev_rev.enabled = false;
+        store.upsert_iot_device(dev_rev);
+        s.write_all(
+            &MqttPacket::Publish {
+                topic: "oneuptime/fleet-a/d-act/metrics".to_string(),
+                qos: 0,
+                packet_id: None,
+                payload: b"1".to_vec(),
+            }
+            .encode(),
+        )
+        .await?;
+        let mut tmp = [0u8; 8];
+        assert_eq!(s.read(&mut tmp).await?, 0);
+    }
+    let _ = tx_stop.send(());
+    let _ = tcp_task.await;
+
+    // 4. AWS Firehose edge cases: missing key, disabled conn, >4MiB wire, bad gzip, malformed JSON,
+    //    bad base64, corrupt gzip record, >8MiB gzip record, >8MiB raw record, plain-text log record,
+    //    metric `name` field, missing body requestId fallback, buffer 503
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-request-id", "hdr-req-1")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-dis")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .body(Body::from(vec![b'a'; FIREHOSE_MAX_WIRE_BYTES + 1]))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .header("content-encoding", "gzip")
+                .body(Body::from("not-gz"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .body(Body::from("{broken"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Invalid base64
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .header("x-amz-firehose-request-id", "fh-bad-b64")
+                .body(Body::from(r#"{"records":[{"data":"!!!"}]}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Corrupt gzip record (starts with gzip magic 0x1f 0x8b)
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .body(Body::from(
+                    json!({"requestId": "fh-bad-gz", "records": [{"data": BASE64_STD.encode([0x1f, 0x8b, 0x08, 0x00, 0xff])}]})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Gzip record exceeding 8 MiB decoded
+    let mut gz_9m = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_9m.write_all(&vec![b'x'; 8 * 1024 * 1024 + 64])?;
+    let gz_9m_bytes = gz_9m.finish()?;
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .body(Body::from(
+                    json!({"requestId": "fh-over-8m", "records": [{"data": BASE64_STD.encode(&gz_9m_bytes)}]})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    // Gzipped HTTP Firehose body carrying a >8 MiB uncompressed raw base64 record -> 413
+    let raw_9m_json = json!({
+        "requestId": "fh-raw-over-8m",
+        "records": [{"data": BASE64_STD.encode(vec![b'z'; 8 * 1024 * 1024 + 64])}]
+    })
+    .to_string();
+    let mut gz_http_9m = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_http_9m.write_all(raw_9m_json.as_bytes())?;
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .header("content-encoding", "gzip")
+                .body(Body::from(gz_http_9m.finish()?))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    // Batch of 5 x 7 MiB gzipped records exceeding 32 MiB total decoded ceiling
+    let mut gz_7m = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_7m.write_all(&vec![b'y'; 7 * 1024 * 1024])?;
+    let gz_7m_b64 = BASE64_STD.encode(gz_7m.finish()?);
+    let five_recs = vec![json!({"data": gz_7m_b64}); 5];
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .body(Body::from(
+                    json!({"requestId": "fh-over-32m", "records": five_recs}).to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    // Plain-text log + JSON log on /aws-firehose/v1/logs, and metric with `name` field on /metrics
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .header("x-amz-firehose-request-id", "fh-hdr-fallback")
+                .body(Body::from(
+                    json!({
+                        "records": [
+                            {"data": BASE64_STD.encode("plain text firehose line\n{\"message\":\"json line\"}\n")}
+                        ]
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/metrics")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .body(Body::from(
+                    json!({
+                        "requestId": "fh-metric-name",
+                        "records": [{"data": BASE64_STD.encode(r#"{"name":"custom_m","value":12.5}"#)}]
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Buffer 503 on Firehose logs & metrics
+    buf.set_backpressure(Some(503));
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/logs")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .body(Body::from(
+                    json!({"requestId": "fh-bp-l", "records": [{"data": BASE64_STD.encode("line")}]})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/aws-firehose/v1/metrics")
+                .header("x-amz-firehose-access-key", "fh-key-ok")
+                .body(Body::from(
+                    json!({"requestId": "fh-bp-m", "records": [{"data": BASE64_STD.encode(r#"{"name":"m","value":1}"#)}]})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    buf.set_backpressure(None);
+
+    // 5. GCP Pub/Sub edge cases: missing token, bad token, unknown aud, disabled conn, >1MiB wire,
+    //    bad JSON, missing messageId, bad base64, >512KiB data, jsonPayload + plain text, buffer 503
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer nope")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-unknown")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-dis")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-ok")
+                .body(Body::from(vec![b'a'; PUBSUB_MAX_WIRE_BYTES + 1]))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-ok")
+                .body(Body::from("{broken"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-ok")
+                .body(Body::from(r#"{"message":{"data":"YWJj"}}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-ok")
+                .body(Body::from(
+                    r#"{"message":{"messageId":"   ","data":"YWJj"}}"#
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-ok")
+                .body(Body::from(
+                    r#"{"message":{"messageId":"m-b64","data":"!!!"}}"#
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let over_512k = BASE64_STD.encode(vec![b'a'; 512 * 1024 + 8]);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-ok")
+                .body(Body::from(
+                    json!({"message": {"messageId": "m-big", "data": over_512k}}).to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    // jsonPayload + plain-text + buffer 503 release
+    for (mid, raw) in [
+        ("m-jp", r#"{"jsonPayload":{"k":"v"},"severity":"ERROR"}"#),
+        ("m-obj", r#"{"other":1}"#),
+        ("m-txt", "plain non-json pubsub body"),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/gcp-pubsub/v1/logs")
+                    .header("authorization", "Bearer tok-ok")
+                    .body(Body::from(
+                        json!({"message": {"messageId": mid, "data": BASE64_STD.encode(raw)}})
+                            .to_string(),
+                    ))?,
+            )
+            .await?
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    buf.set_backpressure(Some(503));
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/gcp-pubsub/v1/logs")
+                .header("authorization", "Bearer tok-ok")
+                .body(Body::from(
+                    json!({"message": {"messageId": "m-bp", "data": BASE64_STD.encode("hi")}})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    buf.set_backpressure(None);
+
+    // 6. Azure Event Hubs edge cases: invalid JSON, direct object, top-level array, metric variants (total/maximum/minimum/count), log fallbacks
+    let az = AzureEventHubsProcessor::new(buf.clone());
+    let summary = az
+        .process_records(
+            "proj-e",
+            &[
+                b"not-json".as_slice(),
+                br#"{"metricName":"m1","total":5.0}"#.as_slice(),
+                br#"[{"metricName":"m4","count":2.0},{"category":"SecLogs"},{"rawOnly":true}]"#.as_slice(),
+                br#"{"records":[{"metricName":"m2","maximum":9.0},{"metricName":"m3","minimum":1.0},{"operationName":"op1","resultDescription":"ok","level":"Warning"}]}"#.as_slice(),
+                br#"{"records":[42]}"#.as_slice(),
+            ],
+        )
+        .await?;
+    assert_eq!(summary.metrics_written, 4);
+    assert_eq!(summary.logs_written, 3);
+
+    // 7. Vercel edge cases: malformed array, valid NDJSON, malformed NDJSON
+    let bad_arr = b"[{broken";
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/vercel/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .header("x-vercel-signature", hmac_sha1_hex(b"srv-edge", bad_arr))
+                .body(Body::from(bad_arr.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let ndjson_ok = b"{\"message\":\"v1\"}\n{\"message\":\"v2\"}\n";
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/vercel/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .header("x-vercel-signature", hmac_sha1_hex(b"srv-edge", ndjson_ok))
+                .body(Body::from(ndjson_ok.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let ndjson_bad = b"{\"message\":\"v1\"}\nnot-json\n";
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/vercel/v1/logs")
+                .header("x-oneuptime-token", "srv-edge")
+                .header("x-vercel-signature", hmac_sha1_hex(b"srv-edge", ndjson_bad))
+                .body(Body::from(ndjson_bad.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestResult {
+    let (state, store, _, _, _) = TelemetryState::in_memory();
+    let valid_uuid = "11111111-2222-4333-8444-555555555555";
+    store.upsert_key(TelemetryKeyPolicy::server(valid_uuid, "proj-s", "srv-spec"));
+    let mut dis_k =
+        TelemetryKeyPolicy::server("22222222-2222-4333-8444-555555555555", "proj-s", "srv-dis");
+    dis_k.enabled = false;
+    store.upsert_key(dis_k);
+    store.upsert_key(TelemetryKeyPolicy::browser("k-br-s", "proj-s", "br-spec"));
+    store.set_cluster_key("cluster-spec-secret-999");
+    state.analytics_apps.write().insert(
+        "pa-gated".to_string(),
+        ProductAnalyticsAppPolicy {
+            project_id: "proj-s".to_string(),
+            app_identifier: "pa-gated".to_string(),
+            enabled: true,
+            require_consent: true,
+            allowed_origins: vec!["https://ok.app".to_string()],
+        },
+    );
+    state.analytics_apps.write().insert(
+        "pa-off".to_string(),
+        ProductAnalyticsAppPolicy {
+            project_id: "proj-s".to_string(),
+            app_identifier: "pa-off".to_string(),
+            enabled: false,
+            require_consent: false,
+            allowed_origins: Vec::new(),
+        },
+    );
+    let app = secondary::router(state.clone());
+
+    // 1. Pyroscope edge cases: Bearer auth, Basic user-only, multipart (valid + missing file),
+    //    empty body, folded without counts, non-UTF8 invalid pprof, gzipped packed-varint pprof + unknown fields,
+    //    Connect JSON invalid, Connect Proto app_name + unknown fields
+    let mp_ok = "--p1\r\nContent-Disposition: form-data; name=\"profile\"; filename=\"p.txt\"\r\n\r\na;b 10\r\n--p1--\r\n";
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/ingest?name=svc%7Benv=prod%7D&format=folded")
+                .header("authorization", "Bearer srv-spec")
+                .header("content-type", "multipart/form-data; boundary=p1")
+                .body(Body::from(mp_ok))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let mp_nofile = "--p1\r\nContent-Disposition: form-data; name=\"k\"\r\n\r\nv\r\n--p1--\r\n";
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/ingest")
+                .header(
+                    "authorization",
+                    format!("Basic {}", BASE64_STD.encode("srv-spec:")),
+                )
+                .header("content-type", "multipart/form-data; boundary=p1")
+                .body(Body::from(mp_nofile))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    for (uri, body) in [
+        ("/pyroscope/ingest", Bytes::new()),
+        (
+            "/pyroscope/ingest?format=folded",
+            Bytes::from_static(b"no-count-here"),
+        ),
+        ("/pyroscope/ingest", Bytes::from_static(&[0xff, 0xfe, 0x00])),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("x-oneuptime-token", "srv-spec")
+                    .body(Body::from(body))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // Gzipped pprof with packed varint sample values (sf=2, swt=2) + unknown fields in Sample & Profile
+    let mut samp = ProtoWriter::new();
+    samp.write_bytes_field(2, &[10, 20]); // packed varints 10 + 20
+    samp.write_varint_field(9, 1);
+    let mut prof = ProtoWriter::new();
+    prof.write_bytes_field(2, &samp.into_bytes());
+    prof.write_string_field(6, "fn_a");
+    prof.write_varint_field(9, 1);
+    let mut gz_pprof = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_pprof.write_all(&prof.into_bytes())?;
+    let gz_pprof_bytes = gz_pprof.finish()?;
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from(gz_pprof_bytes))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Connect JSON invalid + Connect Proto with app_name + unknown fields
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/push.v1.PusherService/Push")
+                .header("x-oneuptime-token", "srv-spec")
+                .header("content-type", "application/json")
+                .body(Body::from("{bad"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut lbl = ProtoWriter::new();
+    lbl.write_string_field(1, "app_name");
+    lbl.write_string_field(2, "billing");
+    lbl.write_varint_field(9, 1);
+    let mut rs = ProtoWriter::new();
+    rs.write_bytes_field(1, b"fn1 5");
+    rs.write_varint_field(9, 1);
+    let mut ser = ProtoWriter::new();
+    ser.write_bytes_field(1, &lbl.into_bytes());
+    ser.write_bytes_field(2, &rs.into_bytes());
+    ser.write_varint_field(9, 1);
+    let mut pr = ProtoWriter::new();
+    pr.write_bytes_field(1, &ser.into_bytes());
+    pr.write_varint_field(9, 1);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/push.v1.PusherService/Push")
+                .header("x-oneuptime-token", "srv-spec")
+                .header("content-type", "application/proto")
+                .body(Body::from(pr.into_bytes()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // 2. Change Events edge cases: invalid JSON, single object, {"events": [..., 42]}, primitive JSON, bool attrs
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/change-events/v1/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from(r#"{"title":"Single Deploy"}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Pyroscope missing auth -> 401
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/pyroscope/ingest")
+                .body(Body::from("a 1"))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    // Security Events single object
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/security-events/v1/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from(r#"{"title":"Single Sec Event"}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/change-events/v1/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from("{bad"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/change-events/v1/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from("42"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/change-events/v1/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from(
+                    r#"{"events":[{"title":"Release","rollback":false,"count":2}, 123]}"#,
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // 3. Security Events edge cases: bad JSON, primitive JSON, {"events": [...]}, format header, fallbacks
+    for body in ["{bad", "42"] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/security-events/v1/ingest")
+                    .header("x-oneuptime-token", "srv-spec")
+                    .body(Body::from(body))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/security-events/v1/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .header("x-oneuptime-security-event-format", "ocsf")
+                .body(Body::from(r#"{"events":[{"activity_name":"Login"}]}"#,))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/security-events/v1/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from(
+                    r#"[{"cluster_name":"c","workload_name":"w","message":"nv msg"},{"message":"gen msg"}]"#,
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // 4. OpenLineage, dbt, Kubernetes Cost validation edge cases
+    for (uri, body) in [
+        ("/openlineage/api/v1/lineage", "{bad"),
+        ("/openlineage/api/v1/lineage", "42"),
+        ("/dbt/v1/artifacts", "{bad"),
+        ("/dbt/v1/artifacts", "[]"),
+        ("/kubernetes-cost/ingest", "{bad"),
+        ("/kubernetes-cost/ingest", "[]"),
+        ("/kubernetes-cost/ingest", r#"{"allocations":[]}"#),
+        ("/kubernetes-cost/ingest", r#"{"clusterName":"c"}"#),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("x-oneuptime-token", "srv-spec")
+                    .body(Body::from(body))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {uri} {body}"
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/openlineage/api/v1/lineage")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from(r#"[{"job":{"namespace":"ns","name":"j1"}}]"#,))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/kubernetes-cost/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from(r#"{"clusterName":"c","allocations":[]}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let over_allocs = vec![json!({"totalCost": 1.0}); MAX_K8S_COST_ALLOCATIONS + 1];
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/kubernetes-cost/ingest")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from(
+                    json!({"clusterName": "c", "allocations": over_allocs}).to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // 5. Product Analytics Events edge cases (>512KiB, missing app-id, bad recorder kind,
+    //    rn-view-tree invalid/valid mobile id, malformed/non-object JSON, disabled 204, origin 403, consent 409, duplicate 202)
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-spec")
+                .header("x-oneuptime-app-identifier", "pa-gated")
+                .body(Body::from(vec![
+                    b'x';
+                    PRODUCT_ANALYTICS_MAX_BATCH_BYTES + 1
+                ]))?,
+        )
+        .await?
+        .0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-spec")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-spec")
+                .header("x-oneuptime-app-identifier", "pa-gated")
+                .header("x-oneuptime-recorder-kind", "invalid")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-spec")
+                .header("x-oneuptime-app-identifier", "pa-gated")
+                .header("x-oneuptime-recorder-kind", "rn-view-tree")
+                .header("x-oneuptime-mobile-app-identifier", "nodot")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    for body in ["{bad", "[]"] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/session-replay/v1/events")
+                    .header("x-oneuptime-token", "br-spec")
+                    .header("x-oneuptime-app-identifier", "pa-gated")
+                    .header("x-oneuptime-recorder-kind", "rn-view-tree")
+                    .header("x-oneuptime-mobile-app-identifier", "com.ok.app")
+                    .body(Body::from(body))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-spec")
+                .header("x-oneuptime-app-identifier", "pa-off")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-spec")
+                .header("x-oneuptime-app-identifier", "pa-gated")
+                .header("origin", "https://evil.app")
+                .body(Body::from(r#"{"consentState":"Granted","events":[]}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-spec")
+                .header("x-oneuptime-app-identifier", "pa-gated")
+                .header("origin", "https://ok.app")
+                .body(Body::from(r#"{"consentState":"Unknown","events":[]}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::CONFLICT
+    );
+    // Duplicate batchId -> 202 duplicate
+    for _ in 0..2 {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/session-replay/v1/events")
+                    .header("x-oneuptime-token", "br-spec")
+                    .header("x-oneuptime-app-identifier", "pa-gated")
+                    .header("origin", "https://ok.app")
+                    .body(Body::from(
+                        r#"{"batchId":"dup-1","consentState":"Granted","events":[{"name":"click"}]}"#,
+                    ))?,
+            )
+            .await?
+            .0,
+            StatusCode::ACCEPTED
+        );
+    }
+
+    // 6. Fivetran refusal paths: non-UUID, unknown UUID, disabled key, missing sig
+    for uri in [
+        "/fivetran/v1/webhook/not-a-uuid",
+        "/fivetran/v1/webhook/99999999-2222-4333-8444-555555555555",
+        "/fivetran/v1/webhook/22222222-2222-4333-8444-555555555555",
+        &format!("/fivetran/v1/webhook/{valid_uuid}"),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .body(Body::from("{}"))?,
+            )
+            .await?
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    // 7. OpAMP protobuf error paths: malformed tag, truncated uid, truncated seq, malformed unknown field, empty uid
+    for bad_proto in [
+        vec![0x00u8],           // invalid field 0 tag
+        vec![0x0a, 0x10, 0x01], // truncated instance_uid
+        vec![0x10, 0x80],       // truncated sequence_num
+        vec![0x1b],             // unsupported wire type 3
+        vec![0x10, 0x05],       // valid seq=5, empty instance_uid
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/opamp/v1")
+                    .header("x-oneuptime-token", "srv-spec")
+                    .header("content-type", "application/x-protobuf")
+                    .body(Body::from(bad_proto))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // OpAMP valid with unknown field skipped
+    let mut opamp_ok = ProtoWriter::new();
+    opamp_ok.write_bytes_field(1, b"uid-123");
+    opamp_ok.write_varint_field(9, 42);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/opamp/v1")
+                .header("x-oneuptime-token", "srv-spec")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(opamp_ok.into_bytes()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // 8. dSYMs multipart (valid + missing svc/file), JSON empty symbols / invalid, Android invalid JSON
+    let dsym_mp = "--d1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nios-app\r\n\
+                   --d1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"app.dSYM\"\r\n\r\nDATA\r\n--d1--\r\n";
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/dsyms/v1/upload")
+                .header("x-oneuptime-token", "srv-spec")
+                .header("content-type", "multipart/form-data; boundary=d1")
+                .body(Body::from(dsym_mp))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let dsym_mp_bad =
+        "--d1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nios-app\r\n--d1--\r\n";
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/dsyms/v1/upload")
+                .header("x-oneuptime-token", "srv-spec")
+                .header("content-type", "multipart/form-data; boundary=d1")
+                .body(Body::from(dsym_mp_bad))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    for body in [r#"{"serviceName":"x","symbols":[]}"#, "42"] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/dsyms/v1/upload")
+                    .header("x-oneuptime-token", "srv-spec")
+                    .body(Body::from(body))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/android-agent/v1/log-sessions")
+                .header("x-oneuptime-token", "srv-spec")
+                .body(Body::from("{bad"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // 9. Telemetry writer insert edge cases (`clusterkey` header, NDJSON/JSON validation errors)
+    for (ct, body) in [
+        ("application/x-ndjson", "   "),
+        ("application/x-ndjson", "{bad\n"),
+        ("application/x-ndjson", "{\"tableName\":\"\"}\n"),
+        (
+            "application/x-ndjson",
+            "{\"tableName\":\"LogItemV3\"}\n{bad\n",
+        ),
+        ("application/json", "{bad"),
+        ("application/json", "{\"tableName\":\"LogItemV3\"}"),
+        ("application/json", "{\"tableName\":\"\",\"rows\":[]}"),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/telemetry-writer/insert")
+                    .header("clusterkey", "cluster-spec-secret-999")
+                    .header("content-type", ct)
+                    .body(Body::from(body))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST,
+            "writer validation failed for {ct} {body}"
+        );
+    }
+
+    // 10. Ingestion disabled fast-paths across all secondary endpoints
+    state.shedding.set_ingestion_disabled(true);
+    for (uri, expected) in [
+        ("/fluentd/v1/logs", StatusCode::OK),
+        ("/syslog/v1/logs", StatusCode::OK),
+        ("/aws-firehose/v1/logs", StatusCode::OK),
+        ("/gcp-pubsub/v1/logs", StatusCode::NO_CONTENT),
+        ("/vercel/v1/logs", StatusCode::OK),
+        ("/pyroscope/ingest", StatusCode::OK),
+        ("/pyroscope/push.v1.PusherService/Push", StatusCode::OK),
+        ("/change-events/v1/ingest", StatusCode::OK),
+        ("/security-events/v1/ingest", StatusCode::OK),
+        ("/openlineage/api/v1/lineage", StatusCode::OK),
+        ("/dbt/v1/artifacts", StatusCode::OK),
+        ("/kubernetes-cost/ingest", StatusCode::OK),
+        ("/session-replay/v1/events", StatusCode::NO_CONTENT),
+        ("/fivetran/v1/webhook/any", StatusCode::OK),
+        ("/airbyte/v1/webhook/any", StatusCode::OK),
+        ("/dsyms/v1/upload", StatusCode::OK),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .body(Body::from("{}"))?,
+            )
+            .await?
+            .0,
+            expected,
+            "ingestion disabled on {uri}"
+        );
+    }
+
+    Ok(())
+}

@@ -1,0 +1,3845 @@
+//! Phase 3.3 (#13717): Secondary Telemetry Protocols, Syslog UDP/TCP Listener,
+//! Pure-Rust MQTT v3.1.1 Broker (TCP + WebSocket), Cloud Streams (AWS Firehose,
+//! GCP Pub/Sub, Azure Event Hubs, Vercel Log Drain), Pyroscope, Specialized
+//! Feeds, and Internal Telemetry-Writer Endpoints.
+
+use crate::auth::{
+    authenticate_http, check_signal_shed_429, read_oneuptime_token, IngestSignal, KeyType,
+    TelemetryAuthPolicy, TelemetryKeyStore, TelemetryState,
+};
+use crate::wire::{
+    ct_eq_bytes, decode_body_http, decode_http_body, extract_basic_credentials,
+    extract_bearer_token, gunzip_bounded, header_str, is_gzip_magic, is_valid_uuid, json_error,
+    map_wire_codec_error, parse_multipart_form, sha256_hex, verify_hmac_sha1_hex,
+    verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader, ProtoWriter,
+    WireCodecError,
+};
+use axum::body::Bytes;
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
+use ou_db_ch::IngestBuffer;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UdpSocket};
+
+/// Standard large ingest body limit (50 MiB).
+pub const LARGE_BODY_LIMIT: usize = 50 * 1024 * 1024;
+/// AWS Firehose wire payload ceiling (4 MiB).
+pub const FIREHOSE_MAX_WIRE_BYTES: usize = 4 * 1024 * 1024;
+/// AWS Firehose total decoded ceiling (32 MiB).
+pub const FIREHOSE_MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
+/// AWS Firehose per-record decoded ceiling (8 MiB).
+pub const FIREHOSE_MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
+/// GCP Pub/Sub wire payload ceiling (1 MiB).
+pub const PUBSUB_MAX_WIRE_BYTES: usize = 1024 * 1024;
+/// GCP Pub/Sub decoded message data ceiling (512 KiB).
+pub const PUBSUB_MAX_DATA_BYTES: usize = 512 * 1024;
+/// OpAMP protobuf message cap (1 MiB).
+pub const OPAMP_MAX_BYTES: usize = 1024 * 1024;
+/// Product analytics batch wire cap (512 KiB).
+pub const PRODUCT_ANALYTICS_MAX_BATCH_BYTES: usize = 512 * 1024;
+/// Maximum Kubernetes cost allocation rows per request.
+pub const MAX_K8S_COST_ALLOCATIONS: usize = 10_000;
+/// Maximum single MQTT packet size (256 KiB payload + 8 KiB header headroom).
+pub const MQTT_MAX_PACKET_BYTES: usize = 256 * 1024 + 8 * 1024;
+/// Default MQTT maximum concurrent connections (`MQTT_MAX_CONNECTIONS`).
+pub const DEFAULT_MQTT_MAX_CONNECTIONS: usize = 10_000;
+
+/// Builds the Axum router mounting all secondary telemetry protocols under
+/// `["/telemetry", "/"]` and internal telemetry-writer endpoints at root.
+pub fn router(state: TelemetryState) -> Router {
+    let mqtt_broker = Arc::new(MqttBroker::new(
+        state.key_store.clone(),
+        state.ingest_buffer.clone(),
+        DEFAULT_MQTT_MAX_CONNECTIONS,
+    ));
+    router_with_mqtt(state, mqtt_broker)
+}
+
+/// Builds the secondary telemetry router with an explicitly configured `MqttBroker`.
+pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> Router {
+    let prefixed = Router::new()
+        .route("/fluentd/v1/logs", post(fluent_ingest))
+        .route("/syslog/v1/logs", post(syslog_http_ingest))
+        .route("/aws-firehose/v1/metrics", post(firehose_metrics_ingest))
+        .route("/aws-firehose/v1/logs", post(firehose_logs_ingest))
+        .route("/gcp-pubsub/v1/logs", post(gcp_pubsub_ingest))
+        .route("/vercel/v1/logs", post(vercel_log_drain_ingest))
+        .route("/pyroscope/ingest", post(pyroscope_ingest))
+        .route(
+            "/pyroscope/push.v1.PusherService/Push",
+            post(pyroscope_push_ingest),
+        )
+        .route("/change-events/v1/ingest", post(change_events_ingest))
+        .route("/security-events/v1/ingest", post(security_events_ingest))
+        .route("/openlineage/api/v1/lineage", post(openlineage_ingest))
+        .route("/dbt/v1/artifacts", post(dbt_artifacts_ingest))
+        .route("/kubernetes-cost/ingest", post(kubernetes_cost_ingest))
+        .route(
+            "/session-replay/v1/events",
+            post(product_analytics_events_ingest),
+        )
+        .route(
+            "/fivetran/v1/webhook/{ingestionKeyId}",
+            post(fivetran_webhook_ingest),
+        )
+        .route(
+            "/airbyte/v1/webhook/{ingestionKey}",
+            post(airbyte_webhook_ingest),
+        )
+        .route("/opamp/v1", post(opamp_ingest))
+        .route("/dsyms/v1/upload", post(dsyms_upload))
+        .route(
+            "/android-agent/v1/log-sessions",
+            post(android_agent_log_sessions),
+        )
+        .route("/metrics/queue-size", get(metrics_queue_size))
+        .with_state(state.clone());
+
+    let internal = Router::new()
+        .route("/telemetry-writer/insert", post(telemetry_writer_insert))
+        .route(
+            "/metrics/telemetry-writer-shed-rate",
+            get(telemetry_writer_shed_rate),
+        )
+        .with_state(state);
+
+    let ws_mqtt = Router::new()
+        .route("/mqtt", get(mqtt_ws_upgrade))
+        .with_state(mqtt_broker);
+
+    Router::new()
+        .nest("/telemetry", prefixed.clone())
+        .merge(prefixed)
+        .merge(internal)
+        .merge(ws_mqtt)
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+}
+
+// ============================================================================
+// 1. Fluent (`POST /fluentd/v1/logs`)
+// ============================================================================
+
+async fn fluent_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(StatusCode::OK.into_response());
+    }
+    let token = read_oneuptime_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+    check_signal_shed_429(
+        &state.shedding,
+        IngestSignal::Logs,
+        "Log ingestion is temporarily throttled.",
+    )?;
+
+    let content_type = header_str(&headers, "content-type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("msgpack") {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "MessagePack format is not supported on /fluentd/v1/logs. Send JSON, NDJSON, or plain text.",
+        ));
+    }
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let text = std::str::from_utf8(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Fluent body must be valid UTF-8."))?;
+    let records = parse_fluent_records(&content_type, text)
+        .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+
+    let now = Utc::now().to_rfc3339();
+    let rows: Vec<Value> = records
+        .into_iter()
+        .map(|rec| fluent_record_to_log_row(&policy.project_id, rec, &now))
+        .collect();
+
+    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
+
+    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+}
+
+fn parse_fluent_records(content_type: &str, text: &str) -> Result<Vec<Value>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    if content_type.starts_with("text/") {
+        return Ok(trimmed
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| json!({ "message": l }))
+            .collect());
+    }
+
+    if content_type.contains("ndjson") || content_type.contains("json-lines") {
+        let mut out = Vec::new();
+        for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            match serde_json::from_str::<Value>(line) {
+                Ok(v) => out.push(v),
+                Err(_) => out.push(json!({ "message": line })),
+            }
+        }
+        return Ok(out);
+    }
+
+    // Try single JSON document (object or array)
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        return match val {
+            Value::Array(arr) => Ok(arr),
+            Value::Object(_) => Ok(vec![val]),
+            other => Ok(vec![json!({ "message": other.to_string() })]),
+        };
+    }
+
+    // Try concatenated JSON stream (Fluent Bit `json_stream` or line-delimited JSON)
+    let stream = serde_json::Deserializer::from_str(trimmed).into_iter::<Value>();
+    let mut records = Vec::new();
+    for item in stream {
+        match item {
+            Ok(v) => records.push(v),
+            Err(_) => {
+                return Err(
+                    "Invalid JSON body on /fluentd/v1/logs (expected JSON object, array, stream, or NDJSON)."
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok(records)
+}
+
+fn fluent_record_to_log_row(project_id: &str, record: Value, now_iso: &str) -> Value {
+    match record {
+        Value::Object(mut obj) => {
+            let body = obj
+                .remove("message")
+                .or_else(|| obj.remove("log"))
+                .or_else(|| obj.remove("msg"))
+                .map(|v| json_value_to_string(&v))
+                .unwrap_or_else(|| Value::Object(obj.clone()).to_string());
+            let severity_text = obj
+                .get("level")
+                .or_else(|| obj.get("severity"))
+                .and_then(Value::as_str)
+                .unwrap_or("INFO")
+                .to_ascii_uppercase();
+            let time = obj
+                .get("time")
+                .or_else(|| obj.get("timestamp"))
+                .or_else(|| obj.get("@timestamp"))
+                .map(json_value_to_string)
+                .unwrap_or_else(|| now_iso.to_string());
+            json!({
+                "projectId": project_id,
+                "time": time,
+                "observedTime": now_iso,
+                "severityText": severity_text,
+                "severityNumber": severity_number_from_text(&severity_text),
+                "body": body,
+                "attributes": flatten_string_map(&obj),
+                "source": "fluent",
+            })
+        }
+        other => json!({
+            "projectId": project_id,
+            "time": now_iso,
+            "observedTime": now_iso,
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "body": json_value_to_string(&other),
+            "attributes": {},
+            "source": "fluent",
+        }),
+    }
+}
+
+// ============================================================================
+// 2. Syslog (`POST /syslog/v1/logs` + UDP/TCP RFC 3164 & RFC 5424 Listener)
+// ============================================================================
+
+/// Parsed representation of an RFC 5424 or RFC 3164 syslog line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedSyslogMessage {
+    /// Original trimmed line.
+    pub raw: String,
+    /// Message text (after header / structured data / BOM stripped).
+    pub message: String,
+    /// Raw PRI value (`0..=191`).
+    pub priority: Option<u8>,
+    /// Syslog facility (`priority / 8`).
+    pub facility: Option<u8>,
+    /// Syslog severity (`priority % 8`, 0 = emerg .. 7 = debug).
+    pub severity: Option<u8>,
+    /// RFC 5424 version (present for RFC 5424 messages).
+    pub version: Option<u16>,
+    /// Parsed RFC 5424 or RFC 3164 timestamp.
+    pub timestamp: Option<DateTime<Utc>>,
+    /// Hostname field.
+    pub hostname: Option<String>,
+    /// Application / tag name.
+    pub app_name: Option<String>,
+    /// Process ID.
+    pub proc_id: Option<String>,
+    /// RFC 5424 MSGID.
+    pub msg_id: Option<String>,
+    /// Parsed RFC 5424 structured data (`sd_id -> { param -> value }`).
+    pub structured_data: HashMap<String, HashMap<String, String>>,
+}
+
+/// Parses an RFC 5424, RFC 3164, or fallback raw syslog message.
+pub fn parse_syslog_message(raw: &str) -> Option<ParsedSyslogMessage> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (priority, facility, severity, rest) = parse_syslog_pri(trimmed);
+
+    if let Some(parsed) = parse_rfc5424(trimmed, rest, priority, facility, severity) {
+        return Some(parsed);
+    }
+
+    if let Some(parsed) = parse_rfc3164(trimmed, rest, priority, facility, severity) {
+        return Some(parsed);
+    }
+
+    Some(ParsedSyslogMessage {
+        raw: trimmed.to_string(),
+        message: strip_bom(rest.trim()).to_string(),
+        priority,
+        facility,
+        severity,
+        version: None,
+        timestamp: None,
+        hostname: None,
+        app_name: None,
+        proc_id: None,
+        msg_id: None,
+        structured_data: HashMap::new(),
+    })
+}
+
+fn strip_bom(s: &str) -> &str {
+    s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
+fn parse_syslog_pri(s: &str) -> (Option<u8>, Option<u8>, Option<u8>, &str) {
+    if let Some(after_lt) = s.strip_prefix('<') {
+        if let Some(gt_idx) = after_lt.find('>') {
+            if (1..=3).contains(&gt_idx) {
+                if let Ok(pri) = after_lt[..gt_idx].parse::<u8>() {
+                    return (
+                        Some(pri),
+                        Some(pri / 8),
+                        Some(pri % 8),
+                        &after_lt[gt_idx + 1..],
+                    );
+                }
+            }
+        }
+    }
+    (None, None, None, s)
+}
+
+fn parse_rfc5424(
+    raw: &str,
+    rest: &str,
+    priority: Option<u8>,
+    facility: Option<u8>,
+    severity: Option<u8>,
+) -> Option<ParsedSyslogMessage> {
+    let mut parts = Vec::with_capacity(7);
+    let mut cursor = rest.trim_start();
+    for _ in 0..6 {
+        let ws = cursor.find(char::is_whitespace)?;
+        parts.push(&cursor[..ws]);
+        cursor = cursor[ws..].trim_start();
+    }
+    parts.push(cursor);
+
+    let ver_str = parts[0];
+    if ver_str.is_empty()
+        || ver_str.len() > 3
+        || ver_str.starts_with('0')
+        || !ver_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let version = ver_str.parse::<u16>().ok()?;
+    let ts_tok = parts[1];
+    let timestamp = if ts_tok == "-" || ts_tok.eq_ignore_ascii_case("NILVALUE") {
+        None
+    } else {
+        DateTime::parse_from_rfc3339(ts_tok)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc))
+    };
+    let opt_nil = |t: &str| {
+        if t.is_empty() || t == "-" {
+            None
+        } else {
+            Some(t.to_string())
+        }
+    };
+
+    let (structured_data, msg) = parse_rfc5424_sd_and_msg(parts[6]);
+    Some(ParsedSyslogMessage {
+        raw: raw.to_string(),
+        message: strip_bom(msg).to_string(),
+        priority,
+        facility,
+        severity,
+        version: Some(version),
+        timestamp,
+        hostname: opt_nil(parts[2]),
+        app_name: opt_nil(parts[3]),
+        proc_id: opt_nil(parts[4]),
+        msg_id: opt_nil(parts[5]),
+        structured_data,
+    })
+}
+
+fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, String>>, &str) {
+    let trimmed = input.trim_start();
+    if let Some(after_dash) = trimmed.strip_prefix('-') {
+        return (HashMap::new(), after_dash.trim_start());
+    }
+    if !trimmed.starts_with('[') {
+        return (HashMap::new(), trimmed);
+    }
+
+    let mut sd_map: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() && bytes[i] == b'[' {
+        i += 1;
+        let id_start = i;
+        while i < bytes.len() && bytes[i] != b' ' && bytes[i] != b']' {
+            i += 1;
+        }
+        let sd_id = trimmed[id_start..i].to_string();
+        let mut params = HashMap::new();
+
+        while i < bytes.len() && bytes[i] != b']' {
+            while i < bytes.len() && bytes[i] == b' ' {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] == b']' {
+                break;
+            }
+            let key_start = i;
+            while i < bytes.len() && bytes[i] != b'=' && bytes[i] != b']' && bytes[i] != b' ' {
+                i += 1;
+            }
+            let key = trimmed[key_start..i].to_string();
+            if i < bytes.len() && bytes[i] == b'=' {
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'"' {
+                    i += 1;
+                    let mut val = String::new();
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                            let next = bytes[i + 1];
+                            if next == b'"' || next == b'\\' || next == b']' {
+                                val.push(char::from(next));
+                                i += 2;
+                                continue;
+                            }
+                        }
+                        if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        }
+                        let ch_start = i;
+                        let mut ch_len = 1;
+                        while ch_start + ch_len < bytes.len()
+                            && (bytes[ch_start + ch_len] & 0xc0) == 0x80
+                        {
+                            ch_len += 1;
+                        }
+                        if let Ok(seg) = std::str::from_utf8(&bytes[ch_start..ch_start + ch_len]) {
+                            val.push_str(seg);
+                        }
+                        i += ch_len;
+                    }
+                    if !key.is_empty() {
+                        params.insert(key, val);
+                    }
+                } else {
+                    let val_start = i;
+                    while i < bytes.len() && bytes[i] != b' ' && bytes[i] != b']' {
+                        i += 1;
+                    }
+                    if !key.is_empty() {
+                        params.insert(key, trimmed[val_start..i].to_string());
+                    }
+                }
+            }
+        }
+        if i < bytes.len() && bytes[i] == b']' {
+            i += 1;
+        }
+        if !sd_id.is_empty() {
+            sd_map.insert(sd_id, params);
+        }
+        let next_non_ws = trimmed[i..].trim_start();
+        if next_non_ws.starts_with('[') {
+            i = trimmed.len() - next_non_ws.len();
+        } else {
+            return (sd_map, next_non_ws);
+        }
+    }
+
+    (sd_map, trimmed[i..].trim_start())
+}
+
+fn parse_rfc3164(
+    raw: &str,
+    rest: &str,
+    priority: Option<u8>,
+    facility: Option<u8>,
+    severity: Option<u8>,
+) -> Option<ParsedSyslogMessage> {
+    let trimmed = rest.trim_start();
+    // Expect "Mon DD HH:MM:SS ..." (min 15 chars)
+    if trimmed.len() < 16 {
+        return None;
+    }
+    let month_str = &trimmed[..3];
+    let month = match month_str {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let after_mon = trimmed[3..].trim_start();
+    let day_end = after_mon.find(char::is_whitespace)?;
+    let day = after_mon[..day_end].parse::<u32>().ok()?;
+    let after_day = after_mon[day_end..].trim_start();
+    let time_end = after_day.find(char::is_whitespace)?;
+    let time_tok = &after_day[..time_end];
+    if time_tok.len() != 8 || time_tok.as_bytes()[2] != b':' || time_tok.as_bytes()[5] != b':' {
+        return None;
+    }
+    let year = Utc::now().year();
+    let stamp_str = format!("{year:04}-{month:02}-{day:02} {time_tok}");
+    let timestamp = NaiveDateTime::parse_from_str(&stamp_str, "%Y-%m-%d %H:%M:%S")
+        .ok()
+        .map(|ndt| Utc.from_utc_datetime(&ndt));
+
+    let after_time = after_day[time_end..].trim_start();
+    let (host_or_tag, remainder) = match after_time.find(char::is_whitespace) {
+        Some(idx) => (&after_time[..idx], after_time[idx..].trim_start()),
+        None => (after_time, ""),
+    };
+
+    if host_or_tag.starts_with("CEF:") {
+        return Some(ParsedSyslogMessage {
+            raw: raw.to_string(),
+            message: after_time.to_string(),
+            priority,
+            facility,
+            severity,
+            version: None,
+            timestamp,
+            hostname: None,
+            app_name: None,
+            proc_id: None,
+            msg_id: None,
+            structured_data: HashMap::new(),
+        });
+    }
+
+    if let Some(tag_no_colon) = host_or_tag.strip_suffix(':') {
+        let (app_name, proc_id) = split_syslog_tag(tag_no_colon);
+        return Some(ParsedSyslogMessage {
+            raw: raw.to_string(),
+            message: strip_bom(remainder).to_string(),
+            priority,
+            facility,
+            severity,
+            version: None,
+            timestamp,
+            hostname: None,
+            app_name: Some(app_name),
+            proc_id,
+            msg_id: None,
+            structured_data: HashMap::new(),
+        });
+    }
+
+    let hostname = Some(host_or_tag.to_string());
+    if remainder.starts_with("CEF:") {
+        return Some(ParsedSyslogMessage {
+            raw: raw.to_string(),
+            message: remainder.to_string(),
+            priority,
+            facility,
+            severity,
+            version: None,
+            timestamp,
+            hostname,
+            app_name: None,
+            proc_id: None,
+            msg_id: None,
+            structured_data: HashMap::new(),
+        });
+    }
+
+    let (app_name, proc_id, msg) =
+        if let Some((first, after_first)) = remainder.split_once(char::is_whitespace) {
+            if let Some(tag_no_colon) = first.strip_suffix(':') {
+                let (app, pid) = split_syslog_tag(tag_no_colon);
+                (Some(app), pid, after_first.trim_start())
+            } else if !first.contains('=') {
+                if let Some(colon_idx) = first.find(':') {
+                    let (app, pid) = split_syslog_tag(&first[..colon_idx]);
+                    let after_colon = &remainder[colon_idx + 1..];
+                    (Some(app), pid, after_colon.trim_start())
+                } else {
+                    let (app, pid) = split_syslog_tag(first);
+                    (Some(app), pid, after_first.trim_start())
+                }
+            } else {
+                (None, None, remainder)
+            }
+        } else if let Some(tag_no_colon) = remainder.strip_suffix(':') {
+            let (app, pid) = split_syslog_tag(tag_no_colon);
+            (Some(app), pid, "")
+        } else {
+            (None, None, remainder)
+        };
+
+    Some(ParsedSyslogMessage {
+        raw: raw.to_string(),
+        message: strip_bom(msg).to_string(),
+        priority,
+        facility,
+        severity,
+        version: None,
+        timestamp,
+        hostname,
+        app_name,
+        proc_id,
+        msg_id: None,
+        structured_data: HashMap::new(),
+    })
+}
+
+fn split_syslog_tag(tag: &str) -> (String, Option<String>) {
+    if let Some(open) = tag.find('[') {
+        if let Some(close) = tag[open + 1..].find(']') {
+            let app = tag[..open].trim().to_string();
+            let pid = tag[open + 1..open + 1 + close].trim();
+            return (
+                app,
+                if pid.is_empty() {
+                    None
+                } else {
+                    Some(pid.to_string())
+                },
+            );
+        }
+    }
+    (tag.trim().to_string(), None)
+}
+
+/// Converts a `ParsedSyslogMessage` to a ClickHouse `LogItemV3` JSON row.
+pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
+    let now_iso = Utc::now().to_rfc3339();
+    let time = msg
+        .timestamp
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_else(|| now_iso.clone());
+    let (sev_text, sev_num) = syslog_severity_to_otel(msg.severity);
+    let mut attrs = Map::new();
+    if let Some(f) = msg.facility {
+        attrs.insert("syslog.facility".to_string(), json!(f.to_string()));
+    }
+    if let Some(s) = msg.severity {
+        attrs.insert("syslog.severity".to_string(), json!(s.to_string()));
+    }
+    if let Some(ref h) = msg.hostname {
+        attrs.insert("host.name".to_string(), json!(h));
+    }
+    if let Some(ref a) = msg.app_name {
+        attrs.insert("syslog.app_name".to_string(), json!(a));
+    }
+    if let Some(ref p) = msg.proc_id {
+        attrs.insert("syslog.proc_id".to_string(), json!(p));
+    }
+    if let Some(ref m) = msg.msg_id {
+        attrs.insert("syslog.msg_id".to_string(), json!(m));
+    }
+    for (sd_id, params) in &msg.structured_data {
+        for (k, v) in params {
+            attrs.insert(format!("syslog.sd.{sd_id}.{k}"), json!(v));
+        }
+    }
+
+    json!({
+        "projectId": project_id,
+        "time": time,
+        "observedTime": now_iso,
+        "severityText": sev_text,
+        "severityNumber": sev_num,
+        "body": msg.message,
+        "attributes": attrs,
+        "source": "syslog",
+    })
+}
+
+fn syslog_severity_to_otel(sev: Option<u8>) -> (&'static str, u8) {
+    match sev {
+        Some(0 | 1) => ("FATAL", 21),
+        Some(2 | 3) => ("ERROR", 17),
+        Some(4) => ("WARN", 13),
+        Some(5 | 6) => ("INFO", 9),
+        Some(7) => ("DEBUG", 5),
+        _ => ("INFO", 9),
+    }
+}
+
+async fn syslog_http_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(StatusCode::OK.into_response());
+    }
+    let token = read_oneuptime_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let text = String::from_utf8_lossy(&decoded);
+    let mut rows = Vec::new();
+    // Accept either JSON array/object carrying syslog lines or raw newline-delimited syslog lines
+    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(text.trim()) {
+        for item in arr {
+            let line = item
+                .as_str()
+                .map(ToString::to_string)
+                .or_else(|| {
+                    item.get("message")
+                        .or_else(|| item.get("raw"))
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| item.to_string());
+            if let Some(parsed) = parse_syslog_message(&line) {
+                rows.push(syslog_to_log_row(&policy.project_id, &parsed));
+            }
+        }
+    } else {
+        for line in text.lines() {
+            if let Some(parsed) = parse_syslog_message(line) {
+                rows.push(syslog_to_log_row(&policy.project_id, &parsed));
+            }
+        }
+    }
+
+    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
+    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+}
+
+/// UDP and TCP Syslog listener supporting RFC 3164 & RFC 5424 (including RFC 6587 octet counting).
+#[derive(Clone)]
+pub struct SyslogListener {
+    project_id: String,
+    buffer: Arc<dyn IngestBuffer>,
+}
+
+impl std::fmt::Debug for SyslogListener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyslogListener")
+            .field("project_id", &self.project_id)
+            .field("buffered_bytes", &self.buffer.buffered_bytes())
+            .finish()
+    }
+}
+
+impl SyslogListener {
+    /// Creates a `SyslogListener` targeting `project_id` and `buffer`.
+    pub fn new(project_id: impl Into<String>, buffer: Arc<dyn IngestBuffer>) -> Self {
+        Self {
+            project_id: project_id.into(),
+            buffer,
+        }
+    }
+
+    /// Processes a single UDP datagram containing one or more syslog lines.
+    pub async fn handle_udp_datagram(&self, datagram: &[u8]) -> Result<usize, WireCodecError> {
+        let text = String::from_utf8_lossy(datagram);
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            if let Some(parsed) = parse_syslog_message(line) {
+                rows.push(syslog_to_log_row(&self.project_id, &parsed));
+            }
+        }
+        let count = rows.len();
+        write_ch_rows(self.buffer.as_ref(), "LogItemV3", &rows).await?;
+        Ok(count)
+    }
+
+    /// Runs a UDP receive loop on `socket` until `shutdown` signals.
+    pub async fn serve_udp(
+        &self,
+        socket: UdpSocket,
+        mut shutdown: tokio::sync::oneshot::Receiver<()>,
+    ) -> std::io::Result<()> {
+        let mut buf = vec![0u8; 65_536];
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => return Ok(()),
+                recv = socket.recv_from(&mut buf) => {
+                    let (n, _) = recv?;
+                    let _ = self.handle_udp_datagram(&buf[..n]).await;
+                }
+            }
+        }
+    }
+
+    /// Handles a single TCP syslog stream supporting RFC 6587 octet-counting and LF framing.
+    pub async fn handle_tcp_stream<S: AsyncRead + Unpin>(
+        &self,
+        stream: S,
+    ) -> Result<usize, WireCodecError> {
+        let mut reader = BufReader::new(stream);
+        let mut rows = Vec::new();
+        loop {
+            let buf = reader
+                .fill_buf()
+                .await
+                .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+            if buf.is_empty() {
+                break;
+            }
+            // RFC 6587 octet-counted frame: `<digits> <payload>`
+            if buf[0].is_ascii_digit() {
+                if let Some(sp) = buf.iter().position(|&b| b == b' ') {
+                    if let Ok(len_str) = std::str::from_utf8(&buf[..sp]) {
+                        if let Ok(frame_len) = len_str.parse::<usize>() {
+                            if frame_len <= 1024 * 1024 {
+                                reader.consume(sp + 1);
+                                let mut frame = vec![0u8; frame_len];
+                                reader
+                                    .read_exact(&mut frame)
+                                    .await
+                                    .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+                                let line = String::from_utf8_lossy(&frame);
+                                if let Some(parsed) = parse_syslog_message(&line) {
+                                    rows.push(syslog_to_log_row(&self.project_id, &parsed));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            if let Some(parsed) = parse_syslog_message(&line) {
+                rows.push(syslog_to_log_row(&self.project_id, &parsed));
+            }
+        }
+        let count = rows.len();
+        write_ch_rows(self.buffer.as_ref(), "LogItemV3", &rows).await?;
+        Ok(count)
+    }
+
+    /// Serves TCP syslog connections on `listener` until `shutdown` signals.
+    pub async fn serve_tcp(
+        self: Arc<Self>,
+        listener: TcpListener,
+        mut shutdown: tokio::sync::oneshot::Receiver<()>,
+    ) -> std::io::Result<()> {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => return Ok(()),
+                accepted = listener.accept() => {
+                    let (stream, _) = accepted?;
+                    let this = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        let _ = this.handle_tcp_stream(stream).await;
+                    });
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 3. Pure-Rust MQTT v3.1.1 Broker (TCP `:1883` + Axum WebSocket `/mqtt`)
+// ============================================================================
+
+/// MQTT v3.1.1 CONNACK return code: connection accepted.
+pub const MQTT_CONNACK_ACCEPTED: u8 = 0;
+/// MQTT v3.1.1 CONNACK return code: server unavailable / max connections.
+pub const MQTT_CONNACK_UNAVAILABLE: u8 = 3;
+/// MQTT v3.1.1 CONNACK return code: bad username or password.
+pub const MQTT_CONNACK_BAD_CREDENTIALS: u8 = 4;
+/// MQTT v3.1.1 SUBACK failure code: subscription denied.
+pub const MQTT_SUBACK_FAILURE: u8 = 0x80;
+
+/// Decoded MQTT v3.1.1 control packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MqttPacket {
+    /// Client CONNECT packet.
+    Connect {
+        /// Client identifier.
+        client_id: String,
+        /// Optional username.
+        username: Option<String>,
+        /// Optional password bytes.
+        password: Option<Vec<u8>>,
+        /// Optional Last Will `(topic, payload)`.
+        will: Option<(String, Vec<u8>)>,
+        /// Keep-alive seconds.
+        keep_alive: u16,
+    },
+    /// Server CONNACK packet.
+    ConnAck {
+        /// Session present flag.
+        session_present: bool,
+        /// Return code (`0`, `3`, `4`).
+        return_code: u8,
+    },
+    /// PUBLISH packet (QoS 0 or QoS 1).
+    Publish {
+        /// Topic string.
+        topic: String,
+        /// QoS level (0 or 1).
+        qos: u8,
+        /// Packet ID (present when `qos >= 1`).
+        packet_id: Option<u16>,
+        /// Payload bytes.
+        payload: Vec<u8>,
+    },
+    /// PUBACK packet for QoS 1.
+    PubAck {
+        /// Acknowledged packet ID.
+        packet_id: u16,
+    },
+    /// SUBSCRIBE packet.
+    Subscribe {
+        /// Packet ID.
+        packet_id: u16,
+        /// Requested topic filters.
+        topics: Vec<String>,
+    },
+    /// SUBACK packet.
+    SubAck {
+        /// Packet ID.
+        packet_id: u16,
+        /// Return codes (always `0x80` denied on OneUptime ingest broker).
+        return_codes: Vec<u8>,
+    },
+    /// PINGREQ packet.
+    PingReq,
+    /// PINGRESP packet.
+    PingResp,
+    /// DISCONNECT packet.
+    Disconnect,
+}
+
+impl MqttPacket {
+    /// Encodes an MQTT v3.1.1 packet into raw wire bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::ConnAck {
+                session_present,
+                return_code,
+            } => vec![0x20, 0x02, u8::from(*session_present), *return_code],
+            Self::PubAck { packet_id } => {
+                let [hi, lo] = packet_id.to_be_bytes();
+                vec![0x40, 0x02, hi, lo]
+            }
+            Self::SubAck {
+                packet_id,
+                return_codes,
+            } => {
+                let mut body = Vec::with_capacity(2 + return_codes.len());
+                body.extend_from_slice(&packet_id.to_be_bytes());
+                body.extend_from_slice(return_codes);
+                mqtt_frame(0x90, &body)
+            }
+            Self::PingReq => vec![0xc0, 0x00],
+            Self::PingResp => vec![0xd0, 0x00],
+            Self::Disconnect => vec![0xe0, 0x00],
+            Self::Connect {
+                client_id,
+                username,
+                password,
+                will,
+                keep_alive,
+            } => {
+                let mut body = Vec::new();
+                mqtt_write_str(&mut body, "MQTT");
+                body.push(4); // v3.1.1
+                let mut flags = 0x02u8; // clean session
+                if will.is_some() {
+                    flags |= 0x04;
+                }
+                if username.is_some() {
+                    flags |= 0x80;
+                }
+                if password.is_some() {
+                    flags |= 0x40;
+                }
+                body.push(flags);
+                body.extend_from_slice(&keep_alive.to_be_bytes());
+                mqtt_write_str(&mut body, client_id);
+                if let Some((w_topic, w_msg)) = will {
+                    mqtt_write_str(&mut body, w_topic);
+                    body.extend_from_slice(&(w_msg.len() as u16).to_be_bytes());
+                    body.extend_from_slice(w_msg);
+                }
+                if let Some(u) = username {
+                    mqtt_write_str(&mut body, u);
+                }
+                if let Some(p) = password {
+                    body.extend_from_slice(&(p.len() as u16).to_be_bytes());
+                    body.extend_from_slice(p);
+                }
+                mqtt_frame(0x10, &body)
+            }
+            Self::Publish {
+                topic,
+                qos,
+                packet_id,
+                payload,
+            } => {
+                let mut body = Vec::new();
+                mqtt_write_str(&mut body, topic);
+                if *qos > 0 {
+                    body.extend_from_slice(&packet_id.unwrap_or(1).to_be_bytes());
+                }
+                body.extend_from_slice(payload);
+                let header_byte = 0x30 | ((*qos & 0x03) << 1);
+                mqtt_frame(header_byte, &body)
+            }
+            Self::Subscribe { packet_id, topics } => {
+                let mut body = Vec::new();
+                body.extend_from_slice(&packet_id.to_be_bytes());
+                for t in topics {
+                    mqtt_write_str(&mut body, t);
+                    body.push(0); // requested QoS 0
+                }
+                mqtt_frame(0x82, &body)
+            }
+        }
+    }
+
+    /// Decodes a single MQTT v3.1.1 packet from `bytes`, returning `(packet, bytes_consumed)`.
+    pub fn decode(bytes: &[u8]) -> Result<(Self, usize), String> {
+        if bytes.len() < 2 {
+            return Err("truncated mqtt packet".to_string());
+        }
+        let header = bytes[0];
+        let packet_type = header >> 4;
+        let flags = header & 0x0f;
+
+        // Decode MQTT variable-byte Remaining Length (1..=4 bytes)
+        let mut multiplier: usize = 1;
+        let mut rem_len: usize = 0;
+        let mut pos: usize = 1;
+        loop {
+            let Some(&b) = bytes.get(pos) else {
+                return Err("truncated remaining length".to_string());
+            };
+            pos += 1;
+            rem_len = rem_len.saturating_add(usize::from(b & 0x7f).saturating_mul(multiplier));
+            if (b & 0x80) == 0 {
+                break;
+            }
+            multiplier = multiplier.saturating_mul(128);
+            if pos > 4 || multiplier > 128 * 128 * 128 {
+                return Err("malformed mqtt remaining length".to_string());
+            }
+        }
+
+        if rem_len > MQTT_MAX_PACKET_BYTES {
+            return Err("mqtt packet exceeds maximum size".to_string());
+        }
+        let total = pos.saturating_add(rem_len);
+        if total > bytes.len() {
+            return Err("incomplete mqtt packet body".to_string());
+        }
+        let body = &bytes[pos..total];
+
+        let pkt = match packet_type {
+            1 => {
+                let mut c = 0;
+                let proto = mqtt_read_str(body, &mut c)?;
+                if proto != "MQTT" && proto != "MQIsdp" {
+                    return Err(format!("unsupported protocol {proto}"));
+                }
+                let _level = *body.get(c).ok_or("missing proto level")?;
+                let conn_flags = *body.get(c + 1).ok_or("missing connect flags")?;
+                let ka_hi = *body.get(c + 2).ok_or("missing keepalive")?;
+                let ka_lo = *body.get(c + 3).ok_or("missing keepalive")?;
+                let keep_alive = u16::from_be_bytes([ka_hi, ka_lo]);
+                c += 4;
+                let client_id = mqtt_read_str(body, &mut c)?;
+                let will = if (conn_flags & 0x04) != 0 {
+                    let w_topic = mqtt_read_str(body, &mut c)?;
+                    let w_msg = mqtt_read_bin(body, &mut c)?;
+                    Some((w_topic, w_msg))
+                } else {
+                    None
+                };
+                let username = if (conn_flags & 0x80) != 0 {
+                    Some(mqtt_read_str(body, &mut c)?)
+                } else {
+                    None
+                };
+                let password = if (conn_flags & 0x40) != 0 {
+                    Some(mqtt_read_bin(body, &mut c)?)
+                } else {
+                    None
+                };
+                Self::Connect {
+                    client_id,
+                    username,
+                    password,
+                    will,
+                    keep_alive,
+                }
+            }
+            2 => {
+                if body.len() < 2 {
+                    return Err("truncated CONNACK".to_string());
+                }
+                Self::ConnAck {
+                    session_present: (body[0] & 0x01) != 0,
+                    return_code: body[1],
+                }
+            }
+            3 => {
+                let qos = (flags >> 1) & 0x03;
+                let mut c = 0;
+                let topic = mqtt_read_str(body, &mut c)?;
+                let packet_id = if qos > 0 {
+                    if c + 2 > body.len() {
+                        return Err("missing PUBLISH packet_id".to_string());
+                    }
+                    let id = u16::from_be_bytes([body[c], body[c + 1]]);
+                    c += 2;
+                    Some(id)
+                } else {
+                    None
+                };
+                let payload = body[c..].to_vec();
+                Self::Publish {
+                    topic,
+                    qos,
+                    packet_id,
+                    payload,
+                }
+            }
+            4 => {
+                if body.len() < 2 {
+                    return Err("truncated PUBACK".to_string());
+                }
+                Self::PubAck {
+                    packet_id: u16::from_be_bytes([body[0], body[1]]),
+                }
+            }
+            8 => {
+                if body.len() < 2 {
+                    return Err("truncated SUBSCRIBE".to_string());
+                }
+                let packet_id = u16::from_be_bytes([body[0], body[1]]);
+                let mut c = 2;
+                let mut topics = Vec::new();
+                while c < body.len() {
+                    let filter = mqtt_read_str(body, &mut c)?;
+                    if c >= body.len() {
+                        return Err("missing SUBSCRIBE QoS byte".to_string());
+                    }
+                    c += 1; // requested QoS
+                    topics.push(filter);
+                }
+                Self::Subscribe { packet_id, topics }
+            }
+            9 => {
+                if body.len() < 2 {
+                    return Err("truncated SUBACK".to_string());
+                }
+                Self::SubAck {
+                    packet_id: u16::from_be_bytes([body[0], body[1]]),
+                    return_codes: body[2..].to_vec(),
+                }
+            }
+            12 => Self::PingReq,
+            13 => Self::PingResp,
+            14 => Self::Disconnect,
+            other => return Err(format!("unsupported mqtt packet type {other}")),
+        };
+        Ok((pkt, total))
+    }
+}
+
+fn mqtt_frame(header_byte: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + 5);
+    out.push(header_byte);
+    let mut len = body.len();
+    loop {
+        let mut encoded = (len % 128) as u8;
+        len /= 128;
+        if len > 0 {
+            encoded |= 0x80;
+        }
+        out.push(encoded);
+        if len == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn mqtt_write_str(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn mqtt_read_bin(body: &[u8], cursor: &mut usize) -> Result<Vec<u8>, String> {
+    if *cursor + 2 > body.len() {
+        return Err("truncated mqtt binary length".to_string());
+    }
+    let len = usize::from(u16::from_be_bytes([body[*cursor], body[*cursor + 1]]));
+    *cursor += 2;
+    if *cursor + len > body.len() {
+        return Err("truncated mqtt binary payload".to_string());
+    }
+    let slice = body[*cursor..*cursor + len].to_vec();
+    *cursor += len;
+    Ok(slice)
+}
+
+fn mqtt_read_str(body: &[u8], cursor: &mut usize) -> Result<String, String> {
+    let bin = mqtt_read_bin(body, cursor)?;
+    String::from_utf8(bin).map_err(|e| format!("invalid utf8 in mqtt string: {e}"))
+}
+
+#[derive(Debug, Clone)]
+enum MqttSessionAuth {
+    ServerKey {
+        project_id: String,
+        key_id: String,
+        secret_digest: String,
+    },
+    Device {
+        project_id: String,
+        credential_id: String,
+        fleet_name: String,
+        external_id: String,
+        secret_digest: String,
+    },
+}
+
+/// Pure-Rust MQTT v3.1.1 ingestion broker (replaces Node `aedes`).
+pub struct MqttBroker {
+    key_store: Arc<dyn TelemetryKeyStore>,
+    ingest_buffer: Arc<dyn IngestBuffer>,
+    max_connections: usize,
+    active_connections: AtomicUsize,
+}
+
+impl std::fmt::Debug for MqttBroker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MqttBroker")
+            .field("max_connections", &self.max_connections)
+            .field(
+                "active_connections",
+                &self.active_connections.load(Ordering::SeqCst),
+            )
+            .field("buffered_bytes", &self.ingest_buffer.buffered_bytes())
+            .finish()
+    }
+}
+
+impl MqttBroker {
+    /// Creates a new `MqttBroker` capped at `max_connections` concurrent sessions.
+    pub fn new(
+        key_store: Arc<dyn TelemetryKeyStore>,
+        ingest_buffer: Arc<dyn IngestBuffer>,
+        max_connections: usize,
+    ) -> Self {
+        Self {
+            key_store,
+            ingest_buffer,
+            max_connections: max_connections.max(1),
+            active_connections: AtomicUsize::new(0),
+        }
+    }
+
+    /// Returns current active MQTT client connections.
+    pub fn active_connections(&self) -> usize {
+        self.active_connections.load(Ordering::SeqCst)
+    }
+
+    async fn authenticate_connect(
+        &self,
+        username: Option<&str>,
+        password: Option<&[u8]>,
+    ) -> Option<MqttSessionAuth> {
+        let user_text = username.map(str::trim).unwrap_or("");
+        let pass_text = password
+            .and_then(|p| std::str::from_utf8(p).ok())
+            .map(str::trim)
+            .unwrap_or("");
+
+        // 1. Per-device credential path: username = credentialId UUID, password = deviceSecret UUID
+        if !user_text.is_empty() && is_valid_uuid(user_text) {
+            if let Some(cred) = self.key_store.find_iot_device(user_text).await {
+                if !cred.enabled || pass_text.is_empty() || !is_valid_uuid(pass_text) {
+                    return None;
+                }
+                let digest = sha256_hex(pass_text.to_ascii_lowercase().as_bytes());
+                if !ct_eq_bytes(digest.as_bytes(), cred.secret_digest.as_bytes()) {
+                    return None;
+                }
+                return Some(MqttSessionAuth::Device {
+                    project_id: cred.project_id,
+                    credential_id: cred.credential_id,
+                    fleet_name: cred.fleet_name,
+                    external_id: cred.external_id,
+                    secret_digest: digest,
+                });
+            }
+        }
+
+        // 2. Project-wide Server ingestion key (password or fallback username)
+        let candidate = if !pass_text.is_empty() {
+            pass_text
+        } else {
+            user_text
+        };
+        if candidate.is_empty() {
+            return None;
+        }
+        let policy = self.key_store.find_key_by_secret(candidate).await?;
+        if !policy.enabled || policy.expired || policy.key_type != KeyType::Server {
+            return None;
+        }
+        Some(MqttSessionAuth::ServerKey {
+            project_id: policy.project_id,
+            key_id: policy.id,
+            secret_digest: sha256_hex(candidate.as_bytes()),
+        })
+    }
+
+    /// Re-validates the open session credential before ingesting each PUBLISH.
+    async fn revalidate_session(&self, auth: &MqttSessionAuth) -> bool {
+        match auth {
+            MqttSessionAuth::Device {
+                project_id,
+                credential_id,
+                secret_digest,
+                ..
+            } => {
+                let Some(live) = self.key_store.find_iot_device(credential_id).await else {
+                    return false;
+                };
+                live.enabled
+                    && live.project_id.eq_ignore_ascii_case(project_id)
+                    && ct_eq_bytes(live.secret_digest.as_bytes(), secret_digest.as_bytes())
+            }
+            MqttSessionAuth::ServerKey {
+                project_id,
+                key_id,
+                secret_digest,
+            } => {
+                let Some(live) = self.key_store.find_key_by_id(key_id).await else {
+                    return false;
+                };
+                let live_digest = sha256_hex(live.secret_key.as_bytes());
+                live.enabled
+                    && !live.expired
+                    && live.key_type == KeyType::Server
+                    && live.project_id.eq_ignore_ascii_case(project_id)
+                    && ct_eq_bytes(live_digest.as_bytes(), secret_digest.as_bytes())
+            }
+        }
+    }
+
+    async fn ingest_publish(&self, auth: &MqttSessionAuth, topic: &str, payload: &[u8]) -> bool {
+        if !self.revalidate_session(auth).await {
+            return false;
+        }
+
+        let (project_id, allowed_scope) = match auth {
+            MqttSessionAuth::ServerKey { project_id, .. } => (project_id.as_str(), None),
+            MqttSessionAuth::Device {
+                project_id,
+                fleet_name,
+                external_id,
+                ..
+            } => (
+                project_id.as_str(),
+                Some((fleet_name.as_str(), external_id.as_str())),
+            ),
+        };
+
+        let parts: Vec<&str> = topic.split('/').collect();
+        if let Some((fleet, device)) = allowed_scope {
+            // Must publish under `oneuptime/<fleet>/<device>/...`
+            if parts.len() < 4
+                || parts[0] != "oneuptime"
+                || !parts[1].eq_ignore_ascii_case(fleet)
+                || parts[2] != device
+            {
+                // Drop out-of-scope publish without disconnecting (no MQTT NACK)
+                return true;
+            }
+        }
+
+        let rows = mqtt_payload_to_metric_rows(project_id, topic, payload);
+        if !rows.is_empty() {
+            let _ = write_ch_rows(self.ingest_buffer.as_ref(), "MetricItemV3", &rows).await;
+        }
+        true
+    }
+
+    /// Handles a raw TCP (or any `AsyncRead + AsyncWrite`) MQTT v3.1.1 connection.
+    pub async fn handle_stream<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        mut stream: S,
+    ) -> std::io::Result<()> {
+        let prev = self.active_connections.fetch_add(1, Ordering::SeqCst);
+        let over_limit = prev >= self.max_connections;
+
+        let result = self.run_stream_session(&mut stream, over_limit).await;
+        self.active_connections.fetch_sub(1, Ordering::SeqCst);
+        result
+    }
+
+    async fn process_session_packet(
+        &self,
+        pkt: MqttPacket,
+        over_limit: bool,
+        auth: &mut Option<MqttSessionAuth>,
+        will: &mut Option<(String, Vec<u8>)>,
+        suppress_will: &mut bool,
+    ) -> (Option<MqttPacket>, bool) {
+        match pkt {
+            MqttPacket::Connect {
+                username,
+                password,
+                will: w,
+                ..
+            } => {
+                if auth.is_some() {
+                    return (None, true);
+                }
+                if over_limit {
+                    return (
+                        Some(MqttPacket::ConnAck {
+                            session_present: false,
+                            return_code: MQTT_CONNACK_UNAVAILABLE,
+                        }),
+                        true,
+                    );
+                }
+                match self
+                    .authenticate_connect(username.as_deref(), password.as_deref())
+                    .await
+                {
+                    Some(ctx) => {
+                        *auth = Some(ctx);
+                        *will = w;
+                        (
+                            Some(MqttPacket::ConnAck {
+                                session_present: false,
+                                return_code: MQTT_CONNACK_ACCEPTED,
+                            }),
+                            false,
+                        )
+                    }
+                    None => (
+                        Some(MqttPacket::ConnAck {
+                            session_present: false,
+                            return_code: MQTT_CONNACK_BAD_CREDENTIALS,
+                        }),
+                        true,
+                    ),
+                }
+            }
+            MqttPacket::Publish {
+                topic,
+                qos,
+                packet_id,
+                payload,
+            } => {
+                let Some(ctx) = auth.as_ref() else {
+                    return (None, true);
+                };
+                if !self.ingest_publish(ctx, &topic, &payload).await {
+                    *suppress_will = true;
+                    return (None, true);
+                }
+                let ack = if qos == 1 {
+                    packet_id.map(|pid| MqttPacket::PubAck { packet_id: pid })
+                } else {
+                    None
+                };
+                (ack, false)
+            }
+            MqttPacket::Subscribe { packet_id, topics } => {
+                if auth.is_none() {
+                    return (None, true);
+                }
+                (
+                    Some(MqttPacket::SubAck {
+                        packet_id,
+                        return_codes: vec![MQTT_SUBACK_FAILURE; topics.len()],
+                    }),
+                    false,
+                )
+            }
+            MqttPacket::PingReq => {
+                if auth.is_none() {
+                    return (None, true);
+                }
+                (Some(MqttPacket::PingResp), false)
+            }
+            MqttPacket::Disconnect => {
+                *suppress_will = true;
+                (None, true)
+            }
+            _ => (None, auth.is_none()),
+        }
+    }
+
+    async fn run_stream_session<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        stream: &mut S,
+        over_limit: bool,
+    ) -> std::io::Result<()> {
+        let mut buf = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 4096];
+        let mut auth: Option<MqttSessionAuth> = None;
+        let mut will: Option<(String, Vec<u8>)> = None;
+        let mut suppress_will = false;
+
+        'session: loop {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.len() > MQTT_MAX_PACKET_BYTES {
+                break;
+            }
+            loop {
+                match MqttPacket::decode(&buf) {
+                    Ok((pkt, used)) => {
+                        buf.drain(..used);
+                        let (reply, should_close) = self
+                            .process_session_packet(
+                                pkt,
+                                over_limit,
+                                &mut auth,
+                                &mut will,
+                                &mut suppress_will,
+                            )
+                            .await;
+                        if let Some(out) = reply {
+                            stream.write_all(&out.encode()).await?;
+                        }
+                        if should_close {
+                            break 'session;
+                        }
+                    }
+                    Err(msg) if msg.contains("incomplete") || msg.contains("truncated") => break,
+                    Err(_) => break 'session,
+                }
+            }
+        }
+
+        if !suppress_will {
+            if let (Some(ctx), Some((w_topic, w_payload))) = (auth, will) {
+                let _ = self.ingest_publish(&ctx, &w_topic, &w_payload).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Serves raw TCP MQTT connections on `listener` until `shutdown` fires.
+    pub async fn serve_tcp(
+        self: Arc<Self>,
+        listener: TcpListener,
+        mut shutdown: tokio::sync::oneshot::Receiver<()>,
+    ) -> std::io::Result<()> {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => return Ok(()),
+                accepted = listener.accept() => {
+                    let (stream, _) = accepted?;
+                    let broker = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        let _ = broker.handle_stream(stream).await;
+                    });
+                }
+            }
+        }
+    }
+
+    /// Handles an upgraded Axum WebSocket MQTT session (`/mqtt`).
+    pub async fn handle_websocket(&self, mut ws: WebSocket) {
+        let prev = self.active_connections.fetch_add(1, Ordering::SeqCst);
+        let over_limit = prev >= self.max_connections;
+        let mut auth: Option<MqttSessionAuth> = None;
+        let mut will: Option<(String, Vec<u8>)> = None;
+        let mut suppress_will = false;
+        let mut buf = Vec::new();
+
+        'ws: while let Some(Ok(msg)) = ws.recv().await {
+            match msg {
+                WsMessage::Binary(data) => {
+                    buf.extend_from_slice(&data);
+                    if buf.len() > MQTT_MAX_PACKET_BYTES {
+                        break;
+                    }
+                    while let Ok((pkt, used)) = MqttPacket::decode(&buf) {
+                        buf.drain(..used);
+                        let (reply, should_close) = self
+                            .process_session_packet(
+                                pkt,
+                                over_limit,
+                                &mut auth,
+                                &mut will,
+                                &mut suppress_will,
+                            )
+                            .await;
+                        if let Some(out) = reply {
+                            let _ = ws.send(WsMessage::Binary(out.encode().into())).await;
+                        }
+                        if should_close {
+                            break 'ws;
+                        }
+                    }
+                }
+                WsMessage::Close(_) => break,
+                _ => {}
+            }
+        }
+
+        if !suppress_will {
+            if let (Some(ctx), Some((w_topic, w_payload))) = (auth, will) {
+                let _ = self.ingest_publish(&ctx, &w_topic, &w_payload).await;
+            }
+        }
+        self.active_connections.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn mqtt_ws_upgrade(State(broker): State<Arc<MqttBroker>>, ws: WebSocketUpgrade) -> Response {
+    ws.protocols(["mqtt"])
+        .on_upgrade(move |socket| async move { broker.handle_websocket(socket).await })
+}
+
+fn mqtt_payload_to_metric_rows(project_id: &str, topic: &str, payload: &[u8]) -> Vec<Value> {
+    let now_iso = Utc::now().to_rfc3339();
+    let text = match std::str::from_utf8(payload) {
+        Ok(s) => s.trim(),
+        Err(_) => return Vec::new(),
+    };
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    let mut attrs = Map::new();
+    attrs.insert("mqtt.topic".to_string(), json!(topic));
+    let parts: Vec<&str> = topic.split('/').collect();
+    if parts.len() >= 3 && parts[0] == "oneuptime" {
+        attrs.insert("iot.fleet".to_string(), json!(parts[1]));
+        attrs.insert("device.id".to_string(), json!(parts[2]));
+    }
+
+    if topic.ends_with("/status") {
+        let up = match text.to_ascii_lowercase().as_str() {
+            "online" | "1" | "true" => Some(1.0),
+            "offline" | "0" | "false" => Some(0.0),
+            _ => None,
+        };
+        if let Some(v) = up {
+            return vec![json!({
+                "projectId": project_id,
+                "time": now_iso,
+                "name": "iot_device_up",
+                "value": v,
+                "attributes": attrs,
+                "source": "mqtt",
+            })];
+        }
+    }
+
+    if let Ok(num) = text.parse::<f64>() {
+        if num.is_finite() {
+            let metric_name = parts.last().copied().unwrap_or("mqtt_value");
+            return vec![json!({
+                "projectId": project_id,
+                "time": now_iso,
+                "name": metric_name,
+                "value": num,
+                "attributes": attrs,
+                "source": "mqtt",
+            })];
+        }
+    }
+
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
+        let mut rows = Vec::new();
+        for (k, v) in map {
+            if let Some(num) = v.as_f64().filter(|n| n.is_finite()) {
+                rows.push(json!({
+                    "projectId": project_id,
+                    "time": now_iso,
+                    "name": k,
+                    "value": num,
+                    "attributes": attrs,
+                    "source": "mqtt",
+                }));
+            }
+        }
+        return rows;
+    }
+
+    Vec::new()
+}
+
+// ============================================================================
+// 4. Cloud Streams (AWS Firehose, GCP Pub/Sub, Azure Event Hubs, Vercel)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FirehoseEnvelope {
+    #[serde(default)]
+    request_id: String,
+    timestamp: Option<i64>,
+    records: Vec<FirehoseRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FirehoseRecord {
+    data: String,
+}
+
+fn firehose_response(
+    status: StatusCode,
+    request_id: &str,
+    error_message: Option<&str>,
+) -> Response {
+    let ts = Utc::now().timestamp_millis();
+    let body = match error_message {
+        Some(msg) => json!({
+            "requestId": request_id,
+            "timestamp": ts,
+            "errorMessage": msg,
+        }),
+        None => json!({
+            "requestId": request_id,
+            "timestamp": ts,
+        }),
+    };
+    (status, Json(body)).into_response()
+}
+
+async fn firehose_metrics_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_firehose(state, headers, body, true).await
+}
+
+async fn firehose_logs_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle_firehose(state, headers, body, false).await
+}
+
+async fn handle_firehose(
+    state: TelemetryState,
+    headers: HeaderMap,
+    body: Bytes,
+    is_metrics: bool,
+) -> Response {
+    let hdr_request_id = header_str(&headers, "x-amz-firehose-request-id")
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    if state.shedding.is_ingestion_disabled() {
+        return firehose_response(StatusCode::OK, &hdr_request_id, None);
+    }
+
+    let access_key = header_str(&headers, "x-amz-firehose-access-key")
+        .unwrap_or("")
+        .trim();
+    if access_key.is_empty() {
+        return firehose_response(
+            StatusCode::UNAUTHORIZED,
+            &hdr_request_id,
+            Some("Missing X-Amz-Firehose-Access-Key."),
+        );
+    }
+    let key_hash = sha256_hex(access_key.as_bytes());
+    let Some(conn) = state.key_store.find_cloud_stream("aws", &key_hash).await else {
+        return firehose_response(
+            StatusCode::UNAUTHORIZED,
+            &hdr_request_id,
+            Some("Invalid AWS Firehose stream access key."),
+        );
+    };
+    if !conn.enabled {
+        return firehose_response(
+            StatusCode::FORBIDDEN,
+            &hdr_request_id,
+            Some("AWS Firehose stream connection is disabled."),
+        );
+    }
+
+    let decoded_wire = match decode_http_body(
+        &headers,
+        &body,
+        FIREHOSE_MAX_WIRE_BYTES,
+        FIREHOSE_MAX_DECODED_BYTES,
+        false,
+    ) {
+        Ok(b) => b,
+        Err(WireCodecError::TooLarge { .. }) => {
+            return firehose_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &hdr_request_id,
+                Some("Firehose delivery exceeds 4 MiB wire or 32 MiB decoded ceiling."),
+            );
+        }
+        Err(err) => {
+            return firehose_response(
+                StatusCode::BAD_REQUEST,
+                &hdr_request_id,
+                Some(&err.to_string()),
+            );
+        }
+    };
+
+    let envelope: FirehoseEnvelope = match serde_json::from_slice(&decoded_wire) {
+        Ok(env) => env,
+        Err(_) => {
+            return firehose_response(
+                StatusCode::BAD_REQUEST,
+                &hdr_request_id,
+                Some("Invalid Firehose JSON envelope."),
+            );
+        }
+    };
+
+    let request_id = if !envelope.request_id.trim().is_empty() {
+        envelope.request_id.clone()
+    } else {
+        hdr_request_id
+    };
+
+    let dedup_key = format!("firehose:{}:{request_id}", conn.connection_id);
+    if !request_id.is_empty() && !state.firehose_dedup.claim(&dedup_key) {
+        return firehose_response(StatusCode::OK, &request_id, None);
+    }
+
+    let mut total_decoded: usize = 0;
+    let mut metric_rows = Vec::new();
+    let mut log_rows = Vec::new();
+    let now_iso = Utc::now().to_rfc3339();
+
+    for rec in &envelope.records {
+        let Ok(raw_rec) = BASE64_STD.decode(rec.data.trim()) else {
+            state.firehose_dedup.release(&dedup_key);
+            return firehose_response(
+                StatusCode::BAD_REQUEST,
+                &request_id,
+                Some("Invalid base64 record payload."),
+            );
+        };
+        let rec_bytes = if is_gzip_magic(&raw_rec) {
+            match gunzip_bounded(&raw_rec, FIREHOSE_MAX_RECORD_BYTES) {
+                Ok(b) => b,
+                Err(WireCodecError::TooLarge { .. }) => {
+                    state.firehose_dedup.release(&dedup_key);
+                    return firehose_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        &request_id,
+                        Some("Firehose record exceeds 8 MiB decoded limit."),
+                    );
+                }
+                Err(_) => {
+                    state.firehose_dedup.release(&dedup_key);
+                    return firehose_response(
+                        StatusCode::BAD_REQUEST,
+                        &request_id,
+                        Some("Corrupt gzip record payload."),
+                    );
+                }
+            }
+        } else {
+            if raw_rec.len() > FIREHOSE_MAX_RECORD_BYTES {
+                state.firehose_dedup.release(&dedup_key);
+                return firehose_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    &request_id,
+                    Some("Firehose record exceeds 8 MiB decoded limit."),
+                );
+            }
+            raw_rec
+        };
+
+        total_decoded = total_decoded.saturating_add(rec_bytes.len());
+        if total_decoded > FIREHOSE_MAX_DECODED_BYTES {
+            state.firehose_dedup.release(&dedup_key);
+            return firehose_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &request_id,
+                Some("Firehose batch exceeds 32 MiB total decoded limit."),
+            );
+        }
+
+        let text = String::from_utf8_lossy(&rec_bytes);
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Ok(val) = serde_json::from_str::<Value>(line) {
+                if let Some(events) = val.get("logEvents").and_then(Value::as_array) {
+                    let log_group = val.get("logGroup").and_then(Value::as_str).unwrap_or("");
+                    for ev in events {
+                        let msg = ev.get("message").and_then(Value::as_str).unwrap_or("");
+                        log_rows.push(json!({
+                            "projectId": conn.project_id,
+                            "time": now_iso,
+                            "observedTime": now_iso,
+                            "severityText": "INFO",
+                            "severityNumber": 9,
+                            "body": msg,
+                            "attributes": { "aws.log_group": log_group },
+                            "source": "aws-firehose",
+                        }));
+                    }
+                } else if is_metrics {
+                    let name = val
+                        .get("metric_name")
+                        .or_else(|| val.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("aws_metric");
+                    let value = val
+                        .get("value")
+                        .and_then(|v| v.as_f64().or_else(|| v.get("sum").and_then(Value::as_f64)))
+                        .unwrap_or(0.0);
+                    metric_rows.push(json!({
+                        "projectId": conn.project_id,
+                        "time": now_iso,
+                        "name": name,
+                        "value": value,
+                        "attributes": { "cloud.provider": "aws" },
+                        "source": "aws-firehose",
+                    }));
+                } else {
+                    log_rows.push(fluent_record_to_log_row(&conn.project_id, val, &now_iso));
+                }
+            } else if !is_metrics {
+                log_rows.push(json!({
+                    "projectId": conn.project_id,
+                    "time": now_iso,
+                    "observedTime": now_iso,
+                    "severityText": "INFO",
+                    "severityNumber": 9,
+                    "body": line,
+                    "attributes": { "cloud.provider": "aws" },
+                    "source": "aws-firehose",
+                }));
+            }
+        }
+    }
+
+    if !metric_rows.is_empty() {
+        if let Err(err) =
+            write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &metric_rows).await
+        {
+            state.firehose_dedup.release(&dedup_key);
+            return firehose_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &request_id,
+                Some(&err.to_string()),
+            );
+        }
+    }
+    if !log_rows.is_empty() {
+        if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &log_rows).await
+        {
+            state.firehose_dedup.release(&dedup_key);
+            return firehose_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &request_id,
+                Some(&err.to_string()),
+            );
+        }
+    }
+
+    let _ = envelope.timestamp;
+    firehose_response(StatusCode::OK, &request_id, None)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PubSubEnvelope {
+    message: PubSubMessage,
+    #[serde(default)]
+    subscription: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PubSubMessage {
+    data: String,
+    message_id: String,
+    #[serde(default)]
+    attributes: HashMap<String, String>,
+}
+
+async fn gcp_pubsub_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if state.shedding.is_ingestion_disabled() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+
+    let Some(token) = extract_bearer_token(&headers) else {
+        return json_error(StatusCode::UNAUTHORIZED, "Missing OIDC Bearer token.");
+    };
+    let claims = match state.gcp_oidc.verify(&token).await {
+        Ok(c) => c,
+        Err(msg) => return json_error(StatusCode::UNAUTHORIZED, msg),
+    };
+
+    let aud_hash = sha256_hex(claims.audience.trim().as_bytes());
+    let Some(conn) = state.key_store.find_cloud_stream("gcp", &aud_hash).await else {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "Unknown GCP Pub/Sub stream audience.",
+        );
+    };
+    if !conn.enabled {
+        return json_error(StatusCode::FORBIDDEN, "GCP Pub/Sub connection is disabled.");
+    }
+    if let Some(ref expected_sa) = conn.expected_service_account {
+        if !expected_sa.eq_ignore_ascii_case(claims.email.trim()) {
+            return json_error(
+                StatusCode::UNAUTHORIZED,
+                "OIDC token service account email does not match connection.",
+            );
+        }
+    }
+
+    if body.len() > PUBSUB_MAX_WIRE_BYTES {
+        return json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Pub/Sub push exceeds 1 MiB wire limit.",
+        );
+    }
+
+    let envelope: PubSubEnvelope = match serde_json::from_slice(&body) {
+        Ok(e) => e,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Malformed Pub/Sub push JSON."),
+    };
+    if envelope.message.message_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Pub/Sub messageId is required.");
+    }
+
+    let decoded_data = match BASE64_STD.decode(envelope.message.data.trim()) {
+        Ok(d) => d,
+        Err(_) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "Pub/Sub message.data is not valid base64.",
+            )
+        }
+    };
+    if decoded_data.len() > PUBSUB_MAX_DATA_BYTES {
+        return json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Pub/Sub message.data exceeds 512 KiB limit.",
+        );
+    }
+
+    let dedup_key = format!(
+        "pubsub:{}:{}",
+        conn.connection_id, envelope.message.message_id
+    );
+    if !state.pubsub_dedup.claim(&dedup_key) {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+
+    let now_iso = Utc::now().to_rfc3339();
+    let mut attrs = envelope.message.attributes.clone();
+    attrs.insert("cloud.provider".to_string(), "gcp".to_string());
+    if let Some(sub) = envelope.subscription {
+        attrs.insert("gcp.pubsub.subscription".to_string(), sub);
+    }
+
+    let row = match serde_json::from_slice::<Value>(&decoded_data) {
+        Ok(Value::Object(obj)) => {
+            let sev = obj
+                .get("severity")
+                .and_then(Value::as_str)
+                .unwrap_or("INFO")
+                .to_ascii_uppercase();
+            let text_payload = obj
+                .get("textPayload")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| obj.get("jsonPayload").map(ToString::to_string))
+                .unwrap_or_else(|| Value::Object(obj.clone()).to_string());
+            let time = obj
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .unwrap_or(&now_iso)
+                .to_string();
+            json!({
+                "projectId": conn.project_id,
+                "time": time,
+                "observedTime": now_iso,
+                "severityText": sev,
+                "severityNumber": severity_number_from_text(&sev),
+                "body": text_payload,
+                "attributes": attrs,
+                "source": "gcp-pubsub",
+            })
+        }
+        _ => json!({
+            "projectId": conn.project_id,
+            "time": now_iso,
+            "observedTime": now_iso,
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "body": String::from_utf8_lossy(&decoded_data).into_owned(),
+            "attributes": attrs,
+            "source": "gcp-pubsub",
+        }),
+    };
+
+    if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &[row]).await {
+        state.pubsub_dedup.release(&dedup_key);
+        return map_wire_codec_error(WireCodecError::Buffer(err));
+    }
+
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Summary of records processed by `AzureEventHubsProcessor`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AzureEventHubsBatchSummary {
+    /// Count of normalized `LogItemV3` rows written.
+    pub logs_written: usize,
+    /// Count of normalized `MetricItemV3` rows written.
+    pub metrics_written: usize,
+}
+
+/// Normalizes Azure Diagnostics and Azure Monitor metric/log JSON records from
+/// Event Hubs into `LogItemV3` and `MetricItemV3` rows.
+#[derive(Clone)]
+pub struct AzureEventHubsProcessor {
+    buffer: Arc<dyn IngestBuffer>,
+}
+
+impl std::fmt::Debug for AzureEventHubsProcessor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureEventHubsProcessor")
+            .field("buffered_bytes", &self.buffer.buffered_bytes())
+            .finish()
+    }
+}
+
+impl AzureEventHubsProcessor {
+    /// Creates an `AzureEventHubsProcessor` writing to `buffer`.
+    pub fn new(buffer: Arc<dyn IngestBuffer>) -> Self {
+        Self { buffer }
+    }
+
+    /// Processes a batch of raw Event Hubs event payloads for `project_id`.
+    pub async fn process_records(
+        &self,
+        project_id: &str,
+        raw_events: &[&[u8]],
+    ) -> Result<AzureEventHubsBatchSummary, WireCodecError> {
+        let now_iso = Utc::now().to_rfc3339();
+        let mut logs = Vec::new();
+        let mut metrics = Vec::new();
+
+        for raw in raw_events {
+            let Ok(parsed) = serde_json::from_slice::<Value>(raw) else {
+                continue;
+            };
+            let items: Vec<Value> =
+                if let Some(arr) = parsed.get("records").and_then(Value::as_array) {
+                    arr.clone()
+                } else if let Value::Array(arr) = parsed {
+                    arr
+                } else {
+                    vec![parsed]
+                };
+
+            for item in items {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let time = obj
+                    .get("time")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&now_iso)
+                    .to_string();
+                let resource_id = obj
+                    .get("resourceId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+
+                if let Some(metric_name) = obj.get("metricName").and_then(Value::as_str) {
+                    let val = obj
+                        .get("average")
+                        .or_else(|| obj.get("total"))
+                        .or_else(|| obj.get("maximum"))
+                        .or_else(|| obj.get("minimum"))
+                        .or_else(|| obj.get("count"))
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0);
+                    metrics.push(json!({
+                        "projectId": project_id,
+                        "time": time,
+                        "name": metric_name,
+                        "value": val,
+                        "attributes": {
+                            "cloud.provider": "azure",
+                            "cloud.resource_id": resource_id,
+                        },
+                        "source": "azure-event-hubs",
+                    }));
+                } else {
+                    let sev = obj
+                        .get("level")
+                        .and_then(Value::as_str)
+                        .unwrap_or("INFO")
+                        .to_ascii_uppercase();
+                    let body = obj
+                        .get("resultDescription")
+                        .or_else(|| obj.get("operationName"))
+                        .or_else(|| obj.get("category"))
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| item.to_string());
+                    let mut attrs = Map::new();
+                    attrs.insert("cloud.provider".to_string(), json!("azure"));
+                    attrs.insert("cloud.resource_id".to_string(), json!(resource_id));
+                    if let Some(cat) = obj.get("category").and_then(Value::as_str) {
+                        attrs.insert("azure.category".to_string(), json!(cat));
+                    }
+                    if let Some(op) = obj.get("operationName").and_then(Value::as_str) {
+                        attrs.insert("azure.operation_name".to_string(), json!(op));
+                    }
+                    logs.push(json!({
+                        "projectId": project_id,
+                        "time": time,
+                        "observedTime": now_iso,
+                        "severityText": sev,
+                        "severityNumber": severity_number_from_text(&sev),
+                        "body": body,
+                        "attributes": attrs,
+                        "source": "azure-event-hubs",
+                    }));
+                }
+            }
+        }
+
+        write_ch_rows(self.buffer.as_ref(), "LogItemV3", &logs).await?;
+        write_ch_rows(self.buffer.as_ref(), "MetricItemV3", &metrics).await?;
+        Ok(AzureEventHubsBatchSummary {
+            logs_written: logs.len(),
+            metrics_written: metrics.len(),
+        })
+    }
+}
+
+async fn vercel_log_drain_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(StatusCode::OK.into_response());
+    }
+    let token = read_oneuptime_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+
+    let sig = header_str(&headers, "x-vercel-signature").unwrap_or("");
+    let signing_secret = policy
+        .vercel_webhook_secret
+        .as_deref()
+        .unwrap_or(policy.secret_key.as_str());
+    if sig.is_empty() || !verify_hmac_sha1_hex(signing_secret.as_bytes(), &decoded, sig) {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "Invalid or missing x-vercel-signature header.",
+        ));
+    }
+
+    let text = String::from_utf8_lossy(&decoded);
+    let trimmed = text.trim();
+    let entries: Vec<Value> = if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<Value>>(trimmed).map_err(|_| {
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "Malformed Vercel JSON array payload.",
+            )
+        })?
+    } else {
+        let mut out = Vec::new();
+        for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let v: Value = serde_json::from_str(line).map_err(|_| {
+                json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Malformed Vercel NDJSON log entry.",
+                )
+            })?;
+            out.push(v);
+        }
+        out
+    };
+
+    let now_iso = Utc::now().to_rfc3339();
+    let rows: Vec<Value> = entries
+        .into_iter()
+        .map(|entry| {
+            let mut row = fluent_record_to_log_row(&policy.project_id, entry, &now_iso);
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert("source".to_string(), json!("vercel"));
+            }
+            row
+        })
+        .collect();
+
+    write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
+
+    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+}
+
+// ============================================================================
+// 5. Pyroscope (`POST /pyroscope/ingest` & `/pyroscope/push.v1.PusherService/Push`)
+// ============================================================================
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PyroscopeQuery {
+    name: Option<String>,
+    format: Option<String>,
+    spy_name: Option<String>,
+}
+
+fn extract_pyroscope_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(tok) = read_oneuptime_token(headers) {
+        return Some(tok);
+    }
+    if let Some(tok) = extract_bearer_token(headers) {
+        return Some(tok);
+    }
+    if let Some((user, pass)) = extract_basic_credentials(headers) {
+        let candidate = if !pass.trim().is_empty() { pass } else { user };
+        if !candidate.trim().is_empty() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+async fn pyroscope_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    Query(query): Query<PyroscopeQuery>,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(StatusCode::OK.into_response());
+    }
+    let token = extract_pyroscope_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+
+    let content_type = header_str(&headers, "content-type").unwrap_or("");
+    let raw_profile = if content_type
+        .to_ascii_lowercase()
+        .contains("multipart/form-data")
+    {
+        let mp = parse_multipart_form(content_type, &decoded, 4).map_err(map_wire_codec_error)?;
+        mp.files
+            .into_iter()
+            .next()
+            .map(|f| f.bytes)
+            .ok_or_else(|| {
+                json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Multipart Pyroscope upload missing profile file.",
+                )
+            })?
+    } else {
+        decoded
+    };
+
+    let app_name = query
+        .name
+        .as_deref()
+        .unwrap_or("unknown-service")
+        .split('{')
+        .next()
+        .unwrap_or("unknown-service")
+        .trim()
+        .to_string();
+    let format = query.format.as_deref().unwrap_or("");
+    let spy = query.spy_name.as_deref().unwrap_or("pyroscope");
+
+    let (profile_row, sample_rows) =
+        parse_pyroscope_profile_bytes(&policy.project_id, &app_name, spy, format, &raw_profile)
+            .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+
+    write_rows_http(
+        state.ingest_buffer.as_ref(),
+        "ProfileItemV3",
+        &[profile_row],
+    )
+    .await?;
+    write_rows_http(
+        state.ingest_buffer.as_ref(),
+        "ProfileSampleItemV3",
+        &sample_rows,
+    )
+    .await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "samples": sample_rows.len() })),
+    )
+        .into_response())
+}
+
+async fn pyroscope_push_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let content_type = header_str(&headers, "content-type")
+        .unwrap_or("application/proto")
+        .to_ascii_lowercase();
+    let is_json = content_type.contains("json");
+
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(pyroscope_push_ok(is_json));
+    }
+
+    let token = extract_pyroscope_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+
+    let series_profiles = if is_json {
+        parse_pyroscope_push_json(&decoded)
+    } else {
+        parse_pyroscope_push_proto(&decoded)
+    }
+    .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+
+    let mut profile_rows = Vec::new();
+    let mut sample_rows = Vec::new();
+    for (svc_name, raw_profile) in series_profiles {
+        if let Ok((p_row, mut s_rows)) = parse_pyroscope_profile_bytes(
+            &policy.project_id,
+            &svc_name,
+            "pyroscope-push",
+            "",
+            &raw_profile,
+        ) {
+            profile_rows.push(p_row);
+            sample_rows.append(&mut s_rows);
+        }
+    }
+
+    write_rows_http(state.ingest_buffer.as_ref(), "ProfileItemV3", &profile_rows).await?;
+    write_rows_http(
+        state.ingest_buffer.as_ref(),
+        "ProfileSampleItemV3",
+        &sample_rows,
+    )
+    .await?;
+
+    Ok(pyroscope_push_ok(is_json))
+}
+
+fn pyroscope_push_ok(is_json: bool) -> Response {
+    if is_json {
+        (StatusCode::OK, Json(json!({}))).into_response()
+    } else {
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/proto")],
+            Bytes::new(),
+        )
+            .into_response()
+    }
+}
+
+fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let val: Value =
+        serde_json::from_slice(bytes).map_err(|_| "invalid Connect JSON push".to_string())?;
+    let mut out = Vec::new();
+    if let Some(series) = val.get("series").and_then(Value::as_array) {
+        for s in series {
+            let mut svc = "unknown-service".to_string();
+            if let Some(labels) = s.get("labels").and_then(Value::as_array) {
+                for l in labels {
+                    if l.get("name").and_then(Value::as_str) == Some("service_name") {
+                        if let Some(v) = l.get("value").and_then(Value::as_str) {
+                            svc = v.to_string();
+                        }
+                    }
+                }
+            }
+            if let Some(samples) = s.get("samples").and_then(Value::as_array) {
+                for samp in samples {
+                    if let Some(b64) = samp.get("rawProfile").and_then(Value::as_str) {
+                        if let Ok(raw) = BASE64_STD.decode(b64) {
+                            out.push((svc.clone(), raw));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Decodes Connect/Protobuf `push.v1.PushRequest` (`series` = field 1;
+/// `RawProfileSeries`: `labels` = 1, `samples` = 2; `LabelPair`: `name` = 1, `value` = 2;
+/// `RawSample`: `raw_profile` = 1).
+fn parse_pyroscope_push_proto(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    parse_pyroscope_push_proto_wire(bytes).map_err(|e| e.to_string())
+}
+
+fn parse_pyroscope_push_proto_wire(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, WireCodecError> {
+    let mut reader = ProtoReader::new(bytes);
+    let mut out = Vec::new();
+    while reader.has_remaining() {
+        let (field, wt) = reader.read_tag()?;
+        if field == 1 && wt == 2 {
+            let mut series = reader.read_submessage()?;
+            let mut svc = "unknown-service".to_string();
+            let mut raws = Vec::new();
+            while series.has_remaining() {
+                let (sf, swt) = series.read_tag()?;
+                match (sf, swt) {
+                    (1, 2) => {
+                        let mut lbl = series.read_submessage()?;
+                        let mut k = String::new();
+                        let mut v = String::new();
+                        while lbl.has_remaining() {
+                            let (lf, lwt) = lbl.read_tag()?;
+                            match (lf, lwt) {
+                                (1, 2) => k = lbl.read_string()?,
+                                (2, 2) => v = lbl.read_string()?,
+                                _ => lbl.skip_field(lwt)?,
+                            }
+                        }
+                        if k == "service_name" || k == "app_name" {
+                            svc = v;
+                        }
+                    }
+                    (2, 2) => {
+                        let mut sample = series.read_submessage()?;
+                        while sample.has_remaining() {
+                            let (rf, rwt) = sample.read_tag()?;
+                            if rf == 1 && rwt == 2 {
+                                raws.push(sample.read_bytes()?.to_vec());
+                            } else {
+                                sample.skip_field(rwt)?;
+                            }
+                        }
+                    }
+                    _ => series.skip_field(swt)?,
+                }
+            }
+            for raw in raws {
+                out.push((svc.clone(), raw));
+            }
+        } else {
+            reader.skip_field(wt)?;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_pyroscope_profile_bytes(
+    project_id: &str,
+    service_name: &str,
+    spy: &str,
+    format_hint: &str,
+    raw: &[u8],
+) -> Result<(Value, Vec<Value>), String> {
+    if raw.is_empty() {
+        return Err("Empty Pyroscope profile payload.".to_string());
+    }
+    let inflated = if is_gzip_magic(raw) {
+        gunzip_bounded(raw, LARGE_BODY_LIMIT).map_err(|e| e.to_string())?
+    } else {
+        raw.to_vec()
+    };
+
+    let now_iso = Utc::now().to_rfc3339();
+    let profile_id = uuid::Uuid::new_v4().to_string();
+
+    // Folded stack format: `frameA;frameB 123`
+    if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded_stacks(&inflated) {
+        let text = std::str::from_utf8(&inflated).map_err(|_| "invalid utf8 folded stack")?;
+        let mut samples = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Some((stack, count_str)) = line.rsplit_once(' ') {
+                if let Ok(val) = count_str.trim().parse::<i64>() {
+                    let frames: Vec<&str> = stack.split(';').collect();
+                    samples.push(json!({
+                        "projectId": project_id,
+                        "profileId": profile_id,
+                        "time": now_iso,
+                        "stacktrace": frames,
+                        "value": val,
+                    }));
+                }
+            }
+        }
+        if samples.is_empty() {
+            return Err("Folded profile contained no valid stack samples.".to_string());
+        }
+        let profile_row = json!({
+            "projectId": project_id,
+            "profileId": profile_id,
+            "time": now_iso,
+            "serviceName": service_name,
+            "profileType": spy,
+            "sampleCount": samples.len(),
+        });
+        return Ok((profile_row, samples));
+    }
+
+    // Raw pprof protobuf: Profile { repeated Sample sample = 2; repeated string string_table = 6; }
+    let (string_table, sample_values) = parse_pprof_wire(&inflated)
+        .map_err(|_| "Payload is neither folded text nor valid pprof protobuf.".to_string())?;
+
+    let samples: Vec<Value> = sample_values
+        .into_iter()
+        .map(|val| {
+            json!({
+                "projectId": project_id,
+                "profileId": profile_id,
+                "time": now_iso,
+                "stacktrace": string_table.iter().filter(|s| !s.is_empty()).take(8).collect::<Vec<_>>(),
+                "value": val,
+            })
+        })
+        .collect();
+    let profile_row = json!({
+        "projectId": project_id,
+        "profileId": profile_id,
+        "time": now_iso,
+        "serviceName": service_name,
+        "profileType": spy,
+        "sampleCount": samples.len(),
+    });
+    Ok((profile_row, samples))
+}
+
+fn parse_pprof_wire(inflated: &[u8]) -> Result<(Vec<String>, Vec<i64>), WireCodecError> {
+    let mut reader = ProtoReader::new(inflated);
+    let mut string_table = Vec::new();
+    let mut sample_values: Vec<i64> = Vec::new();
+    while reader.has_remaining() {
+        let (field, wt) = reader.read_tag()?;
+        match (field, wt) {
+            (2, 2) => {
+                // pprof Sample { repeated uint64 location_id = 1; repeated int64 value = 2; }
+                let mut samp = reader.read_submessage()?;
+                let mut total_val = 0i64;
+                while samp.has_remaining() {
+                    let (sf, swt) = samp.read_tag()?;
+                    if sf == 2 && swt == 0 {
+                        total_val = total_val.saturating_add(samp.read_varint()? as i64);
+                    } else if sf == 2 && swt == 2 {
+                        let mut packed = samp.read_submessage()?;
+                        while packed.has_remaining() {
+                            total_val = total_val.saturating_add(packed.read_varint()? as i64);
+                        }
+                    } else {
+                        samp.skip_field(swt)?;
+                    }
+                }
+                sample_values.push(total_val);
+            }
+            (6, 2) => {
+                string_table.push(reader.read_string()?);
+            }
+            _ => reader.skip_field(wt)?,
+        }
+    }
+    Ok((string_table, sample_values))
+}
+
+fn looks_like_folded_stacks(bytes: &[u8]) -> bool {
+    let Ok(s) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    s.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .is_some_and(|first| {
+            first
+                .rsplit_once(' ')
+                .is_some_and(|(stack, cnt)| !stack.is_empty() && cnt.trim().parse::<i64>().is_ok())
+        })
+}
+
+// ============================================================================
+// 6. Specialized Feeds
+// ============================================================================
+
+async fn change_events_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({ "ingested": 0, "skipped": 0 }))).into_response());
+    }
+    let token = read_oneuptime_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Change events body must be JSON."))?;
+
+    let candidates: Vec<Value> = match val {
+        Value::Array(arr) => arr,
+        Value::Object(ref obj) if obj.get("events").is_some_and(Value::is_array) => obj
+            .get("events")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        Value::Object(_) => vec![val],
+        _ => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Expected JSON object or array of change events.",
+            ))
+        }
+    };
+
+    let now_iso = Utc::now().to_rfc3339();
+    let mut rows = Vec::new();
+    let mut skipped = 0usize;
+
+    for ev in candidates {
+        let Some(obj) = ev.as_object() else {
+            skipped += 1;
+            continue;
+        };
+        let title = obj
+            .get("title")
+            .or_else(|| obj.get("summary"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if title.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        rows.push(json!({
+            "projectId": policy.project_id,
+            "time": obj.get("time").or_else(|| obj.get("timestamp")).and_then(Value::as_str).unwrap_or(&now_iso),
+            "title": title,
+            "kind": obj.get("kind").or_else(|| obj.get("type")).and_then(Value::as_str).unwrap_or("deploy"),
+            "serviceName": obj.get("serviceName").or_else(|| obj.get("service")).and_then(Value::as_str).unwrap_or(""),
+            "attributes": flatten_string_map(obj),
+        }));
+    }
+
+    write_rows_http(state.ingest_buffer.as_ref(), "ChangeEventV1", &rows).await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "ingested": rows.len(), "skipped": skipped })),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SecurityEventQuery {
+    format: Option<String>,
+}
+
+async fn security_events_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    Query(query): Query<SecurityEventQuery>,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({ "ingested": 0 }))).into_response());
+    }
+    let token = read_oneuptime_token(&headers).or_else(|| {
+        extract_basic_credentials(&headers).map(|(u, p)| if !p.is_empty() { p } else { u })
+    });
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "Security events body must be valid JSON.",
+        )
+    })?;
+
+    let explicit_format = query
+        .format
+        .as_deref()
+        .or_else(|| header_str(&headers, "x-oneuptime-security-event-format"))
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    let items: Vec<Value> = match val {
+        Value::Array(arr) => arr,
+        Value::Object(ref obj) if obj.get("events").is_some_and(Value::is_array) => obj
+            .get("events")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        Value::Object(_) => vec![val],
+        _ => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Expected JSON object or array of security events.",
+            ))
+        }
+    };
+
+    let now_iso = Utc::now().to_rfc3339();
+    let rows: Vec<Value> = items
+        .into_iter()
+        .filter_map(|ev| {
+            normalize_security_event(
+                &policy.project_id,
+                &ev,
+                explicit_format.as_deref(),
+                &now_iso,
+            )
+        })
+        .collect();
+
+    write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await?;
+
+    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+}
+
+fn normalize_security_event(
+    project_id: &str,
+    ev: &Value,
+    explicit_format: Option<&str>,
+    now_iso: &str,
+) -> Option<Value> {
+    let obj = ev.as_object()?;
+    let dialect = explicit_format.unwrap_or_else(|| {
+        if obj.contains_key("class_uid") && obj.contains_key("category_uid") {
+            "ocsf"
+        } else if obj.contains_key("metadata")
+            && obj
+                .get("metadata")
+                .and_then(Value::as_object)
+                .is_some_and(|m| m.contains_key("event_type"))
+        {
+            "udm"
+        } else if obj.contains_key("scenario") && obj.contains_key("decisions") {
+            "crowdsec"
+        } else if obj.contains_key("cluster_name") && obj.contains_key("workload_name") {
+            "neuvector"
+        } else {
+            "generic"
+        }
+    });
+
+    let (title, severity, class_uid) = match dialect {
+        "ocsf" => (
+            obj.get("message")
+                .or_else(|| obj.get("activity_name"))
+                .and_then(Value::as_str)
+                .unwrap_or("OCSF event")
+                .to_string(),
+            obj.get("severity")
+                .and_then(Value::as_str)
+                .unwrap_or("Medium")
+                .to_string(),
+            obj.get("class_uid").and_then(Value::as_u64).unwrap_or(1001),
+        ),
+        "udm" => (
+            obj.get("metadata")
+                .and_then(|m| m.get("event_type"))
+                .and_then(Value::as_str)
+                .unwrap_or("UDM event")
+                .to_string(),
+            obj.get("security_result")
+                .and_then(|r| r.get("severity"))
+                .and_then(Value::as_str)
+                .unwrap_or("MEDIUM")
+                .to_string(),
+            2004,
+        ),
+        "crowdsec" => (
+            obj.get("scenario")
+                .and_then(Value::as_str)
+                .unwrap_or("crowdsec alert")
+                .to_string(),
+            "HIGH".to_string(),
+            2001,
+        ),
+        "neuvector" => (
+            obj.get("name")
+                .or_else(|| obj.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("neuvector alert")
+                .to_string(),
+            obj.get("level")
+                .and_then(Value::as_str)
+                .unwrap_or("Warning")
+                .to_string(),
+            2001,
+        ),
+        _ => (
+            obj.get("title")
+                .or_else(|| obj.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("security event")
+                .to_string(),
+            obj.get("severity")
+                .and_then(Value::as_str)
+                .unwrap_or("INFO")
+                .to_string(),
+            0,
+        ),
+    };
+
+    Some(json!({
+        "projectId": project_id,
+        "time": obj.get("time").or_else(|| obj.get("timestamp")).and_then(Value::as_str).unwrap_or(now_iso),
+        "dialect": dialect,
+        "classUid": class_uid,
+        "title": title,
+        "severity": severity,
+        "attributes": flatten_string_map(obj),
+    }))
+}
+
+async fn openlineage_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
+    }
+    let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid OpenLineage JSON."))?;
+
+    let list: Vec<Value> = match val {
+        Value::Array(a) => a,
+        Value::Object(_) => vec![val],
+        _ => Vec::new(),
+    };
+    let mut accepted = 0usize;
+    for ev in list {
+        let valid = ev.get("job").and_then(Value::as_object).is_some_and(|job| {
+            job.get("namespace")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+                && job
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+        });
+        if valid {
+            state.record_side_effect("openlineage", &policy.project_id, ev);
+            accepted += 1;
+        }
+    }
+
+    if accepted == 0 {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "The request holds no OpenLineage event with a job namespace and name.",
+        ));
+    }
+
+    Ok((StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response())
+}
+
+async fn dbt_artifacts_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({ "models": 0, "results": 0 }))).into_response());
+    }
+    let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid dbt artifacts JSON."))?;
+    let Some(obj) = val.as_object() else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "dbt body must be a JSON object.",
+        ));
+    };
+
+    let manifest = obj.get("manifest").and_then(Value::as_object);
+    let run_results = obj
+        .get("run_results")
+        .or_else(|| obj.get("runResults"))
+        .and_then(Value::as_object);
+
+    if manifest.is_none() && run_results.is_none() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Send dbt's manifest.json as manifest, its run_results.json as run_results, or both.",
+        ));
+    }
+
+    let models_count = manifest
+        .and_then(|m| m.get("nodes"))
+        .and_then(Value::as_object)
+        .map_or(0, Map::len);
+    let sources_count = manifest
+        .and_then(|m| m.get("sources"))
+        .and_then(Value::as_object)
+        .map_or(0, Map::len);
+    let results_count = run_results
+        .and_then(|r| r.get("results"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let project_name = obj
+        .get("project")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().chars().take(200).collect::<String>());
+
+    let summary = json!({
+        "project": project_name,
+        "modelsMatched": models_count,
+        "sourcesMatched": sources_count,
+        "resultsRecorded": results_count,
+    });
+    state.record_side_effect("dbt", &policy.project_id, summary.clone());
+
+    Ok((StatusCode::OK, Json(summary)).into_response())
+}
+
+async fn kubernetes_cost_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({}))).into_response());
+    }
+    let token = read_oneuptime_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        )
+    })?;
+    let Some(obj) = val.as_object() else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        ));
+    };
+    let cluster_name = obj
+        .get("clusterName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if cluster_name.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "clusterName is required and must be a non-empty string.",
+        ));
+    }
+    let Some(allocations) = obj.get("allocations").and_then(Value::as_array) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "allocations must be an array.",
+        ));
+    };
+    if allocations.len() > MAX_K8S_COST_ALLOCATIONS {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "allocations must contain at most {MAX_K8S_COST_ALLOCATIONS} rows per request."
+            ),
+        ));
+    }
+    if allocations.is_empty() {
+        return Ok((StatusCode::OK, Json(json!({}))).into_response());
+    }
+
+    let now_iso = Utc::now().to_rfc3339();
+    let mut cost_rows = Vec::with_capacity(allocations.len());
+    let mut metric_rows = Vec::with_capacity(allocations.len());
+
+    for alloc in allocations {
+        let total_cost = alloc
+            .get("totalCost")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let namespace = alloc
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("default");
+        cost_rows.push(json!({
+            "projectId": policy.project_id,
+            "time": now_iso,
+            "clusterName": cluster_name,
+            "namespace": namespace,
+            "totalCost": total_cost,
+            "raw": alloc,
+        }));
+        metric_rows.push(json!({
+            "projectId": policy.project_id,
+            "time": now_iso,
+            "name": "k8s.cost.total",
+            "value": total_cost,
+            "attributes": {
+                "k8s.cluster.name": cluster_name,
+                "k8s.namespace.name": namespace,
+            },
+            "source": "kubernetes-cost",
+        }));
+    }
+
+    write_rows_http(
+        state.ingest_buffer.as_ref(),
+        "KubernetesCostAllocationV1",
+        &cost_rows,
+    )
+    .await?;
+    write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &metric_rows).await?;
+
+    Ok((StatusCode::OK, Json(json!({}))).into_response())
+}
+
+async fn product_analytics_events_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok(product_analytics_204("disabled"));
+    }
+    let token = read_oneuptime_token(&headers);
+    let origin = header_str(&headers, "origin");
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::BROWSER_ALLOWED,
+    )
+    .await?;
+
+    if body.len() > PRODUCT_ANALYTICS_MAX_BATCH_BYTES {
+        return Ok((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "reason": "payload-too-large",
+                "message": "Product analytics batch exceeds maximum size."
+            })),
+        )
+            .into_response());
+    }
+
+    let app_id = header_str(&headers, "x-oneuptime-app-identifier")
+        .unwrap_or("")
+        .trim();
+    if app_id.is_empty() {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "reason": "missing-app-identifier",
+                "message": "Send the RUM application identifier in x-oneuptime-app-identifier."
+            })),
+        )
+            .into_response());
+    }
+
+    let recorder_kind = header_str(&headers, "x-oneuptime-recorder-kind")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("dom");
+    if recorder_kind != "dom" && recorder_kind != "rn-view-tree" {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "reason": "unsupported-recorder-kind",
+                "message": "x-oneuptime-recorder-kind must be omitted, \"dom\", or \"rn-view-tree\"."
+            })),
+        )
+            .into_response());
+    }
+    if recorder_kind == "rn-view-tree" {
+        let mobile_id = header_str(&headers, "x-oneuptime-mobile-app-identifier")
+            .unwrap_or("")
+            .trim();
+        if mobile_id.is_empty() || !mobile_id.contains('.') {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "reason": "invalid-mobile-app-identifier",
+                    "message": "Send a valid Android package or iOS bundle identifier in x-oneuptime-mobile-app-identifier."
+                })),
+            )
+                .into_response());
+        }
+    }
+
+    let parsed: Value = serde_json::from_slice(&body).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "reason": "malformed-body",
+                "message": "Product analytics batch must be valid JSON."
+            })),
+        )
+            .into_response()
+    })?;
+    let Some(obj) = parsed.as_object() else {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "reason": "malformed-body",
+                "message": "Product analytics batch must be a JSON object."
+            })),
+        )
+            .into_response());
+    };
+
+    let app_policy = state
+        .analytics_apps
+        .read()
+        .get(&app_id.to_ascii_lowercase())
+        .cloned();
+    if let Some(app) = app_policy {
+        if !app.enabled {
+            return Ok(product_analytics_204("disabled"));
+        }
+        if !app.allowed_origins.is_empty() {
+            if let Some(req_origin) = origin.map(str::trim).filter(|o| !o.is_empty()) {
+                if !app
+                    .allowed_origins
+                    .iter()
+                    .any(|o| o.eq_ignore_ascii_case(req_origin) || o == "*")
+                {
+                    return Ok((
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "reason": "origin-refused" })),
+                    )
+                        .into_response());
+                }
+            }
+        }
+        let consent = obj
+            .get("consentState")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if app.require_consent && consent != "Granted" && consent != "NotRequired" {
+            return Ok((
+                StatusCode::CONFLICT,
+                Json(json!({ "reason": "consent-required" })),
+            )
+                .into_response());
+        }
+    }
+
+    let batch_id = obj
+        .get("batchId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !batch_id.is_empty() {
+        let dedup_key = format!("pa:{}:{batch_id}", policy.project_id);
+        if !state.analytics_dedup.claim(&dedup_key) {
+            return Ok(
+                (StatusCode::ACCEPTED, Json(json!({ "reason": "duplicate" }))).into_response(),
+            );
+        }
+    }
+
+    let now_iso = Utc::now().to_rfc3339();
+    let events = obj
+        .get("events")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rows: Vec<Value> = events
+        .into_iter()
+        .map(|ev| {
+            json!({
+                "projectId": policy.project_id,
+                "appIdentifier": app_id,
+                "recorderKind": recorder_kind,
+                "time": now_iso,
+                "event": ev,
+            })
+        })
+        .collect();
+
+    write_rows_http(
+        state.ingest_buffer.as_ref(),
+        "RumProductAnalyticsEventV1",
+        &rows,
+    )
+    .await?;
+
+    Ok((StatusCode::ACCEPTED, Json(json!({ "reason": "accepted" }))).into_response())
+}
+
+fn product_analytics_204(reason: &str) -> Response {
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    if let Ok(val) = HeaderValue::from_str(reason) {
+        resp.headers_mut().insert("x-oneuptime-replay-reason", val);
+    }
+    resp
+}
+
+async fn fivetran_webhook_ingest(
+    State(state): State<TelemetryState>,
+    Path(ingestion_key_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if state.shedding.is_ingestion_disabled() {
+        return (StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response();
+    }
+    let refuse = || {
+        json_error(
+            StatusCode::FORBIDDEN,
+            "This delivery is not signed with the ingestion key the URL names.",
+        )
+    };
+
+    if !is_valid_uuid(&ingestion_key_id) {
+        return refuse();
+    }
+    let Some(policy) = state.key_store.find_key_by_id(&ingestion_key_id).await else {
+        return refuse();
+    };
+    if !policy.enabled || policy.expired || policy.key_type != KeyType::Server {
+        return refuse();
+    }
+    let Some(sig) = header_str(&headers, "x-fivetran-signature-256") else {
+        return refuse();
+    };
+    if !verify_hmac_sha256_hex(policy.secret_key.as_bytes(), &body, sig) {
+        return refuse();
+    }
+
+    let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    state.record_side_effect("fivetran", &policy.project_id, payload);
+    (StatusCode::OK, Json(json!({ "accepted": 1 }))).into_response()
+}
+
+async fn airbyte_webhook_ingest(
+    State(state): State<TelemetryState>,
+    Path(ingestion_key): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
+    }
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        Some(ingestion_key.as_str()),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let payload: Value = serde_json::from_slice(&decoded).unwrap_or_else(|_| json!({}));
+    state.record_side_effect("airbyte", &policy.project_id, payload);
+    Ok((StatusCode::OK, Json(json!({ "accepted": 1 }))).into_response())
+}
+
+async fn opamp_ingest(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let token = read_oneuptime_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::OPAMP,
+    )
+    .await?;
+
+    let ct = header_str(&headers, "content-type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !ct.starts_with("application/x-protobuf") {
+        return Err(json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Send an OpAMP AgentToServer message as application/x-protobuf.",
+        ));
+    }
+
+    let decoded = decode_body_http(&headers, &body, OPAMP_MAX_BYTES, OPAMP_MAX_BYTES, false)?;
+
+    // Parse OpAMP AgentToServer protobuf (field 1: bytes instance_uid, field 2: uint64 sequence_num)
+    let mut reader = ProtoReader::new(&decoded);
+    let mut instance_uid: Vec<u8> = Vec::new();
+    let mut sequence_num: u64 = 0;
+    while reader.has_remaining() {
+        let (field, wt) = reader.read_tag().map_err(|_| {
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "Malformed OpAMP AgentToServer protobuf.",
+            )
+        })?;
+        match (field, wt) {
+            (1, 2) => {
+                instance_uid = reader
+                    .read_bytes()
+                    .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Truncated instance_uid."))?
+                    .to_vec();
+            }
+            (2, 0) => {
+                sequence_num = reader
+                    .read_varint()
+                    .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Truncated sequence_num."))?;
+            }
+            _ => {
+                reader
+                    .skip_field(wt)
+                    .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Malformed OpAMP field."))?;
+            }
+        }
+    }
+
+    if instance_uid.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "OpAMP AgentToServer requires non-empty instance_uid.",
+        ));
+    }
+
+    state.record_side_effect(
+        "opamp",
+        &policy.project_id,
+        json!({
+            "instanceUid": hex::encode(&instance_uid),
+            "sequenceNum": sequence_num,
+        }),
+    );
+
+    // Encode OpAMP ServerToAgent (field 1: bytes instance_uid, field 3: uint64 capabilities = AcceptsStatus|OffersRemoteConfig)
+    let mut writer = ProtoWriter::new();
+    writer.write_bytes_field(1, &instance_uid);
+    writer.write_varint_field(3, 0x03);
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/x-protobuf")],
+        Bytes::from(writer.into_bytes()),
+    )
+        .into_response())
+}
+
+async fn dsyms_upload(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    if state.shedding.is_ingestion_disabled() {
+        return Ok((StatusCode::OK, Json(json!({ "uploaded": 0 }))).into_response());
+    }
+    let token = read_oneuptime_token(&headers).or_else(|| extract_bearer_token(&headers));
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let ct = header_str(&headers, "content-type").unwrap_or("");
+    let (service_name, count) = if ct.to_ascii_lowercase().contains("multipart/form-data") {
+        let mp = parse_multipart_form(ct, &decoded, 100).map_err(map_wire_codec_error)?;
+        let svc = mp.field("serviceName").unwrap_or("").trim().to_string();
+        if svc.is_empty() || mp.files.is_empty() {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "serviceName and at least one dSYM file are required.",
+            ));
+        }
+        (svc, mp.files.len())
+    } else {
+        match serde_json::from_slice::<Value>(&decoded) {
+            Ok(Value::Object(obj)) => {
+                let svc = obj
+                    .get("serviceName")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                let symbols = obj
+                    .get("symbols")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                if svc.is_empty() || symbols == 0 {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        "serviceName and non-empty symbols array are required.",
+                    ));
+                }
+                (svc, symbols)
+            }
+            _ => {
+                return Err(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid dSYM upload payload.",
+                ))
+            }
+        }
+    };
+
+    let summary = json!({ "serviceName": service_name, "uploaded": count });
+    state.record_side_effect("dsym", &policy.project_id, summary.clone());
+    Ok((StatusCode::OK, Json(summary)).into_response())
+}
+
+async fn android_agent_log_sessions(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let token = read_oneuptime_token(&headers);
+    let policy = authenticate_http(
+        state.key_store.as_ref(),
+        &headers,
+        token.as_deref(),
+        TelemetryAuthPolicy::SERVER_ONLY,
+    )
+    .await?;
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+    let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
+        json_error(
+            StatusCode::BAD_REQUEST,
+            "Send the device's host name (hostName) and the sessions it has, as JSON.",
+        )
+    })?;
+    let host_name = val
+        .get("hostName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if host_name.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Send the device's host name (hostName) and the sessions it has, as JSON.",
+        ));
+    }
+
+    state.record_side_effect("android-log-sessions", &policy.project_id, val);
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "hostName": host_name, "sessions": [] })),
+    )
+        .into_response())
+}
+
+// ============================================================================
+// 7. Internal Telemetry Writer & Metrics Endpoints
+// ============================================================================
+
+async fn telemetry_writer_insert(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let presented_key = header_str(&headers, "x-oneuptime-cluster-key")
+        .or_else(|| header_str(&headers, "clusterkey"))
+        .unwrap_or("");
+    if !state.key_store.verify_cluster_key(presented_key) {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "Invalid cluster key."));
+    }
+
+    if state.shedding.is_writer_forwarding_enabled() {
+        return Err(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This pod forwards telemetry inserts and does not accept /telemetry-writer/insert.",
+        ));
+    }
+
+    let estimated_bytes = body.len() as u64;
+    let Some(_guard) = state.shedding.try_acquire_writer(estimated_bytes) else {
+        return Err(json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Telemetry writer is at its inflight capacity; retry with backoff.",
+        ));
+    };
+
+    let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
+
+    let ct = header_str(&headers, "content-type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ct.contains("ndjson") {
+        let text = String::from_utf8_lossy(&decoded);
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let Some(meta_line) = lines.next() else {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Empty NDJSON telemetry writer body.",
+            ));
+        };
+        let meta: Value = serde_json::from_str(meta_line)
+            .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid NDJSON metadata line."))?;
+        let table = meta
+            .get("tableName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if table.is_empty() {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "tableName is required in NDJSON header.",
+            ));
+        }
+        let mut rows = Vec::new();
+        for line in lines {
+            let v: Value = serde_json::from_str(line)
+                .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Malformed NDJSON row."))?;
+            rows.push(v);
+        }
+        write_rows_http(state.ingest_buffer.as_ref(), table, &rows).await?;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "tableName": table, "insertedRows": rows.len() })),
+        )
+            .into_response());
+    }
+
+    let payload: Value = serde_json::from_slice(&decoded)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid JSON writer insert body."))?;
+    let table = payload
+        .get("tableName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let Some(rows) = payload.get("rows").and_then(Value::as_array) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "rows array is required.",
+        ));
+    };
+    if table.is_empty() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "tableName is required.",
+        ));
+    }
+
+    write_rows_http(state.ingest_buffer.as_ref(), table, rows).await?;
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "tableName": table, "insertedRows": rows.len() })),
+    )
+        .into_response())
+}
+
+async fn telemetry_writer_shed_rate(State(state): State<TelemetryState>) -> Response {
+    let shed_count = state.shedding.writer_shed_count();
+    (StatusCode::OK, Json(json!({ "shedCount": shed_count }))).into_response()
+}
+
+async fn metrics_queue_size(State(state): State<TelemetryState>) -> Response {
+    match state.job_enqueuer.backlog_size().await {
+        Ok(queue_size) => {
+            (StatusCode::OK, Json(json!({ "queueSize": queue_size }))).into_response()
+        }
+        Err(err) => json_error(StatusCode::SERVICE_UNAVAILABLE, err.to_string()),
+    }
+}
+
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+fn json_value_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn flatten_string_map(obj: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (k, v) in obj {
+        match v {
+            Value::String(s) => {
+                out.insert(k.clone(), json!(s));
+            }
+            Value::Number(n) => {
+                out.insert(k.clone(), json!(n.to_string()));
+            }
+            Value::Bool(b) => {
+                out.insert(k.clone(), json!(b.to_string()));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) fn severity_number_from_text(sev: &str) -> u8 {
+    match sev.to_ascii_uppercase().as_str() {
+        "TRACE" => 1,
+        "DEBUG" => 5,
+        "INFO" | "NOTICE" => 9,
+        "WARN" | "WARNING" => 13,
+        "ERROR" | "ERR" => 17,
+        "FATAL" | "CRITICAL" | "CRIT" | "ALERT" | "EMERG" => 21,
+        _ => 9,
+    }
+}
