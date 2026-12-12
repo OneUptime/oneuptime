@@ -379,3 +379,111 @@ fn audiences_meet_and_posts_stay_where_their_subject_is_read() {
     assert!(!filter.may_post_to(&ReadAudience::project_wide()));
     assert!(filter.may_post_to(&ops));
 }
+
+#[test]
+fn the_last_governance_paths_behave_as_node_does() -> TestResult {
+    // A new UTC day starts every lane from nothing.
+    let counter = AiDailyUsageCounter::new();
+    let now = noon()?;
+    counter.set_limits(
+        "p",
+        DailyUsageLimits {
+            incident_daily_token_limit: None,
+            alert_daily_token_limit: Some(10),
+            project_daily_token_limit: None,
+        },
+    );
+    counter.record(
+        "p",
+        &[AiDailyUsageLane::Alert],
+        9,
+        now - ChronoDuration::days(1),
+    );
+    counter.record("p", &[AiDailyUsageLane::Alert], 4, now);
+    assert_eq!(counter.snapshot("p", now).alert_tokens, 4);
+    assert!(counter
+        .check_budget("p", &[AiDailyUsageLane::Alert], now)
+        .is_ok());
+
+    // Each run limit merges to the tighter of the two, either way round.
+    let both = AIAgentRunLimits {
+        max_wall_clock_ms: 5,
+        max_model_calls: Some(2),
+        max_tool_calls: None,
+        max_total_tokens: Some(10),
+    };
+    let other = AIAgentRunLimits {
+        max_wall_clock_ms: 5,
+        max_model_calls: Some(4),
+        max_tool_calls: None,
+        max_total_tokens: Some(20),
+    };
+    let merged = both.merge_min(&other);
+    assert_eq!(
+        (merged.max_model_calls, merged.max_tool_calls),
+        (Some(2), None)
+    );
+    assert_eq!(merged.max_total_tokens, Some(10));
+    let merged = AIAgentRunLimits {
+        max_total_tokens: None,
+        ..both.clone()
+    }
+    .merge_min(&other);
+    assert_eq!(merged.max_total_tokens, Some(20));
+    let merged = both.merge_min(&AIAgentRunLimits {
+        max_total_tokens: None,
+        ..other.clone()
+    });
+    assert_eq!(merged.max_total_tokens, Some(10));
+    let none = AIAgentRunLimits {
+        max_total_tokens: None,
+        ..both
+    };
+    assert_eq!(none.merge_min(&none).max_total_tokens, None);
+
+    // Read to the end, the page says so.
+    let pager = ToolOutputPager::with_bounds(5, 100);
+    let id = pager
+        .paginate("out", "0123456789", None)
+        .output_id
+        .ok_or("not paged")?;
+    let last = pager.execute_read(&Map::from_iter([
+        ("outputId".to_string(), json!(id)),
+        ("offset".to_string(), json!(5)),
+    ]))?;
+    assert!(last.contains("[End of output.]"), "{last}");
+
+    // Arguments in a list are compared with their keys in order; a round
+    // with no calls changes nothing.
+    assert_eq!(
+        canonical_arguments(&json!([{"b": 1, "a": 2}])),
+        r#"[{"a":2,"b":1}]"#
+    );
+    let mut detector = AgentLoopDetector::new();
+    assert_eq!(detector.record_round(&[]), AgentLoopVerdict::Continue);
+
+    let redact = |text: &str| ToolResultSerializer::redact(text).text;
+    assert_eq!(
+        redact("Authorization: Bearer   abcdefghijklmnopqrstuvwx"),
+        "Authorization: Bearer   [redacted-token]"
+    );
+    assert_eq!(redact("sk-short"), "sk-short");
+    assert_eq!(redact("mypassword=abc"), "mypassword=abc");
+    assert_eq!(
+        redact("mail bob@example.com. now"),
+        "mail [redacted-email]. now"
+    );
+    assert_eq!(redact("bob@localhost"), "bob@localhost");
+
+    // A bracket that opens no note is cut through; a word longer than the
+    // search is cut where it stands.
+    assert_eq!(
+        untrusted_line("see [x] and more words here", 9),
+        "see [x]… [20 more characters omitted]"
+    );
+    assert_eq!(
+        untrusted_line(&"x".repeat(100), 70),
+        format!("{}… [30 more characters omitted]", "x".repeat(70))
+    );
+    Ok(())
+}
