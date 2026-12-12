@@ -210,6 +210,23 @@ fn telegram_tag_name(tag: &str) -> String {
         .collect()
 }
 
+/// The bytes the character reference at the start of `rest` (which starts with
+/// `&`) takes: through the `;` that ends it when that `;` is at most 32 UTF-16
+/// units after the `&` (Node: `referenceEnd - index <= 32`), else the `&` alone.
+fn telegram_reference_len(rest: &str) -> usize {
+    let mut units = 0usize;
+    for (pos, ch) in rest.char_indices() {
+        if ch == ';' {
+            return pos + 1;
+        }
+        units += ch.len_utf16();
+        if units > 32 {
+            break;
+        }
+    }
+    1
+}
+
 /// Fits Telegram HTML to `max_length` visible characters (UTF-16 units as Telegram
 /// counts them): tags take 0 characters, entities (`&amp;`, `&#...;`) count as 1,
 /// never splits tags/entities/emojis, and closes every still-open tag before the note.
@@ -225,11 +242,13 @@ pub fn fit_telegram_html(html: &str, max_length: usize) -> String {
     let mut tags_open_at_cut: Vec<String> = Vec::new();
     let mut cut_found = false;
 
-    let bytes = html.as_bytes();
     let mut idx = 0usize;
 
-    while idx < bytes.len() && text_len <= max_length {
-        if bytes[idx] == b'<' {
+    while text_len <= max_length {
+        let Some(ch) = html[idx..].chars().next() else {
+            break;
+        };
+        if ch == '<' {
             let Some(rel_gt) = html[idx..].find('>') else {
                 text_len += utf16_len(&html[idx..]);
                 break;
@@ -252,20 +271,11 @@ pub fn fit_telegram_html(html: &str, max_length: usize) -> String {
             continue;
         }
 
-        let (next, units) = if bytes[idx] == b'&' {
-            if let Some(rel_semi) = html[idx + 1..].find(';') {
-                if rel_semi < 32 {
-                    (idx + 1 + rel_semi + 1, 1)
-                } else {
-                    (idx + 1, 1)
-                }
-            } else {
-                (idx + 1, 1)
-            }
-        } else if let Some(ch) = html[idx..].chars().next() {
-            (idx + ch.len_utf8(), ch.len_utf16())
+        // A character reference is one character; anything else is itself.
+        let (next, units) = if ch == '&' {
+            (idx + telegram_reference_len(&html[idx..]), 1)
         } else {
-            break;
+            (idx + ch.len_utf8(), ch.len_utf16())
         };
 
         if !cut_found && text_len + units > budget {
