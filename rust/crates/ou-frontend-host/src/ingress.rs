@@ -720,10 +720,21 @@ impl IngressMetrics {
     }
 }
 
-/// Builds the upstream `502` / `503` / `504` unavailable response:
-/// - `Accept` containing `text/html` -> self-refreshing (`10s`) HTML page,
-/// - otherwise JSON `{"error":"OneUptime is temporarily unavailable. Try again in a few seconds."}`.
-///   Both set `Retry-After: 10`, `Cache-Control: no-cache, no-store, must-revalidate`, and preserve `status`.
+/// nginx's page for a person's browser when no App answered (`@oneuptime_unavailable_page`):
+/// it says so, and tries again by itself every 10 seconds.
+const UNAVAILABLE_PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><meta http-equiv="refresh" content="10"><title>OneUptime is temporarily unavailable</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif"><p style="margin:0 16px;font-size:15px;text-align:center">OneUptime is temporarily unavailable. This page tries again by itself every 10 seconds.</p></body></html>"#;
+
+/// nginx's answer to every other caller (`@oneuptime_unavailable_json`).
+const UNAVAILABLE_JSON: &str =
+    r#"{"error":"OneUptime is temporarily unavailable. Try again in a few seconds."}"#;
+
+/// Builds the unavailable answer nginx gives for its own `502` / `503` / `504`
+/// (`error_page 502 503 504 $oneuptime_unavailable_answer`), keeping `status`:
+/// - `Accept` containing `text/html` (in any case) -> its page, `text/html; charset=utf-8`,
+/// - otherwise its JSON, `application/json`.
+///
+/// Both set `Retry-After: 10` and `Cache-Control: no-cache, no-store, must-revalidate`. nginx
+/// sends nothing else there: any other `status` answers `503`.
 pub fn upstream_unavailable_response(status: StatusCode, accept_header: Option<&str>) -> Response {
     let code = match status {
         StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => {
@@ -745,19 +756,13 @@ pub fn upstream_unavailable_response(status: StatusCode, accept_header: Option<&
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
-        let html = format!(
-            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10"><title>Temporarily Unavailable ({})</title></head><body><h1>Temporarily Unavailable</h1><p>OneUptime is temporarily unavailable. This page will automatically refresh in 10 seconds.</p></body></html>"#,
-            code.as_u16()
-        );
-        (code, headers, html).into_response()
+        (code, headers, UNAVAILABLE_PAGE).into_response()
     } else {
         headers.insert(
             header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json; charset=utf-8"),
+            HeaderValue::from_static("application/json"),
         );
-        let json =
-            r#"{"error":"OneUptime is temporarily unavailable. Try again in a few seconds."}"#;
-        (code, headers, json).into_response()
+        (code, headers, UNAVAILABLE_JSON).into_response()
     }
 }
 
