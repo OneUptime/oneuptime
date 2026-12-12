@@ -4,7 +4,10 @@
 
 use crate::client::ApiClient;
 use crate::error::CliError;
-use ou_schema_ir::{ChColumnDescriptor, ChTableDescriptor, PgColumnDescriptor, PgTableDescriptor};
+use ou_schema_ir::{
+    ChColumnDescriptor, ChTableDescriptor, PgColumnDescriptor, PgRelationDescriptor,
+    PgTableDescriptor,
+};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -189,14 +192,11 @@ pub const ALWAYS_SELECTABLE_COLUMNS: &[&str] = &["_id", "createdAt", "updatedAt"
 
 /// Builds the complete resource catalog from `ou-schema-ir`.
 pub fn build_resource_catalog() -> Vec<ResourceDescriptor> {
-    let mut resources = Vec::new();
-    let mut seen_names = BTreeSet::new();
+    // Keyed by command name, so the catalog is sorted by it; the first table to claim a name keeps it.
+    let mut resources: BTreeMap<String, ResourceDescriptor> = BTreeMap::new();
 
     for table in ou_schema_ir::PG_TABLES {
-        if !table.enable_documentation {
-            continue;
-        }
-        let Some(api_path) = table.crud_api_path else {
+        let Some(api_path) = table.crud_api_path.filter(|_| table.enable_documentation) else {
             continue;
         };
         let can_read = has_api_key_perm(table.read_permissions());
@@ -208,9 +208,6 @@ pub fn build_resource_catalog() -> Vec<ResourceDescriptor> {
         }
 
         let name = command_name_from_api_path(api_path, table.singular_name);
-        if !seen_names.insert(name.clone()) {
-            continue;
-        }
 
         let mut ops = Vec::new();
         if can_read {
@@ -238,18 +235,20 @@ pub fn build_resource_catalog() -> Vec<ResourceDescriptor> {
             .map(|s| s.action_names().iter().map(|a| (*a).to_string()).collect())
             .unwrap_or_default();
 
-        resources.push(ResourceDescriptor {
-            name,
-            singular_name: table.singular_name.to_string(),
-            plural_name: table.plural_name.to_string(),
-            model_type: ResourceModelType::Database,
-            api_path: api_path.to_string(),
-            operations: ops,
-            actions,
-            pg_table: Some(table),
-            ch_table: None,
-            action_spec,
-        });
+        resources
+            .entry(name.clone())
+            .or_insert_with(|| ResourceDescriptor {
+                name,
+                singular_name: table.singular_name.to_string(),
+                plural_name: table.plural_name.to_string(),
+                model_type: ResourceModelType::Database,
+                api_path: api_path.to_string(),
+                operations: ops,
+                actions,
+                pg_table: Some(table),
+                ch_table: None,
+                action_spec,
+            });
     }
 
     for table in ou_schema_ir::CH_TABLES {
@@ -257,25 +256,23 @@ pub fn build_resource_catalog() -> Vec<ResourceDescriptor> {
             continue;
         };
         let name = command_name_from_api_path(api_path, table.singular_name);
-        if !seen_names.insert(name.clone()) {
-            continue;
-        }
-        resources.push(ResourceDescriptor {
-            name,
-            singular_name: table.singular_name.to_string(),
-            plural_name: table.plural_name.to_string(),
-            model_type: ResourceModelType::Analytics,
-            api_path: api_path.to_string(),
-            operations: vec!["list".to_string(), "get".to_string(), "count".to_string()],
-            actions: Vec::new(),
-            pg_table: None,
-            ch_table: Some(table),
-            action_spec: None,
-        });
+        resources
+            .entry(name.clone())
+            .or_insert_with(|| ResourceDescriptor {
+                name,
+                singular_name: table.singular_name.to_string(),
+                plural_name: table.plural_name.to_string(),
+                model_type: ResourceModelType::Analytics,
+                api_path: api_path.to_string(),
+                operations: vec!["list".to_string(), "get".to_string(), "count".to_string()],
+                actions: Vec::new(),
+                pg_table: None,
+                ch_table: Some(table),
+                action_spec: None,
+            });
     }
 
-    resources.sort_by(|a, b| a.name.cmp(&b.name));
-    resources
+    resources.into_values().collect()
 }
 
 /// Finds a resource in the catalog by exact command name, singular/plural kebab name, or API path.
@@ -296,25 +293,32 @@ pub fn find_resource<'a>(
 
 /// Generates default `select` object for `list` and `get`.
 pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
-    let mut select = Map::new();
-    if let Some(pg) = resource.pg_table {
-        for col in ALWAYS_SELECTABLE_COLUMNS {
-            select.insert((*col).to_string(), Value::Bool(true));
-        }
-        for col in pg.columns() {
-            if has_api_key_perm(col.read_permissions()) && !col.secret {
-                select.insert(col.name.to_string(), Value::Bool(true));
-            }
-        }
-    } else if let Some(ch) = resource.ch_table {
-        for col in ch.columns() {
-            // Analytics models never request `updatedAt`.
-            if col.key != "updatedAt" {
-                select.insert(col.key.to_string(), Value::Bool(true));
-            }
-        }
-    }
-    Value::Object(select)
+    let columns: Vec<&str> = match (resource.pg_table, resource.ch_table) {
+        (Some(pg), _) => ALWAYS_SELECTABLE_COLUMNS
+            .iter()
+            .copied()
+            .chain(
+                pg.columns()
+                    .iter()
+                    .filter(|c| has_api_key_perm(c.read_permissions()) && !c.secret)
+                    .map(|c| c.name),
+            )
+            .collect(),
+        // Analytics models never request `updatedAt`.
+        (None, Some(ch)) => ch
+            .columns()
+            .iter()
+            .map(|c| c.key)
+            .filter(|key| *key != "updatedAt")
+            .collect(),
+        (None, None) => Vec::new(),
+    };
+    Value::Object(
+        columns
+            .into_iter()
+            .map(|c| (c.to_string(), Value::Bool(true)))
+            .collect(),
+    )
 }
 
 /// Builds an explicit `select` object from `--fields a,b,rel.name`, validating column names
@@ -328,34 +332,34 @@ pub fn build_explicit_select(
         select.insert("_id".to_string(), Value::Bool(true));
     }
     let valid_cols = all_column_names(resource);
-    let relation_names: BTreeSet<&str> = resource
+    let relations: BTreeMap<&str, &PgRelationDescriptor> = resource
         .pg_table
-        .map(|t| t.relations().iter().map(|r| r.property_name).collect())
-        .unwrap_or_default();
+        .into_iter()
+        .flat_map(PgTableDescriptor::relations)
+        .map(|r| (r.property_name, r))
+        .collect();
+    // What each relation named is read with, `_id` always among it.
+    let mut related: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
 
     for raw in fields_csv
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if let Some((rel, prop)) = raw.split_once('.') {
-            if !relation_names.contains(rel) && !valid_cols.contains(rel) {
-                return Err(CliError::new(format!(
-                    "Unknown field \"{raw}\" on resource \"{}\". Run `oneuptime {} fields`.",
-                    resource.name, resource.name
-                )));
-            }
-            let entry = select
-                .entry(rel.to_string())
-                .or_insert_with(|| Value::Object(Map::new()));
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert("_id".to_string(), Value::Bool(true));
-                obj.insert(prop.to_string(), Value::Bool(true));
-            }
-        } else if relation_names.contains(raw) {
-            select.insert(raw.to_string(), json!({ "_id": true, "name": true }));
-        } else if valid_cols.contains(raw) || raw == "_id" {
-            select.insert(raw.to_string(), Value::Bool(true));
+        let (field, nested) = match raw.split_once('.') {
+            Some((field, nested)) => (field, Some(nested)),
+            None => (raw, None),
+        };
+        if let Some(relation) = relations.get(field) {
+            // A relation's records come with their ID and name, or with the field a dot names.
+            let shown = nested.or_else(|| relation_name_column(relation));
+            related
+                .entry(field)
+                .or_insert_with(|| Map::from_iter([("_id".to_string(), Value::Bool(true))]))
+                .extend(shown.map(|column| (column.to_string(), Value::Bool(true))));
+        } else if valid_cols.contains(field) || field == "_id" {
+            // A dot after a column that is no relation names nothing more to read.
+            select.insert(field.to_string(), Value::Bool(true));
         } else {
             return Err(CliError::new(format!(
                 "Unknown field \"{raw}\" on resource \"{}\". Run `oneuptime {} fields`.",
@@ -364,8 +368,25 @@ pub fn build_explicit_select(
         }
     }
 
+    select.extend(
+        related
+            .into_iter()
+            .map(|(field, shown)| (field.to_string(), Value::Object(shown))),
+    );
     Ok(Value::Object(select))
 }
+
+/// The column a relation's records are shown by: the related table's `name`, `title` or
+/// `displayName`, as `getNameColumn` in `TerraformSchema.ts` picks it.
+fn relation_name_column(relation: &PgRelationDescriptor) -> Option<&'static str> {
+    let target = ou_schema_ir::find_pg_table(relation.target_table)?;
+    ["name", "title", "displayName"]
+        .into_iter()
+        .find(|column| target.find_column(column).is_some())
+}
+
+/// How many refused columns a read leaves out before giving up.
+const MAX_SELECT_RETRIES: usize = 25;
 
 /// Calls a read/list closure using `default_select`, automatically stripping any column
 /// rejected with `"permissions to select on - <col>"` up to 25 retries.
@@ -379,26 +400,43 @@ where
     Fut: std::future::Future<Output = Result<Value, CliError>>,
 {
     let mut stripped = Vec::new();
-    for _ in 0..25 {
-        match f(select.clone()).await {
+    loop {
+        let err = match f(select.clone()).await {
             Ok(v) => return Ok((v, stripped)),
-            Err(err) if !explicit_fields => {
-                if let Some(col) = extract_disallowed_select_column(&err.message) {
-                    if let Some(map) = select.as_object_mut() {
-                        if map.remove(&col).is_some() {
-                            stripped.push(col);
-                            continue;
-                        }
-                    }
-                }
-                return Err(err);
-            }
-            Err(err) => return Err(err),
-        }
+            Err(err) => err,
+        };
+        strip_refused_column(&mut select, explicit_fields, err, &mut stripped)?;
     }
-    Err(CliError::new(
-        "Exceeded maximum retries stripping restricted select columns.",
-    ))
+}
+
+/// After a failed read, leaves the column the error refused out of `select` and records it.
+/// Gives the error back when it refuses no column still selected or the fields were chosen
+/// with `--fields`, and gives up once [`MAX_SELECT_RETRIES`] columns have been left out.
+fn strip_refused_column(
+    select: &mut Value,
+    explicit_fields: bool,
+    err: CliError,
+    stripped: &mut Vec<String>,
+) -> Result<(), CliError> {
+    let refused = if explicit_fields {
+        None
+    } else {
+        extract_disallowed_select_column(&err.message)
+    };
+    let Some(column) = refused.filter(|column| {
+        select
+            .as_object_mut()
+            .is_some_and(|map| map.remove(column).is_some())
+    }) else {
+        return Err(err);
+    };
+    stripped.push(column);
+    if stripped.len() >= MAX_SELECT_RETRIES {
+        return Err(CliError::new(
+            "Exceeded maximum retries stripping restricted select columns.",
+        ));
+    }
+    Ok(())
 }
 
 /// Extracts `<col>` from `"permissions to select on - <col>"` API error messages.
@@ -410,11 +448,7 @@ pub fn extract_disallowed_select_column(msg: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    if col.is_empty() {
-        None
-    } else {
-        Some(col)
-    }
+    Some(col).filter(|col| !col.is_empty())
 }
 
 /// Lists groupable columns for `count-by-group` on a PostgreSQL model.
@@ -500,16 +534,14 @@ pub fn coerce_field_value(col_type: &str, raw: &str) -> Result<Value, CliError> 
             let n: f64 = raw
                 .trim()
                 .parse()
-                .map_err(|_| CliError::new(format!("Invalid numeric value \"{raw}\".")))?;
-            if !n.is_finite() {
-                return Err(CliError::new(format!("Invalid numeric value \"{raw}\".")));
-            }
+                .ok()
+                .filter(|n: &f64| n.is_finite())
+                .ok_or_else(|| CliError::new(format!("Invalid numeric value \"{raw}\".")))?;
             if n.fract() == 0.0 && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
                 Ok(Value::Number((n as i64).into()))
             } else {
-                serde_json::Number::from_f64(n)
-                    .map(Value::Number)
-                    .ok_or_else(|| CliError::new(format!("Invalid numeric value \"{raw}\".")))
+                // Finite, so a JSON number.
+                Ok(Value::from(n))
             }
         }
         "Date" => {
@@ -549,13 +581,11 @@ pub fn coerce_field_value(col_type: &str, raw: &str) -> Result<Value, CliError> 
             serde_json::from_str(raw).map_err(|e| CliError::new(format!("Invalid JSON: {e}")))
         }
         "Permission" => {
+            // A JSON string literal is unquoted; anything else is taken as written.
             let trimmed = raw.trim();
-            if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
-                if let Ok(unwrapped) = serde_json::from_str::<String>(trimmed) {
-                    return Ok(Value::String(unwrapped));
-                }
-            }
-            Ok(Value::String(trimmed.to_string()))
+            Ok(Value::String(
+                serde_json::from_str::<String>(trimmed).unwrap_or_else(|_| trimmed.to_string()),
+            ))
         }
         _ => Ok(Value::String(raw.to_string())),
     }
@@ -618,40 +648,60 @@ pub fn build_custom_role_delete_choices(
     }
 }
 
-/// Resolves a user's email address to their user ID via `POST /api/team-member/get-list`.
+/// Resolves a user's email address to their user ID among the project's team members and
+/// invitees, as `findPersonIdByEmail` in `packages/CLI/Utils/People.ts` does: the server is asked
+/// for the members with that address (`POST /api/team-member/get-list`, oldest first, at most
+/// 100), and the first whose address matches exactly, in any case, gives its user ID.
 pub async fn resolve_user_id_by_email(
     client: &ApiClient,
     email: &str,
 ) -> Result<Option<String>, CliError> {
-    let needle = email.trim().to_ascii_lowercase();
+    let needle = email.trim().to_lowercase();
     let resp = client
         .list(
             "/team-member",
-            json!({}),
-            json!({ "_id": true, "user": { "_id": true, "email": true } }),
+            json!({ "user": { "email": needle } }),
+            json!({ "_id": true, "userId": true, "user": { "_id": true, "email": true } }),
             0,
             100,
-            json!({}),
+            json!({ "createdAt": "ASC" }),
         )
         .await?;
-    let Some(rows) = resp.body.get("data").and_then(Value::as_array) else {
-        return Ok(None);
+    let rows = match &resp.body {
+        Value::Array(rows) => rows.as_slice(),
+        body => body
+            .get("data")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice),
     };
-    for row in rows {
-        let user = row.get("user").and_then(Value::as_object);
-        let row_email = user
-            .and_then(|u| u.get("email"))
-            .and_then(|e| e.get("value").or(Some(e)))
-            .and_then(Value::as_str);
-        if let Some(re) = row_email {
-            if re.trim().eq_ignore_ascii_case(&needle) {
-                if let Some(uid) = user.and_then(|u| u.get("_id")).and_then(Value::as_str) {
-                    return Ok(Some(uid.to_string()));
-                }
-            }
-        }
+    Ok(rows.iter().find_map(|member| {
+        let user = member.get("user");
+        let matches = api_string(user.and_then(|u| u.get("email")))
+            .trim()
+            .to_lowercase()
+            == needle;
+        let id = [
+            api_string(member.get("userId")),
+            api_string(user.and_then(|u| u.get("_id"))),
+        ]
+        .into_iter()
+        .find(|id| !id.is_empty());
+        id.filter(|_| matches).map(str::to_string)
+    }))
+}
+
+/// A string the API may wrap: `"x"`, `{"_type": …, "value": "x"}` or `{"_id": "x"}`
+/// (`apiString` in `People.ts`); empty for anything else.
+fn api_string(value: Option<&Value>) -> &str {
+    match value {
+        Some(Value::String(s)) => s,
+        Some(Value::Object(map)) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .or_else(|| map.get("_id").and_then(Value::as_str))
+            .unwrap_or(""),
+        _ => "",
     }
-    Ok(None)
 }
 
 /// Parses a friendly ID (`INC-18`, `ALT-12`, `IE-4`, `AE-7`, `SM-5`, `#18`, `18`) into its
@@ -790,13 +840,11 @@ fn field_flag_name(col: &PgColumnDescriptor) -> Option<String> {
 }
 
 fn all_column_names(resource: &ResourceDescriptor) -> BTreeSet<&'static str> {
-    if let Some(pg) = resource.pg_table {
-        return pg.columns().iter().map(|c| c.name).collect();
+    match (resource.pg_table, resource.ch_table) {
+        (Some(pg), _) => pg.columns().iter().map(|c| c.name).collect(),
+        (None, Some(ch)) => ch.columns().iter().map(|c| c.key).collect(),
+        (None, None) => BTreeSet::new(),
     }
-    if let Some(ch) = resource.ch_table {
-        return ch.columns().iter().map(|c| c.key).collect();
-    }
-    BTreeSet::new()
 }
 
 fn command_name_from_api_path(api_path: &str, fallback_singular: &str) -> String {
@@ -845,6 +893,487 @@ pub fn to_kebab_case(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::future::{IntoFuture, Ready};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const UID: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn resource(name: &str) -> Result<ResourceDescriptor, String> {
+        build_resource_catalog()
+            .into_iter()
+            .find(|r| r.name == name)
+            .ok_or(format!("the catalog has no {name} resource"))
+    }
+
+    /// A resource described without any schema table.
+    fn tableless() -> ResourceDescriptor {
+        ResourceDescriptor {
+            name: "widget".into(),
+            singular_name: "Widget".into(),
+            plural_name: "Widgets".into(),
+            model_type: ResourceModelType::Database,
+            api_path: "/widget".into(),
+            operations: Vec::new(),
+            actions: Vec::new(),
+            pg_table: None,
+            ch_table: None,
+            action_spec: None,
+        }
+    }
+
+    #[test]
+    fn a_resource_without_schema_tables_has_no_fields() -> TestResult {
+        let widget = tableless();
+        assert_eq!(default_select_for(&widget), json!({}));
+        assert!(describe_fields(&widget).is_empty());
+        assert_eq!(
+            build_explicit_select(&widget, "_id")?,
+            json!({ "_id": true })
+        );
+        let err = build_explicit_select(&widget, "name")
+            .err()
+            .ok_or("a resource without columns has no name field")?;
+        assert_eq!(
+            err.message,
+            "Unknown field \"name\" on resource \"widget\". Run `oneuptime widget fields`."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn analytics_explicit_select_names_only_the_chosen_columns() -> TestResult {
+        let logs = resource("logs")?;
+        assert_eq!(
+            build_explicit_select(&logs, "body, time")?,
+            json!({ "body": true, "time": true })
+        );
+        assert!(build_explicit_select(&logs, "nope").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_select_reads_a_relation_with_its_id_and_name_column() -> TestResult {
+        let cases = [
+            (
+                "incident",
+                "currentIncidentState",
+                json!({ "_id": true, "name": true }),
+            ),
+            (
+                "incident-internal-note",
+                "incident",
+                json!({ "_id": true, "title": true }),
+            ),
+            (
+                "status-page-subscriber",
+                "statusPageResources",
+                json!({ "_id": true, "displayName": true }),
+            ),
+            // A Domain has no name, title or display name column: its ID alone.
+            ("dashboard-domain", "domain", json!({ "_id": true })),
+        ];
+        for (name, relation, read) in cases {
+            let mut expected = json!({ "_id": true });
+            expected[relation] = read;
+            assert_eq!(build_explicit_select(&resource(name)?, relation)?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_select_merges_the_fields_dots_name_on_one_relation() -> TestResult {
+        let fields = "currentIncidentState.color, currentIncidentState.order";
+        assert_eq!(
+            build_explicit_select(&resource("incident")?, fields)?,
+            json!({
+                "_id": true,
+                "currentIncidentState": { "_id": true, "color": true, "order": true }
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_select_reads_a_plain_column_whole_even_after_a_dot() -> TestResult {
+        assert_eq!(
+            build_explicit_select(&resource("incident")?, "title,title.foo,description.x")?,
+            json!({ "_id": true, "title": true, "description": true })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_select_refuses_an_unknown_relation() -> TestResult {
+        let err = build_explicit_select(&resource("incident")?, "nope.name")
+            .err()
+            .ok_or("nope is no field of an incident")?;
+        assert_eq!(
+            err.message,
+            "Unknown field \"nope.name\" on resource \"incident\". Run `oneuptime incident fields`."
+        );
+        Ok(())
+    }
+
+    type AskedSelects = Rc<RefCell<Vec<Value>>>;
+
+    /// A reader answering each request with the next scripted reply (then `null`), and
+    /// recording the select it was asked for.
+    fn scripted_reader(
+        replies: Vec<Result<Value, CliError>>,
+    ) -> (
+        impl FnMut(Value) -> Ready<Result<Value, CliError>>,
+        AskedSelects,
+    ) {
+        let asked = AskedSelects::default();
+        let log = Rc::clone(&asked);
+        let mut replies = replies.into_iter();
+        let reader = move |select: Value| {
+            log.borrow_mut().push(select);
+            std::future::ready(replies.next().unwrap_or(Ok(Value::Null)))
+        };
+        (reader, asked)
+    }
+
+    fn refusal(column: &str) -> Result<Value, CliError> {
+        Err(CliError::api(
+            403,
+            format!("You do not have permissions to select on - {column}. Ask an admin."),
+        ))
+    }
+
+    #[tokio::test]
+    async fn auto_strip_leaves_out_each_refused_column_and_reads_again() -> TestResult {
+        let (reader, asked) =
+            scripted_reader(vec![refusal("a"), refusal("b"), Ok(json!({ "data": [] }))]);
+        let (value, stripped) =
+            read_with_auto_strip(json!({ "_id": true, "a": true, "b": true }), false, reader)
+                .await?;
+        assert_eq!(value, json!({ "data": [] }));
+        assert_eq!(stripped, vec!["a", "b"]);
+        assert_eq!(
+            *asked.borrow(),
+            vec![
+                json!({ "_id": true, "a": true, "b": true }),
+                json!({ "_id": true, "b": true }),
+                json!({ "_id": true }),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_strip_gives_back_errors_that_refuse_no_selected_column() -> TestResult {
+        for reply in [refusal("other"), Err(CliError::api(500, "Server error"))] {
+            let expected = reply.clone().err();
+            let (reader, asked) = scripted_reader(vec![reply]);
+            let err = read_with_auto_strip(json!({ "_id": true }), false, reader)
+                .await
+                .err();
+            assert_eq!(err, expected);
+            assert_eq!(asked.borrow().len(), 1);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_strip_never_leaves_out_fields_chosen_with_fields() -> TestResult {
+        let (reader, asked) = scripted_reader(vec![refusal("a")]);
+        let err = read_with_auto_strip(json!({ "a": true }), true, reader)
+            .await
+            .err()
+            .ok_or("a chosen field is not left out")?;
+        assert_eq!(err.status_code, Some(403));
+        assert_eq!(asked.borrow().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_strip_gives_up_after_twenty_five_refused_columns() -> TestResult {
+        let columns: Vec<String> = (0..26).map(|i| format!("c{i}")).collect();
+        let select = Value::Object(
+            columns
+                .iter()
+                .map(|c| (c.clone(), Value::Bool(true)))
+                .collect(),
+        );
+        let (reader, asked) = scripted_reader(columns.iter().map(|c| refusal(c)).collect());
+        let err = read_with_auto_strip(select, false, reader)
+            .await
+            .err()
+            .ok_or("twenty-five refusals are too many")?;
+        assert_eq!(
+            err.message,
+            "Exceeded maximum retries stripping restricted select columns."
+        );
+        assert_eq!(asked.borrow().len(), 25);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_without_a_column_name_names_nothing() {
+        assert_eq!(
+            extract_disallowed_select_column("You do not have permissions to select on - ."),
+            None
+        );
+        assert_eq!(extract_disallowed_select_column("Something else"), None);
+    }
+
+    #[test]
+    fn numbers_that_do_not_parse_are_refused() -> TestResult {
+        let err = coerce_field_value("Number", "twelve")
+            .err()
+            .ok_or("twelve is no number")?;
+        assert_eq!(err.message, "Invalid numeric value \"twelve\".");
+        assert_eq!(coerce_field_value("Port", " 8080 ")?, json!(8080));
+        Ok(())
+    }
+
+    #[test]
+    fn entity_arrays_refuse_bad_json_and_ids_that_are_not_uuids() -> TestResult {
+        let err = coerce_field_value("EntityArray", "[not json")
+            .err()
+            .ok_or("not JSON")?;
+        assert!(
+            err.message.starts_with("Invalid JSON array: "),
+            "{}",
+            err.message
+        );
+        let err = coerce_field_value("EntityArray", &format!("abc, {UID}"))
+            .err()
+            .ok_or("abc is no UUID")?;
+        assert_eq!(err.message, "Invalid UUID \"abc\".");
+        Ok(())
+    }
+
+    #[test]
+    fn json_fields_refuse_text_that_is_not_json() -> TestResult {
+        let err = coerce_field_value("JSON", "{oops")
+            .err()
+            .ok_or("not JSON")?;
+        assert!(err.message.starts_with("Invalid JSON: "), "{}", err.message);
+        Ok(())
+    }
+
+    #[test]
+    fn permissions_are_unquoted_only_when_they_are_json_strings() -> TestResult {
+        assert_eq!(
+            coerce_field_value("Permission", " ProjectOwner ")?,
+            json!("ProjectOwner")
+        );
+        assert_eq!(
+            coerce_field_value("Permission", "\"bad\\q\"")?,
+            json!("\"bad\\q\"")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_role_delete_refuses_a_replacement_that_is_not_a_uuid() -> TestResult {
+        let err = build_custom_role_delete_choices(UID, Some("CustomRole"), Some("role-7"))
+            .err()
+            .ok_or("role-7 is no UUID")?;
+        assert_eq!(err.message, "Invalid replacement role UUID \"role-7\".");
+        Ok(())
+    }
+
+    #[test]
+    fn custom_role_delete_refuses_an_unknown_workflow_mode() -> TestResult {
+        let err = build_custom_role_delete_choices(UID, Some("Admin"), None)
+            .err()
+            .ok_or("Admin is no mode")?;
+        assert_eq!(
+            err.message,
+            "Invalid --workflows-run-as value \"Admin\". Use Default or CustomRole."
+        );
+        Ok(())
+    }
+
+    type Bodies = Arc<Mutex<Vec<Value>>>;
+    type Server = tokio::task::JoinHandle<std::io::Result<()>>;
+
+    /// Answers every `POST /api/team-member/get-list` with `reply`, recording the request bodies.
+    async fn team_member_server(
+        reply: Value,
+    ) -> Result<(ApiClient, Bodies, Server), Box<dyn std::error::Error>> {
+        let bodies = Bodies::default();
+        let seen = Arc::clone(&bodies);
+        let app = axum::Router::new().route(
+            "/api/team-member/get-list",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let seen = Arc::clone(&seen);
+                let reply = reply.clone();
+                async move {
+                    seen.lock().await.push(body);
+                    axum::Json(reply)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let client = ApiClient::new(format!("http://{}", listener.local_addr()?), "key")?;
+        Ok((
+            client,
+            bodies,
+            tokio::spawn(axum::serve(listener, app).into_future()),
+        ))
+    }
+
+    #[tokio::test]
+    async fn person_lookup_asks_the_server_for_that_address_oldest_first() -> TestResult {
+        let (client, bodies, server) = team_member_server(json!({ "data": [
+            { "_id": "tm1", "userId": "u-1", "user": { "_id": "u-1", "email": "ada@example.com" } }
+        ] }))
+        .await?;
+        assert_eq!(
+            resolve_user_id_by_email(&client, "  Ada@Example.com ").await?,
+            Some("u-1".to_string())
+        );
+        assert_eq!(
+            *bodies.lock().await,
+            vec![json!({
+                "query": { "user": { "email": "ada@example.com" } },
+                "select": { "_id": true, "userId": true, "user": { "_id": true, "email": true } },
+                "skip": 0,
+                "limit": 100,
+                "sort": { "createdAt": "ASC" }
+            })]
+        );
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn person_lookup_reads_wrapped_addresses_and_ids() -> TestResult {
+        let (client, _, server) = team_member_server(json!([
+            { "_id": "tm0", "user": { "_id": "u-0", "email": "someone@example.com" } },
+            // Ada's first membership names no user ID, so the next one answers.
+            { "_id": "tm1", "user": { "email": { "_type": "Email", "value": "ada@example.com" } } },
+            {
+                "_id": "tm2",
+                "userId": { "_id": "u-2" },
+                "user": { "email": { "_type": "Email", "value": "ADA@example.com" } }
+            }
+        ]))
+        .await?;
+        assert_eq!(
+            resolve_user_id_by_email(&client, "ada@example.com").await?,
+            Some("u-2".to_string())
+        );
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn person_lookup_without_rows_finds_nobody() -> TestResult {
+        let (client, _, server) = team_member_server(json!({ "count": 0 })).await?;
+        assert_eq!(
+            resolve_user_id_by_email(&client, "ada@example.com").await?,
+            None
+        );
+        server.abort();
+        Ok(())
+    }
+
+    #[test]
+    fn analytics_resources_take_no_field_flags() -> TestResult {
+        let logs = resource("logs")?;
+        assert!(parse_dynamic_field_flags(&logs, &[])?.fields.is_empty());
+        let err = parse_dynamic_field_flags(&logs, &["--body".into(), "x".into()])
+            .err()
+            .ok_or("logs take no field flags")?;
+        assert_eq!(
+            err.message,
+            "Dynamic field flags are only supported for database resources."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn email_flags_take_their_value_inline_or_next() -> TestResult {
+        let incident = resource("incident")?;
+        let parsed =
+            parse_dynamic_field_flags(&incident, &["--owner-user-email=ada@example.com".into()])?;
+        assert_eq!(
+            parsed
+                .email_fields
+                .get("owner-user-email")
+                .map(String::as_str),
+            Some("ada@example.com")
+        );
+        let err = parse_dynamic_field_flags(&incident, &["--owner-user-email".into()])
+            .err()
+            .ok_or("the address is missing")?;
+        assert_eq!(err.message, "Missing value for --owner-user-email.");
+        Ok(())
+    }
+
+    #[test]
+    fn boolean_flags_take_an_explicit_value_or_mean_true() -> TestResult {
+        let args: Vec<String> = [
+            "--is-private",
+            "false",
+            "--enable-reminders",
+            "--title",
+            "T",
+            "--pause-monitoring",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let parsed = parse_dynamic_field_flags(&resource("incident")?, &args)?;
+        assert_eq!(parsed.fields.get("isPrivate"), Some(&json!(false)));
+        assert_eq!(parsed.fields.get("enableReminders"), Some(&json!(true)));
+        assert_eq!(parsed.fields.get("title"), Some(&json!("T")));
+        assert_eq!(parsed.fields.get("pauseMonitoring"), Some(&json!(true)));
+        Ok(())
+    }
+
+    /// Each field of a resource with the flag that sets it, if any.
+    fn field_flags(name: &str) -> Result<BTreeMap<String, Option<String>>, String> {
+        Ok(describe_fields(&resource(name)?)
+            .into_iter()
+            .map(|f| (f.name, f.flag))
+            .collect())
+    }
+
+    #[test]
+    fn columns_whose_flag_the_cli_reserves_are_set_only_with_data() -> TestResult {
+        assert_eq!(field_flags("data-source")?.get("url"), Some(&None));
+        assert_eq!(field_flags("llm-provider")?.get("apiKey"), Some(&None));
+        assert_eq!(
+            field_flags("incoming-call-policy")?.get("noAnswerMessage"),
+            Some(&None)
+        );
+        assert_eq!(
+            field_flags("incident")?.get("title"),
+            Some(&Some("--title".to_string()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn command_names_fall_back_to_the_singular_name_for_nested_paths() {
+        assert_eq!(
+            command_name_from_api_path("/status-page/domain", "Status Page Domain"),
+            "status-page-domain"
+        );
+        assert_eq!(command_name_from_api_path("/", "Monitor"), "monitor");
+        assert_eq!(
+            command_name_from_api_path("/Incident/", "Incident"),
+            "incident"
+        );
+    }
+
+    #[test]
+    fn kebab_case_collapses_runs_of_separators() {
+        assert_eq!(to_kebab_case("Status  Page"), "status-page");
+        assert_eq!(to_kebab_case("-leading"), "leading");
+        assert_eq!(to_kebab_case("SLO History"), "slo-history");
+    }
 
     #[test]
     fn schema_ir_catalog_discovers_hundreds_of_resources() -> Result<(), Box<dyn std::error::Error>>
