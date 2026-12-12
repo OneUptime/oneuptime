@@ -236,6 +236,49 @@ fn an_emoji_is_never_split_between_encoded_words() {
 }
 
 #[test]
+fn an_ascii_sender_name_is_bare_or_quoted_as_nodemailer_writes_it() {
+    let cases = [
+        ("Alerts", "From: Alerts <alerts@oneuptime.local>"),
+        (
+            "OneUptime Alerts",
+            "From: OneUptime Alerts <alerts@oneuptime.local>",
+        ),
+        (
+            "Alerts_Team 2",
+            "From: Alerts_Team 2 <alerts@oneuptime.local>",
+        ),
+        (
+            "Acme, Inc.",
+            "From: \"Acme, Inc.\" <alerts@oneuptime.local>",
+        ),
+        ("O'Brien", "From: \"O'Brien\" <alerts@oneuptime.local>"),
+        ("a_b-c.d", "From: \"a_b-c.d\" <alerts@oneuptime.local>"),
+        (
+            "Alice \"Dev\"",
+            "From: \"Alice \\\"Dev\\\"\" <alerts@oneuptime.local>",
+        ),
+        (
+            "back\\slash",
+            "From: \"back\\\\slash\" <alerts@oneuptime.local>",
+        ),
+        // A control character cannot be quoted: encoded words.
+        (
+            "Alerts\tTeam",
+            "From: =?UTF-8?Q?Alerts=09Team?= <alerts@oneuptime.local>",
+        ),
+    ];
+    let mut email = message("<p>Hi</p>");
+    for (name, expected) in cases {
+        email.from_name = Some(name.to_owned());
+        let mime = build_mime_message(&email);
+        assert_eq!(header(&mime, "From"), Some(expected), "{name:?}");
+    }
+    email.from_name = None;
+    let mime = build_mime_message(&email);
+    assert_eq!(header(&mime, "From"), Some("From: alerts@oneuptime.local"));
+}
+
+#[test]
 fn a_sender_name_outside_ascii_goes_as_encoded_words_outside_quotes() {
     let mut email = message("<p>Hi</p>");
     email.from_name = Some("Jörg Müller".to_owned());

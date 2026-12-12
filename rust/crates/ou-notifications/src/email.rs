@@ -839,18 +839,47 @@ fn sanitize_header_value(val: &str) -> String {
     val.replace(['\r', '\n'], " ").trim().to_owned()
 }
 
-/// Formats an RFC 5322 `From` mailbox header (`"Name" <email>` or `email`).
-///
-/// The name goes in quotes as it is, in any script: Postmark and Resend take
-/// it in their JSON's UTF-8 and encode it themselves (Node's `formatMailbox`).
+/// Formats an RFC 5322 mailbox (`Name <email>`, `"Name" <email>` or `email`)
+/// as Node gives a sender to an HTTP mail API (`formatMailbox`): a name of
+/// atoms and spaces as it is, any other in quotes. A name in any script goes
+/// as it is: Postmark and Resend take it in their JSON's UTF-8.
 pub fn format_mailbox(email: &str, name: Option<&str>) -> String {
     let clean_email = sanitize_header_value(email);
     match name.map(sanitize_header_value).filter(|s| !s.is_empty()) {
-        Some(n) => {
-            let escaped = n.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("\"{escaped}\" <{clean_email}>")
-        }
+        Some(n) if is_plain_phrase(&n) => format!("{n} <{clean_email}>"),
+        Some(n) => format!("{} <{clean_email}>", quoted_string(&n)),
         None => clean_email,
+    }
+}
+
+/// Whether `name` is atoms and the spaces between them, a phrase that needs
+/// no quotes (Node's `isPlainPhrase`): letters, digits, anything beyond ASCII
+/// and the symbols RFC 5322 allows in an atom.
+fn is_plain_phrase(name: &str) -> bool {
+    name.chars().all(|c| {
+        c == ' ' || c.is_ascii_alphanumeric() || !c.is_ascii() || "!#$%&'*+-/=?^_`{|}~".contains(c)
+    })
+}
+
+/// `text` as an RFC 5322 quoted string, its quotes and backslashes escaped.
+fn quoted_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A display name as nodemailer writes it in an address header
+/// (`MimeNode._encodeAddressName`): letters, digits, `_` and spaces as they
+/// are, any other printable ASCII in quotes, and anything else as encoded
+/// words, outside quotes, where a reader decodes them (RFC 2047 5(3)).
+fn address_header_name(name: &str) -> String {
+    if name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
+    {
+        name.to_owned()
+    } else if name.chars().all(|c| matches!(c, ' '..='~')) {
+        quoted_string(name)
+    } else {
+        encoded_words(name, q_encoding_suits(name))
     }
 }
 
@@ -984,21 +1013,13 @@ fn text_header(name: &str, value: &str) -> String {
     }
 }
 
-/// A sender whose name is not all ASCII, the name as encoded words (`Q` when
-/// `q_suits` it) outside quotes, where a reader decodes them (RFC 2047 5(3));
-/// `None` for any other name, or none.
-fn encoded_mailbox(email: &str, name: Option<&str>, q_suits: fn(&str) -> bool) -> Option<String> {
-    let name = name.map(sanitize_header_value).filter(|n| !n.is_ascii())?;
-    let words = encoded_words(&name, q_suits(&name));
-    Some(format!("{words} <{}>", sanitize_header_value(email)))
-}
-
-/// The `From` header and its CRLF. A name that is not all ASCII goes as
-/// encoded words, as nodemailer writes it (`MimeNode._encodeAddressName`);
-/// any other as [`format_mailbox`] writes it.
+/// The `From` header and its CRLF, the name as nodemailer writes it.
 fn from_header(email: &str, name: Option<&str>) -> String {
-    let from = encoded_mailbox(email, name, q_encoding_suits)
-        .unwrap_or_else(|| format_mailbox(email, name));
+    let email = sanitize_header_value(email);
+    let from = match name.map(sanitize_header_value).filter(|n| !n.is_empty()) {
+        Some(name) => format!("{} <{email}>", address_header_name(&name)),
+        None => email,
+    };
     header_line("From", &from)
 }
 
@@ -1006,7 +1027,13 @@ fn from_header(email: &str, name: Option<&str>) -> String {
 /// beyond ASCII as encoded words: always `B` then, as Node writes it
 /// (`formatMailbox` with `encodeNonAscii`); any other as [`format_mailbox`].
 fn ses_mailbox(email: &str, name: Option<&str>) -> String {
-    encoded_mailbox(email, name, |_| false).unwrap_or_else(|| format_mailbox(email, name))
+    match name.map(sanitize_header_value).filter(|n| !n.is_ascii()) {
+        Some(name) => {
+            let words = encoded_words(&name, false);
+            format!("{words} <{}>", sanitize_header_value(email))
+        }
+        None => format_mailbox(email, name),
+    }
 }
 
 /// Builds a standards-compliant RFC 5322 MIME message (`multipart/mixed` ->

@@ -10,8 +10,9 @@ use chrono::{TimeZone, Utc};
 use email_support::{html_with_image, message, serve, TestResult};
 use http::{HeaderMap, StatusCode};
 use ou_notifications::email::{
-    sign_aws_sigv4, AmazonSesTransport, EmailError, HttpMailApi, MailTransport, MailgunTransport,
-    MicrosoftGraphTransport, PostmarkTransport, ResendTransport, SendGridTransport,
+    format_mailbox, sign_aws_sigv4, AmazonSesTransport, EmailError, HttpMailApi, MailTransport,
+    MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
+    SendGridTransport,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -241,11 +242,88 @@ async fn amazon_ses_signs_with_the_region_written_in_lowercase() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_sender_is_formatted_as_node_formats_it_for_an_http_mail_api() {
+    // Node's MailboxAddress.formatMailbox, run on the same names.
+    let cases = [
+        ("Alerts", "Alerts <alerts@oneuptime.local>"),
+        (
+            "OneUptime Alerts",
+            "OneUptime Alerts <alerts@oneuptime.local>",
+        ),
+        ("O'Brien", "O'Brien <alerts@oneuptime.local>"),
+        ("Jörg Müller", "Jörg Müller <alerts@oneuptime.local>"),
+        ("Acme, Inc.", "\"Acme, Inc.\" <alerts@oneuptime.local>"),
+        ("a_b-c.d", "\"a_b-c.d\" <alerts@oneuptime.local>"),
+        ("Jörg, Müller", "\"Jörg, Müller\" <alerts@oneuptime.local>"),
+        (
+            "Alice \"Dev\"",
+            "\"Alice \\\"Dev\\\"\" <alerts@oneuptime.local>",
+        ),
+        ("back\\slash", "\"back\\\\slash\" <alerts@oneuptime.local>"),
+        ("Alerts\tTeam", "\"Alerts\tTeam\" <alerts@oneuptime.local>"),
+        ("   ", "alerts@oneuptime.local"),
+    ];
+    for (name, expected) in cases {
+        assert_eq!(
+            format_mailbox("alerts@oneuptime.local", Some(name)),
+            expected,
+            "{name:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn postmark_and_resend_take_the_sender_as_node_formats_it() -> TestResult {
+    let (origin, received) =
+        provider(200, &[], r#"{"MessageID":"pm-1","id":"re-1"}"#.to_owned()).await?;
+    let mut email = message("<p>Hi</p>");
+    email.from_name = Some("Jörg Müller".to_owned());
+    let postmark = PostmarkTransport {
+        server_token: "pm-token".to_owned(),
+        base_url: origin.clone(),
+        api: one_attempt(),
+    };
+    postmark.send_mail(&email).await?;
+    email.from_name = Some("Acme, Inc.".to_owned());
+    let resend = ResendTransport {
+        api_key: "re_123456".to_owned(),
+        base_url: origin,
+        api: one_attempt(),
+    };
+    resend.send_mail(&email).await?;
+    let received = received.lock();
+    let mut senders = Vec::new();
+    for (_, _, body) in received.iter() {
+        let payload: serde_json::Value = serde_json::from_str(body)?;
+        let sender = payload.get("From").or_else(|| payload.get("from"));
+        senders.push(
+            sender
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+        );
+    }
+    assert_eq!(
+        senders,
+        [
+            "Jörg Müller <alerts@oneuptime.local>",
+            "\"Acme, Inc.\" <alerts@oneuptime.local>",
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn amazon_ses_takes_a_sender_name_beyond_ascii_as_b_encoded_words() -> TestResult {
     let (origin, received) = provider(200, &[], r#"{"MessageId":"ses-1"}"#.to_owned()).await?;
     let mut email = message("<p>Hi</p>");
-    for name in ["Jörg Müller", "株式会社ワンアップタイム 通知", "Alerts"] {
+    for name in [
+        "Jörg Müller",
+        "株式会社ワンアップタイム 通知",
+        "Acme, Inc.",
+        "Alerts",
+    ] {
         email.from_name = Some(name.to_owned());
         ses("eu-west-1", &origin).send_mail(&email).await?;
     }
@@ -266,7 +344,8 @@ async fn amazon_ses_takes_a_sender_name_beyond_ascii_as_b_encoded_words() -> Tes
         [
             "=?UTF-8?B?SsO2cmcgTcO8bGxlcg==?= <alerts@oneuptime.local>",
             "=?UTF-8?B?5qCq5byP5Lya56S+44Ov44Oz44Ki44OD44OX44K/?= =?UTF-8?B?44Kk44OgIOmAmuefpQ==?= <alerts@oneuptime.local>",
-            "\"Alerts\" <alerts@oneuptime.local>",
+            "\"Acme, Inc.\" <alerts@oneuptime.local>",
+            "Alerts <alerts@oneuptime.local>",
         ]
     );
     Ok(())
