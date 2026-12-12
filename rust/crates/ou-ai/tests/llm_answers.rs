@@ -460,3 +460,32 @@ fn a_provider_error_is_reported_in_node_words() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn parts_and_blocks_with_nothing_to_read_are_passed_over() -> TestResult {
+    // An OpenAI-wire part that is neither reasoning nor text, and tool
+    // calls that are no list (Node would throw on them; the port reads no
+    // calls).
+    let answer = read(
+        LlmType::OpenAI,
+        &json!({"choices": [{"message": {"content": [{"type": "image_url"}, {"type": "text", "text": "ok"}],
+                                          "tool_calls": {"id": "x"}}}]}),
+    )?;
+    assert_eq!((answer.content.as_str(), answer.tool_calls), ("ok", None));
+    let answer = read(
+        LlmType::Ollama,
+        &json!({"message": {"content": "ok", "tool_calls": "x"}}),
+    )?;
+    assert_eq!(answer.tool_calls, None);
+
+    // Anthropic text and thinking blocks without their text.
+    let answer = read(
+        LlmType::Anthropic,
+        &json!({"stop_reason": "end_turn", "content": [
+            {"type": "thinking"}, {"type": "text"}, {"type": "text", "text": "ok"}
+        ]}),
+    )?;
+    assert_eq!(answer.content, "ok");
+    assert_eq!(answer.reasoning.map(|r| r.text), Some(String::new()));
+    Ok(())
+}

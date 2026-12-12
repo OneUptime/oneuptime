@@ -304,6 +304,26 @@ fn an_anthropic_body_is_built_as_node_builds_it() -> TestResult {
     );
     assert_eq!(sent["messages"][1]["content"][1].get("cache_control"), None);
     assert_eq!(sent["messages"][0]["content"][0]["type"], "tool_use");
+    // A tool call carries the marker; a turn with nothing that can is left.
+    req.messages = vec![
+        LLMMessage::user("hi"),
+        LLMMessage {
+            role: MessageRole::Assistant,
+            content: String::new(),
+            tool_calls: Some(vec![tool_call("toolu_9")]),
+            tool_call_id: None,
+        },
+    ];
+    let sent = body(&req, &plain);
+    assert_eq!(
+        sent["messages"][1]["content"][0]["cache_control"],
+        json!({"type": "ephemeral"})
+    );
+    req.messages = vec![turn(MessageRole::Tool, "")];
+    assert_eq!(
+        body(&req, &plain)["messages"][0]["content"],
+        json!([{"type": "tool_result", "tool_use_id": "", "content": ""}])
+    );
     req.messages = vec![turn(MessageRole::User, " ")];
     assert_eq!(body(&req, &plain)["messages"][0]["content"], " ");
     req.messages = vec![LLMMessage::system("Only a prompt.")];
@@ -483,6 +503,10 @@ fn an_ollama_body_is_built_as_node_builds_it() -> TestResult {
     );
     let sent = body(&req, &plain);
     assert_eq!(sent["options"]["num_predict"], 300);
+    // With no cap of the caller's, the operator's num_predict stays.
+    req.max_tokens = None;
+    assert_eq!(body(&req, &plain)["options"]["num_predict"], 50);
+    req.max_tokens = Some(300);
 
     // No room when the operator turns thinking off, and options that are no
     // object are not merged.

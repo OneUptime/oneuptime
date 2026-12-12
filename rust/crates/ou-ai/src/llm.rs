@@ -2169,10 +2169,8 @@ fn build_anthropic_request_body(
             .iter()
             .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema }))
             .collect();
-        if caches_prefix {
-            if let Some(last) = tools.last_mut() {
-                last["cache_control"] = ephemeral.clone();
-            }
+        if let Some(last) = tools.last_mut().filter(|_| caches_prefix) {
+            last["cache_control"] = ephemeral.clone();
         }
         data.insert("tools".to_string(), Value::Array(tools));
     }
