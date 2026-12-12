@@ -244,7 +244,11 @@ async fn license_token_crypto_boundaries_declarative_seats_and_rate_limit() -> T
         token_file_path: Some(tok_file.to_string_lossy().to_string()),
         ..Default::default()
     };
-    let s_valid = classify_license(&file_inputs, &ring, exp_time);
+    let s_valid = classify_license(
+        &file_inputs,
+        &ring,
+        exp_time - ChronoDuration::milliseconds(1),
+    );
     assert_eq!(s_valid.status, LicenseStatus::Valid);
     assert_eq!(s_valid.source, LicenseTokenSource::File);
     assert!(s_valid.is_white_label_allowed(false));

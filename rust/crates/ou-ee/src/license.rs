@@ -855,26 +855,42 @@ pub fn resolve_token_from_inputs(
     Ok((LicenseTokenSource::None, None))
 }
 
+/// The first instant after `now` at which classifying the same inputs could
+/// give another verdict, capped at `LICENSE_SNAPSHOT_REUSE_MS` from now: a
+/// license is valid until `expires_at` and in grace up to and including
+/// `grace_ends_at` (`getSnapshotReusableUntilInMs`).
 fn compute_snapshot_valid_until_ms(
     now: DateTime<Utc>,
     expires_at: Option<DateTime<Utc>>,
     grace_ends_at: Option<DateTime<Utc>>,
 ) -> i64 {
     let now_ms = now.timestamp_millis();
-    let mut ceiling = now_ms.saturating_add(LICENSE_SNAPSHOT_REUSE_MS);
-    if let Some(exp) = expires_at {
-        let exp_ms = exp.timestamp_millis();
-        if exp_ms >= now_ms {
-            ceiling = ceiling.min(exp_ms.saturating_add(1));
-        }
-    }
-    if let Some(grace) = grace_ends_at {
-        let grace_ms = grace.timestamp_millis();
-        if grace_ms >= now_ms {
-            ceiling = ceiling.min(grace_ms.saturating_add(1));
-        }
-    }
-    ceiling
+    [
+        expires_at.map(|exp| exp.timestamp_millis()),
+        grace_ends_at.map(|grace| grace.timestamp_millis().saturating_add(1)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|&boundary| boundary > now_ms)
+    .fold(now_ms.saturating_add(LICENSE_SNAPSHOT_REUSE_MS), i64::min)
+}
+
+/// `judgeExpiry`: valid while `now < expires_at`, in grace up to and including
+/// `GRACE_PERIOD_DAYS` after it, expired after that. A grace end past the end
+/// of time is none, and a license expiring there is still valid.
+fn judge_expiry(
+    expires_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> (LicenseStatus, Option<DateTime<Utc>>) {
+    let grace_ends_at = expires_at.checked_add_signed(ChronoDuration::days(GRACE_PERIOD_DAYS));
+    let status = if now < expires_at {
+        LicenseStatus::Valid
+    } else if grace_ends_at.is_some_and(|grace| now <= grace) {
+        LicenseStatus::Grace
+    } else {
+        LicenseStatus::Expired
+    };
+    (status, grace_ends_at)
 }
 
 /// An `Invalid` snapshot naming why, in `LicenseToken.ts`'s reason codes.
@@ -937,25 +953,18 @@ pub fn classify_license(
                 );
             }
 
-            let expires_at = Utc
-                .timestamp_opt(claims.exp, 0)
-                .single()
-                .unwrap_or(now - ChronoDuration::seconds(1));
-            let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
-            let status = if now <= expires_at {
-                LicenseStatus::Valid
-            } else if now <= grace_ends_at {
-                LicenseStatus::Grace
-            } else {
-                LicenseStatus::Expired
+            let expires_at = Utc.timestamp_opt(claims.exp, 0).single();
+            let (status, grace_ends_at) = match expires_at {
+                Some(expires_at) => judge_expiry(expires_at, now),
+                // Past the end of time, as `new Date(exp * 1000)` is: expired.
+                None => (LicenseStatus::Expired, None),
             };
             let features: BTreeSet<EnterpriseFeature> = claims
                 .features
                 .iter()
                 .filter_map(|s| EnterpriseFeature::parse(s))
                 .collect();
-            let valid_until_ms =
-                compute_snapshot_valid_until_ms(now, Some(expires_at), Some(grace_ends_at));
+            let valid_until_ms = compute_snapshot_valid_until_ms(now, expires_at, grace_ends_at);
 
             LicenseSnapshot {
                 status,
@@ -966,8 +975,8 @@ pub fn classify_license(
                 user_limit: claims.user_limit,
                 is_evaluation: claims.is_evaluation,
                 features,
-                expires_at: Some(expires_at),
-                grace_ends_at: Some(grace_ends_at),
+                expires_at,
+                grace_ends_at,
                 can_be_white_labelled: claims.can_be_white_labelled == Some(true),
                 valid_until_ms,
             }
@@ -1036,16 +1045,8 @@ fn classify_unverified(
             )
         };
     };
-    let grace_ends_at = legacy_exp + ChronoDuration::days(GRACE_PERIOD_DAYS);
-    let status = if now <= legacy_exp {
-        LicenseStatus::Valid
-    } else if now <= grace_ends_at {
-        LicenseStatus::Grace
-    } else {
-        LicenseStatus::Expired
-    };
-    let valid_until_ms =
-        compute_snapshot_valid_until_ms(now, Some(legacy_exp), Some(grace_ends_at));
+    let (status, grace_ends_at) = judge_expiry(legacy_exp, now);
+    let valid_until_ms = compute_snapshot_valid_until_ms(now, Some(legacy_exp), grace_ends_at);
     LicenseSnapshot {
         status,
         verification: LicenseVerification::UnverifiedLegacy,
@@ -1058,7 +1059,7 @@ fn classify_unverified(
         // unverified grants them all, as Node's does.
         features: BTreeSet::from([EnterpriseFeature::All]),
         expires_at: Some(legacy_exp),
-        grace_ends_at: Some(grace_ends_at),
+        grace_ends_at,
         can_be_white_labelled: false,
         valid_until_ms,
     }
@@ -1083,14 +1084,11 @@ fn classify_trial_or_missing(
                 user_limit: None,
                 is_evaluation: true,
                 features,
-                expires_at: Some(trial_ends),
+                // The trial has no expiry, only its end (Node's `graceEndsAt`).
+                expires_at: None,
                 grace_ends_at: Some(trial_ends),
                 can_be_white_labelled: false,
-                valid_until_ms: compute_snapshot_valid_until_ms(
-                    now,
-                    Some(trial_ends),
-                    Some(trial_ends),
-                ),
+                valid_until_ms: compute_snapshot_valid_until_ms(now, None, Some(trial_ends)),
             };
         }
         return LicenseSnapshot {

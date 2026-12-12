@@ -75,6 +75,10 @@ fn claims(exp: i64, instance_id: Option<&str>) -> Value {
     claims
 }
 
+fn at(seconds: i64) -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
+    Ok(DateTime::from_timestamp(seconds, 0).ok_or("timestamp")?)
+}
+
 fn stored(token: String, accept_unverified: bool, now: DateTime<Utc>) -> LicenseInputs {
     LicenseInputs {
         db_token: Some(token),
@@ -300,5 +304,88 @@ fn an_accepted_unverified_license_grants_every_feature() -> TestResult {
     assert_eq!(unknown.grace_ends_at, None);
     assert!(unknown.is_feature_active(EnterpriseFeature::Scim));
     assert!(!unknown.can_configure_feature(EnterpriseFeature::Scim));
+    Ok(())
+}
+
+#[test]
+fn a_license_is_valid_until_its_expiry_instant() -> TestResult {
+    let s = signer()?;
+    let header = json!({"alg": "EdDSA", "kid": s.kid});
+    let exp = 1_900_000_000;
+    let expires_at = at(exp)?;
+    let ms = ChronoDuration::milliseconds(1);
+    let bound = |exp: i64| LicenseInputs {
+        instance_id: Some("instance-a".to_string()),
+        db_token: Some(signed(
+            &s.key_pair,
+            &header,
+            &claims(exp, Some("instance-a")),
+        )),
+        ..Default::default()
+    };
+    let inputs = bound(exp);
+
+    // Valid while now < expiresAt, and the snapshot is reused up to, not past,
+    // the instant its verdict changes.
+    let last_valid = classify_license(&inputs, &s.ring, expires_at - ms);
+    assert_eq!(last_valid.status, LicenseStatus::Valid);
+    assert_eq!(last_valid.valid_until_ms, expires_at.timestamp_millis());
+    let first_grace = classify_license(&inputs, &s.ring, expires_at);
+    assert_eq!(first_grace.status, LicenseStatus::Grace);
+    let grace_ends_at = expires_at + ChronoDuration::days(30);
+    assert_eq!(first_grace.grace_ends_at, Some(grace_ends_at));
+    let last_grace = classify_license(&inputs, &s.ring, grace_ends_at);
+    assert_eq!(last_grace.status, LicenseStatus::Grace);
+    assert_eq!(
+        last_grace.valid_until_ms,
+        grace_ends_at.timestamp_millis() + 1
+    );
+    let expired = classify_license(&inputs, &s.ring, grace_ends_at + ms);
+    assert_eq!(expired.status, LicenseStatus::Expired);
+
+    // A stored legacy expiry is judged the same way.
+    let legacy = LicenseInputs {
+        db_legacy_expires_at: Some(expires_at),
+        ..stored(legacy_hs256_token(), true, expires_at)
+    };
+    assert_eq!(
+        classify_license(&legacy, &s.ring, expires_at - ms).status,
+        LicenseStatus::Valid
+    );
+    assert_eq!(
+        classify_license(&legacy, &s.ring, expires_at).status,
+        LicenseStatus::Grace
+    );
+
+    // An expiry past the end of time is expired, as `new Date(exp * 1000)` is,
+    // never a fresh grace period; one whose grace would end there is valid.
+    let now = Utc::now();
+    let beyond = classify_license(&bound(i64::MAX), &s.ring, now);
+    assert_eq!(beyond.status, LicenseStatus::Expired);
+    assert_eq!((beyond.expires_at, beyond.grace_ends_at), (None, None));
+    let near_the_end = classify_license(
+        &bound(DateTime::<Utc>::MAX_UTC.timestamp() - 86_400),
+        &s.ring,
+        now,
+    );
+    assert_eq!(near_the_end.status, LicenseStatus::Valid);
+    assert_eq!(near_the_end.grace_ends_at, None);
+    assert_eq!(near_the_end.valid_until_ms, now.timestamp_millis() + 1_000);
+
+    // The unlicensed trial has an end and no expiry.
+    let first_seen = now - ChronoDuration::days(14) + ChronoDuration::milliseconds(400);
+    let trial = classify_license(
+        &LicenseInputs {
+            enterprise_edition_first_seen_at: Some(first_seen),
+            ..Default::default()
+        },
+        &s.ring,
+        now,
+    );
+    assert_eq!(trial.status, LicenseStatus::Trial);
+    assert_eq!(trial.expires_at, None);
+    let trial_ends_at = first_seen + ChronoDuration::days(14);
+    assert_eq!(trial.grace_ends_at, Some(trial_ends_at));
+    assert_eq!(trial.valid_until_ms, trial_ends_at.timestamp_millis() + 1);
     Ok(())
 }
