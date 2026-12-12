@@ -1,6 +1,7 @@
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
-import { OnCreate, OnDelete } from "../Types/Database/Hooks";
+import UpdateBy from "../Types/Database/UpdateBy";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/UserWebAuthn";
 import UserService from "./UserService";
@@ -25,6 +26,7 @@ import Redis, { ClientType } from "../Infrastructure/Redis";
 import DatabaseNotConnectedException from "../../Types/Exception/DatabaseNotConnectedException";
 import {
   REAUTHENTICATION_MESSAGES,
+  ReauthenticationPurpose,
   ReauthenticationWebAuthnKind,
 } from "../../Types/Accounts/Reauthentication";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
@@ -1155,6 +1157,44 @@ export class Service extends DatabaseService<Model> {
       createBy: createBy,
       carryForward: {},
     };
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<Model>,
+  ): Promise<OnUpdate<Model>> {
+    if (!updateBy.props.isRoot) {
+      const data: Record<string, unknown> = (updateBy.data ||
+        {}) as unknown as Record<string, unknown>;
+      const immutableCredentialFields: Array<string> = [
+        "credentialId",
+        "publicKey",
+        "counter",
+        "transports",
+        "isPasskey",
+        "isVerified",
+        "userId",
+        "user",
+        "challenge",
+      ];
+
+      for (const field of immutableCredentialFields) {
+        if (data[field] !== undefined) {
+          throw new BadDataException(
+            "Security key and passkey credential fields cannot be updated directly.",
+          );
+        }
+      }
+
+      if (updateBy.props.isMasterAdmin) {
+        await Reauthentication.assertConfirmed(
+          updateBy.props,
+          ReauthenticationPurpose.AdminChange,
+        );
+      }
+    }
+
+    return { updateBy, carryForward: null };
   }
 
   /*

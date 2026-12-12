@@ -531,6 +531,24 @@ export class Service extends DatabaseService<Model> {
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
     /*
+     * Creating a new Master Admin account carries the same privilege as
+     * promoting an existing user in onBeforeUpdate (#10216): require a
+     * recently confirmed Master Admin browser/mobile session so neither an
+     * unreauthenticated session nor the static Master API Key can mint a new
+     * Master Admin and bypass every reauthentication boundary.
+     */
+    if (
+      !createBy.props.isRoot &&
+      createBy.props.isMasterAdmin &&
+      createBy.data.isMasterAdmin === true
+    ) {
+      await Reauthentication.assertConfirmed(
+        createBy.props,
+        ReauthenticationPurpose.AdminChange,
+      );
+    }
+
+    /*
      * The one password rule, for a new account's password however it came:
      * sign up, a master admin's Create User, the API (Utils/NewPasswordRule).
      */

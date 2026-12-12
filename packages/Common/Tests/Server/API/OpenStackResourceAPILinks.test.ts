@@ -631,15 +631,29 @@ describe("a pool and Ceph", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  const allowCloudUpdate: () => void = (): void => {
+    jest
+      .spyOn(ModelPermission, "checkUpdateQueryPermissions")
+      .mockResolvedValue({
+        _id: CLOUD_ID.toString(),
+        projectId: PROJECT_ID,
+      } as never);
+    jest.spyOn(OpenStackCloudService, "findOneBy").mockResolvedValue({
+      _id: CLOUD_ID.toString(),
+      projectId: PROJECT_ID,
+    } as never);
+    jest
+      .spyOn(ModelPermission, "checkUpdatePermissionByModel")
+      .mockResolvedValue(undefined as never);
+  };
+
   test.each<[string, JSONObject]>([
     ["no answer", { externalId: "p" }],
     ["a cluster that isn't an ID", { externalId: "p", cephClusterId: "x" }],
   ])(
     "%s is refused before anything is written",
     async (_name: string, body: JSONObject) => {
-      jest
-        .spyOn(ModelPermission, "checkUpdateQueryPermissions")
-        .mockResolvedValue(undefined as never);
+      allowCloudUpdate();
       const confirm: unknown = jest.spyOn(
         OpenStackAcrossProducts,
         "confirmStoragePoolCephLink",
@@ -668,10 +682,57 @@ describe("a pool and Ceph", () => {
     expect(forget).not.toHaveBeenCalled();
   });
 
-  test("taking an answer back forgets it, and doesn't write a new one", async () => {
+  test("enforces row-level editableQuery and model-level update permission on the cloud", async () => {
+    const narrowedQuery: JSONObject = {
+      _id: CLOUD_ID.toString(),
+      projectId: PROJECT_ID,
+      labels: "restricted-label",
+    };
     jest
       .spyOn(ModelPermission, "checkUpdateQueryPermissions")
-      .mockResolvedValue(undefined as never);
+      .mockResolvedValue(narrowedQuery as never);
+    const findOneBySpy: SpyInstance = jest
+      .spyOn(OpenStackCloudService, "findOneBy")
+      .mockResolvedValue(null as never);
+    const confirm: SpyInstance = jest.spyOn(
+      OpenStackAcrossProducts,
+      "confirmStoragePoolCephLink",
+    );
+
+    await expect(
+      api().confirmStoragePoolCeph(
+        { params: {}, body: { externalId: "p", isNotCeph: true } },
+        {},
+      ),
+    ).rejects.toThrow(NotFoundException);
+    expect(findOneBySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: narrowedQuery,
+      }),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+
+    findOneBySpy.mockResolvedValue({
+      _id: CLOUD_ID.toString(),
+      projectId: PROJECT_ID,
+    } as never);
+    jest
+      .spyOn(ModelPermission, "checkUpdatePermissionByModel")
+      .mockRejectedValue(
+        new NotAuthorizedException("Blocked by label") as never,
+      );
+
+    await expect(
+      api().confirmStoragePoolCeph(
+        { params: {}, body: { externalId: "p", isNotCeph: true } },
+        {},
+      ),
+    ).rejects.toThrow(NotAuthorizedException);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  test("taking an answer back forgets it, and doesn't write a new one", async () => {
+    allowCloudUpdate();
     jest.spyOn(Response, "sendEmptySuccessResponse").mockImplementation((() => {
       return undefined;
     }) as never);
@@ -695,9 +756,7 @@ describe("a pool and Ceph", () => {
   });
 
   test("taking back an answer about a pool that isn't there is not found", async () => {
-    jest
-      .spyOn(ModelPermission, "checkUpdateQueryPermissions")
-      .mockResolvedValue(undefined as never);
+    allowCloudUpdate();
     jest
       .spyOn(OpenStackAcrossProducts, "forgetStoragePoolCephLink")
       .mockResolvedValue(false as never);
@@ -710,9 +769,7 @@ describe("a pool and Ceph", () => {
   });
 
   test("a cluster in another project is not found, and nothing is said about why", async () => {
-    jest
-      .spyOn(ModelPermission, "checkUpdateQueryPermissions")
-      .mockResolvedValue(undefined as never);
+    allowCloudUpdate();
     jest
       .spyOn(OpenStackAcrossProducts, "confirmStoragePoolCephLink")
       .mockResolvedValue(false as never);

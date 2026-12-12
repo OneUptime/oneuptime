@@ -31,6 +31,7 @@ import {
 import BaseAPI from "./BaseAPI";
 import UserTwoFactorBackupCode from "../../Models/DatabaseModels/UserTwoFactorBackupCode";
 import NotAuthenticatedException from "../../Types/Exception/NotAuthenticatedException";
+import UserType from "../../Types/UserType";
 import Response from "../Utils/Response";
 import logger from "../Utils/Logger";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
@@ -298,8 +299,20 @@ export default class UserTwoFactorBackupCodeAPI extends BaseAPI<
    * have refused, which makes this a second lock rather than the first.
    */
   private static getCurrentUserId(req: ExpressRequest): ObjectID {
-    const userId: ObjectID | undefined = (req as OneUptimeRequest)
-      .userAuthorization?.userId;
+    const oneUptimeReq: OneUptimeRequest = req as OneUptimeRequest;
+
+    if (
+      oneUptimeReq.apiKeyName ||
+      oneUptimeReq.apiKeyId ||
+      oneUptimeReq.userType === UserType.API ||
+      Boolean(oneUptimeReq.mcpOAuth)
+    ) {
+      throw new NotAuthenticatedException(
+        "API keys and delegated tokens cannot manage two-factor backup codes. Sign in to your session instead.",
+      );
+    }
+
+    const userId: ObjectID | undefined = oneUptimeReq.userAuthorization?.userId;
 
     if (!userId) {
       throw new NotAuthenticatedException(

@@ -1,6 +1,8 @@
 import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
-import { OnCreate, OnDelete } from "../Types/Database/Hooks";
+import FindBy from "../Types/Database/FindBy";
+import UpdateBy from "../Types/Database/UpdateBy";
+import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/UserTotpAuth";
 import TotpAuth from "../Utils/TotpAuth";
@@ -11,6 +13,7 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import SsoManagedSignIn from "../Utils/SsoManagedSignIn";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
+import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -83,6 +86,112 @@ export class Service extends DatabaseService<Model> {
       createBy: createBy,
       carryForward: {},
     };
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeFind(
+    findBy: FindBy<Model>,
+  ): Promise<OnFind<Model>> {
+    if (!findBy.props.isRoot && findBy.select) {
+      const select: Record<string, unknown> = findBy.select as Record<
+        string,
+        unknown
+      >;
+      /*
+       * Never expose the raw TOTP shared secret through non-root API queries
+       * (including Master Admin sessions and the static Master API Key).
+       */
+      delete select["twoFactorSecret"];
+
+      // API keys (including Master API Key) must never read TOTP otpauth URIs.
+      if (findBy.props.apiKeyName || !findBy.props.userId) {
+        delete select["twoFactorOtpUrl"];
+      }
+    }
+
+    return { findBy, carryForward: null };
+  }
+
+  @CaptureSpan()
+  protected override async onFindSuccess(
+    onFind: OnFind<Model>,
+    items: Array<Model>,
+  ): Promise<OnFind<Model>> {
+    if (!onFind.findBy.props.isRoot) {
+      const callerId: string | undefined = onFind.findBy.props.userId
+        ?.toString()
+        .toLowerCase();
+      const isApiKey: boolean = Boolean(onFind.findBy.props.apiKeyName);
+      const isMasterAdmin: boolean = Boolean(onFind.findBy.props.isMasterAdmin);
+
+      for (const item of items) {
+        delete item.twoFactorSecret;
+
+        const ownerId: string | undefined = item.userId
+          ?.toString()
+          .toLowerCase();
+        const isOwnDevice: boolean = Boolean(
+          callerId && ownerId && callerId === ownerId,
+        );
+
+        /*
+         * Once verified, or when read by an API key or another user (including
+         * Master Admin), never expose the plaintext otpauth:// seed URI.
+         */
+        if (
+          item.isVerified === true ||
+          isApiKey ||
+          (ownerId && !isOwnDevice) ||
+          (isMasterAdmin && !isOwnDevice)
+        ) {
+          delete item.twoFactorOtpUrl;
+        }
+      }
+    }
+
+    return { ...onFind, carryForward: items };
+  }
+
+  @CaptureSpan()
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<Model>,
+  ): Promise<OnUpdate<Model>> {
+    if (!updateBy.props.isRoot) {
+      const data: Record<string, unknown> = (updateBy.data ||
+        {}) as unknown as Record<string, unknown>;
+      const immutableFields: Array<string> = [
+        "twoFactorSecret",
+        "twoFactorOtpUrl",
+        "isVerified",
+        "userId",
+        "user",
+      ];
+
+      for (const field of immutableFields) {
+        if (data[field] !== undefined) {
+          throw new BadDataException(
+            "Authenticator app secrets and verification state cannot be updated directly.",
+          );
+        }
+      }
+
+      if (updateBy.props.isMasterAdmin) {
+        await Reauthentication.assertConfirmed(
+          updateBy.props,
+          ReauthenticationPurpose.AdminChange,
+        );
+      }
+    }
+
+    /*
+     * Clear the plaintext otpauth:// QR seed URI as soon as the authenticator
+     * app is verified so it can never be fetched again by an active session.
+     */
+    if (updateBy.data.isVerified === true) {
+      updateBy.data.twoFactorOtpUrl = "";
+    }
+
+    return { updateBy, carryForward: null };
   }
 
   /*

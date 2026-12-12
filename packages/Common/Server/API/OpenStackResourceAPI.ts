@@ -943,12 +943,58 @@ export default class OpenStackResourceAPI extends BaseAPI<
     const props: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
-    await ModelPermission.checkUpdateQueryPermissions(
-      OpenStackCloud,
-      { _id: openStackCloudId.toString(), projectId } as never,
-      {},
+    const editableQuery: Query<OpenStackCloud> =
+      await ModelPermission.checkUpdateQueryPermissions(
+        OpenStackCloud,
+        { _id: openStackCloudId.toString(), projectId } as never,
+        {},
+        props,
+      );
+
+    const editableCloud: OpenStackCloud | null =
+      await OpenStackCloudService.findOneBy({
+        query: editableQuery,
+        select: {
+          _id: true,
+          projectId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    if (!editableCloud) {
+      throw new NotFoundException("That OpenStack cloud was not found.");
+    }
+
+    let cloudWithAllLabels: Promise<OpenStackCloud | null> | null = null;
+    await ModelPermission.checkUpdatePermissionByModel({
+      modelType: OpenStackCloud,
+      fetchModelWithAccessControlIds:
+        async (): Promise<OpenStackCloud | null> => {
+          if (!cloudWithAllLabels) {
+            cloudWithAllLabels = OpenStackCloudService.findOneById({
+              id: openStackCloudId,
+              select: {
+                _id: true,
+                projectId: true,
+                labels: {
+                  _id: true,
+                },
+              },
+              props: {
+                isRoot: true,
+              },
+            });
+          }
+          const loaded: OpenStackCloud | null = await cloudWithAllLabels;
+          if (!loaded) {
+            throw new NotFoundException("That OpenStack cloud was not found.");
+          }
+          return loaded;
+        },
       props,
-    );
+    });
 
     const body: JSONObject = (req.body || {}) as JSONObject;
     if (body["forget"] === true) {
