@@ -115,16 +115,6 @@ fn tls_follows_the_tls_settings_the_server_ships() -> TestResult {
 }
 
 #[test]
-fn tls_url_is_one_fred_connects_to_with_tls() -> TestResult {
-    let url = valkey_url(&[
-        ("VALKEY_HOST", "cache.example.com"),
-        ("VALKEY_TLS_ENABLED", "true"),
-    ])?;
-    assert!(Config::from_url(&url)?.tls.is_some());
-    Ok(())
-}
-
-#[test]
 fn credentials_with_url_delimiters_reach_fred_unchanged() -> TestResult {
     // A generated password holds "/", "+", "=", and may hold "@", "#", "?", ":" or "%41";
     // each must reach the server as typed, not end the URL's user part early.

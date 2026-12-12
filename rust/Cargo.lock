@@ -2045,9 +2045,11 @@ dependencies = [
  "ou-config",
  "parking_lot",
  "percent-encoding",
+ "rustls",
  "thiserror",
  "tokio",
  "uuid",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

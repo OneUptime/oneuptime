@@ -6,6 +6,7 @@
 
 use async_trait::async_trait;
 use fred::prelude::*;
+use fred::types::config::TlsConnector;
 use moka::future::Cache;
 use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
@@ -380,15 +381,54 @@ impl std::fmt::Debug for ValkeyCacheBackend {
 }
 
 impl ValkeyCacheBackend {
-    /// Connects to Valkey/Redis at `url` (e.g. `redis://127.0.0.1:6379`).
+    /// Connects to Valkey/Redis at `url` (e.g. `redis://127.0.0.1:6379`, or
+    /// `rediss://...` for TLS).
     pub async fn connect(url: &str) -> Result<Self, CacheError> {
-        let config = Config::from_url(url)?;
+        let config = valkey_config(url)?;
         let client = Builder::from_config(config.clone()).build()?;
         client.init().await?;
         let subscriber = Builder::from_config(config).build()?;
         subscriber.init().await?;
         Ok(Self { client, subscriber })
     }
+}
+
+/// The client configuration for `url`. fred gives a TLS URL a connector made with
+/// `ClientConfig::builder()`, which panics in a binary holding both of rustls' crypto
+/// providers (ring comes with reqwest) when none was installed: a TLS URL is read with
+/// its plaintext scheme instead, and connects through a client on aws-lc-rs named
+/// outright, trusting the web PKI roots (as Node trusts its bundled roots when no CA
+/// is configured).
+fn valkey_config(url: &str) -> Result<Config, CacheError> {
+    let Some(plaintext_url) = without_tls_scheme(url) else {
+        return Ok(Config::from_url(url)?);
+    };
+    let mut config = Config::from_url(&plaintext_url)?;
+    config.tls = Some(TlsConnector::from(tls_client_config()?).into());
+    Ok(config)
+}
+
+/// `url` with its TLS scheme (`rediss`, `valkeys`, or their `-cluster` and `-sentinel`
+/// forms, in any case) swapped for the plaintext one; `None` when it asks for no TLS.
+fn without_tls_scheme(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let plaintext = match scheme.strip_prefix("rediss") {
+        Some(form) => format!("redis{form}"),
+        None => format!("valkey{}", scheme.strip_prefix("valkeys")?),
+    };
+    Some(format!("{plaintext}://{rest}"))
+}
+
+/// A TLS client on aws-lc-rs, the workspace's provider, trusting the web PKI roots.
+fn tls_client_config() -> Result<rustls::ClientConfig, fred::error::Error> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
 }
 
 #[async_trait]
