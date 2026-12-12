@@ -13,8 +13,9 @@ use ou_domain_incidents::state::{
     AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeMemberRecord,
     EpisodeRecord, FileRecord, InMemoryIncidentsStore, IncidentRecord, IncidentVideoCallRecord,
     IncidentsDomainState, IncidentsStore, MonitorSummary, NoteKind, NoteRecord,
-    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, RootCauseSuggestionStatus,
-    StatusPageSummary,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
+    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
+    RootCauseSuggestionStatus, StatusPageSummary,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -44,6 +45,7 @@ const ACTION_2: &str = "52222222-2222-4222-8222-222222222222";
 const REPO_1: &str = "41111111-1111-4111-8111-111111111111";
 const KEY_1: &str = "91111111-aaaa-4aaa-8aaa-111111111111";
 const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
+const NOTE_2: &str = "b2222222-2222-4222-8222-222222222222";
 const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
 const FILE_2: &str = "a2222222-2222-4222-8222-222222222222";
 const MON_1: &str = "81111111-1111-4111-8111-111111111111";
@@ -274,6 +276,41 @@ fn action_item(id: &str, incident_id: &str, title: &str) -> PostmortemActionItem
         title: title.to_string(),
         due_date: None,
         is_completed: false,
+    }
+}
+
+/// A project's approval steps for one kind of public note, approval switched on:
+/// `(order, name, approver users, approver teams)` each.
+fn approval_steps(steps: &[(u32, &str, &[&str], &[&str])]) -> PublicNoteApprovalPolicy {
+    PublicNoteApprovalPolicy {
+        project_id: PROJ.to_string(),
+        is_enabled: true,
+        steps: steps
+            .iter()
+            .map(|(order, name, users, teams)| PublicNoteApprovalPolicyStep {
+                order: *order,
+                name: (*name).to_string(),
+                approver_user_ids: users.iter().map(ToString::to_string).collect(),
+                approver_team_ids: teams.iter().map(ToString::to_string).collect(),
+            })
+            .collect(),
+    }
+}
+
+/// A note's approval request, waiting for the step at `current_step_order`.
+fn waiting_request(
+    note_id: &str,
+    kind: NoteKind,
+    current_step_order: u32,
+) -> PublicNoteApprovalRequestRecord {
+    PublicNoteApprovalRequestRecord {
+        id: format!("request-{note_id}"),
+        project_id: PROJ.to_string(),
+        note_kind: kind,
+        note_id: note_id.to_string(),
+        status: PublicNoteApprovalStatus::PendingApproval,
+        current_step_order,
+        step_records: Vec::new(),
     }
 }
 
@@ -1959,5 +1996,92 @@ async fn approval_decisions_wait_while_the_product_is_off() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({ "notes": [] }));
+    Ok(())
+}
+
+/// Each action answers `PublicNoteApprovalOutcome`: the note, where it stands
+/// (`PublicNoteApprovalState`) and whether it is on status pages.
+#[tokio::test]
+async fn approval_actions_answer_where_the_note_stands() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_approval_policy(
+            kind,
+            approval_steps(&[(1, "Comms", &[OWNER], &[]), (2, "Legal", &[MEMBER], &[])]),
+        )
+        .await?;
+    let mut draft = note(NOTE_1, kind, INC_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    w.store
+        .upsert_approval_request(waiting_request(NOTE_1, kind, 1))
+        .await?;
+    let mut edited = note(NOTE_2, kind, INC_1);
+    edited.pending_edit_note = Some("We fixed it.".to_string());
+    w.store.upsert_note(edited).await?;
+    w.store
+        .upsert_approval_request(waiting_request(NOTE_2, kind, 1))
+        .await?;
+    let owner = w.owner()?;
+    let legal = w.sign_in(MEMBER, &["ProjectMember"])?;
+    let stands = |note_id: &str, state: &str, is_published: bool| {
+        (
+            StatusCode::OK,
+            json!({ "noteId": note_id, "state": state, "isPublished": is_published }),
+        )
+    };
+
+    let draft_uri = |action: &str| format!("/incident-public-note/{NOTE_1}/{action}");
+    assert_eq!(
+        w.post(&draft_uri("approve"), &owner, json!({})).await?,
+        stands(NOTE_1, "WaitingForApproval", false)
+    );
+    assert_eq!(
+        w.post(
+            &draft_uri("reject"),
+            &legal,
+            json!({ "reason": "Too vague" })
+        )
+        .await?,
+        stands(NOTE_1, "Rejected", false)
+    );
+    assert_eq!(
+        w.post(&draft_uri("resubmit"), &owner, json!({})).await?,
+        stands(NOTE_1, "WaitingForApproval", false)
+    );
+    assert_eq!(
+        w.post(&draft_uri("approve"), &owner, json!({})).await?,
+        stands(NOTE_1, "WaitingForApproval", false)
+    );
+    assert_eq!(
+        w.post(&draft_uri("approve"), &legal, json!({})).await?,
+        stands(NOTE_1, "Published", true)
+    );
+
+    let edit_uri = |action: &str| format!("/incident-public-note/{NOTE_2}/{action}");
+    assert_eq!(
+        w.post(&edit_uri("approve"), &owner, json!({})).await?,
+        stands(NOTE_2, "EditWaitingForApproval", true)
+    );
+    assert_eq!(
+        w.post(&edit_uri("reject"), &legal, json!({ "reason": "Not yet" }))
+            .await?,
+        stands(NOTE_2, "EditRejected", true)
+    );
+    assert_eq!(
+        w.post(&edit_uri("resubmit"), &owner, json!({})).await?,
+        stands(NOTE_2, "EditWaitingForApproval", true)
+    );
+    assert_eq!(
+        w.post(&edit_uri("discard-edit"), &owner, json!({})).await?,
+        stands(NOTE_2, "Published", true)
+    );
+    let kept = w.store.get_note(kind, NOTE_2).await?.ok_or("note")?;
+    assert_eq!(
+        (kept.note.as_str(), kept.pending_edit_note),
+        ("We are investigating.", None)
+    );
     Ok(())
 }

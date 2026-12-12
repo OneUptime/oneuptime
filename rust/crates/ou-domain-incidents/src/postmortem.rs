@@ -5,7 +5,7 @@
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, holds_any_permission, DomainClock, DomainError, FeedItemRecord,
-    FileRecord, IncidentsStore, NoteKind, PublicNoteApprovalPolicy,
+    FileRecord, IncidentsStore, NoteKind, NoteRecord, PublicNoteApprovalPolicy,
     PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus, PublicNoteApprovalStepRecord,
     WriteSource,
 };
@@ -507,20 +507,58 @@ impl PostmortemDocumentEngine {
 pub(crate) const PUBLIC_NOTE_DECIDER_NOT_A_PERSON: &str =
     "Only a signed-in person can approve or reject a public note: approvers are people.";
 
-/// Outcome returned by `approve`, `reject`, `resubmit`, and `discard-edit`.
+/// Where a public note stands (`PublicNoteApprovalState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublicNoteApprovalState {
+    /// On the status page; nothing waiting.
+    Published,
+    /// Not published yet: it waits for an approver.
+    WaitingForApproval,
+    /// Not published: an approver said no.
+    Rejected,
+    /// Published; an edit of it waits for an approver.
+    EditWaitingForApproval,
+    /// Published; an edit of it was rejected.
+    EditRejected,
+}
+
+impl PublicNoteApprovalState {
+    /// `PublicNoteApproval.getState`, with the approval request's status standing in for the
+    /// note's `approvalStatus` column (no request, no status). Only a note that is not
+    /// published is held: an unpublished note that is not rejected waits.
+    pub fn of(note: &NoteRecord, request: Option<&PublicNoteApprovalRequestRecord>) -> Self {
+        let status = request.map(|r| r.status);
+        match (note.is_published, status) {
+            (false, Some(PublicNoteApprovalStatus::Rejected)) => Self::Rejected,
+            (false, _) => Self::WaitingForApproval,
+            (true, Some(PublicNoteApprovalStatus::PendingApproval)) => Self::EditWaitingForApproval,
+            (true, Some(PublicNoteApprovalStatus::Rejected)) => Self::EditRejected,
+            (true, _) => Self::Published,
+        }
+    }
+}
+
+/// What `approve`, `reject`, `resubmit` and `discard-edit` answer
+/// (`PublicNoteApprovalOutcome`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicNoteApprovalOutcome {
     /// Target note UUID.
     pub note_id: String,
-    /// Approval status after the action.
-    pub status: PublicNoteApprovalStatus,
-    /// Current step order.
-    pub current_step_order: u32,
-    /// Whether the note is now published to status pages.
+    /// Where the note stands after the action.
+    pub state: PublicNoteApprovalState,
+    /// Whether the note is on status pages: a published note's edit leaves it there.
     pub is_published: bool,
-    /// Step decision records.
-    pub steps: Vec<PublicNoteApprovalStepRecord>,
+}
+
+impl PublicNoteApprovalOutcome {
+    fn of(note: &NoteRecord, request: &PublicNoteApprovalRequestRecord) -> Self {
+        Self {
+            note_id: note.id.clone(),
+            state: PublicNoteApprovalState::of(note, Some(request)),
+            is_published: note.is_published,
+        }
+    }
 }
 
 /// Summary of a note's approval status returned by `POST <base>/approval/notes`.
@@ -676,13 +714,7 @@ impl PublicNoteApprovalEngine {
 
         self.store.upsert_approval_request(request.clone()).await?;
 
-        Ok(PublicNoteApprovalOutcome {
-            note_id: note.id,
-            status: request.status,
-            current_step_order: request.current_step_order,
-            is_published: note.is_published,
-            steps: request.step_records,
-        })
+        Ok(PublicNoteApprovalOutcome::of(&note, &request))
     }
 
     /// Resubmits a rejected public note back to step 1 (`PendingApproval`).
@@ -730,13 +762,7 @@ impl PublicNoteApprovalEngine {
         request.current_step_order = first_order;
         self.store.upsert_approval_request(request.clone()).await?;
 
-        Ok(PublicNoteApprovalOutcome {
-            note_id: note.id,
-            status: request.status,
-            current_step_order: request.current_step_order,
-            is_published: note.is_published,
-            steps: request.step_records,
-        })
+        Ok(PublicNoteApprovalOutcome::of(&note, &request))
     }
 
     /// Discards a pending edit on an already-published public note and restores published state.
@@ -779,13 +805,7 @@ impl PublicNoteApprovalEngine {
         request.status = PublicNoteApprovalStatus::Approved;
         self.store.upsert_approval_request(request.clone()).await?;
 
-        Ok(PublicNoteApprovalOutcome {
-            note_id: note.id,
-            status: request.status,
-            current_step_order: request.current_step_order,
-            is_published: note.is_published,
-            steps: request.step_records,
-        })
+        Ok(PublicNoteApprovalOutcome::of(&note, &request))
     }
 
     /// Batch status lookup for `POST <base>/approval/notes` (max 100 note IDs).
