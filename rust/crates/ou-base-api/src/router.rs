@@ -2,7 +2,7 @@
 //! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
 
 use crate::auth::{authenticate_request, extract_request_id, AuthRequestInput, AuthResolver};
-use crate::js::{is_safe_integer, js_number, js_parse_int, js_string};
+use crate::js::{is_safe_integer, js_number, js_number_to_string, js_parse_int, js_string};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -413,11 +413,25 @@ fn json_response(
     (status, headers, payload).into_response()
 }
 
+/// A CSV export, with the headers Node's `Response.setCsvResponseHeaders` sends: a download,
+/// never sniffed as anything else, and sandboxed should a browser show it.
 fn csv_response(csv_text: String) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"export.csv\""),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     (StatusCode::OK, headers, csv_text).into_response()
@@ -689,10 +703,7 @@ async fn handle_get_list(
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
 
-    if qp
-        .get("output-type")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("csv"))
-    {
+    if qp.get("output-type").is_some_and(|v| v == "csv") {
         return csv_response(render_rows_as_csv(&list.rows));
     }
 
@@ -1133,54 +1144,68 @@ async fn handle_move_item(
     }
 }
 
-/// Renders a slice of JSON record maps as RFC-4180 CSV (`?output-type=csv`).
+/// Renders rows for `?output-type=csv` as Node's `JsonToCsv.ToCsv` does (json2csv 5): the first
+/// row's fields are the columns, each named in double quotes; a string goes in double quotes (its
+/// own doubled), with a `'` before one that starts with `=`, `+`, `-`, `@`, a tab or a carriage
+/// return, so a spreadsheet does not run it as a formula; a number or boolean goes bare; `null`
+/// or a missing field is empty; anything else is its JSON in double quotes; a row with nothing in
+/// any column is left out; lines end in `\n`, the last one bare.
+///
+/// An empty list is an empty CSV, where `JsonToCsv` throws (a 500): a list with nothing in it
+/// is nothing to export, not a failure. The columns come in the rows' key order, which
+/// `serde_json` keeps sorted where Node keeps the model's; and as no column name holds a `.` or
+/// a `[`, json2csv's path lookup for such a name is not needed.
 pub fn render_rows_as_csv(rows: &[Map<String, Value>]) -> String {
-    if rows.is_empty() {
+    let Some(first) = rows.first() else {
         return String::new();
+    };
+    let columns: Vec<&String> = first.keys().collect();
+    let header = columns
+        .iter()
+        .map(|column| csv_quoted(column))
+        .collect::<Vec<_>>()
+        .join(",");
+    let lines: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            let cells: Vec<Option<String>> = columns
+                .iter()
+                .map(|column| csv_cell(row.get(*column)))
+                .collect();
+            cells.iter().any(Option::is_some).then(|| {
+                cells
+                    .into_iter()
+                    .map(Option::unwrap_or_default)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+        })
+        .collect();
+    let body = lines.join("\n");
+    if header.is_empty() || body.is_empty() {
+        format!("{header}{body}")
+    } else {
+        format!("{header}\n{body}")
     }
-    let mut columns = Vec::new();
-    for row in rows {
-        for key in row.keys() {
-            if !columns.contains(key) {
-                columns.push(key.clone());
-            }
-        }
-    }
-    let mut out = String::new();
-    for (idx, col) in columns.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str(&escape_csv_cell(col));
-    }
-    out.push_str("\r\n");
-
-    for row in rows {
-        for (idx, col) in columns.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            let text = match row.get(col) {
-                None | Some(Value::Null) => String::new(),
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Bool(b)) => b.to_string(),
-                Some(Value::Number(n)) => n.to_string(),
-                Some(other) => other.to_string(),
-            };
-            out.push_str(&escape_csv_cell(&text));
-        }
-        out.push_str("\r\n");
-    }
-    out
 }
 
-fn escape_csv_cell(raw: &str) -> String {
-    if raw.contains([',', '"', '\n', '\r']) {
-        let escaped = raw.replace('"', "\"\"");
-        format!("\"{escaped}\"")
-    } else {
-        raw.to_string()
+/// One cell as json2csv writes it, after OneUptime's formula guard (`sanitizeCsvRow`); `None`
+/// when there is nothing in it.
+fn csv_cell(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => Some(js_number_to_string(n)),
+        Value::String(s) if s.starts_with(['=', '+', '-', '@', '\t', '\r']) => {
+            Some(csv_quoted(&format!("'{s}")))
+        }
+        Value::String(s) => Some(csv_quoted(s)),
+        other => Some(csv_quoted(&other.to_string())),
     }
+}
+
+fn csv_quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
 }
 
 #[cfg(test)]
@@ -1976,7 +2001,10 @@ mod tests {
             .as_object()
             .cloned()
             .ok_or("obj")?];
-        assert!(render_rows_as_csv(&csv_rows).contains("1,true,,"));
+        assert_eq!(
+            render_rows_as_csv(&csv_rows),
+            "\"a\",\"b\",\"c\",\"d\"\n1,true,,\"{\"\"k\"\":\"\"v\"\"}\""
+        );
 
         // BaseApiState Debug impl + 503 Retry-After header emission via error_response
         let debug_state = BaseApiState {
@@ -2244,6 +2272,97 @@ mod tests {
             );
             assert!(COUNT_UP_TO_MESSAGE.ends_with("or leave it out to count every record."));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_csv_export_is_written_as_json_to_csv_writes_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let row = |value: Value| value.as_object().cloned().ok_or("not an object");
+        // What Node's JsonToCsv.ToCsv answers for the same rows (their keys sorted, as here).
+        let rows = vec![
+            row(json!({
+                "_id": "a1", "arr": [1, "two"], "at": "@x", "big": 1e21, "comma": "a,b",
+                "count": 3, "f": "=SUM(A1)", "neg": "-5", "nl": "l1\nl2", "none": null,
+                "num": -2.5, "obj": {"_type": "ObjectID", "value": "x"}, "ok": true,
+                "plus": "+1", "quote": "say \"hi\"", "tab": "\tx", "cr": "\rx"
+            }))?,
+            row(json!({"_id": "a2", "count": 0, "extra": "only in the second row"}))?,
+            row(json!({"none": null}))?,
+            row(json!({"other": "nothing in any column"}))?,
+        ];
+        assert_eq!(
+            render_rows_as_csv(&rows),
+            concat!(
+                "\"_id\",\"arr\",\"at\",\"big\",\"comma\",\"count\",\"cr\",\"f\",\"neg\",\"nl\",",
+                "\"none\",\"num\",\"obj\",\"ok\",\"plus\",\"quote\",\"tab\"\n",
+                "\"a1\",\"[1,\"\"two\"\"]\",\"'@x\",1e+21,\"a,b\",3,\"'\rx\",\"'=SUM(A1)\",\"'-5\",",
+                "\"l1\nl2\",,-2.5,\"{\"\"_type\"\":\"\"ObjectID\"\",\"\"value\"\":\"\"x\"\"}\",true,\"'+1\",",
+                "\"say \"\"hi\"\"\",\"'\tx\"\n",
+                "\"a2\",,,,,0,,,,,,,,,,,"
+            )
+        );
+        // A row with no field at all is no column, and no line; nor is a row with nothing in it.
+        assert_eq!(render_rows_as_csv(&[row(json!({}))?]), "");
+        assert_eq!(
+            render_rows_as_csv(&[row(json!({"a": "x"}))?, row(json!({"a": null}))?]),
+            "\"a\"\n\"x\""
+        );
+        assert_eq!(render_rows_as_csv(&[row(json!({"a": null}))?]), "\"a\"");
+        assert_eq!(
+            render_rows_as_csv(&[row(json!({"a": ""}))?, row(json!({"a": false}))?]),
+            "\"a\"\n\"\"\nfalse"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_csv_export_is_answered_as_node_answers_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (test_app, headers) = app_with_incidents(&["=HYPERLINK(\"http://x\")"]).await?;
+        let (status, answer_headers, raw) = send_req(
+            &test_app.app,
+            Method::GET,
+            "/api/incident/get-list?output-type=csv&skipCount=true",
+            &borrowed(&headers),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        for (name, value) in [
+            ("content-type", "text/csv; charset=utf-8"),
+            ("content-disposition", "attachment; filename=\"export.csv\""),
+            ("x-content-type-options", "nosniff"),
+            (
+                "content-security-policy",
+                "sandbox; default-src 'none'; frame-ancestors 'none'",
+            ),
+        ] {
+            assert_eq!(
+                answer_headers.get(name).and_then(|v| v.to_str().ok()),
+                Some(value),
+                "{name}"
+            );
+        }
+        let csv = String::from_utf8(raw)?;
+        assert!(csv.contains("\"'=HYPERLINK(\"\"http://x\"\")\""), "{csv}");
+
+        // Only `csv`, as Node compares it, asks for one.
+        let (status, answer_headers, _) = send_req(
+            &test_app.app,
+            Method::GET,
+            "/api/incident/get-list?output-type=CSV&skipCount=true",
+            &borrowed(&headers),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            answer_headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json; charset=utf-8")
+        );
         Ok(())
     }
 }
