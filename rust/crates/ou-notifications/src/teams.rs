@@ -15,6 +15,7 @@ use ou_markdown::{
     TEAMS_MAX_IMAGE_BYTES_PER_CARD,
 };
 use parking_lot::Mutex;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -32,6 +33,18 @@ pub const TOKEN_REFRESH_BUFFER_SECS: u64 = 300;
 pub const JWKS_CACHE_TTL: Duration = Duration::from_secs(24 * 3_600);
 /// Minimum interval between forced unknown-`kid` JWKS refreshes (`1h`).
 pub const JWKS_UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(3_600);
+
+/// What JavaScript's `encodeURIComponent` escapes: all but `A-Z a-z 0-9 - _ . ! ~ * ' ( )`.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
 
 const TEAMS_INCOMING_WEBHOOK_DOMAINS: &[&str] = &[
     "office.com",
@@ -851,6 +864,35 @@ pub struct TeamsActivityResult {
     pub stripped_images: bool,
 }
 
+/// One proactive card send: where it goes, and what the card is built from.
+struct ProactiveCard<'a> {
+    service_url: String,
+    conversation_id: &'a str,
+    bot_token: &'a str,
+    title: &'a str,
+    markdown: &'a str,
+    buttons: &'a [TeamsCardButton],
+}
+
+impl ProactiveCard<'_> {
+    fn card(&self, budget: usize, include_images: bool) -> Value {
+        build_adaptive_card_v15(
+            self.title,
+            self.markdown,
+            self.buttons,
+            budget,
+            include_images,
+        )
+    }
+}
+
+/// Whether an Adaptive Card's body shows an `Image` element.
+fn card_has_image(card: &Value) -> bool {
+    card["body"]
+        .as_array()
+        .is_some_and(|body| body.iter().any(|element| element["type"] == "Image"))
+}
+
 /// Microsoft Teams Bot Framework, Graph token exchange, and Incoming Webhook client.
 #[derive(Debug, Clone)]
 pub struct MicrosoftTeamsClient {
@@ -871,7 +913,7 @@ impl MicrosoftTeamsClient {
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_default();
         Self {
             cloud,
             sign_in_origin_override: None,
@@ -904,10 +946,12 @@ impl MicrosoftTeamsClient {
             .sign_in_origin_override
             .as_deref()
             .unwrap_or(self.cloud.hosts().sign_in_origin);
+        // The tenant is one path segment, escaped as Node's `encodeURIComponent`
+        // escapes it, so no tenant value can point the request elsewhere.
         let url = format!(
             "{}/{}/oauth2/v2.0/token",
             origin.trim_end_matches('/'),
-            tenant_id.trim()
+            utf8_percent_encode(tenant_id.trim(), URI_COMPONENT)
         );
         let resp = self
             .client
@@ -922,11 +966,10 @@ impl MicrosoftTeamsClient {
             .await
             .map_err(|e| TeamsError::TokenExchange(e.to_string()))?;
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| TeamsError::TokenExchange(format!("invalid token JSON: {e}")))?;
         if !status.is_success() {
+            // A refusal is its status and Entra ID's reason, when the body
+            // carries one (a proxy's HTML error page does not).
+            let body: Value = resp.json().await.unwrap_or_default();
             return Err(TeamsError::TokenExchange(format!(
                 "HTTP {}: {}",
                 status.as_u16(),
@@ -936,6 +979,10 @@ impl MicrosoftTeamsClient {
                     .unwrap_or("token request rejected")
             )));
         }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| TeamsError::TokenExchange(format!("invalid token JSON: {e}")))?;
         let token = body
             .get("access_token")
             .and_then(Value::as_str)
@@ -1033,9 +1080,67 @@ impl MicrosoftTeamsClient {
         })
     }
 
+    /// Where a proactive send goes: the stored `serviceUrl` (any URL when host
+    /// enforcement is off, for local mocks), else the cloud's default. With
+    /// enforcement on, a stored URL that is not a Teams host is refused.
+    fn resolve_service_url(&self, stored_url: Option<&str>) -> Result<String, TeamsError> {
+        match stored_url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(url) if !self.enforce_microsoft_hosts => Ok(url.to_owned()),
+            stored => MicrosoftTeamsServiceUrl::resolve(stored, self.cloud),
+        }
+    }
+
+    /// Posts `card` (built at `budget`). When Teams refuses a card that shows
+    /// images in a way the images can have caused (HTTP 400 / 413), the same
+    /// card with each image as its alt text is posted at the same budget, and
+    /// every later rung leaves the images out. `card` ends as the last card posted.
+    async fn post_card_at_budget(
+        &self,
+        send: &ProactiveCard<'_>,
+        budget: usize,
+        include_images: &mut bool,
+        card: &mut Value,
+    ) -> Result<TeamsActivityResult, TeamsError> {
+        match self.post_card(send, card).await {
+            Ok(activity_id) => Ok(TeamsActivityResult {
+                activity_id,
+                budget_used: budget,
+                stripped_images: !*include_images,
+            }),
+            Err(err) if card_has_image(card) && err.may_be_refused_for_images() => {
+                *include_images = false;
+                *card = send.card(budget, false);
+                let activity_id = self.post_card(send, card).await?;
+                Ok(TeamsActivityResult {
+                    activity_id,
+                    budget_used: budget,
+                    stripped_images: true,
+                })
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn post_card(
+        &self,
+        send: &ProactiveCard<'_>,
+        card: &Value,
+    ) -> Result<String, TeamsError> {
+        self.post_activity_once(
+            &send.service_url,
+            send.conversation_id,
+            send.bot_token,
+            card,
+        )
+        .await
+    }
+
     /// Sends a proactive Adaptive Card v1.5 activity stepping down the exact
     /// `[40 KiB, 20 KiB, 0]` UTF-16 budget retry ladder on HTTP `413` /
     /// `MessageSizeTooBig`, and stripping inline images if Teams rejects them.
+    /// Only a "too large" refusal moves on to the next rung; a rung whose card
+    /// is the one just refused is skipped, and the last refusal is the error
+    /// (Node `MicrosoftTeamsReplies.sendCardWithinSizeLimit`).
     pub async fn send_proactive_card(
         &self,
         service_url: Option<&str>,
@@ -1045,79 +1150,34 @@ impl MicrosoftTeamsClient {
         markdown: &str,
         buttons: &[TeamsCardButton],
     ) -> Result<TeamsActivityResult, TeamsError> {
-        let target_service_url = if self.enforce_microsoft_hosts {
-            MicrosoftTeamsServiceUrl::resolve(service_url, self.cloud)?
-        } else {
-            service_url
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.cloud.hosts().default_service_url.to_owned())
+        let send = ProactiveCard {
+            service_url: self.resolve_service_url(service_url)?,
+            conversation_id,
+            bot_token,
+            title,
+            markdown,
+            buttons,
         };
-
+        let [first_budget, smaller_budgets @ ..] = MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES;
         let mut include_images = true;
-        let mut stripped_images = false;
-        let mut last_err = None;
-
-        for &budget in &MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES {
-            let card = build_adaptive_card_v15(title, markdown, buttons, budget, include_images);
-            let card_has_images = card
-                .get("body")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter()
-                        .any(|el| el.get("type").and_then(Value::as_str) == Some("Image"))
-                });
-
-            match self
-                .post_activity_once(&target_service_url, conversation_id, bot_token, &card)
-                .await
-            {
-                Ok(activity_id) => {
-                    return Ok(TeamsActivityResult {
-                        activity_id,
-                        budget_used: budget,
-                        stripped_images,
-                    });
-                }
-                Err(err) if card_has_images && err.may_be_refused_for_images() => {
-                    // Retry at this same budget without inline images first.
-                    include_images = false;
-                    stripped_images = true;
-                    let card_no_img =
-                        build_adaptive_card_v15(title, markdown, buttons, budget, false);
-                    match self
-                        .post_activity_once(
-                            &target_service_url,
-                            conversation_id,
-                            bot_token,
-                            &card_no_img,
-                        )
-                        .await
-                    {
-                        Ok(activity_id) => {
-                            return Ok(TeamsActivityResult {
-                                activity_id,
-                                budget_used: budget,
-                                stripped_images: true,
-                            });
-                        }
-                        Err(e2) if e2.is_message_too_large() => {
-                            last_err = Some(e2);
-                        }
-                        Err(e2) => return Err(e2),
-                    }
-                }
-                Err(err) if err.is_message_too_large() => {
-                    last_err = Some(err);
-                }
-                Err(err) => return Err(err),
+        let mut card = send.card(first_budget, include_images);
+        let mut result = self
+            .post_card_at_budget(&send, first_budget, &mut include_images, &mut card)
+            .await;
+        for budget in smaller_budgets {
+            if !result.as_ref().is_err_and(TeamsError::is_message_too_large) {
+                break;
             }
+            let smaller = send.card(budget, include_images);
+            if smaller == card {
+                continue;
+            }
+            card = smaller;
+            result = self
+                .post_card_at_budget(&send, budget, &mut include_images, &mut card)
+                .await;
         }
-
-        Err(last_err.unwrap_or_else(|| TeamsError::Api {
-            status_code: 413,
-            code: Some("MessageSizeTooBig".to_owned()),
-            message: "Adaptive Card refused at all budget rungs".to_owned(),
-        }))
+        result
     }
 
     /// Sends a `MessageCard` (`<= 24 KiB`) to an allowlisted Teams Incoming Webhook URL.
