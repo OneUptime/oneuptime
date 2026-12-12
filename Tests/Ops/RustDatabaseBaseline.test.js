@@ -5,11 +5,12 @@
  * GenerateDatabaseBaseline.js) and the Rust code that applies it agree.
  *
  * - The data migrations the generator leaves out of data_migrations.txt
- *   (PENDING_IN_RUST: they read the configuration a server starts with) are
- *   the ones `oneuptime migrate` does not require of an existing database
+ *   (PENDING_IN_RUST) are the ones `oneuptime migrate` does not run yet
  *   (DATA_MIGRATIONS_NOT_YET_PORTED in rust/crates/ou-db-pg/src/baseline.rs).
  *   A name in one list only would make migrate refuse every database the
- *   Node release migrated, or accept one that lacks a migration.
+ *   Node release migrated, or accept one that lacks a migration. The ones
+ *   migrate runs itself when a database lacks them
+ *   (DATA_MIGRATIONS_RUN_BY_THIS_RELEASE) are recorded like any other.
  * - Rust Test compares a pg_dump of a database `oneuptime migrate` made with
  *   the baseline (--compare-postgres), less Rust's own ou_ tables and what
  *   belongs to them. pg_dump names an index on its own, not after its table,
@@ -35,7 +36,7 @@ function read(relativePath) {
 }
 
 describe("the Rust database baseline", () => {
-  test("leaves out the data migrations oneuptime migrate does not require yet, and only those", () => {
+  test("leaves out the data migrations oneuptime migrate does not run yet, and only those", () => {
     const rust = read("rust/crates/ou-db-pg/src/baseline.rs");
     const declaration =
       /pub const DATA_MIGRATIONS_NOT_YET_PORTED: &\[&str\] = &\[([^\]]*)\];/.exec(
@@ -54,6 +55,20 @@ describe("the Rust database baseline", () => {
       .filter(Boolean);
     for (const name of PENDING_IN_RUST) {
       expect(recorded).not.toContain(name);
+    }
+
+    const runByRust =
+      /pub const DATA_MIGRATIONS_RUN_BY_THIS_RELEASE: &\[&str\] = &\[([^\]]*)\];/.exec(
+        rust,
+      );
+    expect(runByRust).not.toBeNull();
+    const runItself = [...runByRust[1].matchAll(/"([^"]+)"/g)].map((match) => {
+      return match[1];
+    });
+    expect(runItself).toContain("UpdateGlobalConfigFromEnv");
+    for (const name of runItself) {
+      expect(recorded).toContain(name);
+      expect(PENDING_IN_RUST).not.toContain(name);
     }
   });
 

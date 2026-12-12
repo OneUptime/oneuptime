@@ -138,13 +138,17 @@ fn decide(settings: &GlobalRunnerSettings, existing: Option<&StoredRunner>) -> G
     }
 }
 
-/// What the seed would do, changing nothing.
+/// What the seed would do, changing nothing: in the database of `pool`,
+/// or in a new one (none), which holds no Runner yet.
 pub async fn plan_bundled_global_runner(
-    pool: &PgPool,
+    pool: Option<&PgPool>,
     settings: &GlobalRunnerSettings,
     encryption: &EncryptionSettings,
 ) -> Result<GlobalRunnerAction, String> {
-    let existing = find_bundled(pool, encryption).await.map_err(db_error)?;
+    let existing = match pool {
+        Some(pool) => find_bundled(pool, encryption).await.map_err(db_error)?,
+        None => None,
+    };
     Ok(decide(settings, existing.as_ref()))
 }
 
@@ -208,6 +212,63 @@ pub async fn seed_bundled_global_runner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{encryption, migrated, TestResult};
+
+    fn runner(key: &str) -> GlobalRunnerSettings {
+        GlobalRunnerSettings {
+            key: key.into(),
+            replicas: "1".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_runner_the_seed_did_not_make_is_left_alone() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let key = encryption("key-one", None);
+        // The key the repository ships: off, and said.
+        assert_eq!(
+            seed_bundled_global_runner(&pool, &runner("please-change-this"), &key).await?,
+            GlobalRunnerAction::Off
+        );
+        assert_eq!(
+            seed_bundled_global_runner(&pool, &runner("runner-value"), &key).await?,
+            GlobalRunnerAction::Create
+        );
+        sqlx::query("UPDATE \"Runner\" SET \"isGlobalRunner\" = false")
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            seed_bundled_global_runner(&pool, &runner("runner-value"), &key).await?,
+            GlobalRunnerAction::NotGlobal
+        );
+        // Turned off, it is not removed either.
+        assert_eq!(
+            seed_bundled_global_runner(&pool, &runner(""), &key).await?,
+            GlobalRunnerAction::Off
+        );
+        // A key too long to store.
+        sqlx::query("DELETE FROM \"Runner\"").execute(&pool).await?;
+        assert_eq!(
+            seed_bundled_global_runner(&pool, &runner(&"k".repeat(101)), &key).await,
+            Err(
+                "The value of key can be at most 100 characters long. Shorten it and try again."
+                    .to_string()
+            )
+        );
+        pool.close().await;
+        assert!(
+            seed_bundled_global_runner(&pool, &runner("runner-value"), &key)
+                .await
+                .is_err()
+        );
+        assert!(
+            plan_bundled_global_runner(Some(&pool), &runner("runner-value"), &key)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn zero_is_read_as_javascript_reads_it() {

@@ -132,15 +132,20 @@ fn log_setup_link(settings: &FirstAdminSettings) {
     }
 }
 
-/// What the migration would do, changing nothing.
+/// What the migration would do, changing nothing: in the database of
+/// `pool`, or in a new one (none), which holds no account yet.
 pub async fn plan_first_admin(
-    pool: &PgPool,
+    pool: Option<&PgPool>,
     settings: &FirstAdminSettings,
 ) -> Result<FirstAdminOutcome, String> {
     if settings.billing_enabled {
         return Ok(FirstAdminOutcome::NotSelfHosted);
     }
-    if !is_awaiting_first_account(pool).await.map_err(db_error)? {
+    let awaiting = match pool {
+        Some(pool) => is_awaiting_first_account(pool).await.map_err(db_error)?,
+        None => true,
+    };
+    if !awaiting {
         return Ok(FirstAdminOutcome::HasAccount);
     }
     Ok(match read_configuration(settings) {
@@ -228,8 +233,8 @@ async fn take_election_lock(
 async fn create_first_admin(pool: &PgPool, step: &FirstAdminStep<'_>) -> Result<bool, String> {
     // Hashed before the lock is taken: scrypt takes a while.
     let salt = ou_crypto::generate_password_salt();
-    let password = ou_crypto::hash_password(&step.settings.password, &salt, step.secret)
-        .map_err(|err| err.to_string())?;
+    let hashed = ou_crypto::hash_password(&step.settings.password, &salt, step.secret);
+    let password = hashed.map_err(|err| err.to_string())?;
     let lease = match take_election_lock(step.election).await {
         Ok(lease) => lease,
         Err(err) => {
@@ -286,6 +291,252 @@ async fn elect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{migrated, refuse, TestResult};
+    use ou_cache::{CacheError, LocalCacheBackend};
+
+    /// What the election lock does in a test.
+    enum Election {
+        /// Taken, and `then` runs as it is (another process at work).
+        Taken { then: &'static [&'static str] },
+        /// Always held by another process.
+        Held,
+        /// The cache cannot be reached.
+        Unreachable,
+        /// Taken, and it cannot be released.
+        Unreleasable,
+    }
+
+    /// An election lock that does what the test asks of it.
+    struct TestElection {
+        election: Election,
+        pool: PgPool,
+    }
+
+    #[async_trait::async_trait]
+    impl DistributedLock for TestElection {
+        async fn acquire(
+            &self,
+            key: &str,
+            _ttl: Duration,
+        ) -> Result<Option<LockLease>, CacheError> {
+            let lease = LockLease {
+                key: key.to_string(),
+                token: "test".to_string(),
+            };
+            match &self.election {
+                Election::Taken { then } => {
+                    for statement in *then {
+                        let done = sqlx::query(statement).execute(&self.pool).await;
+                        assert!(done.is_ok(), "{done:?}");
+                    }
+                    Ok(Some(lease))
+                }
+                Election::Held => Ok(None),
+                Election::Unreachable => Err(CacheError::Backend("unreachable".to_string())),
+                Election::Unreleasable => Ok(Some(lease)),
+            }
+        }
+
+        async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+            match self.election {
+                Election::Unreleasable => Err(CacheError::Backend("gone".to_string())),
+                _ => Ok(true),
+            }
+        }
+    }
+
+    const PASSWORD: &str = "fixture admin pass phrase with words";
+
+    fn step<'a>(
+        settings: &'a FirstAdminSettings,
+        election: Option<&'a dyn DistributedLock>,
+    ) -> FirstAdminStep<'a> {
+        FirstAdminStep {
+            settings,
+            secret: "key-one",
+            accounts_url: "https://oneuptime.fixture.example/accounts",
+            election,
+        }
+    }
+
+    async fn users(pool: &PgPool) -> Result<i64, sqlx::Error> {
+        count(pool, "User").await
+    }
+
+    #[tokio::test]
+    async fn the_admin_is_created_once_and_only_on_a_server_without_accounts() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let configured = settings("admin@fixture.example", PASSWORD);
+        let local = LocalCacheBackend::new(16);
+        let created =
+            create_first_admin_from_configuration(&pool, &step(&configured, Some(&local))).await?;
+        assert_eq!(created, FirstAdminOutcome::Created);
+        let row: (String, String, bool, bool) = sqlx::query_as(
+            "SELECT \"password\", \"passwordSalt\", \"isMasterAdmin\", \"isEmailVerified\" FROM \"User\"",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(row.0.starts_with("scrypt$N=16384,r=8,p=1$"));
+        assert!(ou_crypto::verify_password(
+            PASSWORD,
+            &row.0,
+            Some(&row.1),
+            "key-one"
+        )?);
+        assert!(row.2 && row.3);
+        // The lock is free again.
+        assert!(local
+            .acquire(ELECTION_LOCK_KEY, ELECTION_LOCK_TTL)
+            .await?
+            .is_some());
+
+        let again = create_first_admin_from_configuration(&pool, &step(&configured, None)).await?;
+        assert_eq!(again, FirstAdminOutcome::HasAccount);
+        assert_eq!(
+            plan_first_admin(Some(&pool), &configured).await?,
+            FirstAdminOutcome::HasAccount
+        );
+        assert_eq!(users(&pool).await?, 1);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nothing_is_created_from_a_configuration_that_cannot_be_used() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let cloud = FirstAdminSettings {
+            billing_enabled: true,
+            ..settings("admin@fixture.example", PASSWORD)
+        };
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&cloud, None)).await?,
+            FirstAdminOutcome::NotSelfHosted
+        );
+        assert_eq!(
+            plan_first_admin(None, &cloud).await?,
+            FirstAdminOutcome::NotSelfHosted
+        );
+        let unset = settings("", "");
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&unset, None)).await?,
+            FirstAdminOutcome::NotConfigured
+        );
+        assert_eq!(
+            plan_first_admin(None, &unset).await?,
+            FirstAdminOutcome::NotConfigured
+        );
+        let unknown_token = FirstAdminSettings {
+            setup_token_known: false,
+            ..settings("", "")
+        };
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&unknown_token, None)).await?,
+            FirstAdminOutcome::NotConfigured
+        );
+        let refused = settings("admin", PASSWORD);
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&refused, None)).await?,
+            FirstAdminOutcome::NotCreated
+        );
+        assert_eq!(
+            plan_first_admin(Some(&pool), &refused).await?,
+            FirstAdminOutcome::NotCreated
+        );
+        assert_eq!(users(&pool).await?, 0);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_election_decides_who_is_first() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let configured = settings("admin@fixture.example", PASSWORD);
+        let election = |election: Election| TestElection {
+            election,
+            pool: pool.clone(),
+        };
+
+        // The cache cannot be reached, or another process keeps the lock:
+        // nobody is made an admin.
+        let unreachable = election(Election::Unreachable);
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&configured, Some(&unreachable)))
+                .await?,
+            FirstAdminOutcome::NotCreated
+        );
+        let held = election(Election::Held);
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&configured, Some(&held))).await?,
+            FirstAdminOutcome::NotCreated
+        );
+        assert_eq!(users(&pool).await?, 0);
+
+        // Another process made a project meanwhile: nobody is made an admin.
+        let project = election(Election::Taken {
+            then: &["INSERT INTO \"Project\" (\"_id\", \"name\", \"slug\", \"version\") VALUES (uuid_generate_v4(), 'P', 'p', 1)"],
+        });
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&configured, Some(&project)))
+                .await?,
+            FirstAdminOutcome::HasAccount
+        );
+        assert_eq!(users(&pool).await?, 0);
+        sqlx::query("DELETE FROM \"Project\"")
+            .execute(&pool)
+            .await?;
+
+        // Another process signed up first.
+        let signed_up = election(Election::Taken {
+            then: &["INSERT INTO \"User\" (\"_id\", \"email\", \"slug\", \"version\") VALUES (uuid_generate_v4(), 'first@fixture.example', 'first', 1)"],
+        });
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&configured, Some(&signed_up)))
+                .await?,
+            FirstAdminOutcome::HasAccount
+        );
+        sqlx::query("DELETE FROM \"User\"").execute(&pool).await?;
+
+        // A lock that cannot be released expires on its own.
+        let unreleasable = election(Election::Unreleasable);
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&configured, Some(&unreleasable)))
+                .await?,
+            FirstAdminOutcome::Created
+        );
+        assert_eq!(users(&pool).await?, 1);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_account_that_cannot_be_written_is_tried_again_at_the_next_start() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let configured = settings("admin@fixture.example", PASSWORD);
+        let free = TestElection {
+            election: Election::Taken { then: &[] },
+            pool: pool.clone(),
+        };
+        refuse(&pool, "User", "INSERT").await?;
+        assert_eq!(
+            create_first_admin_from_configuration(&pool, &step(&configured, Some(&free))).await?,
+            FirstAdminOutcome::NotCreated
+        );
+        assert!(format!("{:?}", step(&configured, Some(&free))).contains("election: true"));
+        // A database that cannot be asked.
+        pool.close().await;
+        assert!(
+            create_first_admin_from_configuration(&pool, &step(&configured, None))
+                .await
+                .is_err()
+        );
+        assert!(plan_first_admin(Some(&pool), &configured).await.is_err());
+        assert!(elect(&pool, &configured, "hash", "salt").await.is_err());
+        Ok(())
+    }
 
     fn settings(email: &str, password: &str) -> FirstAdminSettings {
         FirstAdminSettings {

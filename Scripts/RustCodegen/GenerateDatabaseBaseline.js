@@ -31,8 +31,8 @@
  *       Rust built (a rollback) without running them again.
  *   rust/crates/ou-db-pg/baseline/data_migrations.txt
  *       The data migrations an empty database is done with, written to
- *       `DataMigrations`. PENDING_IN_RUST below stay out: they depend on the
- *       configuration a server starts with, so Rust runs them itself.
+ *       `DataMigrations`. PENDING_IN_RUST below would stay out, for Rust to
+ *       run itself; there are none.
  *   rust/crates/ou-db-pg/baseline/global_config.json
  *       The GlobalConfig row, less what is the installation's own
  *       (instanceId, createdAt, updatedAt), which `oneuptime migrate` makes.
@@ -69,10 +69,13 @@ const CLICKHOUSE_PASSWORD = "baseline";
 const POSTGRES_PASSWORD = "baseline";
 
 /*
- * Data migrations whose effect depends on the configuration a server starts
- * with: the baseline leaves them to run on the server itself.
+ * Data migrations the baseline leaves to run on the server itself: none.
+ * UpdateGlobalConfigFromEnv, whose effect depends on the configuration a
+ * server starts with, is recorded like every other: `oneuptime migrate`
+ * writes what it writes from the server's configuration into the
+ * GlobalConfig row it seeds (crates/ou-setup).
  */
-const PENDING_IN_RUST = ["UpdateGlobalConfigFromEnv"];
+const PENDING_IN_RUST = [];
 
 // What the installation makes for itself when the baseline is applied.
 const GLOBAL_CONFIG_OWN_COLUMNS = ["instanceId", "createdAt", "updatedAt"];

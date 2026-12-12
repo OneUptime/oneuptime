@@ -184,12 +184,19 @@ fn pending(executed: Option<&BTreeSet<String>>) -> Vec<&'static str> {
         .collect()
 }
 
-/// Says what a dry run of the step would do, and changes nothing.
+/// Says what a dry run of the step would do, and changes nothing: in the
+/// database of `pool`, or in a new one (none), whose baseline records every
+/// data migration but one it leaves pending ([`crate::global_config::baseline_for`]).
 pub async fn plan_data_migrations(
-    pool: &PgPool,
+    pool: Option<&PgPool>,
     step: &DataMigrationStep<'_>,
 ) -> DataMigrationReport {
-    let executed = executed_names(pool).await.ok();
+    let executed = match pool {
+        Some(pool) => executed_names(pool).await.ok(),
+        None => Some(step.global_config.messaging.map_or(BTreeSet::new(), |_| {
+            BTreeSet::from([UPDATE_GLOBAL_CONFIG_FROM_ENV.to_string()])
+        })),
+    };
     let migrated_by = executed.as_ref().and_then(|executed| {
         migrated_by_record_name(
             newest_schema_migration_timestamp(step.schema_migrations),
@@ -280,11 +287,8 @@ async fn run_pending(
         let place = format!("({} of {})", index + 1, pending.len());
         let outcome: Result<Option<Duration>, String> = async {
             // Asked again under the lock: another process may have run it.
-            if executed_names(pool)
-                .await
-                .map_err(|err| err.to_string())?
-                .contains(*name)
-            {
+            let executed = executed_names(pool).await.map_err(|err| err.to_string())?;
+            if executed.contains(*name) {
                 return Ok(None);
             }
             tracing::info!("Applying data migration {name} {place}.");
@@ -342,6 +346,305 @@ async fn run_one(pool: &PgPool, step: &DataMigrationStep<'_>) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_record::RunPhase;
+    use crate::test_support::{migrated, node_fixture, refuse, TestResult};
+    use ou_db_pg::Baseline;
+    use ou_testkit::TestPgDatabase;
+    use serde_json::json;
+
+    /// The settings `UpdateGlobalConfigFromEnv` writes in these tests.
+    fn messaging() -> Map<String, Value> {
+        let mut values = Map::new();
+        values.insert("smtpUsername".into(), json!("fixture-user"));
+        values
+    }
+
+    fn step<'a>(
+        schema_migrations: &'a [&'a str],
+        messaging: Result<&'a Map<String, Value>, &'a str>,
+        capacity: &'a CapacitySeed,
+        lock_wait: Duration,
+    ) -> DataMigrationStep<'a> {
+        DataMigrationStep {
+            version: "18.8.0",
+            schema_migrations,
+            global_config: GlobalConfigUpdate {
+                messaging,
+                capacity,
+            },
+            lock_wait,
+        }
+    }
+
+    /// The baseline's schema migrations, by name.
+    fn schema_migrations() -> Result<Vec<&'static str>, ou_db_pg::PgError> {
+        Ok(Baseline::embedded()?
+            .typeorm_migrations()
+            .iter()
+            .map(|migration| migration.name.as_str())
+            .collect())
+    }
+
+    /// The `DataMigrations` row named `name`, as JSON; null when there is none.
+    async fn record(pool: &PgPool, name: &str) -> Result<Value, sqlx::Error> {
+        let row: Option<Value> = sqlx::query_scalar(
+            "SELECT row_to_json(d) FROM \"DataMigrations\" d WHERE \"name\" = $1",
+        )
+        .bind(name)
+        .fetch_optional(pool)
+        .await?;
+        Ok(row.unwrap_or(Value::Null))
+    }
+
+    /// Leaves `UpdateGlobalConfigFromEnv` pending, as a database an earlier
+    /// Rust release made has it.
+    async fn leave_pending(pool: &PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM \"DataMigrations\" WHERE \"name\" = $1")
+            .bind(UPDATE_GLOBAL_CONFIG_FROM_ENV)
+            .execute(pool)
+            .await?;
+        sqlx::query("UPDATE \"GlobalConfig\" SET \"version\" = 1")
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn recorder_of(pool: &PgPool) -> RunRecorder {
+        let recorder = RunRecorder::begin_job("18.8.0");
+        recorder.use_pool(pool).await;
+        recorder.enter_phase(RunPhase::DataMigration).await;
+        recorder
+    }
+
+    async fn run_row(pool: &PgPool, recorder: &RunRecorder) -> Result<Value, sqlx::Error> {
+        sqlx::query_scalar("SELECT row_to_json(r) FROM \"MigrationRun\" r WHERE \"_id\" = $1")
+            .bind(recorder.id().await)
+            .fetch_one(pool)
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_new_database_has_only_its_version_to_record() -> TestResult {
+        ou_testkit::trace_everything();
+        let fixture = node_fixture()?;
+        let node = &fixture["runs"][0]["rows"]["dataMigrations"];
+        let names = schema_migrations()?;
+        let messaging = messaging();
+        let capacity = CapacitySeed::default();
+        let step = step(&names, Ok(&messaging), &capacity, DATA_MIGRATION_LOCK_WAIT);
+        let migrated_by = node[0]["name"].as_str().unwrap_or_default().to_string();
+        assert!(migrated_by.starts_with(MIGRATED_BY_RECORD_PREFIX));
+
+        // A dry run, of a new database and of this one.
+        let planned = DataMigrationReport {
+            migrated_by: Some(migrated_by.clone()),
+            ..DataMigrationReport::default()
+        };
+        assert_eq!(plan_data_migrations(None, &step).await, planned);
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        assert_eq!(plan_data_migrations(Some(&pool), &step).await, planned);
+        assert_eq!(record(&pool, &migrated_by).await?, Value::Null);
+
+        let recorder = recorder_of(&pool).await;
+        let report = run_data_migrations(&pool, &recorder, &step).await?;
+        assert_eq!(
+            report,
+            DataMigrationReport {
+                migrated_version_recorded: true,
+                ..planned
+            }
+        );
+        // As the Node release writes it.
+        let written = record(&pool, &migrated_by).await?;
+        for column in [
+            "version",
+            "executed",
+            "createdByActorType",
+            "createdByUserId",
+            "deletedAt",
+        ] {
+            assert_eq!(written[column], node[0][column], "{column}");
+        }
+        assert_ne!(written["executedAt"], Value::Null);
+
+        // Once.
+        let again = run_data_migrations(&pool, &recorder, &step).await?;
+        assert_eq!(again, DataMigrationReport::default());
+        assert_eq!(
+            plan_data_migrations(Some(&pool), &step).await,
+            DataMigrationReport::default()
+        );
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_migration_left_pending_runs_once() -> TestResult {
+        ou_testkit::trace_everything();
+        let fixture = node_fixture()?;
+        let node = &fixture["runs"][0]["rows"]["dataMigrations"][1];
+        let messaging = messaging();
+        let capacity = CapacitySeed::default();
+        let step = step(&[], Ok(&messaging), &capacity, DATA_MIGRATION_LOCK_WAIT);
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        leave_pending(&pool).await?;
+        assert_eq!(
+            plan_data_migrations(Some(&pool), &step).await.ran,
+            [UPDATE_GLOBAL_CONFIG_FROM_ENV]
+        );
+
+        let recorder = recorder_of(&pool).await;
+        let report = run_data_migrations(&pool, &recorder, &step).await?;
+        assert_eq!(report.ran, [UPDATE_GLOBAL_CONFIG_FROM_ENV]);
+        assert_eq!(report.migrated_by, None);
+        let written = record(&pool, UPDATE_GLOBAL_CONFIG_FROM_ENV).await?;
+        assert_eq!(node["name"], UPDATE_GLOBAL_CONFIG_FROM_ENV);
+        for column in [
+            "version",
+            "executed",
+            "createdByActorType",
+            "createdByUserId",
+            "deletedAt",
+        ] {
+            assert_eq!(written[column], node[column], "{column}");
+        }
+        let settings: Value = sqlx::query_scalar("SELECT row_to_json(g) FROM \"GlobalConfig\" g")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(settings["smtpUsername"], "fixture-user");
+        assert_eq!(settings["version"], 2);
+        let run = run_row(&pool, &recorder).await?;
+        assert_eq!(run["status"], "Running");
+        assert_eq!(run["migrationName"], Value::Null);
+
+        let again = run_data_migrations(&pool, &recorder, &step).await?;
+        assert!(again.ran.is_empty());
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_migration_that_fails_stops_the_run() -> TestResult {
+        ou_testkit::trace_everything();
+        let capacity = CapacitySeed::default();
+        let refused = "Hostname [nope] is not in valid format.";
+        let step = step(&[], Err(refused), &capacity, DATA_MIGRATION_LOCK_WAIT);
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        leave_pending(&pool).await?;
+        // A dry run of a new database says it would run it.
+        assert_eq!(
+            plan_data_migrations(None, &step).await.ran,
+            [UPDATE_GLOBAL_CONFIG_FROM_ENV]
+        );
+
+        let recorder = recorder_of(&pool).await;
+        let failed = run_data_migrations(&pool, &recorder, &step).await;
+        assert_eq!(
+            failed,
+            Err(format!(
+                "Data migration \"UpdateGlobalConfigFromEnv\" failed; halting the migration chain (every migration after it is skipped until this one succeeds). Underlying error: {refused}"
+            ))
+        );
+        let run = run_row(&pool, &recorder).await?;
+        assert_eq!(run["status"], "Failed");
+        assert_eq!(run["errorMessage"], refused);
+        let failure: Value = sqlx::query_scalar(
+            "SELECT row_to_json(f) FROM \"MigrationFailure\" f WHERE \"migrationName\" = $1",
+        )
+        .bind(UPDATE_GLOBAL_CONFIG_FROM_ENV)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(failure["migrationType"], "DataMigration");
+        assert_eq!(failure["errorMessage"], refused);
+        assert_eq!(
+            record(&pool, UPDATE_GLOBAL_CONFIG_FROM_ENV).await?,
+            Value::Null
+        );
+
+        // A record the database refuses fails it too, after its update.
+        refuse(&pool, "DataMigrations", "INSERT").await?;
+        let messaging = messaging();
+        let names = schema_migrations()?;
+        let unrecorded = run_data_migrations(
+            &pool,
+            &RunRecorder::begin_job("18.8.0"),
+            &DataMigrationStep {
+                global_config: GlobalConfigUpdate {
+                    messaging: Ok(&messaging),
+                    capacity: &capacity,
+                },
+                schema_migrations: &names,
+                ..step
+            },
+        )
+        .await;
+        assert!(unrecorded.is_err_and(|err| err.ends_with("refused by the test")));
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn another_process_running_them_is_waited_for() -> TestResult {
+        ou_testkit::trace_everything();
+        let messaging = messaging();
+        let capacity = CapacitySeed::default();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        leave_pending(&pool).await?;
+        let mut holder = pool.acquire().await?.detach();
+        acquire_advisory_lock(
+            &mut holder,
+            DATA_MIGRATION_ADVISORY_LOCK_ID,
+            AdvisoryLockPolicy::migrations(),
+        )
+        .await?;
+
+        // Not for longer than it may wait.
+        let recorder = recorder_of(&pool).await;
+        let impatient = step(&[], Ok(&messaging), &capacity, Duration::from_millis(200));
+        let gave_up = run_data_migrations(&pool, &recorder, &impatient).await;
+        assert!(gave_up.as_ref().is_err_and(|err| err.starts_with(
+            "Gave up after 0 s waiting for another OneUptime process to finish the data migrations: it still holds the data migration lock (Postgres session "
+        )));
+        assert_eq!(
+            run_row(&pool, &recorder).await?["errorMessage"],
+            json!(gave_up.err())
+        );
+
+        // What it ran meanwhile is not run again.
+        let patient = step(&[], Ok(&messaging), &capacity, Duration::from_secs(30));
+        let follower = RunRecorder::begin_job("18.8.0");
+        let (report, ()) = tokio::join!(run_data_migrations(&pool, &follower, &patient), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = record_executed(&pool, UPDATE_GLOBAL_CONFIG_FROM_ENV).await;
+            release_advisory_lock(&mut holder, DATA_MIGRATION_ADVISORY_LOCK_ID).await;
+        });
+        assert!(report?.ran.is_empty());
+        let _ = holder.close().await;
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_database_that_cannot_be_asked_stops_the_run() -> TestResult {
+        ou_testkit::trace_everything();
+        let messaging = messaging();
+        let capacity = CapacitySeed::default();
+        let step = step(&[], Ok(&messaging), &capacity, DATA_MIGRATION_LOCK_WAIT);
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        // Which migrations ran cannot be read: each is said to be pending.
+        assert_eq!(
+            plan_data_migrations(Some(&pool), &step).await,
+            DataMigrationReport {
+                ran: vec![UPDATE_GLOBAL_CONFIG_FROM_ENV.to_string()],
+                ..DataMigrationReport::default()
+            }
+        );
+        pool.close().await;
+        let failed = run_data_migrations(&pool, &RunRecorder::begin_job("18.8.0"), &step).await;
+        assert!(failed.is_err_and(|err| err.contains("closed")));
+        Ok(())
+    }
 
     #[test]
     fn durations_are_said_as_the_node_release_says_them() {

@@ -14,6 +14,7 @@
 use crate::node_values;
 use ou_config::setup::{ClickhouseCapacitySettings, MessagingSettings};
 use ou_crypto::encrypt;
+use ou_db_pg::Baseline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -25,6 +26,10 @@ pub const UPDATE_GLOBAL_CONFIG_FROM_ENV: &str = "UpdateGlobalConfigFromEnv";
 /// are through, with the ClickHouse page set from the configuration: one
 /// more than the baseline's.
 const VERSION_WITH_CAPACITY_SEED: i64 = 3;
+
+/// The settings row's `version` before `UpdateGlobalConfigFromEnv`, as
+/// `AddDefaultGlobalConfig` makes it.
+const VERSION_BEFORE_UPDATE: i64 = 1;
 
 /// The ClickHouse page's defaults (`CLICKHOUSE_CAPACITY_DEFAULTS`).
 const DEFAULT_PRUNING_THRESHOLD_PERCENT: u32 = 90;
@@ -146,6 +151,15 @@ impl CapacitySeed {
                 problem.value,
                 problem.problem
             );
+        }
+    }
+
+    /// Logs what the Node release logs as it sets the page from the
+    /// configuration, for a page the baseline set.
+    pub fn log_as_seeded(&self) {
+        self.log_problems();
+        if !self.values.is_empty() {
+            self.log_seeded();
         }
     }
 
@@ -298,6 +312,30 @@ pub fn baseline_values(
     values
 }
 
+/// The baseline a new database is made from, as the Node release leaves a
+/// new database once `UpdateGlobalConfigFromEnv` ran: its settings row
+/// written over with what the migration writes from this server's
+/// configuration. When the configuration holds a value the migration
+/// refuses, the baseline leaves the migration unrecorded and the row as it
+/// was before it, for the data migration step to run it and fail on it as
+/// the Node release does, until the configuration is fixed.
+pub fn baseline_for(
+    baseline: &Baseline,
+    messaging: Result<&Map<String, Value>, &str>,
+    capacity: &CapacitySeed,
+) -> Baseline {
+    match messaging {
+        Ok(messaging) => baseline.with_global_config_values(&baseline_values(messaging, capacity)),
+        Err(_) => {
+            let mut before = Map::new();
+            before.insert("version".into(), json!(VERSION_BEFORE_UPDATE));
+            baseline
+                .without_data_migration(UPDATE_GLOBAL_CONFIG_FROM_ENV)
+                .with_global_config_values(&before)
+        }
+    }
+}
+
 /// Writes `values` into the settings row as one update does: its `version`
 /// counted up, `updatedAt` now.
 async fn update_settings_row(
@@ -362,6 +400,165 @@ pub async fn update_global_config_from_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{allow, migrated, node_fixture, node_settings, refuse, TestResult};
+
+    /// The credentials `UpdateGlobalConfigFromEnv` encrypts.
+    const ENCRYPTED: [&str; 3] = ["twilioAuthToken", "smtpPassword", "sendgridApiKey"];
+
+    /// What `row` holds in each column of `expected`, credentials read
+    /// with `secret`, against what `expected` holds.
+    fn compare(row: &Value, expected: &Map<String, Value>, secret: &str) {
+        for (column, value) in expected {
+            if ENCRYPTED.contains(&column.as_str()) {
+                let read = |value: &Value| {
+                    ou_crypto::decrypt_strict(value.as_str().unwrap_or_default(), secret)
+                };
+                assert_eq!(read(&row[column]), read(value), "{column}");
+                assert!(row[column]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX)));
+            } else {
+                assert_eq!(&row[column], value, "{column}");
+            }
+        }
+    }
+
+    /// The columns the Node release's update wrote, as it left them.
+    fn node_columns(node: &Value, written: &Map<String, Value>) -> Map<String, Value> {
+        written
+            .keys()
+            .map(|column| (column.clone(), node[column].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn what_the_baseline_set_is_said_as_the_node_release_says_it() {
+        ou_testkit::trace_everything();
+        let seed = read_capacity_seed(&capacity(["true", "150", "", "", ""]));
+        assert_eq!(
+            seed.variables(),
+            ["CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED"]
+        );
+        assert_eq!(seed.problems.len(), 1);
+        seed.log_as_seeded();
+        CapacitySeed::default().log_as_seeded();
+    }
+
+    #[test]
+    fn the_baseline_row_is_what_the_node_release_leaves() -> TestResult {
+        let fixture = node_fixture()?;
+        let node = &fixture["runs"][0]["rows"]["globalConfig"][0];
+        let settings = node_settings(&fixture, 0);
+        let secret = settings.encryption.secret.clone();
+        let messaging = messaging_values(&settings.messaging, &secret)?;
+        let capacity = read_capacity_seed(&settings.clickhouse_capacity);
+        let values = baseline_values(&messaging, &capacity);
+        assert_eq!(values["version"], node["version"]);
+        compare(
+            &Value::Object(values.clone()),
+            &node_columns(node, &values),
+            &secret,
+        );
+        // The setting the Node release refused, refused alike.
+        assert_eq!(
+            capacity.problems,
+            vec![CapacityProblem {
+                variable: "CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT",
+                value: "150".to_string(),
+                problem: "it must be a whole percent from 1 to 100.".to_string(),
+            }]
+        );
+        Ok(())
+    }
+
+    async fn settings_row(pool: &PgPool) -> Result<Value, sqlx::Error> {
+        sqlx::query_scalar("SELECT row_to_json(g) FROM \"GlobalConfig\" g")
+            .fetch_one(pool)
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_database_made_without_it_is_updated_as_the_node_release_updates_it() -> TestResult {
+        ou_testkit::trace_everything();
+        let fixture = node_fixture()?;
+        let node = &fixture["runs"][0]["rows"]["globalConfig"][0];
+        let settings = node_settings(&fixture, 0);
+        let secret = settings.encryption.secret.clone();
+        let messaging = messaging_values(&settings.messaging, &secret)?;
+        let capacity = read_capacity_seed(&settings.clickhouse_capacity);
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        sqlx::query("UPDATE \"GlobalConfig\" SET \"version\" = 1")
+            .execute(&pool)
+            .await?;
+
+        // A configuration the Node release refuses changes nothing.
+        assert_eq!(
+            update_global_config_from_env(
+                &pool,
+                Err("Hostname x is not in valid format."),
+                &capacity
+            )
+            .await,
+            Err("Hostname x is not in valid format.".to_string())
+        );
+        assert_eq!(settings_row(&pool).await?["version"], 1);
+
+        update_global_config_from_env(&pool, Ok(&messaging), &capacity).await?;
+        let row = settings_row(&pool).await?;
+        assert_eq!(row["version"], node["version"]);
+        compare(
+            &row,
+            &node_columns(node, &baseline_values(&messaging, &capacity)),
+            &secret,
+        );
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_settings_row_that_cannot_be_written_is_said() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let messaging = messaging_values(&messaging(), "key-one")?;
+        let seed = read_capacity_seed(&capacity(["", "", "true", "", ""]));
+        // Nothing to set: nothing written.
+        assert!(!seed_capacity_settings(&pool, &CapacitySeed::default()).await);
+        refuse(&pool, "GlobalConfig", "UPDATE").await?;
+        assert!(!seed_capacity_settings(&pool, &seed).await);
+        assert!(update_global_config_from_env(&pool, Ok(&messaging), &seed)
+            .await
+            .is_err_and(|err| err.contains("refused by the test")));
+        allow(&pool, "GlobalConfig", "UPDATE").await?;
+        assert!(seed_capacity_settings(&pool, &seed).await);
+        assert_eq!(
+            settings_row(&pool).await?["clickhouseDataPruningEnabled"],
+            true
+        );
+        pool.close().await;
+        Ok(())
+    }
+
+    #[test]
+    fn a_configuration_the_migration_refuses_leaves_it_to_the_data_migration_step() -> TestResult {
+        let baseline = Baseline::embedded()?;
+        let refused = baseline_for(baseline, Err("refused"), &CapacitySeed::default());
+        assert!(!refused
+            .data_migrations()
+            .iter()
+            .any(|name| name == UPDATE_GLOBAL_CONFIG_FROM_ENV));
+        assert_eq!(refused.global_config()["version"], VERSION_BEFORE_UPDATE);
+        let messaging = messaging_values(&messaging(), "key-one")?;
+        let used = baseline_for(baseline, Ok(&messaging), &CapacitySeed::default());
+        assert!(used
+            .data_migrations()
+            .iter()
+            .any(|name| name == UPDATE_GLOBAL_CONFIG_FROM_ENV));
+        assert_eq!(
+            used.global_config()["smtpUsername"],
+            messaging["smtpUsername"]
+        );
+        Ok(())
+    }
 
     fn messaging() -> MessagingSettings {
         MessagingSettings {

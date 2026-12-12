@@ -18,7 +18,7 @@ pub mod testing;
 
 pub use baseline::{
     Baseline, BaselineStep, DatabaseState, TypeOrmMigration, DATA_MIGRATIONS_NOT_YET_PORTED,
-    DEFAULT_CHUNK_STATEMENTS,
+    DATA_MIGRATIONS_RUN_BY_THIS_RELEASE, DEFAULT_CHUNK_STATEMENTS,
 };
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use schema_migrations::{

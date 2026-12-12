@@ -46,19 +46,11 @@ use std::sync::OnceLock;
 pub(crate) const JS_SPACE: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 
 /// A regular expression, compiled the first time it is used.
-#[derive(Debug)]
-pub(crate) struct Pattern(OnceLock<Option<Regex>>);
-
-impl Pattern {
-    /// Not compiled yet.
-    pub(crate) const fn new() -> Self {
-        Self(OnceLock::new())
-    }
-}
+pub(crate) type Pattern = OnceLock<Option<Regex>>;
 
 /// `pattern`, compiled from `source` the first time.
 pub(crate) fn regex(pattern: &'static Pattern, source: &str) -> Option<&'static Regex> {
-    pattern.0.get_or_init(|| Regex::new(source).ok()).as_ref()
+    pattern.get_or_init(|| Regex::new(source).ok()).as_ref()
 }
 
 /// `text` without what `pattern` matches (`text.replace(pattern, "")`).
@@ -176,9 +168,121 @@ pub fn short_text_or(value: &str, max: usize, fallback: &str) -> String {
     }
 }
 
+/// What the tests of every module share: databases of their own, the
+/// settings they read, and what the Node release wrote.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use ou_config::setup::{EncryptionSettings, SetupConfig};
+    use ou_config::EnvSource;
+    use ou_testkit::TestPgDatabase;
+    use serde_json::Value;
+    use sqlx::PgPool;
+
+    /// What a test returns.
+    pub(crate) type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    /// What the Node release's migrate job wrote, and the settings it ran
+    /// with (`Scripts/RustCodegen/GenerateMigrateFixtures.js`).
+    pub(crate) fn node_fixture() -> Result<Value, serde_json::Error> {
+        serde_json::from_str(include_str!("../fixtures/node_migrate.json"))
+    }
+
+    /// The settings `run` of the fixture ran with, with its secret and host.
+    pub(crate) fn node_settings(fixture: &Value, run: usize) -> SetupConfig {
+        let mut env = EnvSource::from_pairs([
+            (
+                "ENCRYPTION_SECRET",
+                fixture["encryptionSecret"].as_str().unwrap_or_default(),
+            ),
+            ("HOST", "oneuptime.fixture.example"),
+            ("HTTP_PROTOCOL", "https"),
+            ("BILLING_ENABLED", "false"),
+        ]);
+        let settings = fixture["runs"][run]["settings"].as_object();
+        for (key, value) in settings.into_iter().flatten() {
+            env.set(key.as_str(), value.as_str().unwrap_or_default());
+        }
+        SetupConfig::from_env(&env)
+    }
+
+    /// A database of the test's own holding the baseline, as `oneuptime
+    /// migrate` leaves a new installation's, and a pool; none to skip.
+    pub(crate) async fn migrated(
+    ) -> Result<Option<(TestPgDatabase, PgPool)>, ou_db_pg::testing::TestingError> {
+        ou_db_pg::testing::fresh_pool().await
+    }
+
+    /// ENCRYPTION_SECRET `secret`, replacing `previous`.
+    pub(crate) fn encryption(secret: &str, previous: Option<&str>) -> EncryptionSettings {
+        EncryptionSettings {
+            secret: secret.to_string(),
+            previous: previous.map(str::to_string),
+            allow_mismatch: false,
+            is_insecure: false,
+        }
+    }
+
+    /// Makes `operation` (`INSERT`, `UPDATE`, `DELETE`) on `table` fail, as a
+    /// database that refuses a write does.
+    pub(crate) async fn refuse(
+        pool: &PgPool,
+        table: &str,
+        operation: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION ou_test_refuse() RETURNS trigger LANGUAGE plpgsql AS \
+             'BEGIN RAISE EXCEPTION ''refused by the test''; END'",
+        )
+        .execute(pool)
+        .await?;
+        sqlx::query(&format!(
+            "CREATE TRIGGER \"ou_test_refuse_{operation}\" BEFORE {operation} ON \"{table}\" \
+             FOR EACH ROW EXECUTE FUNCTION ou_test_refuse()"
+        ))
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Lets `operation` on `table` through again.
+    pub(crate) async fn allow(
+        pool: &PgPool,
+        table: &str,
+        operation: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(&format!(
+            "DROP TRIGGER \"ou_test_refuse_{operation}\" ON \"{table}\""
+        ))
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_are_encrypted_and_read_as_the_node_release_does() -> Result<(), String> {
+        let settings = test_support::encryption("key-one", Some("key-zero"));
+        let sealed = encrypt_column("apiKey", "value", 500, "key-one")?;
+        assert_eq!(decrypt_stored(Some(&sealed), &settings), "value");
+        let old = ou_crypto::encrypt("older", "key-zero");
+        assert_eq!(decrypt_stored(Some(&old), &settings), "older");
+        // What neither key reads reads as nothing.
+        assert_eq!(decrypt_stored(Some("plain"), &settings), "");
+        assert_eq!(decrypt_stored(None, &settings), "");
+        assert_eq!(encrypt_column("apiKey", "", 500, "key-one")?, "");
+        assert_eq!(
+            encrypt_column("key", &"k".repeat(101), 100, "key-one"),
+            Err(
+                "The value of key can be at most 100 characters long. Shorten it and try again."
+                    .to_string()
+            )
+        );
+        Ok(())
+    }
 
     #[test]
     fn the_host_name_is_the_kernels_then_the_environments() {

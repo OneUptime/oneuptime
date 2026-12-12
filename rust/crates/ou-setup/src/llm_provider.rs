@@ -170,13 +170,17 @@ fn decide(settings: &GlobalLlmProviderSettings, existing: Option<&StoredProvider
     Decision { action, errors }
 }
 
-/// What the seed would do, changing nothing.
+/// What the seed would do, changing nothing: in the database of `pool`,
+/// or in a new one (none), which holds no provider yet.
 pub async fn plan_global_llm_provider(
-    pool: &PgPool,
+    pool: Option<&PgPool>,
     settings: &GlobalLlmProviderSettings,
     encryption: &EncryptionSettings,
 ) -> Result<LlmProviderAction, String> {
-    let existing = find_seeded(pool, encryption).await.map_err(db_error)?;
+    let existing = match pool {
+        Some(pool) => find_seeded(pool, encryption).await.map_err(db_error)?,
+        None => None,
+    };
     Ok(decide(settings, existing.as_ref()).action)
 }
 
@@ -267,6 +271,51 @@ pub async fn seed_global_llm_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{encryption, migrated, TestResult};
+
+    #[tokio::test]
+    async fn a_configuration_that_cannot_be_used_changes_nothing() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let key = encryption("key-one", None);
+        assert_eq!(
+            seed_global_llm_provider(&pool, &settings("NotAType"), &key).await?,
+            LlmProviderAction::Skip
+        );
+        // A provider without what its type needs is seeded, and said to fail.
+        let keyless = GlobalLlmProviderSettings {
+            api_key: String::new(),
+            ..settings("OpenAI")
+        };
+        assert_eq!(
+            seed_global_llm_provider(&pool, &keyless, &key).await?,
+            LlmProviderAction::Create
+        );
+        assert_eq!(
+            plan_global_llm_provider(Some(&pool), &keyless, &key).await?,
+            LlmProviderAction::Unchanged
+        );
+        // An API key too long to store.
+        let long = GlobalLlmProviderSettings {
+            api_key: "k".repeat(501),
+            ..settings("OpenAI")
+        };
+        assert_eq!(
+            seed_global_llm_provider(&pool, &long, &key).await,
+            Err(
+                "The value of apiKey can be at most 500 characters long. Shorten it and try again."
+                    .to_string()
+            )
+        );
+        pool.close().await;
+        assert!(seed_global_llm_provider(&pool, &keyless, &key)
+            .await
+            .is_err());
+        assert!(plan_global_llm_provider(Some(&pool), &keyless, &key)
+            .await
+            .is_err());
+        Ok(())
+    }
 
     fn settings(llm_type: &str) -> GlobalLlmProviderSettings {
         GlobalLlmProviderSettings {

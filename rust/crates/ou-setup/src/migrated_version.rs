@@ -111,6 +111,53 @@ pub async fn record_migrated_version(pool: &PgPool, version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestResult;
+    use ou_testkit::TestPgDatabase;
+
+    #[tokio::test]
+    async fn the_migrated_version_is_read_and_written_with_care() -> TestResult {
+        ou_testkit::trace_everything();
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        // No GlobalConfig yet: none, quietly.
+        assert_eq!(read_migrated_version(&pool).await, None);
+        // A GlobalConfig without the column: none, quietly; writing to it is only logged.
+        sqlx::query("CREATE TABLE \"GlobalConfig\" (\"_id\" uuid)")
+            .execute(&pool)
+            .await?;
+        assert_eq!(read_migrated_version(&pool).await, None);
+        assert!(!record_migrated_version(&pool, "18.8.0").await);
+
+        sqlx::query("ALTER TABLE \"GlobalConfig\" ADD COLUMN \"lastMigratedVersion\" varchar")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO \"GlobalConfig\" VALUES ($1, ' 18.8.0 ')")
+            .bind(Uuid::nil())
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            read_migrated_version(&pool).await.as_deref(),
+            Some("18.8.0")
+        );
+        // Never an older version, or none, over a newer one.
+        assert!(!record_migrated_version(&pool, "18.7.0").await);
+        assert!(!record_migrated_version(&pool, "unknown").await);
+        // As the Node release compares it: trimmed, so a padded value stays.
+        assert!(!record_migrated_version(&pool, "18.9.0").await);
+        sqlx::query("UPDATE \"GlobalConfig\" SET \"lastMigratedVersion\" = '18.8.0'")
+            .execute(&pool)
+            .await?;
+        assert!(record_migrated_version(&pool, "18.9.0").await);
+        assert_eq!(
+            read_migrated_version(&pool).await.as_deref(),
+            Some("18.9.0")
+        );
+
+        // Any other failure: logged, and none.
+        pool.close().await;
+        assert_eq!(read_migrated_version(&pool).await, None);
+        Ok(())
+    }
 
     #[test]
     fn versions_are_read_as_the_node_release_reads_them() {

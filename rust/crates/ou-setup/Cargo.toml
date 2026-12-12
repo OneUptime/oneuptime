@@ -23,3 +23,8 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
+
+[dev-dependencies]
+async-trait.workspace = true
+ou-db-pg = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true

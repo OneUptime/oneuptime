@@ -16,7 +16,7 @@ use crate::quote_identifier;
 use ou_config::setup::{EncryptionSettings, InstallKind};
 use ou_crypto::{decrypt_strict, encrypt, ENCRYPTED_VALUE_PREFIX};
 use serde::Serialize;
-use sqlx::{Connection, PgPool, Row};
+use sqlx::{PgPool, Row};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -373,21 +373,20 @@ async fn read_stored(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
 }
 
 /// Up to [`KEY_CHECK_SAMPLE_SIZE`] stored encrypted values, and whether every
-/// column could be asked (`readSample`).
-async fn read_sample(pool: &PgPool) -> Result<(Vec<String>, bool), sqlx::Error> {
+/// column could be asked within `budget` (`readSample`).
+async fn read_sample(pool: &PgPool, budget: Duration) -> (Vec<String>, bool) {
     let mut values: Vec<String> = Vec::new();
     let mut is_complete = true;
-    let deadline = Instant::now() + KEY_CHECK_SAMPLE_TIME_BUDGET;
-    let mut conn = pool.acquire().await?;
+    let deadline = Instant::now() + budget;
     for (table, column) in sample_columns() {
         if values.len() >= KEY_CHECK_SAMPLE_SIZE {
             break;
         }
-        if Instant::now() > deadline {
+        if Instant::now() >= deadline {
             is_complete = false;
             break;
         }
-        match sample_column(&mut conn, table, column).await {
+        match sample_column(pool, table, column).await {
             Ok(found) => values.extend(found),
             Err(err) => {
                 is_complete = false;
@@ -399,15 +398,18 @@ async fn read_sample(pool: &PgPool) -> Result<(Vec<String>, bool), sqlx::Error> 
         }
     }
     values.truncate(KEY_CHECK_SAMPLE_SIZE);
-    Ok((values, is_complete))
+    (values, is_complete)
 }
 
+/// Up to [`KEY_CHECK_SAMPLE_PER_COLUMN`] encrypted values of `table`.`column`,
+/// each column in a transaction of its own that waits at most
+/// [`KEY_CHECK_SAMPLE_STATEMENT_TIMEOUT_MS`].
 async fn sample_column(
-    conn: &mut sqlx::PgConnection,
+    pool: &PgPool,
     table: &str,
     column: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
-    let mut tx = conn.begin().await?;
+    let mut tx = pool.begin().await?;
     sqlx::query(&format!(
         "SET LOCAL statement_timeout = {KEY_CHECK_SAMPLE_STATEMENT_TIMEOUT_MS}"
     ))
@@ -429,16 +431,11 @@ async fn sample_column(
 
 /// What a sample says of the key, or why none could be read.
 async fn sample_or_unknown(pool: &PgPool, settings: &EncryptionSettings) -> KeyCheckResult {
-    match read_sample(pool).await {
-        Ok((values, is_complete)) if values.is_empty() && !is_complete => {
-            KeyCheckResult::unknown("no stored value could be read to sample".to_string())
-        }
-        Ok((values, _)) => judge_sample(&values, settings),
-        Err(err) => KeyCheckResult::unknown(format!(
-            "stored values could not be sampled: {}",
-            reason_of(&err.to_string())
-        )),
+    let (values, is_complete) = read_sample(pool, KEY_CHECK_SAMPLE_TIME_BUDGET).await;
+    if values.is_empty() && !is_complete {
+        return KeyCheckResult::unknown("no stored value could be read to sample".to_string());
     }
+    judge_sample(&values, settings)
 }
 
 /// Writes `check_value` down unless a check is stored, and reads back the
@@ -493,9 +490,9 @@ async fn check(
         Ok(Some(written)) => {
             let result = read_stored_check(&written, settings);
             if result.verdict == Verdict::Matches {
+                let read = sampled.sample.map_or(0, |sample| sample.read);
                 tracing::info!(
-                    "ENCRYPTION_SECRET reads the {} stored values sampled, so it is written down as the key this database is encrypted with (the InstanceEncryptionKeyCheck table). OneUptime checks it at every start from now on.",
-                    sampled.sample.map_or(0, |sample| sample.read)
+                    "ENCRYPTION_SECRET reads the {read} stored values sampled, so it is written down as the key this database is encrypted with (the InstanceEncryptionKeyCheck table). OneUptime checks it at every start from now on."
                 );
             }
             (result, true)
@@ -643,6 +640,339 @@ async fn end_rotation(pool: &PgPool, rotation_check: &str) -> Result<Option<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{allow, encryption, migrated, node_fixture, refuse, TestResult};
+    use ou_testkit::TestPgDatabase;
+    use serde_json::Value;
+
+    #[test]
+    fn the_check_the_node_release_wrote_is_read_with_its_key() -> TestResult {
+        let fixture = node_fixture()?;
+        let stored = fixture["runs"][0]["rows"]["instanceEncryptionKeyChecks"][0]["keyCheck"]
+            .as_str()
+            .unwrap_or_default();
+        let secret = fixture["encryptionSecret"].as_str().unwrap_or_default();
+        assert_eq!(
+            read_stored_check(stored, &encryption(secret, None)).verdict,
+            Verdict::Matches
+        );
+        assert_eq!(
+            read_stored_check(stored, &encryption("another key", None)).verdict,
+            Verdict::DoesNotMatch
+        );
+        Ok(())
+    }
+
+    async fn stored_check(pool: &PgPool) -> Result<Option<Value>, sqlx::Error> {
+        sqlx::query_scalar("SELECT row_to_json(k) FROM \"InstanceEncryptionKeyCheck\" k")
+            .fetch_optional(pool)
+            .await
+    }
+
+    #[tokio::test]
+    async fn the_key_is_written_down_at_the_first_start_and_checked_at_every_other() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let key = encryption("key-one", None);
+        // A dry run says what it would do, and writes nothing.
+        let planned = check_at_boot(&pool, &key, InstallKind::Unknown, true).await?;
+        assert_eq!(planned.result.verdict, Verdict::SampleMatches);
+        assert!(planned.wrote_check);
+        assert_eq!(planned.rotation, None);
+        assert_eq!(stored_check(&pool).await?, None);
+
+        // A stored value the key reads is sampled.
+        sqlx::query("UPDATE \"GlobalConfig\" SET \"smtpPassword\" = $1")
+            .bind(encrypt("smtp", "key-one"))
+            .execute(&pool)
+            .await?;
+        let first = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
+        assert_eq!(first.result.verdict, Verdict::Matches);
+        assert!(first.wrote_check);
+        assert_eq!(first.rotation, Some(RotationEndOutcome::NothingToEnd));
+        let row = stored_check(&pool).await?.unwrap_or_default();
+        assert_eq!(row["version"], 1);
+        assert_eq!(row["rotationKeyCheck"], Value::Null);
+        assert_eq!(row["_id"], Uuid::nil().to_string());
+        assert!(reads_check(
+            row["keyCheck"].as_str().unwrap_or_default(),
+            "key-one"
+        ));
+
+        let again = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
+        assert_eq!(again.result.verdict, Verdict::Matches);
+        assert!(!again.wrote_check);
+
+        // Another key is refused, unless that is allowed.
+        let wrong = encryption("key-two", None);
+        let refused =
+            check_at_boot(&pool, &wrong, InstallKind::DockerComposeQuickstart, false).await;
+        assert_eq!(
+            refused.err(),
+            Some(format!(
+                "{ENCRYPTION_SECRET_MISMATCH_PROBLEM} OneUptime did not start."
+            ))
+        );
+        let allowed = check_at_boot(
+            &pool,
+            &EncryptionSettings {
+                allow_mismatch: true,
+                ..wrong
+            },
+            InstallKind::Unknown,
+            false,
+        )
+        .await?;
+        assert_eq!(allowed.result.verdict, Verdict::DoesNotMatch);
+        assert_eq!(allowed.rotation, None);
+
+        // The key it replaces reads it while a rotation is under way.
+        let rotating = encryption("key-two", Some("key-one"));
+        let rotated = check_at_boot(&pool, &rotating, InstallKind::Unknown, false).await?;
+        assert_eq!(rotated.result.verdict, Verdict::Matches);
+        assert_eq!(rotated.rotation, Some(RotationEndOutcome::PreviousKeySet));
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_sample_that_does_not_read_is_said_and_never_written_down() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        sqlx::query("UPDATE \"GlobalConfig\" SET \"smtpPassword\" = $1, \"twilioAuthToken\" = $2")
+            .bind(encrypt("smtp", "key-one"))
+            .bind(encrypt("twilio", "key-zero"))
+            .execute(&pool)
+            .await?;
+        let report = check_at_boot(
+            &pool,
+            &encryption("key-one", None),
+            InstallKind::Unknown,
+            false,
+        )
+        .await?;
+        assert_eq!(report.result.verdict, Verdict::SampleDoesNotMatch);
+        assert_eq!(
+            report.result.sample,
+            Some(SampleCount { read: 1, unread: 1 })
+        );
+        assert!(!report.wrote_check);
+        // While a rotation is under way, a sample the keys read is not written down either.
+        let rotating = check_at_boot(
+            &pool,
+            &encryption("key-one", Some("key-zero")),
+            InstallKind::Unknown,
+            false,
+        )
+        .await?;
+        assert_eq!(rotating.result.verdict, Verdict::SampleMatches);
+        assert!(!rotating.wrote_check);
+        assert_eq!(stored_check(&pool).await?, None);
+
+        // Out of time before the first column: nothing could be read.
+        let (values, is_complete) = read_sample(&pool, Duration::ZERO).await;
+        assert!(values.is_empty() && !is_complete);
+
+        // Three a column, and at most twelve.
+        sqlx::query(
+            "DO $body$ DECLARE c record; BEGIN \
+               FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = '\"GlobalConfig\"'::regclass AND contype = 'u' LOOP \
+                 EXECUTE format('ALTER TABLE \"GlobalConfig\" DROP CONSTRAINT %I', c.conname); \
+               END LOOP; \
+             END $body$",
+        )
+        .execute(&pool)
+        .await?;
+        for _ in 0..2 {
+            sqlx::query(
+                "INSERT INTO \"GlobalConfig\" SELECT (jsonb_populate_record(NULL::\"GlobalConfig\", to_jsonb(g) || jsonb_build_object('_id', uuid_generate_v4()))).* FROM \"GlobalConfig\" g LIMIT 1",
+            )
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE \"GlobalConfig\" SET \"smtpPassword\" = $1, \"smtpClientSecret\" = $1, \"twilioAuthToken\" = $1, \"callAndSmsGatewaySecret\" = $1, \"smsProviderSecrets\" = $1",
+        )
+        .bind(encrypt("value", "key-one"))
+        .execute(&pool)
+        .await?;
+        let (values, is_complete) = read_sample(&pool, KEY_CHECK_SAMPLE_TIME_BUDGET).await;
+        assert_eq!(values.len(), KEY_CHECK_SAMPLE_SIZE);
+        assert!(is_complete);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_database_that_cannot_be_asked_is_said_and_not_refused() -> TestResult {
+        ou_testkit::trace_everything();
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let key = encryption("key-one", None);
+        // No table for the check.
+        let unread = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
+        assert_eq!(unread.result.verdict, Verdict::Unknown);
+        assert!(unread
+            .result
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason
+                .starts_with("the InstanceEncryptionKeyCheck table could not be read: ")));
+        // The table, and no table to sample.
+        sqlx::query(
+            "CREATE TABLE \"InstanceEncryptionKeyCheck\" (\"_id\" uuid PRIMARY KEY, \"keyCheck\" varchar(500) NOT NULL, \"rotationKeyCheck\" varchar(500), \"version\" integer NOT NULL)",
+        )
+        .execute(&pool)
+        .await?;
+        let unsampled = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
+        assert_eq!(
+            unsampled.result.reason.as_deref(),
+            Some("no stored value could be read to sample")
+        );
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_check_that_cannot_be_written_or_read_back_is_said() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let key = encryption("key-one", None);
+        refuse(&pool, "InstanceEncryptionKeyCheck", "INSERT").await?;
+        let unwritten = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
+        assert_eq!(unwritten.result.verdict, Verdict::Unknown);
+        assert!(unwritten
+            .result
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("the check could not be written: ")));
+        assert!(!unwritten.wrote_check);
+        allow(&pool, "InstanceEncryptionKeyCheck", "INSERT").await?;
+
+        // A check that reads back empty.
+        sqlx::query(
+            "CREATE FUNCTION ou_test_blank() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN NEW.\"keyCheck\" := ''; RETURN NEW; END $body$",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE TRIGGER ou_test_blank BEFORE INSERT ON \"InstanceEncryptionKeyCheck\" FOR EACH ROW EXECUTE FUNCTION ou_test_blank()",
+        )
+        .execute(&pool)
+        .await?;
+        let unread = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
+        assert_eq!(
+            unread.result.reason.as_deref(),
+            Some("the check could not be read back after it was written")
+        );
+        assert!(unread.wrote_check);
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_finished_rotation_is_ended_once() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let key = encryption("key-two", None);
+        // No check yet: no rotation either.
+        assert_eq!(
+            end_rotation_if_over(&pool, &key).await,
+            RotationEndOutcome::NothingToEnd
+        );
+        let new_check = encrypt(ENCRYPTION_KEY_CHECK_TEXT, "key-two");
+        sqlx::query(
+            "INSERT INTO \"InstanceEncryptionKeyCheck\" (\"_id\", \"keyCheck\", \"version\") VALUES ($1, $2, 1)",
+        )
+        .bind(Uuid::nil())
+        .bind(&new_check)
+        .execute(&pool)
+        .await?;
+        let set_rotation = "UPDATE \"InstanceEncryptionKeyCheck\" SET \"rotationKeyCheck\" = $1";
+        let list = "INSERT INTO \"EncryptionSecretPendingRehash\" (\"version\", \"credentialTable\", \"credentialColumn\", \"credentialId\") VALUES (1, 'User', 'password', uuid_generate_v4())";
+
+        // Nothing listed: said as info.
+        sqlx::query(set_rotation)
+            .bind(&new_check)
+            .execute(&pool)
+            .await?;
+        let ended = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
+        assert_eq!(ended.rotation, Some(RotationEndOutcome::Ended));
+        // Values still listed: forgotten, and warned of.
+        sqlx::query(set_rotation)
+            .bind(&new_check)
+            .execute(&pool)
+            .await?;
+        sqlx::query(list).execute(&pool).await?;
+        assert_eq!(
+            end_rotation_if_over(&pool, &key).await,
+            RotationEndOutcome::Ended
+        );
+        let listed: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM \"EncryptionSecretPendingRehash\"")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(listed, 0);
+        let check: Option<String> =
+            sqlx::query_scalar("SELECT \"rotationKeyCheck\" FROM \"InstanceEncryptionKeyCheck\"")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(check, None);
+        assert_eq!(
+            end_rotation_if_over(&pool, &key).await,
+            RotationEndOutcome::NothingToEnd
+        );
+        // A rotation check the key does not read is no finished rotation.
+        sqlx::query(set_rotation)
+            .bind(encrypt(ENCRYPTION_KEY_CHECK_TEXT, "key-one"))
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            end_rotation_if_over(&pool, &key).await,
+            RotationEndOutcome::NothingToEnd
+        );
+
+        // Another process ended it first.
+        sqlx::query(set_rotation)
+            .bind(&new_check)
+            .execute(&pool)
+            .await?;
+        assert_eq!(end_rotation(&pool, "another check").await?, None);
+        sqlx::query(
+            "CREATE FUNCTION ou_test_skip() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN RETURN NULL; END $body$",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE TRIGGER ou_test_skip BEFORE UPDATE ON \"InstanceEncryptionKeyCheck\" FOR EACH ROW EXECUTE FUNCTION ou_test_skip()",
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(
+            end_rotation_if_over(&pool, &key).await,
+            RotationEndOutcome::EndedElsewhere
+        );
+        sqlx::query("DROP TRIGGER ou_test_skip ON \"InstanceEncryptionKeyCheck\"")
+            .execute(&pool)
+            .await?;
+
+        // What cannot be done is tried again at the next start.
+        sqlx::query("DROP TABLE \"EncryptionSecretPendingRehash\"")
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            end_rotation_if_over(&pool, &key).await,
+            RotationEndOutcome::Failed
+        );
+        sqlx::query("DROP TABLE \"InstanceEncryptionKeyCheck\"")
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            end_rotation_if_over(&pool, &key).await,
+            RotationEndOutcome::Failed
+        );
+        pool.close().await;
+        Ok(())
+    }
 
     fn settings(secret: &str, previous: Option<&str>) -> EncryptionSettings {
         EncryptionSettings {

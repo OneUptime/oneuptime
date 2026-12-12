@@ -100,6 +100,57 @@ pub async fn record_schema_migrations_ran(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{migrated, node_fixture, TestResult};
+    use serde_json::Value;
+
+    #[test]
+    fn the_change_log_says_what_the_node_release_says_of_the_baseline() -> TestResult {
+        let fixture = node_fixture()?;
+        let event = &fixture["runs"][0]["rows"]["instanceChangeEvents"][0];
+        let applied: Vec<String> = ou_db_pg::Baseline::embedded()?
+            .typeorm_migrations()
+            .iter()
+            .map(|migration| migration.name.clone())
+            .collect();
+        let migrations = instance_change_names(&applied);
+        assert_eq!(event["kind"], "migrations-ran");
+        assert_eq!(
+            event["summary"],
+            migrations_ran_summary(&migrations, applied.len())
+        );
+        assert_eq!(event["metadata"]["migrationCount"], applied.len());
+        assert_eq!(event["metadata"]["migrations"], json!(migrations));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_migrations_that_ran_are_written_to_the_change_log() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        assert!(!record_schema_migrations_ran(&pool, &[], "18.8.0").await);
+        assert!(record_schema_migrations_ran(&pool, &names(&["A1", "B2"]), "18.8.0").await);
+        let row: Value = sqlx::query_scalar(
+            "SELECT row_to_json(e) FROM \"InstanceChangeEvent\" e WHERE \"kind\" = 'migrations-ran'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(row["summary"], "2 schema migrations ran: A1, B2.");
+        assert_eq!(
+            row["metadata"],
+            json!({"migrations": ["A1", "B2"], "migrationCount": 2})
+        );
+        assert_eq!(row["appVersion"], "18.8.0");
+        assert_eq!(row["actorUserId"], Value::Null);
+        assert_eq!(row["dedupeKey"], Value::Null);
+        assert_eq!(row["version"], 1);
+
+        sqlx::query("DROP TABLE \"InstanceChangeEvent\"")
+            .execute(&pool)
+            .await?;
+        assert!(!record_schema_migrations_ran(&pool, &names(&["C3"]), "18.8.0").await);
+        pool.close().await;
+        Ok(())
+    }
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()

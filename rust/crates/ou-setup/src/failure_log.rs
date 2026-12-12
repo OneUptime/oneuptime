@@ -59,16 +59,15 @@ fn keyword_pattern() -> Option<&'static Regex> {
 fn replace_all(text: &str, pattern: &Regex, replace: fn(&str, &str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for caps in pattern.captures_iter(text) {
-        // Every match has its first group: each pattern's starts it.
-        if let (Some(whole), Some(first)) = (caps.get_match(), caps.get_group(1)) {
-            let second = caps
-                .get_group(2)
-                .map_or("", |span| &text[span.start..span.end]);
-            out.push_str(&text[last..whole.start()]);
-            out.push_str(&replace(&text[first.start..first.end], second));
-            last = whole.end();
-        }
+    // Every match has its first group: each pattern's starts it.
+    let matches = pattern
+        .captures_iter(text)
+        .filter_map(|caps| Some((caps.get_match()?, caps.get_group(1)?, caps.get_group(2))));
+    for (whole, first, second) in matches {
+        let second = second.map_or("", |span| &text[span.start..span.end]);
+        out.push_str(&text[last..whole.start()]);
+        out.push_str(&replace(&text[first.start..first.end], second));
+        last = whole.end();
     }
     out.push_str(&text[last..]);
     out
@@ -86,14 +85,20 @@ fn redact_keyword(keyword: &str, separator: &str) -> String {
 /// string's password and a `password=`, `token:` or `api_key=` value
 /// (`scrubMigrationErrorText`).
 pub fn scrub_migration_error_text(text: &str) -> String {
-    let mut scrubbed = text.to_string();
-    if let Some(pattern) = connection_string_pattern() {
-        scrubbed = replace_all(&scrubbed, pattern, redact_connection_string);
+    let scrubbed = scrub(
+        text.to_string(),
+        connection_string_pattern(),
+        redact_connection_string,
+    );
+    scrub(scrubbed, keyword_pattern(), redact_keyword)
+}
+
+/// `text` with what `pattern` matches redacted; as it is without one.
+fn scrub(text: String, pattern: Option<&Regex>, redact: fn(&str, &str) -> String) -> String {
+    match pattern {
+        Some(pattern) => replace_all(&text, pattern, redact),
+        None => text,
     }
-    if let Some(pattern) = keyword_pattern() {
-        scrubbed = replace_all(&scrubbed, pattern, redact_keyword);
-    }
-    scrubbed
 }
 
 /// What an error says in a record: scrubbed, and cut to `max` characters.
@@ -158,6 +163,71 @@ pub async fn clear_migration_failures(pool: &PgPool, name: &str, kind: Migration
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{migrated, TestResult};
+    use serde_json::Value;
+
+    #[tokio::test]
+    async fn failures_are_recorded_and_forgotten() -> TestResult {
+        ou_testkit::trace_everything();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        assert!(
+            record_migration_failure(
+                &pool,
+                "SeedBundledGlobalRunner",
+                MigrationFailureType::StartupMigration,
+                "it broke: password=hunter2",
+                "18.8.0",
+            )
+            .await
+        );
+        let row: Value = sqlx::query_scalar(
+            "SELECT row_to_json(f) FROM \"MigrationFailure\" f WHERE \"migrationName\" = 'SeedBundledGlobalRunner'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(row["migrationType"], "StartupMigration");
+        assert_eq!(row["errorMessage"], "it broke: password=***REDACTED***");
+        assert_eq!(row["errorStack"], Value::Null);
+        assert_eq!(row["appVersion"], "18.8.0");
+        assert_eq!(row["hostName"], crate::host_name());
+        assert_eq!(row["version"], 1);
+
+        // Another kind of failure of the same name stays.
+        clear_migration_failures(
+            &pool,
+            "SeedBundledGlobalRunner",
+            MigrationFailureType::DataMigration,
+        )
+        .await;
+        clear_migration_failures(
+            &pool,
+            "SeedBundledGlobalRunner",
+            MigrationFailureType::StartupMigration,
+        )
+        .await;
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM \"MigrationFailure\"")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(left, 0);
+
+        // Without the table, said and gone on with.
+        sqlx::query("DROP TABLE \"MigrationFailure\"")
+            .execute(&pool)
+            .await?;
+        assert!(
+            !record_migration_failure(
+                &pool,
+                "X",
+                MigrationFailureType::DataMigration,
+                "e",
+                "18.8.0"
+            )
+            .await
+        );
+        clear_migration_failures(&pool, "X", MigrationFailureType::DataMigration).await;
+        pool.close().await;
+        Ok(())
+    }
 
     #[test]
     fn credentials_are_taken_out_of_errors_as_the_node_release_takes_them() {
@@ -183,6 +253,10 @@ mod tests {
             "nothing to hide"
         );
         assert_eq!(describe_error("password=x yz", 12), "password=***");
+        assert_eq!(
+            scrub("password=x".to_string(), None, redact_keyword),
+            "password=x"
+        );
         assert_eq!(
             MigrationFailureType::PostgresSchema.as_str(),
             "PostgresSchema"
