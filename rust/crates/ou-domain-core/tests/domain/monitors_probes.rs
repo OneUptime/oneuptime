@@ -7,15 +7,20 @@ use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput, TimelineDeleteResult, UptimeSummary,
     MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE, MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
 };
+use ou_domain_core::monitors_probes::{
+    PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
+};
 use ou_domain_core::{
-    CoreDomainConfig, CoreStore, DomainError, MonitorGroupRecord, MonitorRecord,
+    AuditLogEntry, CoreDomainConfig, CoreStore, DomainError, MonitorGroupRecord, MonitorRecord,
     MonitorStatusTimelineRow, MonitorTemplateChangeRecord, MonitorTemplateRecord,
+    PacketCaptureRecord, ProbeRecord, StoredFileRecord,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 const NO_ACCESS: &str = "You do not have access to this project.";
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
+const MASTER_ONLY: &str = "Master administrator access is required.";
 
 const MONITOR: &str = "21000000-0000-4000-8000-000000000001";
 const SECOND_MONITOR: &str = "21000000-0000-4000-8000-000000000002";
@@ -33,6 +38,20 @@ const STOPPED_CHANGE: &str = "24000000-0000-4000-8000-000000000002";
 const OTHER_TEMPLATES_CHANGE: &str = "24000000-0000-4000-8000-000000000003";
 const FOREIGN_CHANGE: &str = "24000000-0000-4000-8000-000000000009";
 const RULE: &str = "25000000-0000-4000-8000-000000000001";
+
+const PROJECT_PROBE: &str = "31000000-0000-4000-8000-000000000001";
+const GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000002";
+const OTHER_GLOBAL_PROBE: &str = "31000000-0000-4000-8000-000000000003";
+const FOREIGN_PROBE: &str = "31000000-0000-4000-8000-000000000009";
+
+const CAPTURE: &str = "32000000-0000-4000-8000-000000000001";
+const RUNNING_CAPTURE: &str = "32000000-0000-4000-8000-000000000002";
+const PENDING_CAPTURE: &str = "32000000-0000-4000-8000-000000000003";
+const FOREIGN_CAPTURE: &str = "32000000-0000-4000-8000-000000000009";
+const PCAP_FILE: &str = "33000000-0000-4000-8000-000000000001";
+const FOREIGN_PCAP_FILE: &str = "33000000-0000-4000-8000-000000000009";
+/// The first bytes of a pcap file, little-endian.
+const PCAP_BYTES: [u8; 4] = [0xd4, 0xc3, 0xb2, 0xa1];
 
 const GROUP: &str = "22000000-0000-4000-8000-000000000001";
 const EMPTY_GROUP: &str = "22000000-0000-4000-8000-000000000002";
@@ -325,6 +344,94 @@ async fn assert_names_a_group_of_the_project(fx: &Fixture, verb: Verb, route: &s
             .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
     }
     Ok(())
+}
+
+fn probe(id: &str, project: Option<&str>, name: &str, is_global: bool) -> ProbeRecord {
+    ProbeRecord {
+        id: id.to_string(),
+        project_id: project.map(str::to_string),
+        name: name.to_string(),
+        is_global_probe: is_global,
+        connection_status: "Connected".to_string(),
+        device_poll_capacity: 100,
+        active_device_polls: 12,
+        self_checks: vec![json!({ "check": "icmp", "ok": true })],
+        key_refusal: None,
+        recent_problems: vec![json!({ "level": "warn", "message": "slow DNS" })],
+    }
+}
+
+/// `PROJECT_PROBE`, `PROJECT`'s own; `FOREIGN_PROBE`, `OTHER_PROJECT`'s;
+/// and two global probes, `GLOBAL_PROBE` and `OTHER_GLOBAL_PROBE`, which
+/// has lost its connection.
+fn seed_probes(fx: &Fixture) {
+    fx.store.insert_probe(ProbeRecord {
+        key_refusal: Some(json!({ "at": "2026-01-01T00:00:00Z", "fromAddress": "10.0.0.9" })),
+        ..probe(PROJECT_PROBE, Some(PROJECT), "Office", false)
+    });
+    fx.store
+        .insert_probe(probe(FOREIGN_PROBE, Some(OTHER_PROJECT), "Theirs", false));
+    fx.store
+        .insert_probe(probe(GLOBAL_PROBE, None, "US East", true));
+    fx.store.insert_probe(ProbeRecord {
+        connection_status: "Disconnected".to_string(),
+        active_device_polls: 0,
+        ..probe(OTHER_GLOBAL_PROBE, None, "EU West", true)
+    });
+}
+
+fn pcap_file(id: &str, project: Option<&str>, name: &str) -> StoredFileRecord {
+    StoredFileRecord {
+        id: id.to_string(),
+        project_id: project.map(str::to_string),
+        uploader_user_id: None,
+        image_access_token: None,
+        is_public: false,
+        is_icon: false,
+        name: name.to_string(),
+        mime_type: "application/vnd.tcpdump.pcap".to_string(),
+        bytes: PCAP_BYTES.to_vec(),
+        readable_record_project_ids: Vec::new(),
+    }
+}
+
+fn capture(id: &str, project: &str, status: &str, file: Option<&str>) -> PacketCaptureRecord {
+    PacketCaptureRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: "eth0 capture".to_string(),
+        interface_name: "eth0".to_string(),
+        bpf_filter: "tcp port 443".to_string(),
+        probe_id: PROJECT_PROBE.to_string(),
+        network_device_id: None,
+        status: status.to_string(),
+        packet_count: 150,
+        file_id: file.map(str::to_string),
+    }
+}
+
+/// `CAPTURE`, completed, with its file `PCAP_FILE`; a running and a
+/// pending capture; and `FOREIGN_CAPTURE`, completed, in `OTHER_PROJECT`.
+fn seed_captures(fx: &Fixture) {
+    fx.store
+        .insert_file(pcap_file(PCAP_FILE, Some(PROJECT), "capture.pcap"));
+    fx.store.insert_file(pcap_file(
+        FOREIGN_PCAP_FILE,
+        Some(OTHER_PROJECT),
+        "theirs.pcap",
+    ));
+    fx.store
+        .insert_packet_capture(capture(CAPTURE, PROJECT, "Completed", Some(PCAP_FILE)));
+    fx.store
+        .insert_packet_capture(capture(RUNNING_CAPTURE, PROJECT, "Running", None));
+    fx.store
+        .insert_packet_capture(capture(PENDING_CAPTURE, PROJECT, "Pending", None));
+    fx.store.insert_packet_capture(capture(
+        FOREIGN_CAPTURE,
+        OTHER_PROJECT,
+        "Completed",
+        Some(FOREIGN_PCAP_FILE),
+    ));
 }
 
 async fn stored_monitor(fx: &Fixture, id: &str) -> Res<MonitorRecord> {
@@ -1752,4 +1859,247 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
         &format!("/api/monitor-group/turn-monitoring-on/{GROUP}"),
     )
     .await
+}
+
+// ============================================================================
+// ProbeAPI
+// ============================================================================
+
+/// Not ported from Node yet: the global probes, with their name and
+/// connection, for anyone signed in (Node pages them and answers the
+/// fields the caller selects).
+#[tokio::test]
+async fn anyone_signed_in_lists_the_global_probes() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = "/api/probe/global-probes";
+    for caller in [fx.post(uri).bearer(&fx.outsider), fx.post(uri).as_api_key()] {
+        let reply = caller.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json["count"], 2);
+        let mut data = reply.json["data"].as_array().ok_or("no data")?.clone();
+        data.sort_by_key(|p| p["id"].to_string());
+        assert_eq!(
+            data,
+            [
+                json!({ "id": GLOBAL_PROBE, "name": "US East", "connectionStatus": "Connected" }),
+                json!({
+                    "id": OTHER_GLOBAL_PROBE,
+                    "name": "EU West",
+                    "connectionStatus": "Disconnected",
+                }),
+            ]
+        );
+    }
+    fx.post(uri)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    Ok(())
+}
+
+/// Not ported from Node yet: a stand-in that lists the global probes and
+/// the project's own, with their device polls (Node answers whether
+/// OneUptime hands the probes their work).
+#[tokio::test]
+async fn work_status_lists_the_probes_the_project_can_use() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = "/api/probe/work-status";
+    let reply = fx.get(uri).as_member().send().await?;
+    reply.assert_ok();
+    let mut probes = reply.json["probes"].as_array().ok_or("no probes")?.clone();
+    probes.sort_by_key(|p| p["probeId"].to_string());
+    assert_eq!(
+        probes,
+        [
+            json!({
+                "probeId": PROJECT_PROBE, "name": "Office",
+                "connectionStatus": "Connected", "activeDevicePolls": 12,
+            }),
+            json!({
+                "probeId": GLOBAL_PROBE, "name": "US East",
+                "connectionStatus": "Connected", "activeDevicePolls": 12,
+            }),
+            json!({
+                "probeId": OTHER_GLOBAL_PROBE, "name": "EU West",
+                "connectionStatus": "Disconnected", "activeDevicePolls": 0,
+            }),
+        ]
+    );
+    assert_needs_a_project_principal(&fx, Verb::Get, uri).await
+}
+
+/// A global probe's recent problems are a master administrator's to read,
+/// with a session: its log lines can name any project's monitors.
+#[tokio::test]
+async fn a_master_administrator_reads_a_global_probes_recent_problems() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_probes(&fx);
+    let uri = format!("/api/probe/{GLOBAL_PROBE}/global-recent-problems");
+    let reply = fx.get(&uri).bearer(&fx.master).send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "probeId": GLOBAL_PROBE,
+            "recentProblems": [{ "level": "warn", "message": "slow DNS" }],
+        })
+    );
+    for id in [PROJECT_PROBE, MISSING] {
+        fx.get(&format!("/api/probe/{id}/global-recent-problems"))
+            .as_master()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Global probe not found.");
+    }
+    fx.get("/api/probe/nope/global-recent-problems")
+        .as_master()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+    fx.get(&uri)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    fx.get(&uri).as_master_api_key().send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Unauthorized: Access token is required.",
+    );
+    for caller in [fx.get(&uri).as_owner(), fx.get(&uri).as_api_key()] {
+        caller
+            .send()
+            .await?
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
+    }
+    Ok(())
+}
+
+// ============================================================================
+// PacketCaptureAPI
+// ============================================================================
+
+/// The capture's file, as base64, once the download is written to the
+/// project's audit log with who took it.
+#[tokio::test]
+async fn a_completed_captures_file_is_downloaded_and_audited() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    let reply = fx.post(&uri).as_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "fileName": "capture.pcap",
+            "fileType": "application/vnd.tcpdump.pcap",
+            "sizeInBytes": 4,
+            "base64": "1MOyoQ==",
+        })
+    );
+    fx.store
+        .insert_file(pcap_file(PCAP_FILE, Some(PROJECT), " "));
+    let reply = fx.post(&uri).as_read_only_api_key().send().await?;
+    assert_eq!(reply.json["fileName"], "packet-capture.pcap");
+    assert_eq!(
+        fx.store.list_audit_logs().await?,
+        [
+            AuditLogEntry {
+                sequence: 1,
+                project_id: PROJECT.to_string(),
+                action: "PacketCapture.Download".to_string(),
+                item_id: CAPTURE.to_string(),
+                actor_type: "User".to_string(),
+                actor_id: Some(OWNER.to_string()),
+                recorded_at_ms: fx.now_ms(),
+            },
+            AuditLogEntry {
+                sequence: 2,
+                project_id: PROJECT.to_string(),
+                action: "PacketCapture.Download".to_string(),
+                item_id: CAPTURE.to_string(),
+                actor_type: "APIKey".to_string(),
+                actor_id: Some("0a000000-0000-4000-8000-0000000000a2".to_string()),
+                recorded_at_ms: fx.now_ms(),
+            },
+        ]
+    );
+    Ok(())
+}
+
+/// A capture with no file of its own project to send is refused as having
+/// none, and nothing is audited; a capture of another project is not found.
+#[tokio::test]
+async fn a_capture_without_a_file_of_its_project_is_not_downloaded() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_captures(&fx);
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000004",
+        PROJECT,
+        "Completed",
+        None,
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000005",
+        PROJECT,
+        "Completed",
+        Some(MISSING),
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000006",
+        PROJECT,
+        "Completed",
+        Some(FOREIGN_PCAP_FILE),
+    ));
+    fx.store.insert_file(pcap_file(
+        "33000000-0000-4000-8000-000000000007",
+        None,
+        "nobodys.pcap",
+    ));
+    fx.store.insert_packet_capture(capture(
+        "32000000-0000-4000-8000-000000000007",
+        PROJECT,
+        "Completed",
+        Some("33000000-0000-4000-8000-000000000007"),
+    ));
+    for id in [
+        RUNNING_CAPTURE,
+        PENDING_CAPTURE,
+        "32000000-0000-4000-8000-000000000004",
+        "32000000-0000-4000-8000-000000000005",
+        "32000000-0000-4000-8000-000000000006",
+        "32000000-0000-4000-8000-000000000007",
+    ] {
+        fx.post(&format!("/api/packet-capture/{id}/download"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_FILE_GONE_MESSAGE);
+    }
+    for id in [FOREIGN_CAPTURE, MISSING] {
+        fx.post(&format!("/api/packet-capture/{id}/download"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, PACKET_CAPTURE_NOT_FOUND_MESSAGE);
+    }
+    fx.post("/api/packet-capture/nope/download")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid packetCaptureId.");
+    assert!(fx.store.list_audit_logs().await?.is_empty());
+
+    let uri = format!("/api/packet-capture/{CAPTURE}/download");
+    fx.post(&uri)
+        .project(PROJECT)
+        .send()
+        .await?
+        .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
+    fx.post(&uri)
+        .bearer(&fx.owner)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Project ID is required.");
+    Ok(())
 }
