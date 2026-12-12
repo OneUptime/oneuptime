@@ -437,14 +437,12 @@ impl IncidentSlaEngine {
             }
         }
 
-        let next = new_status?;
-        if next == sla.status {
-            return None;
-        }
-        Some(IncidentSlaBreachCheck {
-            new_status: next,
-            breach_type,
-        })
+        new_status
+            .filter(|&next| next != sla.status)
+            .map(|next| IncidentSlaBreachCheck {
+                new_status: next,
+                breach_type,
+            })
     }
 
     /// SQL-prefilter equivalent of `IncidentSlaDue.getBreachCheckStatement`:
