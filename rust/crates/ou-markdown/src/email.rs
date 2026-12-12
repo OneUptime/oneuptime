@@ -1272,17 +1272,17 @@ fn decode_named_entity(name: &str) -> Option<char> {
 /// The longest reference read, `&` to `;`: "&#x10FFFF;" and the longest name known.
 const MAX_REFERENCE_LENGTH: usize = 12;
 
-/// The code point the reference at `at` names, and where it ends (just past its `;`). A number
-/// names any code point Unicode has - half of a surrogate pair too - as Node's `characterOf`
-/// reads one.
-fn reference_at(text: &str, at: usize) -> Option<(u32, usize)> {
-    let rest = text.get(at..)?.strip_prefix('&')?;
+/// The code point the reference `text` starts with names, and its length (to just past its
+/// `;`). A number names any code point Unicode has - half of a surrogate pair too - as Node's
+/// `characterOf` reads one.
+fn reference_at(text: &str) -> Option<(u32, usize)> {
+    let rest = text.strip_prefix('&')?;
     let semi = rest
         .bytes()
         .take(MAX_REFERENCE_LENGTH)
         .position(|b| b == b';')?;
     let name = &rest[..semi];
-    let end = at + 1 + semi + 1;
+    let end = 1 + semi + 1;
     let Some(number) = name.strip_prefix('#') else {
         return decode_named_entity(name).map(|c| (u32::from(c), end));
     };
@@ -1313,15 +1313,16 @@ pub fn decode_character_references(text: &str) -> String {
     let mut search = 0;
     while let Some(found) = text[search..].find('&') {
         let at = search + found;
-        let Some((code_point, mut end)) = reference_at(text, at) else {
+        let Some((code_point, length)) = reference_at(&text[at..]) else {
             search = at + 1;
             continue;
         };
+        let mut end = at + length;
         let mut decoded = char::from_u32(code_point);
         if (0xD800..0xDC00).contains(&code_point) {
-            if let Some((low @ 0xDC00..=0xDFFF, low_end)) = reference_at(text, end) {
+            if let Some((low @ 0xDC00..=0xDFFF, low_length)) = reference_at(&text[end..]) {
                 decoded = char::from_u32(0x1_0000 + ((code_point - 0xD800) << 10) + (low - 0xDC00));
-                end = low_end;
+                end += low_length;
             }
         }
         out.push_str(&text[copied..at]);
