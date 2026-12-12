@@ -1060,21 +1060,19 @@ impl EmailSize {
     /// Extracts the record link from email template variables (`detailsUrl` first,
     /// then any `*ViewLink` holding an `http(s)://` URL).
     pub fn get_record_link(vars: &HashMap<String, String>) -> Option<String> {
-        if let Some(details) = vars.get("detailsUrl") {
-            let trimmed = details.trim();
-            if is_allowed_image_http_url(trimmed) {
-                return Some(trimmed.to_owned());
-            }
-        }
-        let mut keys: Vec<&String> = vars.keys().filter(|k| k.ends_with("ViewLink")).collect();
-        keys.sort();
-        for k in keys {
-            let trimmed = vars[k].trim();
-            if is_allowed_image_http_url(trimmed) {
-                return Some(trimmed.to_owned());
-            }
-        }
-        None
+        // Node takes the `*ViewLink` variables in the order they were set, which a HashMap
+        // does not keep: here they go by name.
+        let mut view_links: Vec<(&String, &String)> = vars
+            .iter()
+            .filter(|(name, _)| name.ends_with("ViewLink"))
+            .collect();
+        view_links.sort();
+        vars.get("detailsUrl")
+            .into_iter()
+            .chain(view_links.into_iter().map(|(_, link)| link))
+            .map(|candidate| js_trim(candidate))
+            .find(|link| is_web_address(link))
+            .map(str::to_owned)
     }
 
     /// Turns [`EMAIL_TRUNCATED_TEXT_NOTE_HTML`] phrases into clickable links to `link`.
