@@ -1305,7 +1305,7 @@ impl Evaluator {
                 self.call_builtin_fn(name, args, depth).await
             }
             JsValue::Native(NativeHandle::NativeMethod { receiver, method }) => {
-                self.call_native_method(&receiver, &method, args, depth)
+                self.call_native_method(&receiver, &method, args, Callee::Value(callee))
                     .await
             }
             _ => Err(not_a_function(&source_text(callee))),
@@ -1511,14 +1511,28 @@ impl Evaluator {
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
         match target {
-            JsValue::Native(handle) => self.call_native_method(&handle, method, args, depth).await,
-            JsValue::String(s) => self.call_string_method(&s, method, args),
-            JsValue::Bytes(b) => self.call_bytes_method(&b, method, args),
+            JsValue::Native(handle) => {
+                let callee = Callee::Method(object_expr, method);
+                self.call_native_method(&handle, method, args, callee).await
+            }
+            JsValue::String(s) => {
+                self.call_string_method(&s, method, args, Callee::Method(object_expr, method))
+            }
+            JsValue::Bytes(b) => {
+                self.call_bytes_method(&b, method, args, Callee::Method(object_expr, method))
+            }
             JsValue::Array(arr) => {
                 let mut items = arr.into_inner();
                 let mut mutated = false;
                 let res = self
-                    .call_array_method(&mut items, method, args, &mut mutated, depth)
+                    .call_array_method(
+                        &mut items,
+                        method,
+                        args,
+                        &mut mutated,
+                        depth,
+                        Callee::Method(object_expr, method),
+                    )
                     .await?;
                 if let (true, Some((root, keys))) = (mutated, place) {
                     self.write_place(root, keys, JsValue::array(items), &env)?;
@@ -1562,7 +1576,7 @@ impl Evaluator {
         handle: &NativeHandle,
         method: &str,
         args: Vec<JsValue>,
-        _depth: usize,
+        callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         match handle {
             NativeHandle::Console => {
@@ -1577,9 +1591,7 @@ impl Evaluator {
                         .record_log(cut_to_utf16_units(msg, MAX_LOG_MESSAGE_CHARACTERS));
                     Ok(JsValue::Undefined)
                 } else {
-                    Err(SandboxError::RuntimeError(format!(
-                        "console.{method} is not a function"
-                    )))
+                    Err(callee.not_a_function())
                 }
             }
             NativeHandle::OneUptime => match method {
@@ -1625,9 +1637,7 @@ impl Evaluator {
                     let code = provider.get_code(name)?;
                     Ok(JsValue::string(code))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "oneuptime.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Axios => self.call_axios(method, args).await,
             NativeHandle::Crypto => match method {
@@ -1674,9 +1684,7 @@ impl Evaluator {
                     let val = random_int(min, max)?;
                     Ok(JsValue::Number(val as f64))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "crypto.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Hasher { algorithm, buffer } => match method {
                 "update" => {
@@ -1694,9 +1702,7 @@ impl Evaluator {
                     let data = buffer.lock().clone();
                     Ok(JsValue::string(compute_hash(*algorithm, &data, enc)))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Hash.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Hmac {
                 algorithm,
@@ -1718,9 +1724,7 @@ impl Evaluator {
                     let data = buffer.lock().clone();
                     Ok(JsValue::string(compute_hmac(*algorithm, key, &data, enc)?))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Hmac.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Json => match method {
                 "stringify" => {
@@ -1750,9 +1754,7 @@ impl Evaluator {
                     self.host.memory.check()?;
                     Ok(out)
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "JSON.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::Math => {
                 let n = args.first().map(JsValue::to_number).unwrap_or(f64::NAN);
@@ -1777,9 +1779,7 @@ impl Evaluator {
                         (r as f64) / 1_000_000.0
                     }
                     _ => {
-                        return Err(SandboxError::RuntimeError(format!(
-                            "Math.{method} is not a function"
-                        )));
+                        return Err(callee.not_a_function());
                     }
                 };
                 Ok(JsValue::Number(out))
@@ -1842,9 +1842,7 @@ impl Evaluator {
                     Ok(JsValue::object(out))
                 }
                 "freeze" => Ok(args.into_iter().next().unwrap_or(JsValue::Undefined)),
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Object.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::ArrayNs => match method {
                 "isArray" => Ok(JsValue::Bool(matches!(
@@ -1856,9 +1854,7 @@ impl Evaluator {
                     Some(JsValue::String(s)) => Ok(JsValue::array(self.chars_of(s)?)),
                     _ => Ok(JsValue::array(Vec::new())),
                 },
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Array.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::PromiseNs => match method {
                 "all" => Ok(args
@@ -1869,15 +1865,11 @@ impl Evaluator {
                 "reject" => {
                     Err(self.throw_value(args.into_iter().next().unwrap_or(JsValue::Undefined)))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Promise.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::DateNs => match method {
                 "now" => Ok(JsValue::Number(Utc::now().timestamp_millis() as f64)),
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Date.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
             NativeHandle::BufferNs => match method {
                 "from" => {
@@ -1900,13 +1892,9 @@ impl Evaluator {
                     self.host.memory.ensure_room(bytes.len())?;
                     Ok(JsValue::bytes(bytes))
                 }
-                _ => Err(SandboxError::RuntimeError(format!(
-                    "Buffer.{method} is not a function"
-                ))),
+                _ => Err(callee.not_a_function()),
             },
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Method {method} is not supported on native handle"
-            ))),
+            _ => Err(callee.not_a_function()),
         }
     }
 
@@ -2068,6 +2056,7 @@ impl Evaluator {
         bytes: &[u8],
         method: &str,
         args: Vec<JsValue>,
+        callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         match method {
             "toString" => {
@@ -2079,9 +2068,7 @@ impl Evaluator {
                 self.host.memory.ensure_room(encoded.len())?;
                 Ok(JsValue::string(encoded))
             }
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Buffer.{method} is not a function"
-            ))),
+            _ => Err(callee.not_a_function()),
         }
     }
 
@@ -2125,6 +2112,7 @@ impl Evaluator {
         s: &str,
         method: &str,
         args: Vec<JsValue>,
+        callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         let arg0 = args.first().map(JsValue::to_js_string).unwrap_or_default();
         Ok(match method {
@@ -2219,13 +2207,12 @@ impl Evaluator {
                 JsValue::string(out)
             }
             _ => {
-                return Err(SandboxError::RuntimeError(format!(
-                    "String.{method} is not a function"
-                )));
+                return Err(callee.not_a_function());
             }
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn call_array_method(
         &self,
         arr: &mut Vec<JsValue>,
@@ -2233,6 +2220,7 @@ impl Evaluator {
         args: Vec<JsValue>,
         mutated: &mut bool,
         depth: usize,
+        callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
         match method {
             "push" => {
@@ -2457,9 +2445,7 @@ impl Evaluator {
                 }
                 Ok(JsValue::Undefined)
             }
-            _ => Err(SandboxError::RuntimeError(format!(
-                "Array.{method} is not a function"
-            ))),
+            _ => Err(callee.not_a_function()),
         }
     }
 }
@@ -2705,6 +2691,26 @@ fn spread_not_iterable() -> SandboxError {
         "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function"
             .to_string(),
     )
+}
+
+/// The callee of a call, for naming it as V8 does when it is no function.
+#[derive(Debug, Clone, Copy)]
+enum Callee<'a> {
+    /// `object.method(...)`
+    Method(&'a Expr, &'a str),
+    /// `callee(...)`
+    Value(&'a Expr),
+}
+
+impl Callee<'_> {
+    fn not_a_function(self) -> SandboxError {
+        match self {
+            Self::Method(object, method) => {
+                not_a_function(&format!("{}.{method}", source_text(object)))
+            }
+            Self::Value(callee) => not_a_function(&source_text(callee)),
+        }
+    }
 }
 
 /// The TypeError for calling what is not a function, named as V8 names it.

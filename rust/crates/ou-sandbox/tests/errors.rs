@@ -186,3 +186,42 @@ async fn finally_does_not_outlive_the_run() {
     );
     assert!(result.log_messages.is_empty());
 }
+
+#[tokio::test]
+async fn a_method_nothing_has_is_named_as_v8_names_it() {
+    for (code, message) in [
+        ("JSON.foo();", "JSON.foo is not a function"),
+        ("Math.foo();", "Math.foo is not a function"),
+        ("Object.foo();", "Object.foo is not a function"),
+        ("Array.foo();", "Array.foo is not a function"),
+        ("Promise.foo();", "Promise.foo is not a function"),
+        ("Date.foo();", "Date.foo is not a function"),
+        ("Buffer.foo();", "Buffer.foo is not a function"),
+        ("console.warn('x');", "console.warn is not a function"),
+        ("oneuptime.foo();", "oneuptime.foo is not a function"),
+        ("crypto.foo();", "crypto.foo is not a function"),
+        (
+            "const h = crypto.createHash('sha256'); h.foo();",
+            "h.foo is not a function",
+        ),
+        (
+            "const m = crypto.createHmac('sha256', 'k'); m.foo();",
+            "m.foo is not a function",
+        ),
+        ("'abc'.foo();", "\"abc\".foo is not a function"),
+        ("const s = 'abc'; s.foo();", "s.foo is not a function"),
+        ("const a = [1]; a.foo();", "a.foo is not a function"),
+        (
+            "const b = Buffer.from('a'); b.foo();",
+            "b.foo is not a function",
+        ),
+        ("const f = JSON.foo; f();", "f is not a function"),
+        ("const x = Math; x.foo();", "x.foo is not a function"),
+    ] {
+        let result = run(&format!(
+            "try {{ {code} }} catch (e) {{ return [e.name, e.message]; }}"
+        ))
+        .await;
+        assert_eq!(result.return_value, json!(["TypeError", message]), "{code}");
+    }
+}
