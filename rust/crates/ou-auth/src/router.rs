@@ -12,6 +12,7 @@ pub use crate::store::*;
 use crate::account_links::is_hyphenated_uuid;
 use crate::account_mail::{AccountMailer, UndeliveredAccountMailer};
 use crate::after_answer::AfterAnswer;
+use crate::attempt_limits::{count_attempt, AttemptLimits};
 use crate::crypto_tokens::{
     build_dashboard_private_user_cookies, build_form_private_user_cookies, build_global_sso_cookie,
     build_project_sso_cookie, build_status_page_session_cookies, build_user_logout_cookies,
@@ -66,12 +67,14 @@ use crate::{AuthConfig, AuthError};
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, MethodRouter};
 use axum::{Form, Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
+use ou_security::IdentityRateLimitBucket;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -103,6 +106,10 @@ pub struct IdentityAppState {
     pub mailer: Arc<dyn AccountMailer>,
     /// Work started after an answer has gone (`AfterAnswer`).
     pub after_answer: AfterAnswer,
+    /// What the credential routes' attempts are counted by (Node's
+    /// `IdentityRateLimit`): by default Node's limits, counted in this
+    /// process ([`AttemptLimits::default`]).
+    pub attempt_limits: Arc<AttemptLimits>,
 }
 
 impl IdentityAppState {
@@ -122,12 +129,19 @@ impl IdentityAppState {
             oidc_fetcher,
             mailer: Arc::new(UndeliveredAccountMailer),
             after_answer: AfterAnswer::default(),
+            attempt_limits: Arc::new(AttemptLimits::default()),
         })
     }
 
     /// The same state, delivering account email with `mailer`.
     pub fn with_mailer(mut self, mailer: Arc<dyn AccountMailer>) -> Self {
         self.mailer = mailer;
+        self
+    }
+
+    /// The same state, counting the credential routes' attempts by `limits`.
+    pub fn with_attempt_limits(mut self, limits: AttemptLimits) -> Self {
+        self.attempt_limits = Arc::new(limits);
         self
     }
 }
@@ -139,10 +153,11 @@ impl IdentityAppState {
 /// - `/api/form/private-user/*`
 /// - `/api/user-webauthn/*`
 pub fn build_identity_router(state: Arc<IdentityAppState>) -> Router {
-    let core = identity_core_routes();
-    let status_page = status_page_routes();
-    let dashboard_private = dashboard_private_routes();
-    let form_private = form_private_routes();
+    let limits = &state.attempt_limits;
+    let core = identity_core_routes(limits);
+    let status_page = status_page_routes(limits);
+    let dashboard_private = dashboard_private_routes(limits);
+    let form_private = form_private_routes(limits);
     let webauthn = user_webauthn_routes();
 
     Router::new()
@@ -156,20 +171,50 @@ pub fn build_identity_router(state: Arc<IdentityAppState>) -> Router {
         .with_state(state)
 }
 
-fn identity_core_routes() -> Router<Arc<IdentityAppState>> {
+type IdentityRoute = MethodRouter<Arc<IdentityAppState>>;
+
+/// `route`, counting each attempt against `bucket` before anything else
+/// (Node's `IdentityRateLimit.getMiddleware(bucket)`, the route's first
+/// handler).
+fn limited(
+    route: IdentityRoute,
+    limits: &Arc<AttemptLimits>,
+    bucket: IdentityRateLimitBucket,
+) -> IdentityRoute {
+    route.route_layer(from_fn_with_state(
+        (Arc::clone(limits), bucket),
+        count_attempt,
+    ))
+}
+
+fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
+    use IdentityRateLimitBucket as Bucket;
+    let limited = |route, bucket| limited(route, limits, bucket);
     Router::new()
         // Core authentication & account lifecycle
-        .route("/login", post(handle_login))
-        .route("/login-with-magic-link", post(handle_login_with_magic_link))
-        .route("/signup", post(handle_signup))
-        .route("/sign-up-invitation", post(handle_sign_up_invitation))
+        .route("/login", limited(post(handle_login), Bucket::Login))
+        .route(
+            "/login-with-magic-link",
+            limited(post(handle_login_with_magic_link), Bucket::MagicLink),
+        )
+        .route("/signup", limited(post(handle_signup), Bucket::SignUp))
+        .route(
+            "/sign-up-invitation",
+            limited(post(handle_sign_up_invitation), Bucket::SignUpInvitation),
+        )
         .route(
             "/sign-up-invitation/sso",
-            post(handle_sign_up_invitation_sso),
+            limited(
+                post(handle_sign_up_invitation_sso),
+                Bucket::SignUpInvitation,
+            ),
         )
         .route(
             "/invitation-sso-sign-in",
-            post(handle_invitation_sso_sign_in),
+            limited(
+                post(handle_invitation_sso_sign_in),
+                Bucket::SignUpInvitation,
+            ),
         )
         .route("/forgot-password", post(handle_forgot_password))
         .route("/reset-password", post(handle_reset_password))
@@ -177,36 +222,69 @@ fn identity_core_routes() -> Router<Arc<IdentityAppState>> {
         .route("/verify-email", post(handle_verify_email))
         .route(
             "/resend-verification-email",
-            post(handle_resend_verification_email),
+            limited(
+                post(handle_resend_verification_email),
+                Bucket::VerificationEmailResend,
+            ),
         )
-        .route("/refresh-token", post(handle_refresh_token))
+        .route(
+            "/refresh-token",
+            limited(post(handle_refresh_token), Bucket::RefreshToken),
+        )
         .route("/logout", post(handle_logout))
         // Second factor & Passkeys
-        .route("/verify-totp-auth", post(handle_verify_totp_auth))
-        .route("/verify-webauthn-auth", post(handle_verify_webauthn_auth))
+        .route(
+            "/verify-totp-auth",
+            limited(post(handle_verify_totp_auth), Bucket::TwoFactor),
+        )
+        .route(
+            "/verify-webauthn-auth",
+            limited(post(handle_verify_webauthn_auth), Bucket::TwoFactor),
+        )
         .route(
             "/security-key-sign-in-options",
-            post(handle_security_key_sign_in_options),
+            limited(post(handle_security_key_sign_in_options), Bucket::TwoFactor),
         )
-        .route("/verify-totp-enrolment", post(handle_verify_totp_enrolment))
+        .route(
+            "/verify-totp-enrolment",
+            limited(post(handle_verify_totp_enrolment), Bucket::TwoFactor),
+        )
         .route(
             "/security-key-enrolment-options",
-            post(handle_security_key_enrolment_options),
+            limited(
+                post(handle_security_key_enrolment_options),
+                Bucket::TwoFactor,
+            ),
         )
         .route(
             "/verify-security-key-enrolment",
-            post(handle_verify_security_key_enrolment),
+            limited(
+                post(handle_verify_security_key_enrolment),
+                Bucket::TwoFactor,
+            ),
         )
-        .route("/verify-backup-code", post(handle_verify_backup_code))
+        .route(
+            "/verify-backup-code",
+            limited(post(handle_verify_backup_code), Bucket::BackupCode),
+        )
         .route(
             "/mobile-passkey-enrolment-options",
-            post(handle_mobile_passkey_enrolment_options),
+            limited(
+                post(handle_mobile_passkey_enrolment_options),
+                Bucket::Passkey,
+            ),
         )
-        .route("/passkey-login-options", post(handle_passkey_login_options))
-        .route("/passkey-login", post(handle_passkey_login))
+        .route(
+            "/passkey-login-options",
+            limited(post(handle_passkey_login_options), Bucket::Passkey),
+        )
+        .route(
+            "/passkey-login",
+            limited(post(handle_passkey_login), Bucket::Passkey),
+        )
         .route(
             "/mobile-passkey-exchange",
-            post(handle_mobile_passkey_exchange),
+            limited(post(handle_mobile_passkey_exchange), Bucket::Passkey),
         )
         // First account, sign-in methods, reseller, mobile SSO exchange
         .route("/first-account", post(handle_first_account))
@@ -219,8 +297,14 @@ fn identity_core_routes() -> Router<Arc<IdentityAppState>> {
             "/send-sso-sign-in-links",
             post(handle_send_sso_sign_in_links),
         )
-        .route("/reseller/auth/{resellerid}", post(handle_reseller_auth))
-        .route("/mobile-sso-exchange", post(handle_mobile_sso_exchange))
+        .route(
+            "/reseller/auth/{resellerid}",
+            limited(post(handle_reseller_auth), Bucket::Login),
+        )
+        .route(
+            "/mobile-sso-exchange",
+            limited(post(handle_mobile_sso_exchange), Bucket::MobileSsoExchange),
+        )
         // Active session management
         .route("/sessions", get(handle_list_sessions))
         .route(
@@ -349,9 +433,10 @@ fn identity_core_routes() -> Router<Arc<IdentityAppState>> {
         )
 }
 
-fn status_page_routes() -> Router<Arc<IdentityAppState>> {
+fn status_page_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
+    let bucket = IdentityRateLimitBucket::StatusPageLogin;
     Router::new()
-        .route("/login", post(handle_sp_login))
+        .route("/login", limited(post(handle_sp_login), limits, bucket))
         .route("/logout/{statuspageid}", post(handle_sp_logout))
         .route("/refresh-token/{statuspageid}", post(handle_sp_refresh))
         .route("/forgot-password", post(handle_sp_forgot_password))
@@ -367,9 +452,13 @@ fn status_page_routes() -> Router<Arc<IdentityAppState>> {
         )
 }
 
-fn dashboard_private_routes() -> Router<Arc<IdentityAppState>> {
+fn dashboard_private_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
+    let bucket = IdentityRateLimitBucket::DashboardPrivateUserLogin;
     Router::new()
-        .route("/login/{dashboardId}", post(handle_dash_login))
+        .route(
+            "/login/{dashboardId}",
+            limited(post(handle_dash_login), limits, bucket),
+        )
         .route("/logout/{dashboardId}", post(handle_dash_logout))
         .route("/refresh-token/{dashboardId}", post(handle_dash_refresh))
         .route(
@@ -390,9 +479,13 @@ fn dashboard_private_routes() -> Router<Arc<IdentityAppState>> {
         )
 }
 
-fn form_private_routes() -> Router<Arc<IdentityAppState>> {
+fn form_private_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppState>> {
+    let bucket = IdentityRateLimitBucket::FormPrivateUserLogin;
     Router::new()
-        .route("/login/{formId}", post(handle_form_login))
+        .route(
+            "/login/{formId}",
+            limited(post(handle_form_login), limits, bucket),
+        )
         .route("/logout/{formId}", post(handle_form_logout))
         .route("/refresh-token/{formId}", post(handle_form_refresh))
         .route(
@@ -426,7 +519,7 @@ fn user_webauthn_routes() -> Router<Arc<IdentityAppState>> {
 /// What Express's body parsers leave on `req.body`: a posted form's fields
 /// as text (a field sent more than once as a list, as the `qs` parser lists
 /// it), a JSON body as it is, and no fields (`{}`) for anything else.
-fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, AuthError> {
+pub(crate) fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, AuthError> {
     let content_type = headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

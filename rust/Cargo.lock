@@ -1980,6 +1980,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-http-kit",
+ "ou-security",
  "ou-wire",
  "parking_lot",
  "percent-encoding",

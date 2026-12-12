@@ -7,6 +7,7 @@
 pub mod account_links;
 pub mod account_mail;
 pub mod after_answer;
+pub mod attempt_limits;
 pub mod crypto_tokens;
 pub mod invitation_sso_sign_in;
 pub mod message_page;
