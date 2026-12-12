@@ -538,34 +538,49 @@ async fn loki_push(
         decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, true)?
     };
 
+    // Node answers a body it cannot read in plain text, which clients log.
     let rows = if is_proto {
         decode_loki_proto(&policy.project_id, &decoded)
     } else {
         decode_loki_json(&policy.project_id, &decoded)
     }
-    .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+    .map_err(|msg| {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            msg,
+        )
+            .into_response()
+    })?;
 
     write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// Decodes a JSON push as Node's `LokiPush.parseJson` reads one: a label
+/// value is text, a number or a boolean (as text); an entry is an array
+/// whose second element is its line, and anything else is passed over.
 fn decode_loki_json(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
     let val: Value =
-        serde_json::from_slice(bytes).map_err(|_| "Malformed Loki JSON payload.".to_string())?;
+        serde_json::from_slice(bytes).map_err(|_| "The body is not valid JSON.".to_string())?;
     let streams = val
         .get("streams")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Loki payload requires a streams array.".to_string())?;
-    let now_iso = Utc::now().to_rfc3339();
+        .ok_or_else(|| {
+            r#"The body has no "streams" array. Send {"streams": [{"stream": {...}, "values": [["<unix ns>", "<line>"]]}]}."#
+                .to_string()
+        })?;
+    let now = Utc::now();
+    let now_iso = now.to_rfc3339();
     let mut rows = Vec::new();
 
     for stream in streams {
         let mut labels = Map::new();
         if let Some(obj) = stream.get("stream").and_then(Value::as_object) {
             for (k, v) in obj {
-                if let Some(s) = v.as_str() {
-                    labels.insert(k.clone(), json!(s));
+                if let Some(text) = loki_label_text(v) {
+                    labels.insert(k.clone(), json!(text));
                 }
             }
         }
@@ -575,44 +590,109 @@ fn decode_loki_json(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String
             .and_then(Value::as_str)
             .unwrap_or("INFO")
             .to_ascii_uppercase();
-        if let Some(values) = stream.get("values").and_then(Value::as_array) {
-            for entry in values {
-                if let Some(pair) = entry.as_array() {
-                    let ts_ns = pair
-                        .first()
-                        .and_then(Value::as_str)
-                        .and_then(|s| s.parse::<i64>().ok());
-                    let line = pair.get(1).and_then(Value::as_str).unwrap_or("");
-                    let time = ts_ns
-                        .map(DateTime::from_timestamp_nanos)
-                        .unwrap_or_else(Utc::now)
-                        .to_rfc3339();
-                    rows.push(json!({
-                        "projectId": project_id,
-                        "time": time,
-                        "observedTime": now_iso,
-                        "severityText": sev,
-                        "severityNumber": severity_number_from_text(&sev),
-                        "body": line,
-                        "attributes": labels,
-                        "source": "loki",
-                    }));
-                }
-            }
+        let values = stream.get("values").and_then(Value::as_array);
+        for entry in values.into_iter().flatten() {
+            let Some([time, Value::String(line), ..]) = entry.as_array().map(Vec::as_slice) else {
+                continue;
+            };
+            let time = loki_entry_time(time).unwrap_or(now).to_rfc3339();
+            rows.push(json!({
+                "projectId": project_id,
+                "time": time,
+                "observedTime": now_iso,
+                "severityText": sev,
+                "severityNumber": severity_number_from_text(&sev),
+                "body": line,
+                "attributes": labels,
+                "source": "loki",
+            }));
         }
     }
 
     Ok(rows)
 }
 
+/// A JSON label value as Node's `stringPairs` keeps it: text as it is, a
+/// number or a boolean as JavaScript's `String()` writes it.
+fn loki_label_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Number(number) => number.as_f64().map(js_number_text),
+        _ => None,
+    }
+}
+
+/// `value` as JavaScript's `String(number)` writes it: the shortest digits
+/// that read back as `value`, in decimal from 1e-7 up to 1e21, else with an
+/// exponent ("1e+21", "1.5e-7").
+fn js_number_text(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    if value < 0.0 {
+        return format!("-{}", js_number_text(-value));
+    }
+    // Rust's `{:e}` writes the same shortest digits: "1.5e-7", "1e21".
+    let scientific = format!("{value:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let k = i64::try_from(digits.len()).unwrap_or(i64::MAX);
+    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
+    if k <= n && n <= 21 {
+        format!(
+            "{digits}{}",
+            "0".repeat(usize::try_from(n - k).unwrap_or(0))
+        )
+    } else if 0 < n && n <= 21 {
+        let (whole, fraction) = digits.split_at(usize::try_from(n).unwrap_or(0));
+        format!("{whole}.{fraction}")
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat(usize::try_from(-n).unwrap_or(0)))
+    } else {
+        let sign = if n - 1 < 0 { '-' } else { '+' };
+        let (first, rest) = digits.split_at(1);
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(".{rest}")
+        };
+        format!("{first}{rest}e{sign}{}", (n - 1).abs())
+    }
+}
+
+/// An entry's time from Loki's nanoseconds as Node's `timeFromNanos` reads
+/// them: up to 20 digits of text other than 0, or a positive number
+/// (truncated, so one below 1 is the epoch, as in Node). Anything else is
+/// no time: the entry takes the time the push was read.
+fn loki_entry_time(value: &Value) -> Option<DateTime<Utc>> {
+    let nanos = match value {
+        Value::String(text) => {
+            let text = text.trim();
+            let digits =
+                !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit());
+            // Past i64's nanoseconds (the year 2262) is no time chrono keeps.
+            digits
+                .then(|| text.parse::<i64>().ok())
+                .flatten()
+                .filter(|nanos| *nanos > 0)?
+        }
+        Value::Number(number) => number.as_f64().filter(|nanos| *nanos > 0.0)?.trunc() as i64,
+        _ => return None,
+    };
+    Some(DateTime::from_timestamp_nanos(nanos))
+}
+
 /// Decodes `logproto.PushRequest` (`streams = 1` -> `labels = 1`, `entries = 2` -> `timestamp = 1`, `line = 2`).
 pub fn decode_loki_proto(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
-    decode_loki_proto_wire(project_id, bytes).map_err(|e| e.to_string())
+    decode_loki_proto_wire(project_id, bytes)
+        .map_err(|_| "The body is not a snappy-compressed logproto.PushRequest.".to_string())
 }
 
 fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, WireCodecError> {
     let mut reader = ProtoReader::new(bytes);
-    let now_iso = Utc::now().to_rfc3339();
+    let now = Utc::now();
+    let now_iso = now.to_rfc3339();
     let mut rows = Vec::new();
 
     while reader.has_remaining() {
@@ -644,7 +724,14 @@ fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, 
                                             _ => tsr.skip_field(twt)?,
                                         }
                                     }
-                                    ts = DateTime::from_timestamp(secs, nanos);
+                                    // As Node's timeFromSecondsAndNanos: no
+                                    // seconds is no time, and nanoseconds
+                                    // stop short of the next second.
+                                    ts = (secs != 0)
+                                        .then(|| {
+                                            DateTime::from_timestamp(secs, nanos.min(999_999_999))
+                                        })
+                                        .flatten();
                                 }
                                 (2, 2) => line = entry.read_string()?,
                                 _ => entry.skip_field(ewt)?,
@@ -664,7 +751,7 @@ fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, 
             for (ts, line) in entries {
                 rows.push(json!({
                     "projectId": project_id,
-                    "time": ts.unwrap_or_else(Utc::now).to_rfc3339(),
+                    "time": ts.unwrap_or(now).to_rfc3339(),
                     "observedTime": now_iso,
                     "severityText": sev,
                     "severityNumber": severity_number_from_text(&sev),

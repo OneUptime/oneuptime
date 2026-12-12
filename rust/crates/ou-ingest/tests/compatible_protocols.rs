@@ -1328,3 +1328,120 @@ async fn remote_write_refuses_what_node_refuses_and_keeps_the_rest() -> TestResu
     assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "loki-key"));
+    let app = compatible::router(state);
+    let push = |content_type: &str, body: Vec<u8>| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/loki/api/v1/push")
+            .header("authorization", "Bearer loki-key")
+            .header("content-type", content_type)
+            .body(Body::from(body))
+    };
+
+    // Node's LokiPush.parseJson: label values that are numbers or booleans
+    // are kept as JavaScript writes them; an entry is an array whose second
+    // element is its line; nanoseconds are text or a positive number.
+    let body = json!({"streams": [
+        {
+            "stream": {"app": "web", "code": 200, "ratio": 1.0, "tiny": 1e-7,
+                       "big": 1e21, "ok": true, "none": null, "obj": {}},
+            "values": [
+                ["1700000000000000000", "text time"],
+                [1_700_000_000_000_000_000_u64, "number time"],
+                ["0", "zero"],
+                ["-5", "signed"],
+                ["17e17", "not digits"],
+                [0.5, "below one"],
+                [null, "null"],
+                ["1700000000000000000"],
+                ["1700000000000000000", 42],
+                "not an array"
+            ]
+        },
+        {"values": [["1700000000000000001", "no labels"]]},
+        {"stream": {"a": "b"}},
+        {"stream": "not an object", "values": "not an array"}
+    ]});
+    let (status, _, _) = send(&app, push("application/json", serde_json::to_vec(&body)?)?).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let rows = buffer.rows_for_table("LogItemV3");
+    let lines: Vec<&str> = rows.iter().filter_map(|r| r["body"].as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "text time",
+            "number time",
+            "zero",
+            "signed",
+            "not digits",
+            "below one",
+            "null",
+            "no labels"
+        ]
+    );
+    assert_eq!(
+        rows[0]["attributes"],
+        json!({"app": "web", "code": "200", "ratio": "1", "tiny": "1e-7", "big": "1e+21", "ok": "true"})
+    );
+    assert_eq!(rows[7]["attributes"], json!({}));
+    let at = "2023-11-14T22:13:20+00:00";
+    assert_eq!(
+        (rows[0]["time"].as_str(), rows[1]["time"].as_str()),
+        (Some(at), Some(at))
+    );
+    assert_eq!(rows[5]["time"], "1970-01-01T00:00:00+00:00");
+    assert_eq!(rows[7]["time"], "2023-11-14T22:13:20.000000001+00:00");
+    for row in &rows[2..5] {
+        // No time: the time the push was read, which is the observed time.
+        assert_eq!(row["time"], row["observedTime"], "{}", row["body"]);
+    }
+    assert_eq!(rows[6]["time"], rows[6]["observedTime"]);
+
+    // Protobuf: no seconds is no time, and nanoseconds stop at the second.
+    let pushed = [
+        build_loki_push_proto("{app=\"p\"}", "no seconds", 0, 5),
+        build_loki_push_proto("{app=\"p\"}", "late nanos", 1_700_000_000, 2_000_000_000),
+    ];
+    for proto in pushed {
+        let (status, _, _) = send(&app, push("application/x-protobuf", proto)?).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let rows = buffer.rows_for_table("LogItemV3");
+    assert_eq!(rows[8]["body"], "no seconds");
+    assert_eq!(rows[8]["time"], rows[8]["observedTime"]);
+    assert_eq!(rows[9]["time"], "2023-11-14T22:13:20.999999999+00:00");
+
+    // What cannot be read is answered in plain text, in Node's words.
+    for (content_type, body, said) in [
+        (
+            "application/json",
+            b"nope".to_vec(),
+            "The body is not valid JSON.",
+        ),
+        (
+            "application/json",
+            br#"{"notStreams":[]}"#.to_vec(),
+            r#"The body has no "streams" array. Send {"streams": [{"stream": {...}, "values": [["<unix ns>", "<line>"]]}]}."#,
+        ),
+        (
+            "application/x-protobuf",
+            vec![0x0a, 0xff],
+            "The body is not a snappy-compressed logproto.PushRequest.",
+        ),
+    ] {
+        let (status, headers, text) = send(&app, push(content_type, body)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            headers.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(String::from_utf8(text)?, said);
+    }
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 10);
+    Ok(())
+}
