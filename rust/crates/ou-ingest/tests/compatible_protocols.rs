@@ -1584,3 +1584,137 @@ async fn splunk_metric_events_are_read_as_node_reads_them() -> TestResult {
     assert!(buffer.rows_for_table("LogItemV3").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
+    let app = compatible::router(state);
+    let post = |uri: &str, body: String| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("dd-api-key", "dd-key")
+            .body(Body::from(body))
+    };
+    let v1 = json!({"series": [
+        {
+            "metric": " cpu.user ", "host": "h1",
+            "tags": ["env:prod", "env:prod", "env:dev", "bare", "bare", ":x", " team : core ", ""],
+            "points": [
+                [1_700_000_000, "12.5"], [0, 1], [null, 2], ["1700000000123", "3"],
+                [1_700_000_000.5, 4], ["abc", 5], [-1, 6], ["0", 7], ["5.", 8],
+                ["12345678901234567890", 9], [1_700_000_000, null], [1_700_000_000, "NaN"],
+                [1_700_000_000, true], "not a pair", [1_700_000_000]
+            ]
+        },
+        {"metric": "  ", "points": [[1_700_000_000, 1]]},
+        {"points": [[1_700_000_000, 1]]},
+        "not a series",
+        {"metric": "str.tags", "tags": "a:1,b,a:2", "points": [[1_700_000_000, 1]]}
+    ]});
+    let (status, _, bytes) = send(&app, post("/datadog/api/v1/series", v1.to_string())?).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes)?,
+        json!({"status": "ok"})
+    );
+    let rows = buffer.rows_for_table("MetricItemV3");
+    let points: Vec<(&str, f64)> = rows
+        .iter()
+        .filter_map(|r| Some((r["name"].as_str()?, r["value"].as_f64()?)))
+        .collect();
+    assert_eq!(
+        points,
+        [
+            ("cpu.user", 12.5),
+            ("cpu.user", 1.0),
+            ("cpu.user", 2.0),
+            ("cpu.user", 3.0),
+            ("cpu.user", 4.0),
+            ("str.tags", 1.0)
+        ]
+    );
+    let at = "2023-11-14T22:13:20+00:00";
+    assert_eq!(rows[0]["time"], at);
+    assert_eq!(rows[3]["time"], "2023-11-14T22:13:20.123+00:00");
+    assert_eq!(rows[4]["time"], "2023-11-14T22:13:20.500+00:00");
+    for row in &rows[1..3] {
+        let time = chrono::DateTime::parse_from_rfc3339(row["time"].as_str().unwrap_or(""))?;
+        assert!(
+            (chrono::Utc::now() - time.to_utc()).num_seconds().abs() < 60,
+            "{row}"
+        );
+    }
+    assert_eq!(
+        rows[0]["attributes"],
+        json!({"host.name": "h1", "env": "prod,dev", "team": "core", "datadog.tags": "bare,:x"})
+    );
+    assert_eq!(
+        rows[5]["attributes"],
+        json!({"a": "1,2", "datadog.tags": "b"})
+    );
+
+    let v2 = json!({"series": [{
+        "metric": "mem.free",
+        "resources": [{"type": "device", "name": "sda"}, {"type": "HOST", "name": " h2 "}, {"type": "host", "name": "h3"}, "x"],
+        "tags": ["tier:web"],
+        "points": [
+            {"timestamp": 1_700_000_000, "value": 99},
+            {"value": "1.5"},
+            {"timestamp": "1700000000000000000", "value": 2},
+            {"timestamp": [1], "value": 3},
+            "not a point"
+        ]
+    }]});
+    let (status, _, bytes) = send(&app, post("/datadog/api/v2/series", v2.to_string())?).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes)?,
+        json!({"errors": []})
+    );
+    let rows = buffer.rows_for_table("MetricItemV3");
+    let v2_rows = &rows[6..];
+    let values: Vec<f64> = v2_rows.iter().filter_map(|r| r["value"].as_f64()).collect();
+    assert_eq!(values, [99.0, 1.5, 2.0]);
+    assert_eq!(
+        (v2_rows[0]["time"].as_str(), v2_rows[2]["time"].as_str()),
+        (Some(at), Some(at))
+    );
+    assert_eq!(
+        v2_rows[0]["attributes"],
+        json!({"host.name": "h2", "tier": "web"})
+    );
+
+    // A bare array of series is read too; anything else is refused as Node
+    // refuses it, with {"errors": [...]}.
+    let (status, _, _) = send(
+        &app,
+        post(
+            "/datadog/api/v1/series",
+            r#"[{"metric":"bare","points":[[1700000000,1]]}]"#.to_string(),
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 10);
+    let not_series = r#"The body is not a Datadog series payload ({"series": [...]})."#;
+    for (uri, body, said) in [
+        (
+            "/datadog/api/v1/series",
+            "nope",
+            "The body is not valid JSON.",
+        ),
+        ("/datadog/api/v1/series", r#"{"other":1}"#, not_series),
+        ("/datadog/api/v2/series", "42", not_series),
+        ("/datadog/api/v2/series", r#"{"series":{}}"#, not_series),
+    ] {
+        let (status, _, bytes) = send(&app, post(uri, body.to_string())?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes)?,
+            json!({"errors": [said]})
+        );
+    }
+    Ok(())
+}

@@ -1396,40 +1396,7 @@ async fn datadog_series_v1(
     )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Datadog v1 series JSON."))?;
-    let mut rows = Vec::new();
-    if let Some(series) = val.get("series").and_then(Value::as_array) {
-        for s in series {
-            let name = s
-                .get("metric")
-                .and_then(Value::as_str)
-                .unwrap_or("dd.metric");
-            let attrs = datadog_tags_to_attrs(
-                s.get("tags").and_then(Value::as_array),
-                s.get("host").and_then(Value::as_str),
-            );
-            if let Some(points) = s.get("points").and_then(Value::as_array) {
-                for pt in points {
-                    if let Some(arr) = pt.as_array() {
-                        let ts_s = arr.first().and_then(Value::as_i64).unwrap_or(0);
-                        let val_f = arr.get(1).and_then(Value::as_f64).unwrap_or(0.0);
-                        let time = DateTime::from_timestamp(ts_s, 0)
-                            .unwrap_or_else(Utc::now)
-                            .to_rfc3339();
-                        rows.push(json!({
-                            "projectId": policy.project_id,
-                            "time": time,
-                            "name": name,
-                            "value": val_f,
-                            "attributes": attrs,
-                            "source": "datadog-v1",
-                        }));
-                    }
-                }
-            }
-        }
-    }
+    let rows = datadog_series_rows(&policy.project_id, &decoded, DatadogSeriesVersion::V1)?;
 
     write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await?;
 
@@ -1459,39 +1426,192 @@ async fn datadog_series_v2(
     )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Datadog v2 series JSON."))?;
-    let mut rows = Vec::new();
-    if let Some(series) = val.get("series").and_then(Value::as_array) {
-        for s in series {
-            let name = s
-                .get("metric")
-                .and_then(Value::as_str)
-                .unwrap_or("dd.metric");
-            let attrs = datadog_tags_to_attrs(s.get("tags").and_then(Value::as_array), None);
-            if let Some(points) = s.get("points").and_then(Value::as_array) {
-                for pt in points {
-                    let ts_s = pt.get("timestamp").and_then(Value::as_i64).unwrap_or(0);
-                    let val_f = pt.get("value").and_then(Value::as_f64).unwrap_or(0.0);
-                    let time = DateTime::from_timestamp(ts_s, 0)
-                        .unwrap_or_else(Utc::now)
-                        .to_rfc3339();
-                    rows.push(json!({
-                        "projectId": policy.project_id,
-                        "time": time,
-                        "name": name,
-                        "value": val_f,
-                        "attributes": attrs,
-                        "source": "datadog-v2",
-                    }));
-                }
-            }
-        }
-    }
+    let rows = datadog_series_rows(&policy.project_id, &decoded, DatadogSeriesVersion::V2)?;
 
     write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await?;
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "errors": [] }))).into_response())
+}
+
+/// Which series payload a body is: v1 points are `[time, value]` arrays
+/// and its host a field; v2 points are `{"timestamp", "value"}` objects
+/// and its host a `{"type": "host"}` resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatadogSeriesVersion {
+    V1,
+    V2,
+}
+
+/// A Datadog failure as Node answers one: `{"errors": [message]}`.
+fn datadog_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "errors": [message] }))).into_response()
+}
+
+/// The `MetricItemV3` rows of a JSON series payload, as Node's
+/// `seriesV1ToOtlp` / `seriesV2ToOtlp` read one: a series with no metric
+/// name is dropped, and so is a point whose value is not a number (or
+/// numeric text) or whose time cannot be read; a point with no time, or 0,
+/// is now. (Metric types, intervals, units, devices and other resources,
+/// and v2's protobuf payload are not ported.)
+fn datadog_series_rows(
+    project_id: &str,
+    body: &[u8],
+    version: DatadogSeriesVersion,
+) -> Result<Vec<Value>, Response> {
+    let payload: Value = serde_json::from_slice(body)
+        .map_err(|_| datadog_error(StatusCode::BAD_REQUEST, "The body is not valid JSON."))?;
+    let entries = match &payload {
+        Value::Array(entries) => entries,
+        Value::Object(record) => match record.get("series") {
+            Some(Value::Array(entries)) => entries,
+            _ => return Err(datadog_not_a_series_payload()),
+        },
+        _ => return Err(datadog_not_a_series_payload()),
+    };
+    let now = Utc::now();
+    let source = match version {
+        DatadogSeriesVersion::V1 => "datadog-v1",
+        DatadogSeriesVersion::V2 => "datadog-v2",
+    };
+    let mut rows = Vec::new();
+    for entry in entries.iter().filter_map(Value::as_object) {
+        let metric = datadog_text(entry.get("metric"));
+        if metric.is_empty() {
+            continue;
+        }
+        let host = match version {
+            DatadogSeriesVersion::V1 => datadog_text(entry.get("host")),
+            DatadogSeriesVersion::V2 => datadog_v2_host(entry.get("resources")),
+        };
+        let attrs = datadog_tags_to_attrs(&datadog_tag_list(entry.get("tags")), Some(&host));
+        let points = entry.get("points").and_then(Value::as_array);
+        for point in points.into_iter().flatten() {
+            let (timestamp, value) = match (version, point) {
+                (DatadogSeriesVersion::V1, Value::Array(pair)) => (pair.first(), pair.get(1)),
+                (DatadogSeriesVersion::V2, Value::Object(point)) => {
+                    (point.get("timestamp"), point.get("value"))
+                }
+                _ => (None, None),
+            };
+            let (Some(time), Some(value)) = (
+                datadog_point_time(timestamp, now),
+                datadog_point_value(value),
+            ) else {
+                continue;
+            };
+            rows.push(json!({
+                "projectId": project_id,
+                "time": time.to_rfc3339(),
+                "name": metric,
+                "value": value,
+                "attributes": attrs,
+                "source": source,
+            }));
+        }
+    }
+    Ok(rows)
+}
+
+fn datadog_not_a_series_payload() -> Response {
+    datadog_error(
+        StatusCode::BAD_REQUEST,
+        r#"The body is not a Datadog series payload ({"series": [...]})."#,
+    )
+}
+
+/// Text as Node's `readText` reads it: trimmed, and "" for anything else.
+fn datadog_text(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// A v2 series' host: the name of its first `host` resource.
+fn datadog_v2_host(resources: Option<&Value>) -> String {
+    let resources = resources.and_then(Value::as_array);
+    resources
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .find_map(|resource| {
+            let kind = datadog_text(resource.get("type"));
+            let name = datadog_text(resource.get("name"));
+            (kind.eq_ignore_ascii_case("host") && !name.is_empty()).then_some(name)
+        })
+        .unwrap_or_default()
+}
+
+/// A tag list as Node's `readTagList` reads one: an array's strings, or
+/// `"a:b,c"` split at its commas.
+fn datadog_tag_list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(text)) => text.split(',').map(ToString::to_string).collect(),
+        Some(Value::Array(tags)) => tags
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToString::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A point's time as Node's `pointTime` reads it: none, null or 0 is now;
+/// a number or text is an epoch time (`datadog_epoch_nanos`); anything else,
+/// and a time past what i64 nanoseconds hold, is no time and drops the point.
+fn datadog_point_time(timestamp: Option<&Value>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let text = match timestamp {
+        None | Some(Value::Null) => return Some(now),
+        Some(Value::Number(number)) => {
+            let value = number.as_f64()?;
+            if value == 0.0 {
+                return Some(now);
+            }
+            if value < 0.0 {
+                return None;
+            }
+            js_number_text(value)
+        }
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(_) => return None,
+    };
+    let nanos = datadog_epoch_nanos(&text)?;
+    Some(DateTime::from_timestamp_nanos(i64::try_from(nanos).ok()?))
+}
+
+/// Nanoseconds since the epoch from digits with an optional fraction, as
+/// Node's `epochToUnixNano` reads them: up to 11 whole digits are seconds,
+/// up to 14 milliseconds, 17 microseconds and 19 nanoseconds; more, or 0,
+/// is no time.
+fn datadog_epoch_nanos(text: &str) -> Option<i128> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || (text.contains('.') && !digits(fraction)) {
+        return None;
+    }
+    let whole = whole.trim_start_matches('0');
+    let fraction_digits: usize = match whole.len() {
+        0..=11 => 9,
+        12..=14 => 6,
+        15..=17 => 3,
+        18..=19 => 0,
+        _ => return None,
+    };
+    let scale = 10_i128.pow(u32::try_from(fraction_digits).ok()?);
+    let kept: String = fraction.chars().take(fraction_digits).collect();
+    let fraction_value = format!("{kept:0<fraction_digits$}");
+    let nanos =
+        whole.parse::<i128>().unwrap_or(0) * scale + fraction_value.parse::<i128>().unwrap_or(0);
+    (nanos != 0).then_some(nanos)
+}
+
+/// A point's value as Node's `pointValue` reads it: a number, or text that
+/// is one.
+fn datadog_point_value(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::String(text) => numeric_text_value(text),
+        other => other.as_f64(),
+    }
 }
 
 async fn datadog_sketches(
@@ -1572,7 +1692,7 @@ async fn datadog_check_run(
                 .unwrap_or("service");
             let status_num = chk.get("status").and_then(Value::as_f64).unwrap_or(0.0);
             let attrs = datadog_tags_to_attrs(
-                chk.get("tags").and_then(Value::as_array),
+                &datadog_tag_list(chk.get("tags")),
                 chk.get("host_name").and_then(Value::as_str),
             );
             json!({
@@ -1736,19 +1856,47 @@ async fn handle_datadog_traces(
     Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
-fn datadog_tags_to_attrs(tags: Option<&Vec<Value>>, host: Option<&str>) -> Map<String, Value> {
-    let mut attrs = Map::new();
-    if let Some(h) = host.filter(|s| !s.is_empty()) {
-        attrs.insert("host.name".to_string(), json!(h));
-    }
-    if let Some(list) = tags {
-        for tag in list.iter().filter_map(Value::as_str) {
-            if let Some((k, v)) = tag.split_once(':') {
-                attrs.insert(k.trim().to_string(), json!(v.trim()));
-            } else if !tag.trim().is_empty() {
-                attrs.insert(tag.trim().to_string(), json!("true"));
+/// A series' attributes from its tags, as Node's `parseTags` and
+/// `tagAttributes` make them: "key:value" splits at its first colon, a key
+/// named twice keeps each distinct value, joined with commas, and the tags
+/// with no key (no colon, or nothing before it) are `datadog.tags`, joined
+/// with commas. A host is `host.name`.
+fn datadog_tags_to_attrs(tags: &[String], host: Option<&str>) -> Map<String, Value> {
+    let mut keyed: Vec<(String, Vec<String>)> = Vec::new();
+    let mut bare: Vec<String> = Vec::new();
+    for tag in tags
+        .iter()
+        .map(|tag| tag.trim())
+        .filter(|tag| !tag.is_empty())
+    {
+        let key = tag
+            .split_once(':')
+            .map(|(key, value)| (key.trim(), value.trim()))
+            .filter(|(key, _)| !key.is_empty());
+        let Some((key, value)) = key else {
+            if !bare.iter().any(|seen| seen == tag) {
+                bare.push(tag.to_string());
             }
+            continue;
+        };
+        match keyed.iter_mut().find(|(seen, _)| seen == key) {
+            Some((_, values)) if values.iter().any(|seen| seen == value) => {}
+            Some((_, values)) => values.push(value.to_string()),
+            None => keyed.push((key.to_string(), vec![value.to_string()])),
         }
+    }
+    let mut attrs = Map::new();
+    if let Some(host) = host.filter(|host| !host.is_empty()) {
+        attrs.insert("host.name".to_string(), json!(host));
+    }
+    for (key, values) in keyed {
+        attrs.entry(key).or_insert_with(|| json!(values.join(",")));
+    }
+    if !bare.is_empty() {
+        // A tag keyed datadog.tags keeps its place; the bare tags give way.
+        attrs
+            .entry("datadog.tags")
+            .or_insert_with(|| json!(bare.join(",")));
     }
     attrs
 }
