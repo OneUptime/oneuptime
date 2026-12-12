@@ -662,10 +662,8 @@ async fn cmd_login(
         "isCurrent": true,
         "verified": verified,
     });
-    if let Some(ref p) = project {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert("project".to_string(), p.clone());
-        }
+    if let Some(p) = project {
+        payload["project"] = p;
     }
 
     if display.is_structured_requested() {
@@ -869,29 +867,16 @@ async fn cmd_whoami(
         _ => None,
     };
 
-    if versions_match == Some(false) {
-        if let Some(ref sv) = server_version {
-            stderr_lines.push(format!(
-                "Warning: CLI version ({}) differs from server ({sv}). Run `npm install -g @oneuptime/cli@{sv}`.",
-                runtime.cli_version
-            ));
-        }
+    if let (Some(false), Some(sv)) = (versions_match, server_version.as_deref()) {
+        stderr_lines.push(format!(
+            "Warning: CLI version ({}) differs from server ({sv}). Run `npm install -g @oneuptime/cli@{sv}`.",
+            runtime.cli_version
+        ));
     }
 
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert(
-            "project".to_string(),
-            project.clone().unwrap_or(Value::Null),
-        );
-        obj.insert(
-            "serverVersion".to_string(),
-            server_version.clone().map_or(Value::Null, Value::String),
-        );
-        obj.insert(
-            "versionsMatch".to_string(),
-            versions_match.map_or(Value::Null, Value::Bool),
-        );
-    }
+    payload["project"] = project.clone().unwrap_or(Value::Null);
+    payload["serverVersion"] = server_version.clone().map_or(Value::Null, Value::String);
+    payload["versionsMatch"] = versions_match.map_or(Value::Null, Value::Bool);
 
     if display.is_structured_requested() {
         return Ok((format_value(&payload, display), CliExitCode::Success));
@@ -953,8 +938,10 @@ fn cmd_resources(
         return Ok((names.join("\n"), CliExitCode::Success));
     }
     if matches!(display.format, OutputFormat::Json | OutputFormat::Yaml) {
-        let val = serde_json::to_value(&filtered).unwrap_or_else(|_| Value::Array(Vec::new()));
-        return Ok((format_value(&val, display), CliExitCode::Success));
+        return Ok((
+            format_value(&json!(filtered), display),
+            CliExitCode::Success,
+        ));
     }
     if filtered.is_empty() {
         return Ok(("No resources found.".to_string(), CliExitCode::Success));
@@ -1071,8 +1058,7 @@ async fn cmd_doctor(
         }
         Err(msg) => {
             checks.push(json!({ "name": "credentials", "status": "fail", "detail": msg }));
-            let body = json!({ "ok": false, "cliVersion": runtime.cli_version, "checks": checks });
-            let out = format_doctor_output(&body, display);
+            let out = format_doctor_output(false, &runtime.cli_version, &checks, display);
             return Ok((out, CliExitCode::AuthError));
         }
     };
@@ -1171,21 +1157,26 @@ async fn cmd_doctor(
     }
 
     let ok = exit_code == CliExitCode::Success;
-    let body = json!({
-        "ok": ok,
-        "cliVersion": runtime.cli_version,
-        "checks": checks,
-    });
-    Ok((format_doctor_output(&body, display), exit_code))
+    Ok((
+        format_doctor_output(ok, &runtime.cli_version, &checks, display),
+        exit_code,
+    ))
 }
 
-fn format_doctor_output(body: &Value, display: DisplayOptions) -> String {
+/// Renders the doctor report: `{ ok, cliVersion, checks }` when structured output was
+/// requested, otherwise one `[STATUS] name: detail` line per check.
+fn format_doctor_output(
+    ok: bool,
+    cli_version: &str,
+    checks: &[Value],
+    display: DisplayOptions,
+) -> String {
     if display.is_structured_requested() {
-        return format_value(body, display);
+        return format_value(
+            &json!({ "ok": ok, "cliVersion": cli_version, "checks": checks }),
+            display,
+        );
     }
-    let Some(checks) = body.get("checks").and_then(Value::as_array) else {
-        return String::new();
-    };
     checks
         .iter()
         .map(|c| {
@@ -1586,9 +1577,7 @@ async fn cmd_dsym(
     for batch in batches {
         let mut body = json!({ "symbolFiles": batch });
         if let Some(ref a) = app {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("appName".to_string(), Value::String(a.clone()));
-            }
+            body["appName"] = Value::String(a.clone());
         }
         let mut attempt = 0usize;
         loop {
@@ -2784,12 +2773,13 @@ async fn cmd_resource_action(
         .cloned()
         .unwrap_or_default();
 
+    // `action_names()` admitted the action above and `add-note` returned early, so only the
+    // four state transitions get here; `end` is the one left for the last arm.
     let flag_key = match action {
         "acknowledge" => "isAcknowledgedState",
         "resolve" => "isResolvedState",
         "start" => "isOngoingState",
-        "end" => "isEndedState",
-        _ => "",
+        _ => "isEndedState",
     };
     let target_state = states
         .iter()
@@ -3034,6 +3024,7 @@ mod tests {
         routing::{delete, get, post, put},
         Json, Router,
     };
+    use std::future::IntoFuture;
     use tempfile::tempdir;
     use tokio::net::TcpListener;
 
@@ -3042,7 +3033,8 @@ mod tests {
     }
 
     async fn spawn_mock_oneuptime(
-    ) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+    ) -> Result<(String, tokio::task::JoinHandle<std::io::Result<()>>), Box<dyn std::error::Error>>
+    {
         let app = Router::new()
             .route(
                 "/api/version",
@@ -3175,9 +3167,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let handle = tokio::spawn(axum::serve(listener, app).into_future());
         Ok((format!("http://{addr}"), handle))
     }
 
@@ -4278,9 +4268,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let server = tokio::spawn(axum::serve(listener, app).into_future());
 
         let base = format!("http://{addr}");
         let dir = tempdir()?;
