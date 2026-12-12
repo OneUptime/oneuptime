@@ -1491,3 +1491,69 @@ async fn passing_on_answers_for_each_run_of_the_record() -> TestResult {
     assert_eq!(outcome_of(&answers[0]), "NextRulePaged");
     Ok(())
 }
+
+// ============================================================================
+// Who is asked: a person, or any principal (CommonAPI.assertAuthenticatedProjectMember)
+// ============================================================================
+
+#[tokio::test]
+async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.schedule(&[ADMIN]).await?;
+    w.readiness(MEMBER).await?;
+    let range = json!({ "startsAt": t0() - Duration::days(1), "endsAt": t0() });
+    let (status, body) = w
+        .post(
+            "/on-call-duty-policy-time-log/minutes-by-user",
+            Who::Key,
+            range,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&body), API_KEY_REFUSED);
+    let reads = [
+        format!("/on-call-readiness/policy/{POLICY}"),
+        "/on-call-readiness/project".to_string(),
+        format!("/on-call-readiness/user/{MEMBER}"),
+        format!(
+            "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt=2026-06-01T00:00:00Z&endsAt=2026-06-02T00:00:00Z"
+        ),
+        format!("/on-call-test-page/fire-drill/last/{MONITOR}"),
+    ];
+    for uri in &reads {
+        let (status, body) = w.get(uri, Who::Key).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(message_of(&body), API_KEY_REFUSED, "{uri}");
+        // A person reads each of them.
+        let (status, body) = w.get(uri, Who::Admin).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+
+    // An API key is asked whom it may add overrides for, as a member is: nobody as itself.
+    let (status, body) = w
+        .post(
+            "/on-call-duty-policy-user-override/add-access",
+            Who::Key,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "canAddForSelf": false, "canAddForOthers": true, "userId": null })
+    );
+    let (status, body) = w
+        .post(
+            "/on-call-duty-policy-user-override/add-access",
+            Who::Member,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "canAddForSelf": true, "canAddForOthers": false, "userId": MEMBER })
+    );
+    Ok(())
+}

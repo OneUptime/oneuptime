@@ -466,7 +466,7 @@ async fn time_log_minutes_by_user(
     Json(body): Json<MinutesByUserRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     if !holds_any_permission(&props, &project_id, TIME_LOG_READ_PERMS) {
         return Err(DomainError::NotAuthorized(
             "You do not have permission to read this project's on-call time logs.".to_string(),
@@ -512,17 +512,21 @@ async fn time_log_minutes_by_user(
 // 4. OnCallDutyPolicyUserOverrideAPI (`add-access`, `end-now`)
 // ============================================================================
 
+/// `POST /on-call-duty-policy-user-override/add-access`: whom the caller may add overrides
+/// for. Any signed-in principal of the project is asked, an API key as a member is
+/// (`OnCallDutyPolicyUserOverrideAPI.ts`: `requireUserAuthentication`, `assertTenantScoped`);
+/// a key has no self to add one for.
 async fn override_add_access(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let project_id = assert_authenticated_project_principal(&props)?;
     let can_add_for_others = holds_any_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
     Ok(json_no_cache(&json!({
-        "canAddForSelf": true,
+        "canAddForSelf": props.user_id.is_some(),
         "canAddForOthers": can_add_for_others,
-        "userId": user_id,
+        "userId": props.user_id,
     })))
 }
 
@@ -849,7 +853,7 @@ async fn readiness_policy(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let pid = parse_uuid(&policy_id, "Invalid policy ID.")?;
     let pol = state
         .oncall_store
@@ -912,7 +916,7 @@ async fn readiness_project(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let mut users: Vec<ReadinessUserSummary> = state
         .oncall_store
         .list_user_readiness(&project_id)
@@ -936,7 +940,7 @@ async fn readiness_user(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let prof = state
         .oncall_store
@@ -1013,7 +1017,7 @@ async fn get_schedule_timeline(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let sched_id = parse_uuid(&q.schedule_id, "Invalid schedule ID.")?;
     if q.ends_at <= q.starts_at {
         return Err(DomainError::BadData(
@@ -1433,7 +1437,7 @@ async fn fire_drill_last(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let mid = parse_uuid(&monitor_id, "Invalid monitor ID.")?;
     let last = state
         .oncall_store
