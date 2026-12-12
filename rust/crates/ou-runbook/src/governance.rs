@@ -1463,6 +1463,112 @@ impl SecretRedactor {
 }
 
 // ============================================================================
+// Secret Runbook Variables in a Step's Output (Node's SecretOutputRedaction)
+// ============================================================================
+
+/// Node's `REDACTED_SECRET_TEXT`: what a secret runbook variable, or one of
+/// the Runner's own credentials, becomes in a step's output.
+pub const REDACTED_SECRET_TEXT: &str = "[REDACTED]";
+
+/// Node's `MIN_REDACTED_SECRET_LENGTH`: a whole value shorter than this is
+/// not looked for (every output holds two or three characters somewhere).
+const MIN_REDACTED_SECRET_LENGTH: usize = 4;
+
+/// Node's `MIN_REDACTED_SECRET_PIECE_LENGTH`: a piece of a value of several
+/// lines shorter than this is not looked for.
+const MIN_REDACTED_SECRET_PIECE_LENGTH: usize = 24;
+
+/// Node's `MIN_REDACTED_RUNNER_CREDENTIAL_LENGTH` (RunnerCredentialRedaction.ts).
+const MIN_REDACTED_RUNNER_CREDENTIAL_LENGTH: usize = 8;
+
+/// Node's `isWhiteSpace` (SecretOutputRedaction.ts).
+fn is_secret_piece_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')
+}
+
+/// Node's `isOneWord`.
+fn is_one_word(text: &str) -> bool {
+    !text.is_empty() && !text.contains(is_secret_piece_whitespace)
+}
+
+/// Node's `isAddress`: an address names a server, it is not a secret.
+fn is_address(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Node's `withoutQuotes`.
+fn without_quotes(text: &str) -> &str {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(text)
+}
+
+/// Node's `getAssignedWord`: the word after a line's first ':' or '='
+/// ("token: eyJ...", "PASSWORD=..."), or "" when it has neither.
+fn assigned_word(line: &str) -> &str {
+    line.find([':', '=']).map_or("", |at| {
+        without_quotes(line[at + 1..].trim_matches(is_js_whitespace))
+    })
+}
+
+/// Node's `getSecretPieces`, added to `pieces` unless already there: the
+/// whole value, and for a value of several lines (a private key, a
+/// kubeconfig) each line that is one long word and each long word after a
+/// "name:" or "name=", addresses aside.
+fn add_secret_pieces(value: &str, pieces: &mut Vec<String>) {
+    let mut add = |piece: &str| {
+        if !pieces.iter().any(|known| known == piece) {
+            pieces.push(piece.to_string());
+        }
+    };
+    let whole = value.trim_matches(is_js_whitespace);
+    if utf16_len(whole) >= MIN_REDACTED_SECRET_LENGTH {
+        add(whole);
+    }
+    if whole.contains('\n') {
+        for raw_line in whole.split('\n') {
+            let line = raw_line.trim_matches(is_js_whitespace);
+            for piece in [line, assigned_word(line)] {
+                if utf16_len(piece) >= MIN_REDACTED_SECRET_PIECE_LENGTH
+                    && is_one_word(piece)
+                    && !is_address(piece)
+                {
+                    add(piece);
+                }
+            }
+        }
+    }
+}
+
+/// Node's `redactSecretValues`: `text` with every piece of every secret in
+/// `secret_values` replaced by `[REDACTED]`, longest first, so one secret
+/// holding another is never left half shown.
+pub fn redact_secret_values(text: &str, secret_values: &[String]) -> String {
+    let mut pieces = Vec::new();
+    for value in secret_values {
+        add_secret_pieces(value, &mut pieces);
+    }
+    pieces.sort_by_key(|piece| std::cmp::Reverse(utf16_len(piece)));
+    pieces.iter().fold(text.to_string(), |out, piece| {
+        out.replace(piece.as_str(), REDACTED_SECRET_TEXT)
+    })
+}
+
+/// Node's `redactRunnerOwnCredentials`: `text` with each of the Runner's own
+/// credentials (trimmed, at least eight UTF-16 units) redacted as a secret
+/// value is.
+pub fn redact_runner_own_credentials(text: &str, credentials: &[String]) -> String {
+    let values: Vec<String> = credentials
+        .iter()
+        .map(|credential| credential.trim_matches(is_js_whitespace).to_string())
+        .filter(|credential| utf16_len(credential) >= MIN_REDACTED_RUNNER_CREDENTIAL_LENGTH)
+        .collect();
+    redact_secret_values(text, &values)
+}
+
+// ============================================================================
 // Runbook Input Validator & Webhook Secret Helpers
 // ============================================================================
 

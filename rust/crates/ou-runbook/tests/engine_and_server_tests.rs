@@ -626,8 +626,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         .unwrap_or("");
     assert!(!bash_out.contains("super-ephemeral-secret-999"));
     assert!(!bash_out.contains("runner-key-secret-value-12345"));
-    assert!(bash_out.contains("[redacted:secret]"));
-    assert!(bash_out.contains("[redacted:runner-key]"));
+    assert_eq!(bash_out, "leaked [REDACTED] and [REDACTED]");
 
     // Verify SSRF blocks private/metadata URL on default policy!
     let strict_worker = DefaultWorkerStepExecutor::default();

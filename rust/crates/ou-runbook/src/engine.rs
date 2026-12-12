@@ -3,7 +3,7 @@
 //! and recovery sweepers (`ou-runbook::engine`).
 
 use crate::governance::{
-    redact_secrets, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
+    redact_secret_values, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
     GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
@@ -1918,12 +1918,21 @@ impl RunbookExecutionEngine {
                 return Ok(false);
             }
 
-            // Server-side second pass of double-redaction invariant.
-            result.output = redact_secrets(&result.output, &job.resolved_secret_values, runner_key);
+            // Server-side second pass of double-redaction invariant, as
+            // Node's RunnerIngress.submitJobResult and RunnerJobService
+            // .submitResult do it: the secrets the job was handed and the
+            // Runner key the result is sent with, hidden by redactSecretValues.
+            let hidden: Vec<String> = job
+                .resolved_secret_values
+                .iter()
+                .cloned()
+                .chain(runner_key.map(str::to_string))
+                .collect();
+            result.output = redact_secret_values(&result.output, &hidden);
             result.error_message = result
                 .error_message
                 .as_deref()
-                .map(|m| redact_secrets(m, &job.resolved_secret_values, runner_key));
+                .map(|m| redact_secret_values(m, &hidden));
 
             job.status = if result.success {
                 RunnerJobStatus::Completed

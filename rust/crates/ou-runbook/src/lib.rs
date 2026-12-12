@@ -34,16 +34,17 @@ pub use engine::{
 };
 pub use governance::{
     build_runbook_input_env, evaluate_kubectl_argv, extract_kubectl_namespace,
-    generate_webhook_secret_key, glob_match, is_webhook_secret_key_shape, redact_secrets,
-    redact_secrets_with_env, runbook_input_variable_name, validate_runbook_inputs,
-    AiCommandKillSwitch, AiCommandQuotaKind, CommandPolicy, CommandPolicyResult,
-    CommandPolicyVerdict, GovernanceError, HourlyAiQuotaTracker, KubectlArgvGuard,
-    KubectlCommandTier, KubectlPosture, RunbookInputsRefusal, RunbookStepType, RunnerJob,
-    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, SecretRedactor, CLAIM_NEXT_RUNNER_JOB_SQL,
-    JOB_LEASE_MS, KUBECTL_DENIED_LONG_FLAGS, MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
+    generate_webhook_secret_key, glob_match, is_webhook_secret_key_shape,
+    redact_runner_own_credentials, redact_secret_values, redact_secrets, redact_secrets_with_env,
+    runbook_input_variable_name, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
+    CommandPolicy, CommandPolicyResult, CommandPolicyVerdict, GovernanceError,
+    HourlyAiQuotaTracker, KubectlArgvGuard, KubectlCommandTier, KubectlPosture,
+    RunbookInputsRefusal, RunbookStepType, RunnerJob, RunnerJobOrigin, RunnerJobResult,
+    RunnerJobStatus, SecretRedactor, CLAIM_NEXT_RUNNER_JOB_SQL, JOB_LEASE_MS,
+    KUBECTL_DENIED_LONG_FLAGS, MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
     MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR, MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR,
     MAX_AI_REMEDIATION_PER_HOUR, MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
-    RUNBOOK_INPUTS_MAX_BYTES, RUNBOOK_INPUTS_MAX_DEPTH,
+    REDACTED_SECRET_TEXT, RUNBOOK_INPUTS_MAX_BYTES, RUNBOOK_INPUTS_MAX_DEPTH,
 };
 pub use runner_runtime::{
     build_metrics_router, is_retryable_ingest_status, resolve_effective_capabilities,
