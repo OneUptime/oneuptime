@@ -46,6 +46,11 @@ pub const DEFAULT_WRONG_KEY_MAX_ATTEMPTS: usize = 5;
 pub const DEFAULT_WRONG_KEY_LOCKOUT_SECS: i64 = 300;
 /// Maximum bounded diagnostic log lines uploaded by a global Runner heartbeat.
 pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
+/// How long an online AI agent may send nothing before another registration
+/// takes its place, as a refused registration tells it (Node's
+/// `KUBERNETES_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS` and
+/// `RESOURCE_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS`).
+const AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS: u64 = 40;
 /// Reverse proxies assumed in front of the server (Node's `TRUSTED_PROXY_HOPS` default).
 pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
 /// Longest text read as an address (Node's `MAX_IP_CANDIDATE_LENGTH`, ClientIp.ts).
@@ -2051,7 +2056,15 @@ async fn handle_k8s_ai_register(
     else {
         return json_error(StatusCode::BAD_REQUEST, "clusterName is required.");
     };
-    let prev_key = body.get("previousAgentKey").and_then(Value::as_str);
+    let prev_key = body
+        .get("previousAgentKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty());
+    let version = body
+        .get("agentVersion")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+        .map(ToOwned::to_owned);
     let now = Utc::now();
 
     let existing = state
@@ -2061,19 +2074,34 @@ async fn handle_k8s_ai_register(
         .find(|a| a.project_id == project_id && a.cluster_identifier == cluster_name)
         .cloned();
 
+    // Node's KubernetesAiAgentService.register: the cluster's agent is
+    // re-keyed in place, so the key it held stops letting anyone in; while
+    // it is online only a registration presenting that key is admitted.
     if let Some(ex) = existing {
         let continuity = prev_key.is_some_and(|pk| timing_safe_equal(pk, &ex.key));
         if ex.connection_status == RunnerConnectionStatus::Connected && !continuity {
             return json_error_with_retry_after(
                 StatusCode::FORBIDDEN,
                 json!({
-                    "message": "Previous Kubernetes AI agent instance is still online.",
+                    "message": format!(
+                        "Another Kubernetes AI agent for cluster \"{cluster_name}\" is online. If it is the pod this one replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a pod that was deleted with --force, OOM-killed or lost with its node); the agent retries on its own. If it lasts, make sure only one kubernetes-agent release uses clusterName \"{cluster_name}\"."
+                    ),
                     "reason": "previous_instance_online",
                     "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
                 }),
                 REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
             );
         }
+        let agent_key = generate_webhook_secret_key();
+        if let Some(slot) = state.k8s_ai_agents.write().get_mut(&ex.id) {
+            slot.key = agent_key.clone();
+            slot.connection_status = RunnerConnectionStatus::Connected;
+            slot.last_alive = Some(now);
+            if version.is_some() {
+                slot.version = version;
+            }
+        }
+        return k8s_ai_agent_identity(ex.id, &agent_key, cluster_name);
     }
 
     let agent_id = Uuid::new_v4();
@@ -2085,12 +2113,12 @@ async fn handle_k8s_ai_register(
         key: agent_key.clone(),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
-        version: body
-            .get("agentVersion")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        version,
     });
+    k8s_ai_agent_identity(agent_id, &agent_key, cluster_name)
+}
 
+fn k8s_ai_agent_identity(agent_id: Uuid, agent_key: &str, cluster_name: &str) -> Response {
     (
         StatusCode::OK,
         Json(json!({
@@ -2254,6 +2282,58 @@ async fn handle_resource_ai_register(
         .unwrap_or(resource_identifier)
         .to_string();
 
+    let prev_key = body
+        .get("previousAgentKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty());
+    let version = body
+        .get("agentVersion")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+        .map(ToOwned::to_owned);
+    let now = Utc::now();
+
+    // Node's ResourceAiAgentService.register: one agent per resource,
+    // re-keyed in place, so the key it held stops letting anyone in; while
+    // it is online only a registration presenting that key is admitted.
+    let existing = state
+        .resource_ai_agents
+        .read()
+        .values()
+        .find(|a| {
+            a.project_id == project_id
+                && a.resource_type == resource_type
+                && a.resource_identifier == resource_identifier
+        })
+        .cloned();
+    if let Some(ex) = existing {
+        let continuity = prev_key.is_some_and(|pk| timing_safe_equal(pk, &ex.key));
+        if ex.connection_status == RunnerConnectionStatus::Connected && !continuity {
+            return json_error_with_retry_after(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "message": format!(
+                        "Another resource AI agent for the {resource_type} \"{resource_identifier}\" is online. If it is the one this agent replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a container that was removed with rm -f, killed or crashed); the agent retries on its own. If it lasts, make sure only one resource AI agent is installed for \"{resource_identifier}\"."
+                    ),
+                    "reason": "previous_instance_online",
+                    "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+                }),
+                REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+            );
+        }
+        let agent_key = generate_webhook_secret_key();
+        if let Some(slot) = state.resource_ai_agents.write().get_mut(&ex.id) {
+            slot.key = agent_key.clone();
+            slot.resource_name = resource_name.clone();
+            slot.connection_status = RunnerConnectionStatus::Connected;
+            slot.last_alive = Some(now);
+            if version.is_some() {
+                slot.version = version;
+            }
+        }
+        return resource_ai_agent_identity(ex.id, &agent_key, resource_identifier, &resource_name);
+    }
+
     let agent_id = Uuid::new_v4();
     let agent_key = generate_webhook_secret_key();
     state.upsert_resource_ai_agent(RegisteredResourceAiAgent {
@@ -2264,13 +2344,18 @@ async fn handle_resource_ai_register(
         resource_name: resource_name.clone(),
         key: agent_key.clone(),
         connection_status: RunnerConnectionStatus::Connected,
-        last_alive: Some(Utc::now()),
-        version: body
-            .get("agentVersion")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        last_alive: Some(now),
+        version,
     });
+    resource_ai_agent_identity(agent_id, &agent_key, resource_identifier, &resource_name)
+}
 
+fn resource_ai_agent_identity(
+    agent_id: Uuid,
+    agent_key: &str,
+    resource_identifier: &str,
+    resource_name: &str,
+) -> Response {
     (
         StatusCode::OK,
         Json(json!({

@@ -1,0 +1,190 @@
+//! The Kubernetes and resource AI agent ingresses against Node's
+//! `KubernetesAiAgentIngress.ts` / `ResourceAiAgentIngress.ts` and the
+//! services behind them (`KubernetesAiAgentService`, `ResourceAiAgentService`).
+
+use axum::{
+    body::Body,
+    http::{header, HeaderMap, Method, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt as _;
+use ou_runbook::{
+    build_router, RunbookExecutionEngine, RunbookServerState, RunnerConnectionStatus,
+};
+use serde_json::{json, Value};
+use std::error::Error;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const KEY: &str = "ingest-key-1";
+
+struct Ingress {
+    app: Router,
+    state: Arc<RunbookServerState>,
+}
+
+impl Ingress {
+    fn new() -> Self {
+        let (engine, _queue) = RunbookExecutionEngine::in_memory();
+        let state = Arc::new(RunbookServerState::new(Arc::new(engine)));
+        state.add_telemetry_ingest_key(KEY, Uuid::new_v4());
+        Self {
+            app: build_router(state.clone()),
+            state,
+        }
+    }
+
+    async fn post(
+        &self,
+        uri: &str,
+        body: Value,
+    ) -> Result<(StatusCode, HeaderMap, Value), Box<dyn Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("x-oneuptime-ingestion-key", KEY)
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, headers, value))
+    }
+
+    /// Registers at `prefix` with `body`, answering the identity handed out.
+    async fn register(&self, prefix: &str, body: Value) -> Result<(Uuid, String), Box<dyn Error>> {
+        let (status, _, answer) = self.post(&format!("{prefix}/register"), body).await?;
+        if status != StatusCode::OK {
+            return Err(format!("{prefix}/register answered {status}: {answer}").into());
+        }
+        let id = Uuid::parse_str(answer["agentId"].as_str().ok_or("no agentId")?)?;
+        let key = answer["agentKey"]
+            .as_str()
+            .ok_or("no agentKey")?
+            .to_string();
+        Ok((id, key))
+    }
+
+    /// What a heartbeat with `id` and `key` is answered.
+    async fn heartbeat(
+        &self,
+        prefix: &str,
+        id: Uuid,
+        key: &str,
+    ) -> Result<StatusCode, Box<dyn Error>> {
+        let body = json!({ "agentId": id.to_string(), "agentKey": key });
+        Ok(self.post(&format!("{prefix}/heartbeat"), body).await?.0)
+    }
+}
+
+fn with(body: &Value, field: &str, value: &str) -> Value {
+    let mut body = body.clone();
+    if let Some(object) = body.as_object_mut() {
+        object.insert(field.to_string(), json!(value));
+    }
+    body
+}
+
+#[tokio::test]
+async fn an_ai_agent_registering_again_keeps_its_identity_under_a_new_key() -> TestResult {
+    let ingress = Ingress::new();
+    for (prefix, registration, online_message) in [
+        (
+            "/kubernetes-ai-agent-ingest",
+            json!({ "clusterName": "eks-prod" }),
+            "Another Kubernetes AI agent for cluster \"eks-prod\" is online. If it is the pod this one replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for 40 seconds (a pod that was deleted with --force, OOM-killed or lost with its node); the agent retries on its own. If it lasts, make sure only one kubernetes-agent release uses clusterName \"eks-prod\".",
+        ),
+        (
+            "/resource-ai-agent-ingest",
+            json!({ "resourceType": "Host", "resourceIdentifier": "web-01" }),
+            "Another resource AI agent for the Host \"web-01\" is online. If it is the one this agent replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for 40 seconds (a container that was removed with rm -f, killed or crashed); the agent retries on its own. If it lasts, make sure only one resource AI agent is installed for \"web-01\".",
+        ),
+    ] {
+        let (id, first_key) = ingress
+            .register(prefix, with(&registration, "agentVersion", "18.8.0"))
+            .await?;
+
+        // While it is online, only a registration presenting its key is let
+        // in: anyone else holding the ingestion key is refused, and its key
+        // keeps working.
+        let (status, headers, answer) = ingress
+            .post(&format!("{prefix}/register"), registration.clone())
+            .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{prefix}");
+        assert_eq!(answer["reason"], "previous_instance_online", "{prefix}");
+        assert_eq!(answer["message"], online_message, "{prefix}");
+        assert!(headers.contains_key(header::RETRY_AFTER), "{prefix}");
+        assert_eq!(ingress.heartbeat(prefix, id, &first_key).await?, StatusCode::OK);
+
+        // Presenting it: the same agent, a new key, and the old key no
+        // longer lets anyone in.
+        let (again, second_key) = ingress
+            .register(prefix, with(&registration, "previousAgentKey", &first_key))
+            .await?;
+        assert_eq!(again, id, "{prefix}");
+        assert_ne!(second_key, first_key, "{prefix}");
+        assert_eq!(
+            ingress.heartbeat(prefix, id, &first_key).await?,
+            StatusCode::UNAUTHORIZED,
+            "{prefix}"
+        );
+        assert_eq!(ingress.heartbeat(prefix, id, &second_key).await?, StatusCode::OK);
+
+        // Signed off, it is replaced in place by the next registration.
+        let (status, _, _) = ingress
+            .post(
+                &format!("{prefix}/disconnect"),
+                json!({ "agentId": id.to_string(), "agentKey": second_key }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let (replaced, third_key) = ingress.register(prefix, registration.clone()).await?;
+        assert_eq!(replaced, id, "{prefix}");
+        assert_eq!(
+            ingress.heartbeat(prefix, id, &second_key).await?,
+            StatusCode::UNAUTHORIZED,
+            "{prefix}"
+        );
+        assert_eq!(ingress.heartbeat(prefix, id, &third_key).await?, StatusCode::OK);
+    }
+
+    // A registration that names no release keeps the one known.
+    let k8s = ingress
+        .state
+        .get_kubernetes_ai_agent(
+            ingress
+                .register(
+                    "/kubernetes-ai-agent-ingest",
+                    json!({ "clusterName": "gke-dev", "agentVersion": "18.8.0" }),
+                )
+                .await?
+                .0,
+        )
+        .ok_or("agent not stored")?;
+    let disconnect = json!({ "agentId": k8s.id.to_string(), "agentKey": k8s.key });
+    ingress
+        .post("/kubernetes-ai-agent-ingest/disconnect", disconnect)
+        .await?;
+    let (id, _) = ingress
+        .register(
+            "/kubernetes-ai-agent-ingest",
+            json!({ "clusterName": "gke-dev", "agentVersion": "" }),
+        )
+        .await?;
+    let agent = ingress
+        .state
+        .get_kubernetes_ai_agent(id)
+        .ok_or("agent not stored")?;
+    assert_eq!(agent.version.as_deref(), Some("18.8.0"));
+    assert_eq!(agent.connection_status, RunnerConnectionStatus::Connected);
+    Ok(())
+}
