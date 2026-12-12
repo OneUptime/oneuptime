@@ -7,21 +7,21 @@
 //! their failures as Node's do. A failure Node's step reports with
 //! `options.onError` (an argument missing, or not an object) takes the
 //! Error output there and then stops the run; here it is the step's error,
-//! which stops the run. Anything else that fails (text that is not JSON,
-//! the store refusing) takes the Error output with no values and the
-//! reason, as Node's does, and the run goes on.
+//! which stops the run. Anything else that fails (text that is not JSON, a
+//! Skip or Limit below zero, the store refusing) takes the Error output
+//! with no values and the reason, as Node's does, and the run goes on.
 //!
 //! A [`BaseModelStore`] stands for the database. Where Node leaves a thing
 //! to the database, this does what the database does with it: a query
 //! reads `"id"` as the `"_id"` column, a step reads and writes the run's
-//! project only, and a select returns the fields it names (each but those
-//! set to `false`) and `_id`. A model holds only the table's columns, as
-//! Node's `toJSON` writes it, and keeps the values the store holds: Node
-//! writes an ID or a date as a typed value (`{"_type": "ObjectID", "value":
-//! ...}`). The store decides which record comes first, and so which one a
-//! One step acts on: Node's database reads the newest first. A log that
-//! names keys names them in `serde_json`'s order, sorted, not in the order
-//! they were written.
+//! project only, a select returns the fields it names (each but those set
+//! to `false`) and `_id`, and Limit `0` means no limit. A model holds only
+//! the table's columns, as Node's `toJSON` writes it, and keeps the values
+//! the store holds: Node writes an ID or a date as a typed value
+//! (`{"_type": "ObjectID", "value": ...}`). The store decides which record
+//! comes first, and so which one a One step acts on and what Skip skips:
+//! Node's database reads the newest first. A log that names keys names them
+//! in `serde_json`'s order, sorted, not in the order they were written.
 //!
 //! Not ported:
 //! - Create One's settings for a template, affected resources and owners
@@ -46,6 +46,12 @@ use crate::components::{
 };
 use crate::js;
 use crate::types::WorkflowError;
+
+/// The most records a step reads or writes (`LIMIT_PER_PROJECT`).
+const LIMIT_PER_PROJECT: f64 = 10_000.0;
+
+/// How many records a step reads or writes when Limit is not a number.
+const DEFAULT_LIMIT: f64 = 10.0;
 
 /// The name of the Select argument (`SELECT_FIELDS_NAME`).
 const SELECT_FIELDS_NAME: &str = "Fields to pass on";
@@ -394,6 +400,44 @@ fn read_record(
     keys_of(record)
 }
 
+/// JavaScript's `parseInt(text)`: leading space, a sign, `0x` for hex, then
+/// as many digits as there are; NaN when there are none.
+fn parse_int(text: &str) -> f64 {
+    let text = text.trim_start_matches(js::is_js_whitespace);
+    let (sign, text) = match text.as_bytes().first() {
+        Some(b'-') => (-1.0, &text[1..]),
+        Some(b'+') => (1.0, &text[1..]),
+        _ => (1.0, text),
+    };
+    let (radix, text) = match text.get(..2) {
+        Some("0x" | "0X") => (16, &text[2..]),
+        _ => (10, text),
+    };
+    let digits: String = text.chars().take_while(|c| c.is_digit(radix)).collect();
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    let value = if radix == 10 {
+        digits.parse::<f64>().unwrap_or(f64::NAN)
+    } else {
+        digits
+            .chars()
+            .filter_map(|c| c.to_digit(radix))
+            .fold(0.0, |value, digit| value * 16.0 + f64::from(digit))
+    };
+    sign * value
+}
+
+/// Skip and Limit of a Many step, as Node reads them: text through
+/// `parseInt`, anything that is then not a number as the default.
+fn page_number(value: Option<&Value>) -> Option<f64> {
+    match value {
+        Some(Value::String(text)) if !text.is_empty() => Some(parse_int(text)),
+        Some(Value::Number(number)) => number.as_f64(),
+        _ => None,
+    }
+}
+
 /// Which of the records a Many step matches it acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Page {
@@ -408,6 +452,52 @@ impl Page {
     /// How many records to read to reach the last one acted on.
     fn end(self) -> usize {
         self.skip.saturating_add(self.limit)
+    }
+}
+
+/// Skip and Limit as a Many step reads them, before it reads its query.
+#[derive(Debug, Clone, Copy)]
+struct PageNumbers {
+    skip: f64,
+    limit: f64,
+}
+
+impl PageNumbers {
+    /// Skip and Limit, as Find Many, Update Many and Delete Many read them:
+    /// Skip 0 and Limit 10 when they are not numbers, and Limit no more
+    /// than 10,000 (said in the log).
+    fn read(args: &Map<String, Value>, logs: &mut Vec<String>) -> Self {
+        let skip = page_number(args.get("skip")).unwrap_or(0.0);
+        let mut limit = page_number(args.get("limit")).unwrap_or(DEFAULT_LIMIT);
+        if limit > LIMIT_PER_PROJECT {
+            logs.push(format!("Limit cannot be {}", js::number_to_string(limit)));
+            logs.push(format!(
+                "Setting the limit to {}",
+                js::number_to_string(LIMIT_PER_PROJECT)
+            ));
+            limit = LIMIT_PER_PROJECT;
+        }
+        Self { skip, limit }
+    }
+
+    /// The records the step acts on (`PositiveNumber`: neither number below
+    /// zero). As the database reads them, Limit 0 (or not a number) is no
+    /// limit, and a Skip that is not a number is 0.
+    fn page(self) -> Result<Page, StepError> {
+        if self.limit < 0.0 || self.skip < 0.0 {
+            return Err(StepError::Failed(
+                "positiveNumber cannot be less than 0".to_string(),
+            ));
+        }
+        let limit = if self.limit == 0.0 || self.limit.is_nan() {
+            usize::MAX
+        } else {
+            self.limit as usize
+        };
+        Ok(Page {
+            skip: self.skip as usize,
+            limit,
+        })
     }
 }
 
@@ -510,18 +600,17 @@ async fn find(
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
     project_id: &str,
+    logs: &mut Vec<String>,
 ) -> Result<Value, StepError> {
     let query = read_query(args, table, project_id)?;
-    let select = normalize_keys(keys_of(read_select(args)?)?, table);
-    let page = if many {
-        let limit = args
-            .get("limit")
-            .and_then(Value::as_u64)
-            .map_or(100, |limit| limit as usize)
-            .min(1_000);
-        Page { skip: 0, limit }
-    } else {
-        Page::FIRST
+    let select = read_select(args)?;
+    let numbers = many.then(|| PageNumbers::read(args, logs));
+    // Node reads the select's keys after Skip and Limit, and checks those
+    // numbers last.
+    let select = normalize_keys(keys_of(select)?, table);
+    let page = match numbers {
+        Some(numbers) => numbers.page()?,
+        None => Page::FIRST,
     };
     let found = store
         .find_many(table.name(), project_id, &query, page.end())
@@ -607,10 +696,7 @@ async fn update(
     let data = without_tenant_column(normalize_keys(data, table), table);
     let query = read_query(args, table, project_id)?;
     let updated = if many {
-        let page = Page {
-            skip: 0,
-            limit: 1_000,
-        };
+        let page = PageNumbers::read(args, logs).page()?;
         let mut updated = 0;
         for id in page_ids(store, table, project_id, &query, page).await? {
             updated += store
@@ -644,10 +730,7 @@ async fn delete(
 ) -> Result<Value, StepError> {
     let query = read_query(args, table, project_id)?;
     let deleted = if many {
-        let page = Page {
-            skip: 0,
-            limit: 1_000,
-        };
+        let page = PageNumbers::read(args, logs).page()?;
         let mut deleted = 0;
         for id in page_ids(store, table, project_id, &query, page).await? {
             deleted += store
@@ -678,8 +761,8 @@ async fn run_step(
     logs: &mut Vec<String>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let result = match step {
-        Step::FindOne => find(false, table, args, store, project_id).await,
-        Step::FindMany => find(true, table, args, store, project_id).await,
+        Step::FindOne => find(false, table, args, store, project_id, logs).await,
+        Step::FindMany => find(true, table, args, store, project_id, logs).await,
         Step::CreateOne => create_one(table, args, store, project_id, logs).await,
         Step::CreateMany => create_many(table, args, store, project_id, logs).await,
         Step::UpdateOne => update(false, table, args, store, project_id, logs).await,
@@ -1934,6 +2017,254 @@ mod tests {
         other["projectId"] = json!(OTHER_PROJECT);
         assert_eq!(rows(&store).await?, [other]);
         assert!(store.is_private_record("Label", &uid(5)).await);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Skip and Limit
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn parse_int_reads_text_as_javascript_does() {
+        for (text, number) in [
+            ("2", 2.0),
+            ("+3", 3.0),
+            ("-2", -2.0),
+            ("3abc", 3.0),
+            ("\n 2 ", 2.0),
+            (" 0x2", 2.0),
+            ("0X1f", 31.0),
+            ("-0x10", -16.0),
+            ("1e3", 1.0),
+            ("2.9", 2.0),
+            ("12345678901234567890", 12_345_678_901_234_567_890.0),
+        ] {
+            assert_eq!(parse_int(text), number, "{text}");
+        }
+        assert!(parse_int("-0").is_sign_negative());
+        for text in ["", "x", "0x", "-", "0xg", "\u{00a0}"] {
+            assert!(parse_int(text).is_nan(), "{text}");
+        }
+    }
+
+    /// Twelve labels, `n` named "label n", all in the run's project.
+    fn twelve_labels() -> InMemoryBaseModelStore {
+        let store = InMemoryBaseModelStore::default();
+        for n in 1..=12 {
+            let fields = json!({ "name": format!("label {n}") });
+            store.seed_record("Label", PROJECT, &uid(n), object(fields), false);
+        }
+        store
+    }
+
+    /// The labels Find Many returns with Skip and Limit `page`, by number.
+    async fn found(store: &dyn BaseModelStore, page: Value) -> (Value, Vec<String>) {
+        let mut args = json!({ "query": {}, "select": { "name": true } });
+        for (key, value) in object(page) {
+            args[key] = value;
+        }
+        let (outcome, logs) = run_label(store, "find-many", args).await;
+        let numbers = outcome
+            .pointer("/values/models")
+            .and_then(Value::as_array)
+            .map(|models| {
+                models
+                    .iter()
+                    .filter_map(|model| model["_id"].as_str()?.get(24..)?.parse::<u32>().ok())
+                    .collect::<Vec<_>>()
+            });
+        (numbers.map_or(outcome, |numbers| json!(numbers)), logs)
+    }
+
+    #[tokio::test]
+    async fn find_many_reads_skip_and_limit_as_node_does() {
+        let store = twelve_labels();
+        let all: Vec<u32> = (1..=12).collect();
+        let first_ten: Vec<u32> = (1..=10).collect();
+        let capped = vec![
+            "Limit cannot be 20000".to_string(),
+            "Setting the limit to 10000".to_string(),
+        ];
+        for (page, numbers, logs) in [
+            // Ten unless told otherwise.
+            (json!({}), json!(first_ten), vec![]),
+            (json!({ "limit": "", "skip": "" }), json!(first_ten), vec![]),
+            (
+                json!({ "limit": true, "skip": true }),
+                json!(first_ten),
+                vec![],
+            ),
+            (json!({ "limit": null }), json!(first_ten), vec![]),
+            (json!({ "limit": 2 }), json!([1, 2]), vec![]),
+            (json!({ "limit": "2", "skip": "1" }), json!([2, 3]), vec![]),
+            (json!({ "limit": 3, "skip": 10 }), json!([11, 12]), vec![]),
+            (json!({ "skip": 20 }), json!([]), vec![]),
+            (json!({ "limit": "3abc" }), json!([1, 2, 3]), vec![]),
+            (json!({ "limit": " 0x2" }), json!([1, 2]), vec![]),
+            (json!({ "limit": 2.5 }), json!([1, 2]), vec![]),
+            // No more than 10,000, said in the log.
+            (json!({ "limit": 20000 }), json!(all), capped.clone()),
+            (json!({ "limit": "20000" }), json!(all), capped.clone()),
+            (
+                json!({ "limit": 1e21 }),
+                json!(all),
+                vec![
+                    "Limit cannot be 1e+21".to_string(),
+                    "Setting the limit to 10000".to_string(),
+                ],
+            ),
+            // The database reads Limit 0, or one that is not a number, as no
+            // limit, and a Skip that is not a number as 0.
+            (json!({ "limit": 0 }), json!(all), vec![]),
+            (json!({ "limit": "-0" }), json!(all), vec![]),
+            (json!({ "limit": "abc", "skip": "x" }), json!(all), vec![]),
+        ] {
+            let (outcome, log) = found(&store, page.clone()).await;
+            assert_eq!(outcome, numbers, "{page}");
+            assert_eq!(log, logs, "{page}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_skip_or_limit_below_zero_takes_the_error_output() -> Result<(), WorkflowError> {
+        let reason = "positiveNumber cannot be less than 0";
+        let store = twelve_labels();
+        for page in [
+            json!({ "limit": -1 }),
+            json!({ "skip": -2 }),
+            json!({ "skip": "-2" }),
+            json!({ "limit": "-1", "skip": 1 }),
+        ] {
+            let (outcome, logs) = found(&store, page.clone()).await;
+            assert_eq!(outcome, error_port(reason), "{page}");
+            assert_eq!(logs, failed_log(reason), "{page}");
+        }
+        for (action, args) in [
+            (
+                "update-many",
+                json!({ "data": { "name": "z" }, "query": {}, "limit": -3 }),
+            ),
+            ("delete-many", json!({ "query": {}, "skip": "-1" })),
+        ] {
+            let (outcome, logs) = run_label(&store, action, args).await;
+            assert_eq!(outcome, error_port(reason), "{action}");
+            assert_eq!(logs, failed_log(reason), "{action}");
+        }
+        assert_eq!(rows(&store).await?.len(), 12);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_step_reads_skip_and_limit_where_node_s_does() {
+        let store = twelve_labels();
+        let capped = [
+            "Limit cannot be 20000".to_string(),
+            "Setting the limit to 10000".to_string(),
+        ];
+        // Find Many reads Skip and Limit before the keys of its select, and
+        // checks them last.
+        let (outcome, logs) = found(&store, json!({ "select": "null", "limit": 20000 })).await;
+        assert_eq!(outcome, error_port(NULL_DOCUMENT));
+        assert_eq!(logs, [&capped[..], &failed_log(NULL_DOCUMENT)].concat());
+        let (outcome, _) = found(&store, json!({ "select": "null", "limit": -1 })).await;
+        assert_eq!(outcome, error_port(NULL_DOCUMENT));
+        // ... and after the keys of its query.
+        let (outcome, logs) = found(&store, json!({ "query": "null", "limit": 20000 })).await;
+        assert_eq!(outcome, error_port(NULL_DOCUMENT));
+        assert_eq!(logs, failed_log(NULL_DOCUMENT));
+        let (outcome, logs) = run_label(
+            &store,
+            "update-many",
+            json!({ "data": { "name": "z" }, "query": "null", "limit": 20000 }),
+        )
+        .await;
+        assert_eq!(outcome, error_port(NULL_DOCUMENT));
+        assert_eq!(logs, failed_log(NULL_DOCUMENT));
+        let (outcome, logs) = run_label(
+            &store,
+            "delete-many",
+            json!({ "query": {}, "limit": 20000, "skip": -1 }),
+        )
+        .await;
+        let reason = "positiveNumber cannot be less than 0";
+        assert_eq!(outcome, error_port(reason));
+        assert_eq!(logs, [&capped[..], &failed_log(reason)].concat());
+    }
+
+    #[tokio::test]
+    async fn update_many_and_delete_many_act_on_the_page_of_records() -> Result<(), WorkflowError> {
+        let store = twelve_labels();
+        let (outcome, logs) = run_label(
+            &store,
+            "update-many",
+            json!({ "data": { "name": "z" }, "query": {}, "limit": "2", "skip": 1 }),
+        )
+        .await;
+        assert_eq!(outcome, success(json!({ "items-updated": 2 })));
+        assert_eq!(logs, ["Updated 2 Label(s)."]);
+        let (outcome, logs) = run_label(
+            &store,
+            "update-many",
+            json!({ "data": { "description": "d" }, "query": {} }),
+        )
+        .await;
+        assert_eq!(outcome, success(json!({ "items-updated": 10 })));
+        assert_eq!(logs, ["Updated 10 Label(s)."]);
+        let names: Vec<Value> = rows(&store)
+            .await?
+            .into_iter()
+            .map(|row| row["name"].clone())
+            .collect();
+        assert_eq!(
+            names[..4],
+            [json!("label 1"), json!("z"), json!("z"), json!("label 4")]
+        );
+        let (outcome, logs) = run_label(
+            &store,
+            "update-many",
+            json!({ "data": { "name": "all" }, "query": {}, "limit": 99999 }),
+        )
+        .await;
+        assert_eq!(outcome, success(json!({ "items-updated": 12 })));
+        assert_eq!(
+            logs,
+            [
+                "Limit cannot be 99999",
+                "Setting the limit to 10000",
+                "Updated 12 Label(s)."
+            ]
+        );
+
+        let (outcome, logs) = run_label(
+            &store,
+            "delete-many",
+            json!({ "query": {}, "limit": 2, "skip": 1 }),
+        )
+        .await;
+        assert_eq!(outcome, success(json!({ "items-deleted": 2 })));
+        assert_eq!(logs, ["Deleted 2 Label(s)."]);
+        let ids: Vec<Value> = rows(&store)
+            .await?
+            .into_iter()
+            .map(|row| row["_id"].clone())
+            .collect();
+        assert_eq!(ids[..2], [json!(uid(1)), json!(uid(4))]);
+        let (outcome, logs) = run_label(
+            &store,
+            "delete-many",
+            json!({ "query": {}, "limit": 10001 }),
+        )
+        .await;
+        assert_eq!(outcome, success(json!({ "items-deleted": 10 })));
+        assert_eq!(
+            logs,
+            [
+                "Limit cannot be 10001",
+                "Setting the limit to 10000",
+                "Deleted 10 Label(s)."
+            ]
+        );
+        assert!(rows(&store).await?.is_empty());
         Ok(())
     }
 }
