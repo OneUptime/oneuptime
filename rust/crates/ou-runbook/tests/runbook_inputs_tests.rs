@@ -124,3 +124,13 @@ fn a_bash_step_gets_each_input_once_and_the_whole_object() -> TestResult {
         .is_some_and(|w| w.contains("k104")));
     Ok(())
 }
+
+#[test]
+fn plain_values_at_any_depth_are_kept_as_sent() -> TestResult {
+    let body = json!({"a": null, "b": true, "c": 1.5, "d": [null, false, -2, {"e": "x"}]});
+    let Value::Object(expected) = body.clone() else {
+        return Err("the body is an object".into());
+    };
+    assert_eq!(validate_runbook_inputs(Some(&body), Some(80)), Ok(expected));
+    Ok(())
+}

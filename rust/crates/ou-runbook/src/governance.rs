@@ -1606,11 +1606,13 @@ pub fn build_runbook_input_env(
         count += 1;
     }
 
-    if let Ok(whole) = serde_json::to_string(inputs) {
-        if !whole.contains('\0') {
-            env.insert(RUNBOOK_INPUTS_VARIABLE.to_string(), whole);
-        }
-    }
+    // Node leaves ONEUPTIME_INPUTS out when its JSON holds a NUL, which JSON
+    // text never does (a NUL is written \u0000), and a map of JSON values
+    // always serializes: the whole object is always there.
+    env.insert(
+        RUNBOOK_INPUTS_VARIABLE.to_string(),
+        serde_json::to_string(inputs).unwrap_or_default(),
+    );
 
     if let Some(trig) = trigger {
         if !trig.contains('\0') {
