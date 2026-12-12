@@ -31,7 +31,7 @@ use ou_base_api::{
     authenticate_request, extract_user_access_token, AuthRequestInput, AuthResolver,
     ResolvedApiKey, HEADER_MCP_DELEGATION,
 };
-use ou_db_pg::{InteractionProps, UserTenantAccessPermission};
+use ou_db_pg::{DbError, InteractionProps, UserTenantAccessPermission, UserType};
 use uuid::Uuid;
 
 /// The headers ou-ee once read as its caller. Client-sent copies never reach a handler.
@@ -313,17 +313,37 @@ impl Session {
     /// `CommonAPI.assertAuthenticatedProjectMember`: a person who belongs to the
     /// project the request names. Answers that project.
     pub(crate) fn assert_authenticated_project_member(&self) -> Result<&str, Response> {
+        self.assert_in_project(self.props.user_id.is_some())
+    }
+
+    /// `CommonAPI.assertAuthenticatedProjectPrincipal`: a person who belongs to the
+    /// project the request names, or that project's own API key. Answers that project.
+    pub(crate) fn assert_authenticated_project_principal(&self) -> Result<&str, Response> {
+        self.assert_in_project(
+            self.props.user_id.is_some() || self.props.user_type == UserType::Api,
+        )
+    }
+
+    /// The project the request names, for a `principal` (a person, or an API key
+    /// where one is accepted) with access to it: refused as `CommonAPI` refuses.
+    fn assert_in_project(&self, principal: bool) -> Result<&str, Response> {
         self.assert_credentials_present()?;
         let Some(project) = self.project_id.as_deref() else {
             return Err(thrown(StatusCode::BAD_REQUEST, PROJECT_ID_REQUIRED));
         };
-        if self.props.user_id.is_none() || self.project_access().is_none() {
+        if !principal || self.project_access().is_none() {
             return Err(thrown(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 NOT_YOUR_PROJECTS_DATA,
             ));
         }
         Ok(project)
+    }
+
+    /// The caller's props, for a check Node makes with them
+    /// (`CommonAPI.getDatabaseCommonInteractionProps`).
+    pub(crate) fn props(&self) -> &InteractionProps {
+        &self.props
     }
 
     /// The caller's access to the request's project (`userTenantAccessPermission[tenantId]`).
@@ -370,6 +390,12 @@ impl Session {
 /// `Response.sendErrorResponse`, says `message` instead.
 pub(crate) fn thrown(status: StatusCode, message: &str) -> Response {
     refusal(ERROR, status.as_u16(), message)
+}
+
+/// An exception a Node route throws, as its `expressErrorHandler` answers it: the
+/// exception's status and `{ "error": message }`.
+pub(crate) fn thrown_error(err: &DbError) -> Response {
+    refusal(ERROR, err.http_status(), &err.to_string())
 }
 
 /// A refusal a Node middleware sends (`Response.sendErrorResponse`): `status` and

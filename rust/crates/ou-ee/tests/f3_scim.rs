@@ -1,6 +1,9 @@
 //! SCIM 2.0 routes, OAuth client credentials and the dashboard's client-secret
 //! routes (`ou_ee::scim`), held to what `ee/Server/Identity` does in Node.
 
+#[path = "support/identity.rs"]
+mod identity;
+
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
@@ -8,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
+use identity::{tenant, Header, Identities};
 use ou_ee::license::{
     InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
 };
@@ -135,16 +139,22 @@ fn basic(client_id: &str, secret: &str) -> String {
     )
 }
 
+/// `CommonAPI`'s refusal of a caller who does not belong to the project, or of a
+/// connection that is not that project's.
+const NOT_YOUR_PROJECTS_DATA: &str = "You are not authorized to access this project's data.";
+
 /// Node (`SCIMOAuthClientSecret.ts`, `getAuthorizedConnection`): the caller acts
 /// for a project, and only that project's connections' secrets can be made or
 /// deleted. Another project's connection, a missing one and a malformed id are
 /// refused alike, so the routes tell nobody which ids exist.
 #[tokio::test]
 async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult {
-    let ours = connection("project-a", "bearer-a", "client-a", "secret-a");
-    let theirs = connection("project-b", "bearer-b", "client-b", "secret-b");
-    let our_page = connection("project-a", "bearer-pa", "client-pa", "secret-pa");
-    let their_page = connection("project-b", "bearer-pb", "client-pb", "secret-pb");
+    let ids = Identities::new();
+    let (project_a, project_b) = (ids.project(), ids.project());
+    let ours = connection(project_a, "bearer-a", "client-a", "secret-a");
+    let theirs = connection(project_b, "bearer-b", "client-b", "secret-b");
+    let our_page = connection(project_a, "bearer-pa", "client-pa", "secret-pa");
+    let their_page = connection(project_b, "bearer-pb", "client-pb", "secret-pb");
     let (ours_id, theirs_id) = (ours.id.to_string(), theirs.id.to_string());
     let (our_page_id, their_page_id) = (our_page.id.to_string(), their_page.id.to_string());
     let state = state_with(
@@ -152,25 +162,26 @@ async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult 
         vec![ours, theirs.clone()],
         vec![our_page, their_page.clone()],
     );
-    let api = build_scim_api_router(Arc::clone(&state));
+    let api = build_scim_api_router(Arc::clone(&state), ids.auth());
     let identity = build_scim_identity_router(Arc::clone(&state));
+    let owner = ids.member(project_a, &["ProjectOwner"])?;
+    let admin_id = Uuid::new_v4().to_string();
+    ids.grant(&admin_id, project_a, &[])?;
+    let master_admin = ids.session_of(&admin_id, true)?;
 
-    let refused = json!({ "message": "You are not authorized to access this project's data." });
+    let refused = json!({ "error": NOT_YOUR_PROJECTS_DATA });
     for (kind, foreign) in [
         ("project-scim", theirs_id.as_str()),
         ("status-page-scim", their_page_id.as_str()),
     ] {
         let missing = Uuid::new_v4().to_string();
-        for id in [foreign, missing.as_str(), "not-a-uuid"] {
+        let simple = Uuid::new_v4().simple().to_string();
+        for id in [foreign, missing.as_str(), "not-a-uuid", simple.as_str()] {
             for request in [
-                rotate(kind, id, &[("projectid", "project-a")])?,
-                revoke(kind, id, &[("projectid", "project-a")])?,
+                rotate(kind, id, &[owner, tenant(project_a)])?,
+                revoke(kind, id, &[owner, tenant(project_a)])?,
                 // A master admin acting for project A is still held to project A.
-                rotate(
-                    kind,
-                    id,
-                    &[("projectid", "project-a"), ("x-master-admin", "true")],
-                )?,
+                rotate(kind, id, &[master_admin, tenant(project_a)])?,
             ] {
                 let (status, _, body) = send(&api, request).await?;
                 assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{kind} {id}");
@@ -180,12 +191,16 @@ async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult 
     }
 
     // Without a project, nothing is read at all - not even for a master admin.
-    let no_project = json!({ "message": "Project ID is required" });
+    let no_project = json!({ "error": "Project ID is required" });
     for request in [
-        rotate("project-scim", &ours_id, &[("x-master-admin", "true")])?,
-        revoke("project-scim", &ours_id, &[("x-master-admin", "true")])?,
-        rotate("status-page-scim", &our_page_id, &[("projectid", "  ")])?,
-        revoke("status-page-scim", &our_page_id, &[])?,
+        rotate("project-scim", &ours_id, &[master_admin])?,
+        revoke("project-scim", &ours_id, &[master_admin])?,
+        rotate(
+            "status-page-scim",
+            &our_page_id,
+            &[owner, ("tenantid", "  ")],
+        )?,
+        revoke("status-page-scim", &our_page_id, &[owner])?,
     ] {
         let (status, _, body) = send(&api, request).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -221,7 +236,7 @@ async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult 
     // The caller's own connection: a new secret, answered once, that works.
     let (status, headers, body) = send(
         &api,
-        rotate("project-scim", &ours_id, &[("projectid", "project-a")])?,
+        rotate("project-scim", &ours_id, &[owner, tenant(project_a)])?,
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
@@ -247,11 +262,161 @@ async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult 
         revoke(
             "status-page-scim",
             &our_page_id,
-            &[("projectid", "project-a")],
+            &[owner, tenant(project_a)],
         )?,
     )
     .await?;
     assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
+    Ok(())
+}
+
+/// Node's routes authenticate their caller (`getUserMiddleware`,
+/// `assertAuthenticatedProjectPrincipal`) and write through the connection's
+/// service with the caller's permissions: nobody, whatever headers they write,
+/// changes a secret, and a member changes one only with the permission a save of
+/// the connection takes.
+#[tokio::test]
+async fn client_secrets_change_only_for_whoever_may_save_the_connection() -> TestResult {
+    let ids = Identities::new();
+    let project = ids.project();
+    let conn = connection(project, "bearer-a", "client-a", "secret-a");
+    let page = connection(project, "bearer-p", "client-p", "secret-p");
+    let (conn_id, page_id) = (conn.id.to_string(), page.id.to_string());
+    let state = state_with(trial_license(), vec![conn.clone()], vec![page.clone()]);
+    let api = build_scim_api_router(Arc::clone(&state), ids.auth());
+    let forged: [Header; 4] = [
+        ("x-master-admin", "true"),
+        ("x-user-id", "a-user"),
+        ("x-project-permissions", "ProjectOwner"),
+        ("projectid", project),
+    ];
+    let viewer = ids.member(project, &["Viewer"])?;
+    let admin = ids.member(project, &["ProjectAdmin"])?;
+    let sso_editor = ids.member(project, &["EditStatusPageSSO"])?;
+    let outsider = ids.user()?;
+    let not_allowed =
+        |table: &str| json!({ "error": format!("You do not have permission to update {table}.") });
+    for (kind, id, headers, status, body) in [
+        // Nobody, whatever they write.
+        (
+            "project-scim",
+            conn_id.as_str(),
+            &[tenant(project)][..],
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "Authentication required. Please sign in to access this resource." }),
+        ),
+        (
+            "status-page-scim",
+            page_id.as_str(),
+            &forged[..],
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "Authentication required. Please sign in to access this resource." }),
+        ),
+        (
+            "project-scim",
+            conn_id.as_str(),
+            &[
+                ("authorization", "Bearer no-longer-a-session"),
+                tenant(project),
+            ],
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "AccessToken is invalid or expired. Please refresh your token." }),
+        ),
+        // Someone who is no member of the project.
+        (
+            "project-scim",
+            conn_id.as_str(),
+            &[outsider, tenant(project)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": NOT_YOUR_PROJECTS_DATA }),
+        ),
+        // Members without the permission a save takes.
+        (
+            "project-scim",
+            conn_id.as_str(),
+            &[viewer, tenant(project)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            not_allowed("SCIM"),
+        ),
+        (
+            "project-scim",
+            conn_id.as_str(),
+            &[admin, tenant(project)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            not_allowed("SCIM"),
+        ),
+        (
+            "status-page-scim",
+            page_id.as_str(),
+            &[viewer, tenant(project)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            not_allowed("Status Page SCIM"),
+        ),
+        (
+            "status-page-scim",
+            page_id.as_str(),
+            &[sso_editor, tenant(project)],
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": "You must have permission to read Status Page SCIM in order to update it." }),
+        ),
+    ] {
+        for request in [rotate(kind, id, headers)?, revoke(kind, id, headers)?] {
+            let (got, _, answer) = send(&api, request).await?;
+            assert_eq!((got, &answer), (status, &body), "{kind} {headers:?}");
+        }
+    }
+    // Nothing was changed.
+    assert_eq!(
+        state
+            .project_connections
+            .read()
+            .get(&conn.id)
+            .map(|c| c.oauth_client_secret_hash.clone()),
+        Some(conn.oauth_client_secret_hash.clone())
+    );
+    assert_eq!(
+        state
+            .status_page_connections
+            .read()
+            .get(&page.id)
+            .map(|c| c.oauth_client_secret_hash.clone()),
+        Some(page.oauth_client_secret_hash.clone())
+    );
+
+    // A project admin edits a status page's single sign-on; the project's own API
+    // key acts with the permissions it holds; a master admin who belongs to the
+    // project is spared the permission check.
+    let key = ids.project_api_key(project, &["ProjectOwner"])?;
+    let admin_id = Uuid::new_v4().to_string();
+    ids.grant(&admin_id, project, &[])?;
+    let master_admin = ids.session_of(&admin_id, true)?;
+    for (kind, id, caller) in [
+        ("status-page-scim", page_id.as_str(), admin),
+        ("project-scim", conn_id.as_str(), key),
+        ("project-scim", conn_id.as_str(), master_admin),
+    ] {
+        let (status, _, body) = send(&api, rotate(kind, id, &[caller, tenant(project)])?).await?;
+        assert_eq!(status, StatusCode::OK, "{kind} {caller:?}");
+        assert!(body["clientSecret"].is_string());
+        let (status, _, _) = send(&api, revoke(kind, id, &[caller, tenant(project)])?).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{kind} {caller:?}");
+    }
+
+    // Outside the Enterprise Edition no connection is saved, so no secret is made.
+    ids.resolver().set_enterprise_edition(false);
+    let owner = ids.member(project, &["ProjectOwner"])?;
+    let (status, _, body) = send(
+        &api,
+        rotate("project-scim", &conn_id, &[owner, tenant(project)])?,
+    )
+    .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::PAYMENT_REQUIRED,
+            json!({ "error": "SCIM requires an active OneUptime Enterprise Edition license to update." })
+        )
+    );
     Ok(())
 }
 

@@ -202,9 +202,12 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
     let scim_id = Uuid::new_v4();
     let sp_scim_id = Uuid::new_v4();
     let bearer = "scim-tok-full";
+    let scim_ids = Identities::new();
+    let scim_project = scim_ids.project();
+    let scim_owner = scim_ids.member(scim_project, &["ProjectOwner"])?;
     let conn = ScimConnectionConfig {
         id: scim_id,
-        scope_id: "p1".to_string(),
+        scope_id: scim_project.to_string(),
         below_plan: false,
         bearer_token_hash: Some(ScimConnectionConfig::hash_secret(bearer)),
         oauth_client_id: Some("cid".to_string()),
@@ -259,7 +262,7 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
         groups: RwLock::new(HashMap::new()),
     });
     let ident = build_scim_identity_router(Arc::clone(&state));
-    let api = build_scim_api_router(Arc::clone(&state));
+    let api = build_scim_api_router(Arc::clone(&state), scim_ids.auth());
     let auth = format!("Bearer {bearer}");
 
     // OAuth form-body grant + bad grant_type + bad secret
@@ -520,7 +523,8 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
                     .uri(format!(
                         "/status-page-scim/{sp_scim_id}/oauth-client-secret"
                     ))
-                    .header("projectid", "p1")
+                    .header(scim_owner.0, scim_owner.1)
+                    .header("tenantid", scim_project)
                     .body(Body::empty())?
             )
             .await?
@@ -534,7 +538,8 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
                 .uri(format!(
                     "/status-page-scim/{sp_scim_id}/oauth-client-secret/previous"
                 ))
-                .header("projectid", "p1")
+                .header(scim_owner.0, scim_owner.1)
+                .header("tenantid", scim_project)
                 .body(Body::empty())?
         )
         .await?

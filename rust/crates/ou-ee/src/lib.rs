@@ -288,7 +288,10 @@ impl EnterpriseServerModule for DefaultEnterpriseServerModule {
                     Arc::clone(&self.license_api),
                     self.auth.clone(),
                 ))
-                .merge(build_scim_api_router(Arc::clone(&self.scim_api)))
+                .merge(build_scim_api_router(
+                    Arc::clone(&self.scim_api),
+                    self.auth.clone(),
+                ))
                 .merge(build_governance_api_router(
                     Arc::clone(&self.governance_api),
                     self.auth.clone(),

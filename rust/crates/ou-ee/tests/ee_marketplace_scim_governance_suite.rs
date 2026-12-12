@@ -757,9 +757,12 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
     let scim_id = Uuid::new_v4();
     let bearer_plain = "legacy-scim-bearer-secret";
     let bearer_hash = ScimConnectionConfig::hash_secret(bearer_plain);
+    let scim_ids = Identities::new();
+    let scim_project = scim_ids.project();
+    let scim_owner = scim_ids.member(scim_project, &["ProjectOwner"])?;
     let mut conn = ScimConnectionConfig {
         id: scim_id,
-        scope_id: "proj-1".to_string(),
+        scope_id: scim_project.to_string(),
         below_plan: false,
         bearer_token_hash: Some(bearer_hash.clone()),
         oauth_client_id: Some("scim-client-1".to_string()),
@@ -781,7 +784,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         groups: RwLock::new(HashMap::new()),
     });
     let scim_ident = build_scim_identity_router(Arc::clone(&scim_state));
-    let scim_api = build_scim_api_router(Arc::clone(&scim_state));
+    let scim_api = build_scim_api_router(Arc::clone(&scim_state), scim_ids.auth());
 
     // OAuth token: reject Basic + Form simultaneously (RFC 6749 §4.4)
     let basic_v1 = format!("Basic {}", BASE64_STD.encode("scim-client-1:sec-v1"));
@@ -871,7 +874,8 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
                     .uri(format!(
                         "/project-scim/{scim_id}/oauth-client-secret/previous"
                     ))
-                    .header("projectid", "proj-1")
+                    .header(scim_owner.0, scim_owner.1)
+                    .header("tenantid", scim_project)
                     .body(Body::empty())?
             )
             .await?
@@ -899,7 +903,8 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
                 Request::builder()
                     .method(Method::POST)
                     .uri(format!("/project-scim/{scim_id}/oauth-client-secret"))
-                    .header("projectid", "proj-1")
+                    .header(scim_owner.0, scim_owner.1)
+                    .header("tenantid", scim_project)
                     .body(Body::empty())?
             )
             .await?
