@@ -193,6 +193,10 @@ impl ProbeDaemon {
         runtime_state: RuntimeState,
         shutdown: ShutdownSignal,
     ) -> Result<String, String> {
+        // Each setting that fell back to its default is said once at start.
+        for warning in &self.config.warnings {
+            tracing::warn!("{}: {}", warning.key, warning.message);
+        }
         if let Some(warning) = self.config.inverted_monitor_batching_warning() {
             tracing::warn!("{warning}");
         }
@@ -773,6 +777,39 @@ mod tests {
         );
         assert_eq!(logs.count("failed to report monitor test result"), 1);
         assert_eq!(logs.count("test_id=\"unknown-test\""), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_logs_each_configuration_fallback_once() -> TestResult {
+        let cfg = daemon_config(
+            "http://127.0.0.1:1",
+            &[
+                ("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "soon"),
+                ("PROBE_MONITOR_RETRY_LIMIT", "lots"),
+            ],
+        )?;
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let (logs, _guard) = capture_logs();
+        let res = ProbeDaemon::new(cfg)?
+            .run_with_shutdown(runtime, shutdown.subscribe())
+            .await;
+        assert!(
+            res.is_err(),
+            "registration with an unreachable server succeeded"
+        );
+        assert_eq!(
+            logs.count(
+                "WARN message=PROBE_MONITOR_CHECK_TIMEOUT_IN_MS: invalid integer 'soon', falling back to 60000"
+            ),
+            1
+        );
+        assert_eq!(
+            logs.count(
+                "WARN message=PROBE_MONITOR_RETRY_LIMIT: invalid integer 'lots', falling back to 3"
+            ),
+            1
+        );
         Ok(())
     }
 
