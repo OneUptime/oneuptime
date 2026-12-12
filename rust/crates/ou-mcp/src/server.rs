@@ -7,11 +7,11 @@ use crate::catalog::{
     McpToolDescriptor, ToolExecutionContext, WritePolicy,
 };
 use crate::oauth::{
-    ip_rate_limit_key, parse_basic_client_auth, AuthenticatedOAuthPrincipal, AuthorizeParams,
-    BearerChallenge, CimdResolver, InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig,
-    McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError,
-    RegisterClientRequest, TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
-    OAUTH_MAX_BODY_BYTES, PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
+    ip_rate_limit_key, AuthenticatedOAuthPrincipal, AuthorizeParams, BearerChallenge, CimdResolver,
+    InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpOAuthScope, McpOAuthSecret,
+    McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError, RegisterClientRequest,
+    TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
+    PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -764,7 +764,22 @@ fn oauth_err_to_response(err: OAuthError) -> Response {
     let mut resp = (err.status, Json(err.to_json())).into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(challenge) = err
+        .challenge
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+    {
+        resp.headers_mut()
+            .insert(header::WWW_AUTHENTICATE, challenge);
+    }
     resp
+}
+
+/// The request's `Authorization` header, however it is encoded.
+fn authorization_header(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::AUTHORIZATION)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
 }
 
 /// What a consent call without a signed-in member is answered with.
@@ -1888,9 +1903,12 @@ async fn oauth_token_post(
         Ok(p) => p,
         Err(err) => return oauth_err_to_response(err),
     };
-    let basic = parse_basic_client_auth(&headers);
-    let basic_ref = basic.as_ref().map(|(u, p)| (u.as_str(), p.as_str()));
-    match state.oauth.exchange_token(params, basic_ref, now).await {
+    let authorization = authorization_header(&headers);
+    match state
+        .oauth
+        .exchange_token(params, authorization.as_deref(), now)
+        .await
+    {
         Ok(token_resp) => {
             let mut resp = (StatusCode::OK, Json(token_resp)).into_response();
             resp.headers_mut()

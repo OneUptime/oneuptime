@@ -283,6 +283,11 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .await?;
     assert!(redir.contains(&code) && redir.contains("iss="));
 
+    let basic = format!(
+        "Basic {}",
+        STANDARD.encode(format!("{}:{client_secret}", reg.client_id))
+    );
+
     // Wrong PKCE verifier rejected
     assert!(oauth
         .exchange_token(
@@ -296,7 +301,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_secret: None,
                 resource: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t0,
         )
         .await
@@ -315,7 +320,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_secret: None,
                 resource: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t0,
         )
         .await?;
@@ -373,7 +378,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_secret: None,
                 resource: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t_rot,
         )
         .await?;
@@ -392,7 +397,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_secret: None,
                 resource: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t_rot + ChronoDuration::seconds(30),
         )
         .await
@@ -415,7 +420,7 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
                 client_secret: None,
                 resource: None,
             },
-            Some((&reg.client_id, &client_secret)),
+            Some(basic.as_str()),
             t_rot + ChronoDuration::seconds(65),
         )
         .await
@@ -480,13 +485,8 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     }
 
     // parse_basic_client_auth helper
-    let mut hdrs = axum::http::HeaderMap::new();
-    hdrs.insert(
-        header::AUTHORIZATION,
-        format!("Basic {}", STANDARD.encode("cid%201:sec%3A2")).parse()?,
-    );
     assert_eq!(
-        parse_basic_client_auth(&hdrs),
+        parse_basic_client_auth(&format!("Basic {}", STANDARD.encode("cid%201:sec%3A2")))?,
         Some(("cid 1".to_string(), "sec:2".to_string()))
     );
 

@@ -9,7 +9,9 @@
 //! - Uncached live access enforcement & 60s signed `McpDelegationToken` (never forwarding raw OAuth tokens)
 
 use async_trait::async_trait;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, URL_SAFE_NO_PAD};
+use base64::engine::DecodePaddingMode;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, Method, StatusCode};
@@ -512,6 +514,9 @@ pub struct OAuthError {
     pub code: &'static str,
     /// Human-readable explanation.
     pub description: String,
+    /// `WWW-Authenticate` value to answer with: a failed attempt to authenticate in the
+    /// `Authorization` header names the scheme the client used (RFC 6749 section 5.2).
+    pub challenge: Option<String>,
 }
 
 impl OAuthError {
@@ -521,7 +526,14 @@ impl OAuthError {
             status,
             code,
             description: description.into(),
+            challenge: None,
         }
+    }
+
+    /// The same error, answered with `WWW-Authenticate: <challenge>`.
+    pub fn with_challenge(mut self, challenge: impl Into<String>) -> Self {
+        self.challenge = Some(challenge.into());
+        self
     }
 
     /// Serializes as RFC 6749 error JSON.
@@ -1519,20 +1531,95 @@ impl McpOAuthServer {
         &self,
         client_id: &str,
     ) -> Result<RegisteredOAuthClient, OAuthError> {
+        self.find_client(client_id).await?.ok_or_else(|| {
+            OAuthError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_client",
+                "Unknown client_id",
+            )
+        })
+    }
+
+    /// The client `client_id` names, or `None` when there is no such client
+    /// (`ClientResolver.resolve`). Errs only for a metadata document that could not be read or
+    /// is not valid: that fix is the client's, not the member's.
+    async fn find_client(
+        &self,
+        client_id: &str,
+    ) -> Result<Option<RegisteredOAuthClient>, OAuthError> {
         if let Some(existing) = self.store.read().clients.get(client_id).cloned() {
-            return Ok(existing);
+            return Ok(Some(existing));
         }
         if self.config.cimd_enabled
             && (CimdResolver::is_metadata_document_url(client_id)
                 || (self.cimd.allow_http_for_tests && client_id.starts_with("http://")))
         {
-            return self.cimd.resolve(client_id).await;
+            return self.cimd.resolve(client_id).await.map(Some);
         }
-        Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_client",
-            "Unknown client_id",
-        ))
+        Ok(None)
+    }
+
+    /// The client a token or revocation request authenticates as
+    /// (`ClientAuthentication.authenticate`).
+    ///
+    /// A public client names itself with `client_id`; PKCE, not a secret, is what keeps its
+    /// stolen code useless. A client that registered with a secret presents it as HTTP Basic or
+    /// in the body - whichever it likes, but not both (RFC 6749 section 2.3). An unknown client
+    /// or a wrong secret is `invalid_client` (401, with a Basic challenge for a client that used
+    /// Basic); a request that authenticates two ways or names two clients is `invalid_request`.
+    pub async fn authenticate_client(
+        &self,
+        authorization: Option<&str>,
+        body_client_id: Option<&str>,
+        body_client_secret: Option<&str>,
+    ) -> Result<RegisteredOAuthClient, OAuthError> {
+        let basic = match authorization {
+            Some(value) => parse_basic_client_auth(value)?,
+            None => None,
+        };
+        let body_client_id = present(body_client_id);
+        let body_client_secret = present(body_client_secret);
+        if basic.is_some() && body_client_secret.is_some() {
+            return Err(invalid_request(
+                "Send client credentials either in the Authorization header or in the request body, not both.",
+            ));
+        }
+        if let (Some((basic_id, _)), Some(body_id)) = (&basic, body_client_id) {
+            if basic_id != body_id {
+                return Err(invalid_request(
+                    "The client_id in the request body does not match the Authorization header.",
+                ));
+            }
+        }
+        let used_basic = basic.is_some();
+        let (client_id, secret) = match &basic {
+            Some((id, secret)) => (Some(id.as_str()), present(Some(secret.as_str()))),
+            None => (body_client_id, body_client_secret),
+        };
+        let Some(client_id) = client_id else {
+            return Err(invalid_client("client_id is required.", used_basic));
+        };
+        let client = match self.find_client(client_id).await {
+            Ok(Some(client)) => client,
+            Ok(None) => {
+                return Err(invalid_client(
+                    "Unknown client. Register the client again, then restart authorization.",
+                    used_basic,
+                ))
+            }
+            Err(err) => return Err(invalid_client(err.description, used_basic)),
+        };
+        if client.token_endpoint_auth_method == ClientAuthMethod::None {
+            return Ok(client);
+        }
+        let secret = secret.unwrap_or("");
+        let expected = client.client_secret_hash.as_deref().unwrap_or("");
+        if !McpOAuthSecret::is_valid_client_secret_shape(secret)
+            || !McpOAuthSecret::is_hash_equal(&McpOAuthSecret::hash(secret), expected)
+        {
+            return Err(invalid_client("Client authentication failed.", used_basic));
+        }
+        Ok(client)
     }
 
     /// Starts an OAuth 2.1 PKCE S256 authorization request (creates a 10-minute consent record).
@@ -1781,16 +1868,23 @@ impl McpOAuthServer {
     }
 
     /// Token Endpoint (`POST /mcp/oauth/token`): exchanges `authorization_code` or rotates `refresh_token`.
+    ///
+    /// `authorization` is the request's `Authorization` header, where a confidential client may
+    /// present its credentials as HTTP Basic.
     pub async fn exchange_token(
         &self,
         params: TokenEndpointParams,
-        basic_auth: Option<(&str, &str)>,
+        authorization: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<TokenEndpointResponse, OAuthError> {
         self.ensure_enabled()?;
-        let (client_id, client_secret) = resolve_client_credentials(&params, basic_auth)?;
-        let client = self.resolve_client(&client_id).await?;
-        verify_client_authentication(&client, client_secret.as_deref(), basic_auth.is_some())?;
+        let client = self
+            .authenticate_client(
+                authorization,
+                params.client_id.as_deref(),
+                params.client_secret.as_deref(),
+            )
+            .await?;
 
         if let Some(ref res) = params.resource {
             if res.trim() != self.config.resource() {
@@ -2195,101 +2289,110 @@ fn revoke_grant_family_locked(store: &mut OAuthStore, grant_id: &str) {
     }
 }
 
-/// Parses an HTTP `Authorization: Basic <base64>` header into `(client_id, client_secret)`.
-pub fn parse_basic_client_auth(headers: &HeaderMap) -> Option<(String, String)> {
-    let raw = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    let b64 = raw.strip_prefix("Basic ")?.trim();
-    let decoded = STANDARD.decode(b64).ok()?;
-    let text = String::from_utf8(decoded).ok()?;
-    let (id, secret) = text.split_once(':')?;
-    let id_dec = percent_encoding::percent_decode_str(id)
-        .decode_utf8()
-        .ok()?
-        .into_owned();
-    let sec_dec = percent_encoding::percent_decode_str(secret)
-        .decode_utf8()
-        .ok()?
-        .into_owned();
-    Some((id_dec, sec_dec))
-}
+/// What `WWW-Authenticate` says beside the 401 to a client that tried HTTP Basic and failed
+/// (RFC 6749 section 5.2; `BASIC_CHALLENGE` in `ClientAuthentication.ts`). A public client that
+/// sent no `Authorization` header is not told to.
+pub const BASIC_CLIENT_CHALLENGE: &str = "Basic realm=\"OneUptime MCP\", charset=\"UTF-8\"";
 
-fn resolve_client_credentials(
-    params: &TokenEndpointParams,
-    basic_auth: Option<(&str, &str)>,
-) -> Result<(String, Option<String>), OAuthError> {
-    if let Some((bid, bsec)) = basic_auth {
-        if let Some(ref pid) = params.client_id {
-            if pid != bid {
-                return Err(OAuthError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_client",
-                    "Mismatched client_id between Basic header and request body",
-                ));
-            }
-        }
-        return Ok((bid.to_string(), Some(bsec.to_string())));
-    }
-    let cid = params
-        .client_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            OAuthError::new(
-                StatusCode::UNAUTHORIZED,
-                "invalid_client",
-                "client_id is required",
-            )
-        })?;
-    Ok((cid.to_string(), params.client_secret.clone()))
-}
+const INVALID_BASIC_DESCRIPTION: &str =
+    "The Authorization header is not valid HTTP Basic client credentials.";
 
-fn verify_client_authentication(
-    client: &RegisteredOAuthClient,
-    presented_secret: Option<&str>,
-    used_basic: bool,
-) -> Result<(), OAuthError> {
-    match client.token_endpoint_auth_method {
-        ClientAuthMethod::None => Ok(()),
-        ClientAuthMethod::ClientSecretBasic => {
-            if !used_basic {
-                return Err(OAuthError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_client",
-                    "Client requires HTTP Basic authentication",
-                ));
-            }
-            verify_stored_client_secret(client, presented_secret)
-        }
-        ClientAuthMethod::ClientSecretPost => {
-            if used_basic {
-                return Err(OAuthError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_client",
-                    "Client requires client_secret_post authentication",
-                ));
-            }
-            verify_stored_client_secret(client, presented_secret)
-        }
-    }
-}
+/// Base64 the way `Buffer.from(value, "base64")` reads it: padding optional, stray low bits of
+/// the last character ignored.
+const LENIENT_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
+);
 
-fn verify_stored_client_secret(
-    client: &RegisteredOAuthClient,
-    presented: Option<&str>,
-) -> Result<(), OAuthError> {
-    let secret = presented.unwrap_or("");
-    let expected_hash = client.client_secret_hash.as_deref().unwrap_or("");
-    if !McpOAuthSecret::is_valid_client_secret_shape(secret)
-        || !McpOAuthSecret::is_hash_equal(&McpOAuthSecret::hash(secret), expected_hash)
+/// HTTP Basic client credentials (RFC 6749 section 2.3.1) from an `Authorization` header value,
+/// as `ClientAuthentication.readBasicCredentials` reads them.
+///
+/// `Ok(None)` for any other scheme: a Bearer header at the token endpoint is simply not client
+/// authentication. A Basic header that is not base64 of `<id>:<secret>`, each form-encoded, with
+/// a non-empty id, is `invalid_client` with the Basic challenge.
+pub fn parse_basic_client_auth(
+    authorization: &str,
+) -> Result<Option<(String, String)>, OAuthError> {
+    let Some(encoded) = strip_auth_scheme(authorization, "Basic") else {
+        return Ok(None);
+    };
+    let encoded = encoded.trim();
+    let digits = encoded.trim_end_matches('=');
+    let padding = encoded.len() - digits.len();
+    if digits.is_empty()
+        || padding > 2
+        || !digits
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
     {
-        return Err(OAuthError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid_client",
-            "Invalid client_secret",
-        ));
+        return Err(invalid_client(INVALID_BASIC_DESCRIPTION, true));
     }
-    Ok(())
+    // A last group of one character carries no whole byte; Buffer.from drops it.
+    let whole = &digits[..digits.len() - usize::from(digits.len() % 4 == 1)];
+    let decoded = LENIENT_BASE64.decode(whole).unwrap_or_default();
+    let decoded = String::from_utf8_lossy(&decoded);
+    let credentials = decoded
+        .split_once(':')
+        .filter(|(id, _)| !id.is_empty())
+        .and_then(|(id, secret)| Some((form_decode(id)?, form_decode(secret)?)));
+    match credentials {
+        Some(credentials) => Ok(Some(credentials)),
+        None => Err(invalid_client(INVALID_BASIC_DESCRIPTION, true)),
+    }
+}
+
+/// The credentials after `scheme` in an `Authorization` header value, matched as
+/// `/^<scheme>\s+(.*)$/i` matches them: the scheme in any case, then at least one space.
+pub(crate) fn strip_auth_scheme<'a>(value: &'a str, scheme: &str) -> Option<&'a str> {
+    let rest = value
+        .get(..scheme.len())
+        .filter(|head| head.eq_ignore_ascii_case(scheme))
+        .and_then(|_| value.get(scheme.len()..))?;
+    let credentials = rest.trim_start_matches(char::is_whitespace);
+    (credentials.len() < rest.len()).then_some(credentials)
+}
+
+/// `decodeURIComponent(value.replace(/\+/g, " "))`: `None` where that throws - a `%` not
+/// followed by two hex digits, or bytes that are not UTF-8.
+fn form_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'+' => decoded.push(b' '),
+            b'%' => {
+                let hex = value
+                    .get(index + 1..index + 3)
+                    .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+                decoded.push(u8::from_str_radix(hex, 16).ok()?);
+                index += 2;
+            }
+            other => decoded.push(other),
+        }
+        index += 1;
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// A parameter as `OAuthHttp.getString` reads it: an empty value is no value.
+fn present(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| !v.is_empty())
+}
+
+fn invalid_request(description: impl Into<String>) -> OAuthError {
+    OAuthError::new(StatusCode::BAD_REQUEST, "invalid_request", description)
+}
+
+fn invalid_client(description: impl Into<String>, used_basic: bool) -> OAuthError {
+    let err = OAuthError::new(StatusCode::UNAUTHORIZED, "invalid_client", description);
+    if used_basic {
+        err.with_challenge(BASIC_CLIENT_CHALLENGE)
+    } else {
+        err
+    }
 }
 
 fn build_oauth_redirect(base: &str, params: &[(&str, &str)], state: Option<&str>) -> String {

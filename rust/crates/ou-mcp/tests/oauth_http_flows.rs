@@ -533,3 +533,329 @@ async fn without_a_trusted_proxy_the_connection_peer_is_the_client() -> TestResu
     );
     Ok(())
 }
+
+fn basic(id: &str, secret: &str) -> String {
+    use base64::Engine as _;
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{id}:{secret}"))
+    )
+}
+
+fn form(pairs: &[(&str, &str)]) -> Option<String> {
+    Some(
+        pairs
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{k}={}",
+                    percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&"),
+    )
+}
+
+fn form_headers(extra: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    let mut headers = vec![(
+        "content-type",
+        "application/x-www-form-urlencoded".to_string(),
+    )];
+    headers.extend_from_slice(extra);
+    headers
+}
+
+/// A code issued to `client_id` for user-1 in proj-1, with its verifier.
+async fn issue_code(
+    h: &Harness,
+    client_id: &str,
+    scope: &str,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let verifier = format!("verifier-{}", "x".repeat(48));
+    let pending = h
+        .state
+        .oauth
+        .start_authorization(
+            AuthorizeParams {
+                response_type: "code".to_string(),
+                client_id: client_id.to_string(),
+                redirect_uri: REDIRECT_URI.to_string(),
+                code_challenge: Pkce::compute_challenge(&verifier),
+                code_challenge_method: "S256".to_string(),
+                scope: Some(scope.to_string()),
+                state: None,
+                resource: None,
+            },
+            Utc::now(),
+        )
+        .await?;
+    let (code, _) = h
+        .state
+        .oauth
+        .approve_consent(&pending.request_id, "user-1", "proj-1", None, Utc::now())
+        .await?;
+    Ok((code, verifier))
+}
+
+async fn register_confidential(
+    h: &Harness,
+    method: &str,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let (status, _, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        Some(
+            json!({
+                "client_name": "Confidential",
+                "redirect_uris": [REDIRECT_URI],
+                "token_endpoint_auth_method": method
+            })
+            .to_string(),
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    Ok((
+        body["client_id"].as_str().ok_or("client_id")?.to_string(),
+        body["client_secret"]
+            .as_str()
+            .ok_or("client_secret")?
+            .to_string(),
+    ))
+}
+
+const BASIC_CHALLENGE: &str = "Basic realm=\"OneUptime MCP\", charset=\"UTF-8\"";
+
+fn challenge(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::WWW_AUTHENTICATE)
+        .and_then(|v| v.to_str().ok())
+}
+
+#[tokio::test]
+async fn a_confidential_client_proves_itself_one_way_and_is_told_when_it_did_not() -> TestResult {
+    let h = harness();
+    let (basic_id, basic_secret) = register_confidential(&h, "client_secret_basic").await?;
+    let (post_id, post_secret) = register_confidential(&h, "client_secret_post").await?;
+
+    // Whichever method it registered, a client may present its secret either way
+    // (ClientAuthentication.authenticate reads Basic or the body).
+    for (client_id, authorization, body_secret) in [
+        (&basic_id, None, Some(basic_secret.as_str())),
+        (&post_id, Some(basic(&post_id, &post_secret)), None),
+        (
+            &basic_id,
+            Some(basic(&basic_id, &basic_secret).replacen("Basic", "bAsIc", 1)),
+            None,
+        ),
+    ] {
+        let (code, verifier) = issue_code(&h, client_id, "mcp:read").await?;
+        let mut pairs = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("code_verifier", verifier.as_str()),
+            ("redirect_uri", REDIRECT_URI),
+            ("client_id", client_id.as_str()),
+        ];
+        if let Some(secret) = body_secret {
+            pairs.push(("client_secret", secret));
+        }
+        let extra: Vec<(&'static str, String)> = authorization
+            .into_iter()
+            .map(|a| ("authorization", a))
+            .collect();
+        let (status, headers, body) = send(
+            &h.app,
+            Method::POST,
+            "/mcp/oauth/token",
+            &form_headers(&extra),
+            form(&pairs),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(body["token_type"], json!("Bearer"));
+    }
+
+    let code = "oumcp_ac_".to_string() + &"A".repeat(43);
+    let token_request = |extra: Vec<(&'static str, String)>, pairs: Vec<(&'static str, String)>| {
+        let app = h.app.clone();
+        let code = code.clone();
+        async move {
+            let mut all: Vec<(&str, String)> = vec![
+                ("grant_type", "authorization_code".to_string()),
+                ("code", code),
+                ("code_verifier", "v".repeat(50)),
+            ];
+            all.extend(pairs);
+            let borrowed: Vec<(&str, &str)> = all.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            send(
+                &app,
+                Method::POST,
+                "/mcp/oauth/token",
+                &form_headers(&extra),
+                form(&borrowed),
+            )
+            .await
+        }
+    };
+
+    // Two ways at once, or two clients named: a malformed request.
+    let (status, _, body) = token_request(
+        vec![("authorization", basic(&basic_id, &basic_secret))],
+        vec![("client_secret", basic_secret.clone())],
+    )
+    .await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::BAD_REQUEST, json!("invalid_request"))
+    );
+    let (status, _, body) = token_request(
+        vec![("authorization", basic(&basic_id, &basic_secret))],
+        vec![("client_id", post_id.clone())],
+    )
+    .await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::BAD_REQUEST, json!("invalid_request"))
+    );
+
+    // A wrong secret is invalid_client, 401; with the Basic challenge only for a Basic attempt.
+    let (status, headers, body) = token_request(
+        vec![("authorization", basic(&basic_id, &post_secret))],
+        vec![],
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], json!("invalid_client"));
+    assert_eq!(
+        body["error_description"],
+        json!("Client authentication failed.")
+    );
+    assert_eq!(challenge(&headers), Some(BASIC_CHALLENGE));
+    let (status, headers, body) = token_request(
+        vec![],
+        vec![
+            ("client_id", post_id.clone()),
+            ("client_secret", "oumcp_cs_nope".to_string()),
+        ],
+    )
+    .await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::UNAUTHORIZED, json!("invalid_client"))
+    );
+    assert_eq!(challenge(&headers), None);
+    let (status, _, body) = token_request(vec![], vec![("client_id", post_id.clone())]).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::UNAUTHORIZED, json!("invalid_client"))
+    );
+
+    // An unknown client, or none named at all, is invalid_client too.
+    let (status, _, body) =
+        token_request(vec![], vec![("client_id", "never-registered".to_string())]).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        body["error_description"],
+        json!("Unknown client. Register the client again, then restart authorization.")
+    );
+    let (status, headers, body) = token_request(vec![], vec![]).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error_description"], json!("client_id is required."));
+    assert_eq!(challenge(&headers), None);
+    // A Bearer header here is not client authentication at all.
+    let (status, headers, _) = token_request(
+        vec![("authorization", "Bearer something".to_string())],
+        vec![],
+    )
+    .await?;
+    assert_eq!(
+        (status, challenge(&headers)),
+        (StatusCode::UNAUTHORIZED, None)
+    );
+
+    // A Basic header that is not Basic credentials is refused, not ignored.
+    for malformed in [
+        "Basic",
+        "Basic !!!!",
+        "Basic YWJj",
+        "Basic OnNlY3JldA==",
+        "Basic YQ===",
+    ] {
+        let (status, headers, body) = token_request(
+            vec![("authorization", malformed.to_string())],
+            vec![
+                ("client_id", basic_id.clone()),
+                ("client_secret", basic_secret.clone()),
+            ],
+        )
+        .await?;
+        if malformed == "Basic" {
+            // No credentials after the scheme: not Basic at all, so the body is used.
+            assert_ne!(status, StatusCode::UNAUTHORIZED, "{malformed}");
+            continue;
+        }
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{malformed}");
+        assert_eq!(
+            body["error_description"],
+            json!("The Authorization header is not valid HTTP Basic client credentials.")
+        );
+        assert_eq!(challenge(&headers), Some(BASIC_CHALLENGE));
+    }
+    Ok(())
+}
+
+#[test]
+fn basic_credentials_are_read_as_node_reads_them() -> TestResult {
+    use base64::Engine as _;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+    let ok = |header: String| parse_basic_client_auth(&header);
+    // Each half is form-encoded: '+' is a space and %XX a byte of UTF-8.
+    assert_eq!(
+        ok(format!("Basic {}", b64(b"my+client:s%C3%A9cret%3A")))?,
+        Some(("my client".to_string(), "sécret:".to_string()))
+    );
+    // Padding is optional, and a dangling sixth-bit group is dropped, as Buffer.from does.
+    let padded = b64(b"id:secret!");
+    assert_eq!(
+        ok(format!("basic\t{}", padded.trim_end_matches('=')))?,
+        Some(("id".to_string(), "secret!".to_string()))
+    );
+    assert_eq!(
+        ok(format!("Basic {}Q", b64(b"id:sec")))?,
+        Some(("id".to_string(), "sec".to_string()))
+    );
+    // Other schemes, or no space after the scheme, are not Basic credentials.
+    for other in ["Bearer abc", "Basicabc", "Basi", "Basi\u{e9} abc", ""] {
+        assert_eq!(ok(other.to_string())?, None, "{other}");
+    }
+    // Refused: bad base64, no id, a broken escape, bytes that are not UTF-8.
+    for bad in [
+        "Basic ".to_string(),
+        "Basic ab=c".to_string(),
+        format!("Basic {}", b64(b"no-colon")),
+        format!("Basic {}", b64(b":secret")),
+        format!("Basic {}", b64(b"id:%zz")),
+        format!("Basic {}", b64(b"id:%4")),
+        format!("Basic {}", b64(b"%E9:secret")),
+        format!("Basic {}", b64("id:%\u{e9}".as_bytes())),
+    ] {
+        let err = parse_basic_client_auth(&bad).err().ok_or("refused")?;
+        assert_eq!(
+            (err.status, err.code),
+            (StatusCode::UNAUTHORIZED, "invalid_client"),
+            "{bad}"
+        );
+        assert_eq!(err.challenge.as_deref(), Some(BASIC_CHALLENGE));
+    }
+    Ok(())
+}
