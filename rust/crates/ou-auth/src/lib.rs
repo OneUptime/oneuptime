@@ -12,7 +12,7 @@ pub mod saml;
 pub mod store;
 pub mod xml_dsig;
 
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
@@ -181,26 +181,12 @@ impl AuthError {
     }
 }
 
+/// The status and body `to_wire_body` gives. No `Retry-After`: Identity
+/// never says when to try again (Node throws its
+/// `ServiceUnavailableException`s here without `retryAfterSeconds`).
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
-        let wire = build_error_response(
-            self.exception_code(),
-            &self.to_string(),
-            ErrorField::Message,
-            None,
-            None,
-            None,
-        );
-        let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let mut response = (status, Json(Value::Object(wire.body))).into_response();
-        if let Some(retry_after) = wire.retry_after {
-            if let Ok(val) = HeaderValue::from_str(&retry_after) {
-                response
-                    .headers_mut()
-                    .insert(http::header::RETRY_AFTER, val);
-            }
-        }
-        response
+        (self.status_code(), Json(Value::Object(self.to_wire_body()))).into_response()
     }
 }
 
