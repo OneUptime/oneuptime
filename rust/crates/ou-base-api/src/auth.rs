@@ -15,7 +15,7 @@ use http::HeaderMap;
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::{
     validate_uuid, DbError, InteractionProps, PlanType, UserGlobalAccessPermission,
-    UserTenantAccessPermission, UserType,
+    UserTenantAccessPermission,
 };
 use ou_wire::{
     is_valid_request_id, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
@@ -529,26 +529,28 @@ async fn authenticate_session(
         u
     };
     props.is_multi_tenant_request = multi_tenant;
+    // Master admins are resolved as everyone else is (`UserMiddleware`): they hold their
+    // permissions, and a project's own SSO requirement holds for them too. Only a blocked
+    // project does not refuse them.
+    let global = resolver
+        .get_user_global_permissions(&session.user_id)
+        .await?;
 
     if let Some(ref tid) = validated_tenant {
         let project = resolver
             .get_project(tid)
             .await?
             .ok_or_else(tenant_not_found)?;
-        let tenant_perms = if session.is_master_admin {
-            None
-        } else {
-            resolver
-                .get_user_tenant_permissions(&session.user_id, tid)
-                .await?
-        };
+        let tenant_perms = resolver
+            .get_user_tenant_permissions(&session.user_id, tid)
+            .await?;
         // A blocked project refuses its members, before its sign-in rules are asked. Someone
         // who is not a member is answered as they always are, and is not told the project
         // exists, let alone that it is blocked (`UserMiddleware`).
-        if project.is_blocked && tenant_perms.is_some() {
+        if project.is_blocked && !session.is_master_admin && tenant_perms.is_some() {
             return Err(project_blocked());
         }
-        if project.requires_sso && !session.is_master_admin {
+        if project.requires_sso {
             let sso = resolver
                 .check_project_sso(&session.user_id, tid, &input.headers)
                 .await?;
@@ -559,28 +561,18 @@ async fn authenticate_session(
         props.tenant_id = Some(tid.clone());
         props.current_plan = project.current_plan;
         props.is_subscription_unpaid = project.is_subscription_unpaid;
-        if !session.is_master_admin {
-            let global = resolver
-                .get_user_global_permissions(&session.user_id)
-                .await?;
-            let team_ids = resolver.get_user_team_ids(&session.user_id, tid).await?;
-            props.user_global_access_permission = Some(global);
-            if let Some(tp) = tenant_perms {
-                props
-                    .user_tenant_access_permission
-                    .insert(tid.to_ascii_lowercase(), tp);
-            }
-            props.user_team_ids = team_ids;
+        if let Some(tp) = tenant_perms {
+            props
+                .user_tenant_access_permission
+                .insert(tid.to_ascii_lowercase(), tp);
         }
-    } else if multi_tenant && !session.is_master_admin {
-        let global = resolver
-            .get_user_global_permissions(&session.user_id)
-            .await?;
+        props.user_team_ids = resolver.get_user_team_ids(&session.user_id, tid).await?;
+    } else if multi_tenant {
         for pid in &global.project_ids {
             let Some(project) = resolver.get_project(pid).await? else {
                 continue;
             };
-            if project.is_blocked {
+            if project.is_blocked && !session.is_master_admin {
                 continue;
             }
             if project.requires_sso {
@@ -607,18 +599,8 @@ async fn authenticate_session(
                     .insert(pid.to_ascii_lowercase(), tp);
             }
         }
-        props.user_global_access_permission = Some(global);
-    } else if !session.is_master_admin {
-        let global = resolver
-            .get_user_global_permissions(&session.user_id)
-            .await?;
-        props.user_global_access_permission = Some(global);
     }
-
-    if session.is_master_admin {
-        props.user_type = UserType::MasterAdmin;
-    }
-
+    props.user_global_access_permission = Some(global);
     Ok(props)
 }
 
@@ -929,7 +911,7 @@ impl AuthResolver for InMemoryAuthResolver {
 mod tests {
     use super::*;
     use http::HeaderValue;
-    use ou_db_pg::UserPermission;
+    use ou_db_pg::{UserPermission, UserType};
     use serde_json::json;
 
     const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -1421,7 +1403,7 @@ mod tests {
             401
         );
 
-        // 3. Master Admin JWT accesses blocked & SSO-required project without 403/406
+        // 3. Master Admin JWT: a project's own SSO requirement holds for them too (406)
         let ma_jwt = resolver.sign_user_jwt(&UserSessionClaims {
             user_id: U1.into(),
             session_id: None,
@@ -1439,6 +1421,15 @@ mod tests {
         ma_req
             .headers
             .insert("x-request-id", HeaderValue::from_static("deadbeef-1234"));
+        assert_eq!(
+            authenticate_request(&resolver, &ma_req)
+                .await
+                .err()
+                .ok_or("406")?
+                .http_status(),
+            406
+        );
+        resolver.mark_sso_satisfied(U1, P2);
         let ma_props = authenticate_request(&resolver, &ma_req).await?;
         assert!(ma_props.is_master_admin);
         assert_eq!(ma_props.user_type, UserType::MasterAdmin);
@@ -1791,6 +1782,74 @@ mod tests {
         assert_eq!(props.user_type, UserType::User);
         assert_eq!(props.tenant_id.as_deref(), Some(P1));
         assert!(props.user_tenant_access_permission.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_master_admin_is_resolved_as_node_resolves_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let admin = bearer(&resolver, U1, true)?;
+
+        // In a project: their permissions and teams there, and the project's plan.
+        let in_p1 = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", admin.clone()),
+                (HEADER_TENANT_ID, HeaderValue::from_static(P1)),
+            ]),
+        )
+        .await?;
+        assert_eq!(in_p1.user_type, UserType::MasterAdmin);
+        assert!(in_p1.is_master_admin);
+        assert_eq!(in_p1.tenant_id.as_deref(), Some(P1));
+        assert_eq!(in_p1.current_plan, Some(PlanType::Enterprise));
+        assert_eq!(in_p1.user_team_ids, vec![T1.to_string()]);
+        assert!(in_p1.tenant_access(P1).is_some());
+        assert_eq!(
+            in_p1
+                .user_global_access_permission
+                .as_ref()
+                .map(|g| g.project_ids.clone()),
+            Some(vec![P1.to_string(), P2.to_string()])
+        );
+
+        // A project's own SSO requirement holds for a master admin too.
+        let in_p2 = request(&[
+            ("authorization", admin.clone()),
+            (HEADER_TENANT_ID, HeaderValue::from_static(P2)),
+        ]);
+        assert_eq!(
+            refusal(&resolver, &in_p2).await?,
+            (406, SSO_REQUIRED_MESSAGE.to_string())
+        );
+
+        // Across their projects: each one's permissions, P2 awaiting its SSO sign-in, and a
+        // blocked project still theirs to open.
+        resolver.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: true,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        let across = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", admin.clone()),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+            ]),
+        )
+        .await?;
+        assert!(across.is_multi_tenant_request);
+        assert!(!across.tenant_access(P1).ok_or("p1")?.is_sso_sign_in_awaited);
+        assert!(across.tenant_access(P2).ok_or("p2")?.is_sso_sign_in_awaited);
+
+        // Nowhere in particular: their global permissions.
+        let nowhere =
+            authenticate_request(&resolver, &request(&[("authorization", admin)])).await?;
+        assert!(nowhere.user_global_access_permission.is_some());
+        assert!(nowhere.user_tenant_access_permission.is_empty());
         Ok(())
     }
 }
