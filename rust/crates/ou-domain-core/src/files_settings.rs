@@ -884,9 +884,15 @@ async fn global_config_test_alert_destination(
     Ok(Json(json!({ "sent": true, "id": id })))
 }
 
+/// A master admin's, or the master API key's, as Node's
+/// `isAuthorizedMasterAdminOrMasterApiKeyMiddleware` has it.
 async fn global_config_get_server_products(
     State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin_or_master_api_key(&props)?;
     let cfg = state.store.get_global_config().await?;
     Ok(Json(json!({ "products": cfg.server_products })))
 }
