@@ -1824,9 +1824,13 @@ fn parse_start_tag(markup: &str) -> ParsedStartTag {
         is_self_closing: markup.ends_with("/>"),
         ..ParsedStartTag::default()
     };
+    // Node reads the tag in UTF-16 code units. Where it steps into the middle of a surrogate
+    // pair (past a stray "=" and its value, below), the pair's second half starts a name: one
+    // that names no attribute it reads.
+    let mut in_pair = false;
 
     while i < bytes.len() && bytes[i] != b'>' {
-        if bytes[i].is_ascii_whitespace() || bytes[i] == b'/' {
+        if !in_pair && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
             continue;
         }
@@ -1864,9 +1868,18 @@ fn parse_start_tag(markup: &str) -> ParsedStartTag {
             }
         }
         let value = || Some(value.to_owned());
+        if std::mem::take(&mut in_pair) {
+            continue;
+        }
         match attribute.as_str() {
-            // Nothing a name can start with (an "="): step past it.
-            "" => i += 1,
+            // Nothing a name can start with (an "="): Node steps one code unit more, past what
+            // follows its value - a whole character, or the first half of a surrogate pair.
+            "" => {
+                if let Some(c) = markup.get(i..).and_then(|rest| rest.chars().next()) {
+                    i += c.len_utf8();
+                    in_pair = c.len_utf16() == 2;
+                }
+            }
             "href" => tag.href = value(),
             "alt" => tag.alt = value(),
             "style" => tag.style = value(),

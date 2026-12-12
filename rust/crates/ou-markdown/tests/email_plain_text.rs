@@ -125,6 +125,40 @@ fn a_quote_opens_a_value_only_after_an_equals_sign() {
 }
 
 #[test]
+fn a_stray_equals_sign_and_its_value_step_past_the_character_after_them() {
+    // The step was a byte, into the middle of the "é": reading the next name panicked.
+    assert_eq!(
+        EmailPlainText::from_html("<p>hi<a =\"x\"é>t</a></p>", None),
+        "hit"
+    );
+    // Past the "é", a name is read again.
+    assert_eq!(
+        plain(r#"<p>hi<a ="x"éhref="https://example.com/">t</a></p>"#),
+        "hit (https://example.com/)"
+    );
+}
+
+#[test]
+fn the_step_past_a_stray_value_takes_half_of_a_character_beyond_u_ffff() {
+    // Node steps one UTF-16 code unit: the emoji's second half starts a name it reads no
+    // attribute by, up to what ends a name.
+    assert_eq!(
+        plain(r#"<p>hi<a ="x"😀href="https://example.com/">t</a></p>"#),
+        "hit"
+    );
+    for after in [" ", "/", r#"="y""#] {
+        assert_eq!(
+            plain(&format!(
+                r#"<p>hi<a ="x"😀{after}href="https://example.com/">t</a></p>"#
+            )),
+            "hit (https://example.com/)",
+            "{after}"
+        );
+    }
+    assert_eq!(plain(r#"<p>hi<a ="x"😀>t</a></p>"#), "hit");
+}
+
+#[test]
 fn a_greater_than_in_a_quoted_value_does_not_end_the_tag() {
     assert_eq!(plain(r#"<p title="a>b">x</p>"#), "x");
     assert_eq!(plain(r#"<p data-x = "1>2">x</p>"#), "x");
