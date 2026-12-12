@@ -1466,9 +1466,10 @@ impl ScheduleResolution {
     /// Aggregates total on-call minutes per user across `stints` clipped to `[starts_at, ends_at]`.
     ///
     /// Whole minutes as Node's `getMinutesOnCallInRange` (OnCallTimeInRange.ts) counts
-    /// them: a person's stretches merged where they overlap or touch, each rounded down to
-    /// the minute, then added up. Times are read to the millisecond, as the JavaScript dates
-    /// Node reads them into hold them.
+    /// them: each stint cut to the range - one still going on counted up to `now`, one that
+    /// ended counted to its end - a person's stretches merged where they overlap or touch,
+    /// each rounded down to the minute, then added up. Times are read to the millisecond, as
+    /// the JavaScript dates Node reads them into hold them.
     pub fn minutes_by_user(
         stints: &[TimeLogStint],
         starts_at: DateTime<Utc>,
@@ -1476,13 +1477,9 @@ impl ScheduleResolution {
         now: DateTime<Utc>,
     ) -> HashMap<String, i64> {
         let mut totals: HashMap<String, i64> = HashMap::new();
-        let clamp_end = ends_at.min(now);
-        if clamp_end <= starts_at {
-            return totals;
-        }
         let mut by_user: HashMap<String, Vec<UtcInterval>> = HashMap::new();
         for (uid, s, e) in stints {
-            let eff_e = e.unwrap_or(now).min(clamp_end).trunc_subsecs(3);
+            let eff_e = e.unwrap_or(now).min(ends_at).trunc_subsecs(3);
             let eff_s = (*s).max(starts_at).trunc_subsecs(3);
             if eff_e > eff_s {
                 by_user

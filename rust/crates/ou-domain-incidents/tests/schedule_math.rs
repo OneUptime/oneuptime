@@ -237,3 +237,23 @@ fn minutes_by_user_rounds_each_stretch_down_as_node_does() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn minutes_by_user_cuts_a_closed_stint_at_the_range_not_at_now() -> TestResult {
+    let stints: Vec<TimeLogStint> = vec![
+        // Still on call: counted up to now.
+        ("b".to_string(), jun1(12, 0, 0)?, None),
+        // Ended, after now: counted to its end.
+        ("b".to_string(), jun1(13, 0, 0)?, Some(jun1(13, 10, 0)?)),
+    ];
+    let now = jun1(12, 30, 30)?;
+
+    let minutes =
+        ScheduleResolution::minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, now);
+    assert_eq!(sorted(minutes), pairs(&[("b", 40)]));
+
+    // A range that starts after now counts the stints that end in it.
+    let later = ScheduleResolution::minutes_by_user(&stints, jun1(13, 0, 0)?, jun1(14, 0, 0)?, now);
+    assert_eq!(sorted(later), pairs(&[("b", 10)]));
+    Ok(())
+}
