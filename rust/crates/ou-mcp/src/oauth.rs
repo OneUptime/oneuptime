@@ -1461,6 +1461,10 @@ impl RateLimitRefusal {
     }
 }
 
+/// What an MCP request with a refused access token is told (`RequestGate.INVALID_TOKEN_DESCRIPTION`).
+pub const INVALID_TOKEN_DESCRIPTION: &str =
+    "The access token is invalid, expired or has been revoked.";
+
 /// What a rate-limited authorization-server request is told (`TOO_MANY_REQUESTS_DESCRIPTION`).
 pub const TOO_MANY_REQUESTS_DESCRIPTION: &str = "Too many requests. Please try again later.";
 
@@ -2478,72 +2482,46 @@ impl McpOAuthServer {
         raw_token: &str,
         now: DateTime<Utc>,
     ) -> Result<AuthenticatedOAuthPrincipal, BearerChallenge> {
-        if self.config.disabled {
-            return Err(BearerChallenge::unauthorized(
-                &self.config,
-                "MCP OAuth is disabled on this server.",
-            ));
-        }
-        if !McpOAuthSecret::is_valid_shape(raw_token, McpOAuthTokenType::AccessToken) {
-            return Err(BearerChallenge::unauthorized(
-                &self.config,
-                "The access token is invalid, expired or has been revoked.",
-            ));
+        // Every refusal says the same thing: why a token is refused is for the logs, not for
+        // whoever holds it (AccessTokenAuthenticator).
+        let refused = || BearerChallenge::unauthorized(&self.config, INVALID_TOKEN_DESCRIPTION);
+        if self.config.disabled
+            || !McpOAuthSecret::is_valid_shape(raw_token, McpOAuthTokenType::AccessToken)
+        {
+            return Err(refused());
         }
 
         let token_hash = McpOAuthSecret::hash(raw_token);
         let grant = {
             let guard = self.store.read();
-            let Some(stored) = guard.tokens_by_hash.get(&token_hash) else {
-                return Err(BearerChallenge::unauthorized(
-                    &self.config,
-                    "The access token is invalid, expired or has been revoked.",
-                ));
-            };
-            if stored.token_type != McpOAuthTokenType::AccessToken
-                || stored.revoked
-                || now >= stored.expires_at
-            {
-                return Err(BearerChallenge::unauthorized(
-                    &self.config,
-                    "The access token is invalid, expired or has been revoked.",
-                ));
-            }
-            let Some(grant) = guard.grants.get(&stored.grant_id).cloned() else {
-                return Err(BearerChallenge::unauthorized(
-                    &self.config,
-                    "The access token is invalid, expired or has been revoked.",
-                ));
-            };
-            if grant.revoked || !self.config.is_this_resource(&grant.resource) {
-                return Err(BearerChallenge::unauthorized(
-                    &self.config,
-                    "The access token is invalid, expired or has been revoked.",
-                ));
-            }
-            grant
+            let stored = guard
+                .tokens_by_hash
+                .get(&token_hash)
+                .filter(|stored| {
+                    stored.token_type == McpOAuthTokenType::AccessToken
+                        && !stored.revoked
+                        && now < stored.expires_at
+                })
+                .ok_or_else(refused)?;
+            guard
+                .grants
+                .get(&stored.grant_id)
+                .filter(|grant| !grant.revoked && self.config.is_this_resource(&grant.resource))
+                .cloned()
+                .ok_or_else(refused)?
         };
 
-        // Uncached live access check on EVERY tool invocation
+        // Uncached live access check on EVERY tool invocation. A failed lookup is a refusal:
+        // Node lets the exception become a 500, which would keep a client whose access cannot
+        // be confirmed connected; failing closed only costs it a fresh authorization.
         let live = self
             .live_access
             .check_live_access(&grant.user_id, &grant.project_id)
             .await
             .ok()
             .flatten()
-            .ok_or_else(|| {
-                BearerChallenge::unauthorized(
-                    &self.config,
-                    "You are no longer a member of the project this MCP client is connected to.",
-                )
-            })?;
-
-        if !live.allows_mcp() {
-            return Err(BearerChallenge::unauthorized(
-                &self.config,
-                "Access to this project is no longer active or SSO re-authentication is required.",
-            ));
-        }
+            .filter(LiveUserAccess::allows_mcp)
+            .ok_or_else(refused)?;
 
         let can_write = McpOAuthScope::grants_write(&grant.scopes);
         let iat = now.timestamp();
@@ -2560,9 +2538,7 @@ impl McpOAuthServer {
             exp: iat + DELEGATION_TOKEN_TTL_SECS,
         };
         let delegation_token = sign_hs256_jwt(&delegation_payload, &self.config.token_signing_key)
-            .map_err(|_| {
-                BearerChallenge::unauthorized(&self.config, "Could not mint delegation token.")
-            })?;
+            .map_err(|_| refused())?;
 
         Ok(AuthenticatedOAuthPrincipal {
             grant_id: grant.grant_id,

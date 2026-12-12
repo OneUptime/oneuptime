@@ -1133,6 +1133,7 @@ async fn an_authorization_code_is_spent_once_and_only_by_its_own_client() -> Tes
 struct ScriptedLiveAccess {
     inner: Arc<InMemoryLiveAccessChecker>,
     fail: std::sync::atomic::AtomicBool,
+    gone: std::sync::atomic::AtomicBool,
     server: std::sync::OnceLock<std::sync::Weak<McpOAuthServer>>,
     replay: parking_lot::Mutex<Option<Value>>,
 }
@@ -1146,6 +1147,9 @@ impl LiveAccessChecker for ScriptedLiveAccess {
     ) -> Result<Option<LiveUserAccess>, String> {
         if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("the database could not be reached".to_string());
+        }
+        if self.gone.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(None);
         }
         let replay = self.replay.lock().take();
         let server = self.server.get().and_then(std::sync::Weak::upgrade);
@@ -1165,6 +1169,7 @@ fn scripted_harness() -> (Harness, Arc<ScriptedLiveAccess>) {
     let scripted = Arc::new(ScriptedLiveAccess {
         inner: live.clone(),
         fail: Default::default(),
+        gone: Default::default(),
         server: Default::default(),
         replay: Default::default(),
     });
@@ -2430,52 +2435,8 @@ fn mcp_headers(credential: Option<(&'static str, String)>) -> Vec<(&'static str,
     headers
 }
 
-#[tokio::test]
-async fn nothing_the_authorization_server_says_is_stored() -> TestResult {
-    let h = harness();
-    let (status, headers, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/register",
-        &json_headers(),
-        register_body(),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::CREATED);
-    let no_store = |headers: &HeaderMap| {
-        headers
-            .get(header::CACHE_CONTROL)
-            .is_some_and(|v| v == "no-store")
-            && headers.get(header::PRAGMA).is_some_and(|v| v == "no-cache")
-    };
-    assert!(no_store(&headers));
-    let (status, headers, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/token",
-        &form_headers(&[]),
-        form(&[]),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(no_store(&headers));
-
-    // Nor is a Bearer challenge (sendChallenge sets Cache-Control only).
-    let (status, headers, _) = send(
-        &h.app,
-        Method::POST,
-        "/mcp",
-        &mcp_headers(None),
-        tools_call("list_incidents"),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        headers.get(header::CACHE_CONTROL).ok_or("cache-control")?,
-        "no-store"
-    );
-    Ok(())
-}
+/// `RequestGate.INVALID_TOKEN_DESCRIPTION`.
+const INVALID_TOKEN: &str = "The access token is invalid, expired or has been revoked.";
 
 #[tokio::test]
 async fn the_bearer_scheme_is_read_in_any_letter_case() -> TestResult {
@@ -2521,6 +2482,88 @@ async fn the_bearer_scheme_is_read_in_any_letter_case() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_refused_access_token_is_told_only_that_it_is_refused() -> TestResult {
+    let h = harness();
+    let client = register_public(&h.app).await?;
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    let (_, tokens) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("client_id", &client),
+        ],
+    )
+    .await?;
+    let access = tokens["access_token"]
+        .as_str()
+        .ok_or("access_token")?
+        .to_string();
+
+    // A member who lost access is refused in the same words as a token nobody issued: why is
+    // for the logs (AccessTokenAuthenticator).
+    let mut lapsed = member("user-1");
+    lapsed.has_authorize_mcp_permission = false;
+    h.live.upsert("proj-1", lapsed);
+    for bearer in [access.clone(), format!("oumcp_at_{}", "A".repeat(43))] {
+        let (status, _, body) = send(
+            &h.app,
+            Method::POST,
+            "/mcp",
+            &mcp_headers(Some(("authorization", format!("Bearer {bearer}")))),
+            tools_call("list_incidents"),
+        )
+        .await?;
+        assert_eq!(
+            (status, body["error_description"].as_str()),
+            (StatusCode::UNAUTHORIZED, Some(INVALID_TOKEN))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_member_gone_from_the_project_or_unconfirmed_is_refused_like_any_bad_token() -> TestResult
+{
+    let (h, scripted) = scripted_harness();
+    let client = register_public(&h.app).await?;
+    let (code, verifier) = issue_code(&h, &client, "mcp:read").await?;
+    let (_, tokens) = token(
+        &h.app,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("client_id", &client),
+        ],
+    )
+    .await?;
+    let bearer = format!(
+        "Bearer {}",
+        tokens["access_token"].as_str().ok_or("access_token")?
+    );
+    // Gone from the project; then, standing that cannot be confirmed at all (fails closed).
+    for flag in [&scripted.gone, &scripted.fail] {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (status, _, body) = send(
+            &h.app,
+            Method::POST,
+            "/mcp",
+            &mcp_headers(Some(("authorization", bearer.clone()))),
+            tools_call("list_incidents"),
+        )
+        .await?;
+        assert_eq!(
+            (status, body["error_description"].as_str()),
+            (StatusCode::UNAUTHORIZED, Some(INVALID_TOKEN))
+        );
+        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn with_oauth_off_an_oumcp_value_is_just_a_key_and_nobody_is_sent_to_sign_in() -> TestResult {
     let mut cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
     cfg.disabled = true;
@@ -2545,5 +2588,52 @@ async fn with_oauth_off_an_oumcp_value_is_just_a_key_and_nobody_is_sent_to_sign_
         assert_eq!(status, StatusCode::OK, "{credential:?}: {body}");
         assert!(headers.get(header::WWW_AUTHENTICATE).is_none());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_the_authorization_server_says_is_stored() -> TestResult {
+    let h = harness();
+    let (status, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        register_body(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let no_store = |headers: &HeaderMap| {
+        headers
+            .get(header::CACHE_CONTROL)
+            .is_some_and(|v| v == "no-store")
+            && headers.get(header::PRAGMA).is_some_and(|v| v == "no-cache")
+    };
+    assert!(no_store(&headers));
+    let (status, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/token",
+        &form_headers(&[]),
+        form(&[]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(no_store(&headers));
+
+    // Nor is a Bearer challenge (sendChallenge sets Cache-Control only).
+    let (status, headers, _) = send(
+        &h.app,
+        Method::POST,
+        "/mcp",
+        &mcp_headers(None),
+        tools_call("list_incidents"),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        headers.get(header::CACHE_CONTROL).ok_or("cache-control")?,
+        "no-store"
+    );
     Ok(())
 }
