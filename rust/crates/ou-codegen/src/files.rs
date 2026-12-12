@@ -31,6 +31,32 @@ fn io_error<'a>(
     }
 }
 
+/// The error for a symbolic link on the way to generated output: the generator never reads,
+/// writes or removes anything through one, so it touches nothing outside its root.
+fn through_link(link: &Path) -> FilesError {
+    FilesError {
+        action: "follow",
+        path: link.display().to_string(),
+        message: "it is a symbolic link, and generated output is never read or written through one"
+            .to_string(),
+    }
+}
+
+/// Fails when `relative` (a `/`-separated path below `root`), or a directory on the way to it,
+/// is a symbolic link. A part that does not exist ends the walk: nothing below it exists either.
+fn refuse_links(root: &Path, relative: &str) -> Result<(), FilesError> {
+    let mut path = root.to_path_buf();
+    for part in relative.split('/').filter(|part| !part.is_empty()) {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return Err(through_link(&path)),
+            Ok(_) => {}
+            Err(_) => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
 /// How a directory's committed output differs from what the generator writes now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Staleness {
@@ -143,11 +169,13 @@ impl GeneratedFiles {
 
     /// The first way, in path order, in which `root` differs from this tree: a file missing or
     /// different, or a file in an owned directory that the tree does not have. `None` when
-    /// `root` holds exactly this output.
+    /// `root` holds exactly this output. Nothing is read through a symbolic link below `root`:
+    /// one in an owned directory is a file the generator does not write, and one where the
+    /// generator writes a file, or on the way to it, fails the check.
     pub fn check_against(&self, root: &Path) -> Result<Option<Staleness>, FilesError> {
         let mut on_disk: BTreeSet<String> = BTreeSet::new();
         for directory in &self.owned_directories {
-            list_files(&root.join(directory), directory, &mut on_disk)?;
+            list_files(root, directory, &mut on_disk)?;
         }
         let mut paths: BTreeSet<&str> = self.files.keys().map(String::as_str).collect();
         paths.extend(on_disk.iter().map(String::as_str));
@@ -156,6 +184,7 @@ impl GeneratedFiles {
             let Some(expected) = self.files.get(path) else {
                 return Ok(Some(Staleness::Unexpected(path.to_string())));
             };
+            refuse_links(root, path)?;
             let full = root.join(path);
             if !full.is_file() {
                 return Ok(Some(Staleness::Missing(path.to_string())));
@@ -169,13 +198,19 @@ impl GeneratedFiles {
     }
 
     /// Writes the tree under `root`: files that are missing or differ are written, and files in
-    /// owned directories that the tree does not have are removed.
+    /// owned directories that the tree does not have are removed. Nothing is written or removed
+    /// through a symbolic link below `root`, so nothing outside it changes: a link in an owned
+    /// directory is removed as the link it is, and one where a file is to be written, or on the
+    /// way to it, fails the write before anything changes.
     pub fn write_to(&self, root: &Path) -> Result<WriteSummary, FilesError> {
         let mut summary = WriteSummary::default();
 
         let mut on_disk: BTreeSet<String> = BTreeSet::new();
         for directory in &self.owned_directories {
-            list_files(&root.join(directory), directory, &mut on_disk)?;
+            list_files(root, directory, &mut on_disk)?;
+        }
+        for path in self.files.keys() {
+            refuse_links(root, path)?;
         }
         for stale in on_disk
             .iter()
@@ -209,23 +244,27 @@ fn join_relative(prefix: &str, path: &str) -> String {
     }
 }
 
-/// Adds every file under `directory` (recursively) to `found`, as paths relative to the output
-/// root (`relative` is `directory`'s own). A directory that does not exist holds nothing.
-fn list_files(
-    directory: &Path,
-    relative: &str,
-    found: &mut BTreeSet<String>,
-) -> Result<(), FilesError> {
+/// Adds every file under the directory `relative` (a `/`-separated path below `root`),
+/// recursively, to `found`, as paths relative to `root`. A directory that does not exist holds
+/// nothing. A symbolic link inside it is listed as a file and never followed; one on the way to
+/// it fails.
+fn list_files(root: &Path, relative: &str, found: &mut BTreeSet<String>) -> Result<(), FilesError> {
+    refuse_links(root, relative)?;
+    let directory = root.join(relative);
     if !directory.is_dir() {
         return Ok(());
     }
-    for entry in fs::read_dir(directory).map_err(io_error("list", directory))? {
-        let entry = entry.map_err(io_error("list", directory))?;
+    for entry in fs::read_dir(&directory).map_err(io_error("list", &directory))? {
+        let entry = entry.map_err(io_error("list", &directory))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let child_relative = join_relative(relative, &name);
-        let path = entry.path();
-        if path.is_dir() {
-            list_files(&path, &child_relative, found)?;
+        // The entry's own type: a link to a directory is not one.
+        let is_directory = entry
+            .file_type()
+            .map_err(io_error("list", &directory))?
+            .is_dir();
+        if is_directory {
+            list_files(root, &child_relative, found)?;
         } else {
             found.insert(child_relative);
         }
@@ -233,12 +272,14 @@ fn list_files(
     Ok(())
 }
 
-/// Reads every file under `directory` into a tree, keyed by path relative to `directory`.
+/// Reads every file under `directory` into a tree, keyed by path relative to `directory`. A
+/// symbolic link below it is refused rather than read.
 pub fn read_directory(directory: &Path) -> Result<GeneratedFiles, FilesError> {
     let mut found = BTreeSet::new();
     list_files(directory, "", &mut found)?;
     let mut files = GeneratedFiles::new();
     for path in found {
+        refuse_links(directory, &path)?;
         let full = directory.join(&path);
         let contents = fs::read(&full).map_err(io_error("read", &full))?;
         files.insert(path, contents);
@@ -390,6 +431,77 @@ mod tests {
 
         // A directory that does not exist holds nothing.
         assert!(read_directory(&dir.path().join("nothing-here"))?.is_empty());
+        Ok(())
+    }
+
+    /// Whether `result` failed on the symbolic link at `link`.
+    fn refused_at<T>(result: Result<T, FilesError>, link: &Path) -> bool {
+        result.is_err_and(|e| {
+            e.action == "follow"
+                && e.path == link.display().to_string()
+                && e.to_string().contains("is a symbolic link")
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_outside_the_root_is_read_written_or_removed_through_a_symbolic_link() -> TestResult {
+        use std::os::unix::fs::symlink;
+
+        // What lies outside the output root.
+        let outside = tempdir()?;
+        let victim = outside.path().join("victim.txt");
+        fs::write(&victim, "keep\n")?;
+
+        // A link to a directory, inside an owned directory: a file the generator does not write,
+        // removed as the link it is, its target's files never listed.
+        let dir = tempdir()?;
+        let files = sample();
+        files.write_to(dir.path())?;
+        symlink(outside.path(), dir.path().join("gen/evil"))?;
+        assert_eq!(
+            files.check_against(dir.path())?,
+            Some(Staleness::Unexpected("gen/evil".to_string()))
+        );
+        assert_eq!(files.write_to(dir.path())?.removed, 1);
+        assert!(fs::symlink_metadata(dir.path().join("gen/evil")).is_err());
+        assert_eq!(fs::read_to_string(&victim)?, "keep\n");
+
+        // A link where the generator writes a file: refused, before a stale file is removed.
+        let link = dir.path().join("gen/one.ts");
+        fs::remove_file(&link)?;
+        symlink(&victim, &link)?;
+        assert!(refused_at(files.check_against(dir.path()), &link));
+        fs::write(dir.path().join("gen/old.ts"), "old\n")?;
+        assert!(refused_at(files.write_to(dir.path()), &link));
+        assert_eq!(fs::read_to_string(&victim)?, "keep\n");
+        assert!(dir.path().join("gen/old.ts").is_file());
+
+        // An owned directory that is a link: nothing under its target is listed or removed.
+        let linked = tempdir()?;
+        fs::write(outside.path().join("old.ts"), "old\n")?;
+        let gen = linked.path().join("gen");
+        symlink(outside.path(), &gen)?;
+        assert!(refused_at(files.check_against(linked.path()), &gen));
+        assert!(refused_at(files.write_to(linked.path()), &gen));
+        assert!(outside.path().join("old.ts").is_file());
+
+        // A link on the way to a file outside any owned directory: nothing is written there.
+        let parent = tempdir()?;
+        let sub = parent.path().join("sub");
+        symlink(outside.path(), &sub)?;
+        let mut nested = GeneratedFiles::new();
+        nested.insert("sub/new.txt", "new\n");
+        assert!(refused_at(nested.check_against(parent.path()), &sub));
+        assert!(refused_at(nested.write_to(parent.path()), &sub));
+        assert!(!outside.path().join("new.txt").exists());
+
+        // Hand-written files are read only from the directory itself.
+        let statics = tempdir()?;
+        fs::write(statics.path().join("README.md"), "read me\n")?;
+        let secret = statics.path().join("secret.txt");
+        symlink(&victim, &secret)?;
+        assert!(refused_at(read_directory(statics.path()), &secret));
         Ok(())
     }
 }
