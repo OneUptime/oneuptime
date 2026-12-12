@@ -2335,10 +2335,8 @@ fn json_get<'a>(
 
 fn json_u64(v: Option<&JsonValue>) -> u64 {
     match v {
-        Some(JsonValue::Number(n)) => n
-            .as_u64()
-            .or_else(|| n.as_i64().map(|i| i.max(0) as u64))
-            .unwrap_or(0),
+        // A negative or fractional number reads as 0.
+        Some(JsonValue::Number(n)) => n.as_u64().unwrap_or(0),
         Some(JsonValue::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
         _ => 0,
     }
