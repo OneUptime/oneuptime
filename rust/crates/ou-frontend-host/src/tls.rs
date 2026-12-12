@@ -236,11 +236,13 @@ pub static SECP521R1: &dyn SupportedKxGroup = &SecP521r1Group;
 impl SupportedKxGroup for SecP521r1Group {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
         let rng = SystemRandom::new();
-        let priv_key = EphemeralPrivateKey::generate(&agreement::ECDH_P521, &rng)
-            .map_err(failed("P-521 key generation failed", rustls::Error::General))?;
-        let pub_key = priv_key
-            .compute_public_key()
-            .map_err(failed("P-521 public key computation failed", rustls::Error::General))?;
+        let priv_key = EphemeralPrivateKey::generate(&agreement::ECDH_P521, &rng).map_err(
+            failed("P-521 key generation failed", rustls::Error::General),
+        )?;
+        let pub_key = priv_key.compute_public_key().map_err(failed(
+            "P-521 public key computation failed",
+            rustls::Error::General,
+        ))?;
         Ok(Box::new(ActiveSecP521r1 {
             priv_key,
             pub_key: pub_key.as_ref().to_vec(),
@@ -480,6 +482,34 @@ pub fn named_group_display(group: NamedGroup) -> String {
     }
 }
 
+/// Whether a character is one `[:space:]` names, which the ingress's shell scripts strip.
+fn is_shell_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
+}
+
+/// Reads `NGINX_HTTP2` as `envsubst-on-templates.sh` does, without its spaces and in any
+/// case: on, true, yes and 1, or nothing, keep HTTP/2 on; off, false, no and 0 turn it off.
+/// Anything else keeps it on, with the script's warning: the ingress has to start, and gRPC
+/// ingest must not stop on a typo.
+fn parse_http2_setting(raw: Option<&str>) -> (bool, Option<String>) {
+    let raw = raw.unwrap_or_default();
+    let setting = raw
+        .chars()
+        .filter(|&c| !is_shell_space(c))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match setting.as_str() {
+        "" | "on" | "true" | "yes" | "1" => (true, None),
+        "off" | "false" | "no" | "0" => (false, None),
+        _ => (
+            true,
+            Some(format!(
+                "NGINX_HTTP2 is \"{raw}\", which is neither on nor off, so HTTP/2 stays on. Set NGINX_HTTP2=off to turn it off."
+            )),
+        ),
+    }
+}
+
 /// Complete TLS policy for the ingress listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsPolicy {
@@ -520,9 +550,10 @@ impl TlsPolicy {
         if let Some(w) = curve_warn {
             warnings.push(w);
         }
-        let http2_enabled = !http2_setting
-            .map(str::trim)
-            .is_some_and(|v| v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"));
+        let (http2_enabled, http2_warn) = parse_http2_setting(http2_setting);
+        if let Some(w) = http2_warn {
+            warnings.push(w);
+        }
         Self {
             protocols,
             kx_groups,
@@ -2461,9 +2492,10 @@ impl AcmeClient {
         ) else {
             return Ok(None);
         };
-        let key_bytes = BASE64_URL
-            .decode(hmac_b64.as_bytes())
-            .map_err(failed("invalid ACME_EAB_HMAC_KEY base64url", TlsError::Acme))?;
+        let key_bytes = BASE64_URL.decode(hmac_b64.as_bytes()).map_err(failed(
+            "invalid ACME_EAB_HMAC_KEY base64url",
+            TlsError::Acme,
+        ))?;
         let protected = serde_json::json!({
             "alg": "HS256",
             "kid": kid,
