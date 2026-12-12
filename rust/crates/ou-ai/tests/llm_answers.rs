@@ -326,3 +326,74 @@ fn reasoning_tokens_or_a_reasoning_part_with_no_text_are_reasoning() -> TestResu
     assert_eq!(answer.reasoning.map(|r| r.text), Some(String::new()));
     Ok(())
 }
+
+#[test]
+fn an_answer_with_nothing_to_read_is_no_response_from_its_provider() -> TestResult {
+    let nothing = [
+        (
+            LlmType::OpenAI,
+            json!({"choices": []}),
+            "No response from OpenAI",
+        ),
+        (
+            LlmType::AzureOpenAI,
+            json!({"error": "none"}),
+            "No response from Azure OpenAI",
+        ),
+        (
+            LlmType::OpenAICompatible,
+            json!([1]),
+            "No response from OpenAICompatible",
+        ),
+        (
+            LlmType::Ollama,
+            json!({"done": true}),
+            "No response from Ollama",
+        ),
+    ];
+    for (llm_type, body, expected) in nothing {
+        assert_eq!(refusal(llm_type, &body).as_deref(), Some(expected));
+    }
+    // A body that is neither JSON nor a streamed answer.
+    for (llm_type, expected) in [
+        (LlmType::Groq, "No response from Groq"),
+        (LlmType::Anthropic, "No response from Anthropic"),
+        (LlmType::Ollama, "No response from Ollama"),
+    ] {
+        let read = parse_provider_response(llm_type, "m", b"<html>Bad Gateway</html>");
+        assert_eq!(read.err().map(|e| e.to_string()).as_deref(), Some(expected));
+    }
+    // Ollama's message must be truthy to JavaScript; one that is no object
+    // reads as an empty one.
+    for message in [json!(null), json!(false), json!(0), json!(""), json!(0.0)] {
+        assert_eq!(
+            refusal(LlmType::Ollama, &json!({"message": message})).as_deref(),
+            Some("No response from Ollama")
+        );
+    }
+    for message in [json!(true), json!(2), json!("text"), json!([])] {
+        assert_eq!(
+            read(LlmType::Ollama, &json!({"message": message}))?.content,
+            ""
+        );
+    }
+    // An OpenAI-wire choice or message that is no object reads as an empty one.
+    assert_eq!(
+        read(LlmType::Mistral, &json!({"choices": [7]}))?.content,
+        ""
+    );
+    assert_eq!(
+        read(LlmType::Mistral, &json!({"choices": [{"message": "x"}]}))?.content,
+        ""
+    );
+
+    // A bad byte is read as U+FFFD, as Node's client reads it.
+    let mut body = br#"{"choices":[{"message":{"content":"caf"#.to_vec();
+    body.extend_from_slice(&[0xff]);
+    body.extend_from_slice(br#""}}]}"#);
+    assert_eq!(
+        parse_provider_response(LlmType::OpenAI, "m", &body)?.content,
+        "caf\u{fffd}"
+    );
+    Ok(())
+}

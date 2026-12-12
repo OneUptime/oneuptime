@@ -400,9 +400,6 @@ pub enum LlmError {
     /// Network or DNS error.
     #[error("LLM provider transport error: {0}")]
     Transport(String),
-    /// Provider returned an unparseable response payload.
-    #[error("invalid LLM provider response: {0}")]
-    InvalidResponse(String),
     /// The provider answered with nothing to use: a refusal, no content, or
     /// only reasoning. Node refuses these as bad data, in these words.
     #[error("{0}")]
@@ -2134,59 +2131,77 @@ fn to_answer(model_name: &str, answer: ProviderAnswer) -> Result<LLMCompletionRe
 }
 
 /// Parses a raw HTTP response body from any of the 7 providers into `LLMCompletionResponse`.
+///
+/// The answer names the model that was asked for, as Node's does, not the
+/// one the provider says answered.
 pub fn parse_provider_response(
     llm_type: LlmType,
     requested_model: &str,
     body: &[u8],
 ) -> Result<LLMCompletionResponse, LlmError> {
-    let text = std::str::from_utf8(body)
-        .map_err(|e| LlmError::InvalidResponse(format!("non-UTF-8 provider response: {e}")))?;
-    match llm_type {
-        LlmType::Anthropic => parse_anthropic_response(requested_model, text),
-        LlmType::Ollama => parse_ollama_response(requested_model, text),
+    // Node's HTTP client reads the body as UTF-8 text, a bad byte as U+FFFD.
+    let text = String::from_utf8_lossy(body);
+    let answer = match llm_type {
+        LlmType::Anthropic => parse_anthropic_response(&text),
+        LlmType::Ollama => parse_ollama_response(&text),
         LlmType::OpenAI
         | LlmType::AzureOpenAI
         | LlmType::Groq
         | LlmType::Mistral
-        | LlmType::OpenAICompatible => parse_openai_response(requested_model, text),
+        | LlmType::OpenAICompatible => parse_openai_response(&provider_name(llm_type), &text),
+    }?;
+    to_answer(requested_model, answer)
+}
+
+/// The provider's name in Node's messages: its `LlmType`, Azure's spelled
+/// "Azure OpenAI".
+fn provider_name(llm_type: LlmType) -> String {
+    match llm_type {
+        LlmType::AzureOpenAI => "Azure OpenAI".to_string(),
+        other => format!("{other:?}"),
     }
 }
 
-fn parse_openai_response(
-    requested_model: &str,
-    text: &str,
-) -> Result<LLMCompletionResponse, LlmError> {
-    let root: Map<String, Value> = match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(obj)) => obj,
-        _ => {
-            let streamed = LLMStreamedAnswer::read(text).ok_or_else(|| {
-                LlmError::InvalidResponse("response was neither JSON nor SSE stream".to_string())
-            })?;
-            if let Some(err) = streamed.error_message {
-                return Err(LlmError::ProviderHttp {
-                    status: 502,
-                    message: scrub_internal_addresses(&err),
-                });
+/// JavaScript's truthiness of a JSON value.
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// Node's `parseOpenAIResponse`; a body that is no JSON is read as a
+/// streamed answer if it is one (`readOpenAIAnswerBody`), and an answer
+/// without a choice is "No response from <provider>".
+fn parse_openai_response(provider: &str, text: &str) -> Result<ProviderAnswer, LlmError> {
+    let root = match serde_json::from_str::<Value>(text) {
+        Ok(root) => root,
+        Err(_) => match LLMStreamedAnswer::read(text) {
+            Some(streamed) => {
+                if let Some(err) = streamed.error_message {
+                    return Err(LlmError::ProviderHttp {
+                        status: 502,
+                        message: scrub_internal_addresses(&err),
+                    });
+                }
+                Value::Object(streamed.body)
             }
-            streamed.body
-        }
+            None => Value::Null,
+        },
     };
 
-    // Node's answer names the model it asked for, not the one the
-    // provider says answered.
-    let model_name = requested_model.to_string();
-
-    let choice = root
+    let Some(choice) = root
         .get("choices")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(Value::as_object)
-        .ok_or_else(|| LlmError::InvalidResponse("missing choices[0]".to_string()))?;
-
-    let message = choice
-        .get("message")
-        .and_then(Value::as_object)
-        .ok_or_else(|| LlmError::InvalidResponse("missing choices[0].message".to_string()))?;
+        .and_then(|choices| choices.first())
+    else {
+        return Err(LlmError::Unanswered(format!("No response from {provider}")));
+    };
+    // A choice or message that is no object reads as an empty one.
+    let message = choice.get("message").unwrap_or(&Value::Null);
 
     let mut raw_content = String::new();
     let mut external_reasoning = Vec::new();
@@ -2265,17 +2280,14 @@ fn parse_openai_response(
             .and_then(|d| d.get("reasoning_tokens")),
     );
 
-    to_answer(
-        &model_name,
-        ProviderAnswer {
-            text: raw_content,
-            had_separate_reasoning: had_separate_reasoning || reasoning_tokens.is_some(),
-            separate_reasoning: external_reasoning,
-            tool_calls,
-            stop_reason,
-            usage,
-        },
-    )
+    Ok(ProviderAnswer {
+        text: raw_content,
+        had_separate_reasoning: had_separate_reasoning || reasoning_tokens.is_some(),
+        separate_reasoning: external_reasoning,
+        tool_calls,
+        stop_reason,
+        usage,
+    })
 }
 
 /// Node's `readTokenCount`: a count above 0, rounded down; anything else is none.
@@ -2343,7 +2355,7 @@ const ANTHROPIC_TRUNCATED_STOP_REASONS: [&str; 2] = ["max_tokens", "model_contex
 
 /// Node's `describeAnthropicRefusal`: the category is named when it looks
 /// like one (`^[a-z][a-z_]{0,39}$`).
-fn describe_anthropic_refusal(root: &Map<String, Value>) -> String {
+fn describe_anthropic_refusal(root: &Value) -> String {
     let category = root
         .get("stop_details")
         .and_then(|details| details.get("category"))
@@ -2358,14 +2370,9 @@ fn describe_anthropic_refusal(root: &Map<String, Value>) -> String {
     format!("Anthropic declined this request: the model's safety classifiers stopped it{category}. Rephrase the request, or choose a different Claude model for this provider.")
 }
 
-fn parse_anthropic_response(
-    requested_model: &str,
-    text: &str,
-) -> Result<LLMCompletionResponse, LlmError> {
-    let root: Map<String, Value> = serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .ok_or_else(|| LlmError::InvalidResponse("invalid Anthropic JSON body".to_string()))?;
+/// Node's `parseAnthropicResponse`; a body that is no JSON has no content.
+fn parse_anthropic_response(text: &str) -> Result<ProviderAnswer, LlmError> {
+    let root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
 
     let anthropic_stop_reason = root
         .get("stop_reason")
@@ -2374,10 +2381,6 @@ fn parse_anthropic_response(
     if anthropic_stop_reason == "refusal" {
         return Err(LlmError::Unanswered(describe_anthropic_refusal(&root)));
     }
-
-    // Node's answer names the model it asked for, not the one the
-    // provider says answered.
-    let model_name = requested_model.to_string();
 
     // Node's getAnthropicContentBlocks: the blocks that are objects (an array
     // is one to JavaScript, with no type).
@@ -2473,36 +2476,24 @@ fn parse_anthropic_response(
         }
     });
 
-    to_answer(
-        &model_name,
-        ProviderAnswer {
-            text: joined_text,
-            separate_reasoning: thinking_parts,
-            had_separate_reasoning: had_thinking,
-            tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
-            stop_reason,
-            usage,
-        },
-    )
+    Ok(ProviderAnswer {
+        text: joined_text,
+        separate_reasoning: thinking_parts,
+        had_separate_reasoning: had_thinking,
+        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
+        stop_reason,
+        usage,
+    })
 }
 
-fn parse_ollama_response(
-    requested_model: &str,
-    text: &str,
-) -> Result<LLMCompletionResponse, LlmError> {
-    let root: Map<String, Value> = serde_json::from_str::<Value>(text)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .ok_or_else(|| LlmError::InvalidResponse("invalid Ollama JSON body".to_string()))?;
-
-    // Node's answer names the model it asked for, not the one the
-    // provider says answered.
-    let model_name = requested_model.to_string();
-
+/// Node's Ollama branch: no message (or a body that is no JSON) is "No
+/// response from Ollama"; a message that is no object reads as an empty one.
+fn parse_ollama_response(text: &str) -> Result<ProviderAnswer, LlmError> {
+    let root = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
     let message = root
         .get("message")
-        .and_then(Value::as_object)
-        .ok_or_else(|| LlmError::InvalidResponse("missing Ollama message object".to_string()))?;
+        .filter(|message| is_truthy(message))
+        .ok_or_else(|| LlmError::Unanswered("No response from Ollama".to_string()))?;
 
     let raw_content = message.get("content").and_then(Value::as_str).unwrap_or("");
     let thinking: Vec<String> = message
@@ -2537,17 +2528,14 @@ fn parse_ollama_response(
         None
     };
 
-    to_answer(
-        &model_name,
-        ProviderAnswer {
-            text: raw_content.to_string(),
-            had_separate_reasoning: !thinking.is_empty(),
-            separate_reasoning: thinking,
-            tool_calls,
-            stop_reason,
-            usage,
-        },
-    )
+    Ok(ProviderAnswer {
+        text: raw_content.to_string(),
+        had_separate_reasoning: !thinking.is_empty(),
+        separate_reasoning: thinking,
+        tool_calls,
+        stop_reason,
+        usage,
+    })
 }
 
 /// Node's Ollama branch: every call kept and named by its place
