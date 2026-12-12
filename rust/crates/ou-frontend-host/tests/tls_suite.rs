@@ -2,7 +2,7 @@
 //! as `envsubst-on-templates.sh` reads them, your own certificate as `HostCertificate.js`
 //! checks it, and the listeners, PROXY protocol and certificates as nginx serves them.
 
-use ou_frontend_host::tls::{TlsPolicy, TlsProtocolPolicy};
+use ou_frontend_host::tls::{parse_ssl_ecdh_curve, KeyExchangeGroup, TlsPolicy, TlsProtocolPolicy};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -101,5 +101,59 @@ fn nginx_ssl_protocols_is_read_as_envsubst_on_templates_reads_it() -> TestResult
             "{bad:?}"
         );
     }
+    Ok(())
+}
+
+/// `NGINX_SSL_ECDH_CURVE`: without the spaces around it; nothing or "auto" (OpenSSL's own
+/// list) is the PQC-first default, and a list with whitespace or nginx syntax inside is
+/// refused for it, warned.
+#[test]
+fn nginx_ssl_ecdh_curve_is_read_as_envsubst_on_templates_reads_it() -> TestResult {
+    use KeyExchangeGroup::{SecP256r1, SecP256r1MlKem768, SecP384r1, SecP384r1MlKem1024, X25519};
+
+    let default = KeyExchangeGroup::DEFAULT_ORDER.to_vec();
+    for unset in [None, Some(""), Some("  \t"), Some("auto"), Some(" auto ")] {
+        assert_eq!(
+            parse_ssl_ecdh_curve(unset),
+            (default.clone(), None),
+            "{unset:?}"
+        );
+    }
+    assert_eq!(
+        parse_ssl_ecdh_curve(Some("  SecP256r1MLKEM768:SecP384r1MLKEM1024:P-256:P-384  ")),
+        (
+            vec![SecP256r1MlKem768, SecP384r1MlKem1024, SecP256r1, SecP384r1],
+            None
+        )
+    );
+    assert_eq!(
+        parse_ssl_ecdh_curve(Some("X25519MLKEM768:X25519:prime256v1")),
+        (
+            vec![KeyExchangeGroup::X25519MlKem768, X25519, SecP256r1],
+            None
+        )
+    );
+    for invalid in [
+        "X25519; worker_processes 1",
+        "X25519 prime256v1",
+        "X25519\"quote",
+        ":::",
+        "X25519::secp384r1",
+        "brainpoolP256r1",
+    ] {
+        let (groups, warning) = parse_ssl_ecdh_curve(Some(invalid));
+        assert_eq!(groups, default, "{invalid:?}");
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.starts_with("NGINX_SSL_ECDH_CURVE contains")),
+            "{invalid:?}: {warning:?}"
+        );
+    }
+    // A group named twice is offered once, where it first stands.
+    assert_eq!(
+        parse_ssl_ecdh_curve(Some("X25519:secp384r1:x25519")),
+        (vec![X25519, SecP384r1], None)
+    );
     Ok(())
 }

@@ -403,14 +403,14 @@ impl KeyExchangeGroup {
     }
 }
 
-/// Parses `NGINX_SSL_ECDH_CURVE` colon-delimited preference list.
-/// Rejects whitespace, syntax characters, empty segments, or unknown groups,
-/// falling back to `KeyExchangeGroup::DEFAULT_ORDER` with a warning.
+/// Parses `NGINX_SSL_ECDH_CURVE`, a colon-delimited preference list, without the spaces
+/// around it as `envsubst-on-templates.sh` reads it. Nothing, or "auto" (OpenSSL's own list),
+/// is `KeyExchangeGroup::DEFAULT_ORDER`. Whitespace or syntax characters inside, empty
+/// segments, or groups this ingress does not know fall back to the default with a warning,
+/// where nginx would refuse to start on a group OpenSSL does not know.
 pub fn parse_ssl_ecdh_curve(raw: Option<&str>) -> (Vec<KeyExchangeGroup>, Option<String>) {
-    let Some(val) = raw else {
-        return (KeyExchangeGroup::DEFAULT_ORDER.to_vec(), None);
-    };
-    if val.is_empty() {
+    let val = raw.unwrap_or_default().trim_matches(is_shell_space);
+    if val.is_empty() || val == "auto" {
         return (KeyExchangeGroup::DEFAULT_ORDER.to_vec(), None);
     }
     if val.bytes().any(|b| {
