@@ -451,7 +451,15 @@ async fn authenticate_api_key(
         ResolvedApiKey::Master {
             master_admin_user_id,
         } => {
-            let mut props = InteractionProps::master_admin(master_admin_user_id);
+            // The Master API Key acts as the instance's master admin, and is refused while there
+            // is none (`ProjectMiddleware`).
+            let user_id = master_admin_user_id.ok_or_else(|| {
+                DbError::BadData(
+                    "Master Admin user not found. Please make sure you have created a master admin user."
+                        .to_string(),
+                )
+            })?;
+            let mut props = InteractionProps::master_admin(Some(user_id));
             props.tenant_id = validated_tenant;
             props.is_multi_tenant_request = multi_tenant;
             props.api_key_name = Some(MASTER_API_KEY_AUDIT_NAME.to_string());
@@ -1873,6 +1881,25 @@ mod tests {
             authenticate_request(&resolver, &request(&[("authorization", admin)])).await?;
         assert!(nowhere.user_global_access_permission.is_some());
         assert!(nowhere.user_tenant_access_permission.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_master_api_key_needs_a_master_admin() -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let master_key = request(&[(HEADER_API_KEY, HeaderValue::from_static(MK))]);
+        let props = authenticate_request(&resolver, &master_key).await?;
+        assert_eq!(props.user_id.as_deref(), Some(U1));
+
+        resolver.set_master_api_key(Uuid::parse_str(MK)?, None);
+        assert_eq!(
+            refusal(&resolver, &master_key).await?,
+            (
+                400,
+                "Master Admin user not found. Please make sure you have created a master admin user."
+                    .to_string()
+            )
+        );
         Ok(())
     }
 }
