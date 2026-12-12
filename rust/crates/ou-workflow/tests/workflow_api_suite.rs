@@ -634,18 +634,20 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
     assert_eq!(ok_sha.status(), StatusCode::UNAUTHORIZED);
     assert!(queue.queued_jobs().is_empty());
 
-    // 2. POST /workflow/incoming-email/trigger [ClusterKey] masks bearer key in payload!
-    store.upsert_workflow(make_wf("wf-mail", "incoming-email"));
+    // 2. POST /workflow/incoming-email/deliver [ClusterKey] masks bearer key in payload!
+    let mut mail = make_wf("wf-mail", "incoming-email");
+    mail.incoming_email_secret_key = Some("0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6".to_string());
+    store.upsert_workflow(mail);
     let email_resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/incoming-email/trigger")
+                .uri("/workflow/incoming-email/deliver")
                 .header(CLUSTER_KEY_HEADER, encoded_ck()?)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"secretKey":"email-sec-wf-mail","email":{"to":"workflow-email-sec-wf-mail@in.oneuptime.com","subject":"Disk Full"}}"#,
+                    r#"{"secretKey":"0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6","email":{"to":"workflow-0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6@in.oneuptime.com","subject":"Disk Full"}}"#,
                 ))?,
         )
         .await?;
@@ -655,7 +657,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         .request
         .data
         .to_string()
-        .contains("email-sec-wf-mail"));
+        .contains("0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6"));
     assert!(mail_job.request.data["to"]
         .as_str()
         .is_some_and(|s| s.contains("[REDACTED]")));

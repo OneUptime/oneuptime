@@ -1625,3 +1625,110 @@ async fn model_schema_answers_as_node_does() -> TestResult {
     }
     Ok(())
 }
+
+// Common/Server/Types/Workflow/Components/IncomingEmail.ts init and deliverEmail.
+#[tokio::test]
+async fn incoming_email_is_delivered_as_node_delivers_it() -> TestResult {
+    let f = fixture();
+    let address = "0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6";
+    let mailbox = |id: &str, key: &str, trigger: &str| {
+        let mut wf = make_wf(id, trigger);
+        wf.incoming_email_secret_key = Some(key.to_string());
+        wf
+    };
+    f.store
+        .upsert_workflow(mailbox("mail", address, "incoming-email"));
+    f.store.upsert_workflow(mailbox(
+        "hook",
+        "0e3f6a2c-1b2d-4c5e-8f90-000000000001",
+        "webhook",
+    ));
+    let mut archived = mailbox(
+        "archived",
+        "0e3f6a2c-1b2d-4c5e-8f90-000000000002",
+        "incoming-email",
+    );
+    archived.is_archived = true;
+    f.store.upsert_workflow(archived);
+    let mut off = mailbox(
+        "off",
+        "0e3f6a2c-1b2d-4c5e-8f90-000000000003",
+        "incoming-email",
+    );
+    off.is_enabled = false;
+    f.store.upsert_workflow(off);
+    let key = cluster_key()?;
+    let deliver = |uri: &str, body: String| -> Result<Request<Body>, axum::http::Error> {
+        post(uri)
+            .header(CLUSTER_KEY_HEADER, key.as_str())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+    };
+    let email = serde_json::json!({ "to": format!("workflow-{address}@in.example.com"), "subject": "Disk full" });
+
+    let answers = vec![
+        (
+            serde_json::json!({ "secretKey": format!(" {} ", address.to_uppercase()), "email": email }),
+            "Scheduled",
+        ),
+        // An address that cannot be a workflow's is no workflow, before the email is read.
+        (serde_json::json!({ "secretKey": 5 }), "NoWorkflow"),
+        (
+            serde_json::json!({ "secretKey": "not-a-uuid" }),
+            "NoWorkflow",
+        ),
+        (
+            serde_json::json!({ "secretKey": "0e3f6a2c-1b2d-4c5e-8f90-0000000000ff", "email": {} }),
+            "NoWorkflow",
+        ),
+        (
+            serde_json::json!({ "secretKey": "0e3f6a2c-1b2d-4c5e-8f90-000000000001", "email": {} }),
+            "NotIncomingEmailTrigger",
+        ),
+        (
+            serde_json::json!({ "secretKey": "0e3f6a2c-1b2d-4c5e-8f90-000000000002", "email": {} }),
+            "WorkflowArchived",
+        ),
+        (
+            serde_json::json!({ "secretKey": "0e3f6a2c-1b2d-4c5e-8f90-000000000003", "email": {} }),
+            "WorkflowDisabled",
+        ),
+    ];
+    for (body, status) in answers {
+        let answer = send(
+            &f.app,
+            deliver("/workflow/incoming-email/deliver", body.to_string())?,
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::OK, "{body}");
+        assert_eq!(
+            answer.json()?,
+            serde_json::json!({ "status": status }),
+            "{body}"
+        );
+    }
+    let job = f_job(&f.queue)?;
+    assert_eq!(job.request.data["subject"], Value::from("Disk full"));
+    assert!(!job.request.data.to_string().contains(address));
+    assert!(!job.request.is_test_run);
+
+    for email in [Value::Null, serde_json::json!([]), Value::from("mail")] {
+        let body = serde_json::json!({ "secretKey": address, "email": email });
+        let answer = send(
+            &f.app,
+            deliver("/workflow/incoming-email/deliver", body.to_string())?,
+        )
+        .await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(answer.message()?, "The email to deliver is missing.");
+    }
+    // Node delivers at /workflow/incoming-email/deliver only.
+    let elsewhere = send(
+        &f.app,
+        deliver("/workflow/incoming-email/trigger", "{}".to_string())?,
+    )
+    .await?;
+    assert_eq!(elsewhere.status, StatusCode::NOT_FOUND);
+    assert!(f.queue.queued_jobs().is_empty());
+    Ok(())
+}

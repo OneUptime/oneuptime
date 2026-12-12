@@ -191,12 +191,8 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
             get(handle_model_schema),
         )
         .route(
-            "/workflow/incoming-email/trigger",
-            post(handle_incoming_email_trigger),
-        )
-        .route(
             "/workflow/incoming-email/deliver",
-            post(handle_incoming_email_trigger),
+            post(handle_incoming_email_delivery),
         )
         .route(
             "/workflow/model/{projectId}/{modelId}/{eventType}",
@@ -971,18 +967,22 @@ async fn step_samples(
 /// `ObjectID.validateUUID`: an id that is no UUID is refused, quoting at most 80 of its
 /// UTF-16 units (`refusedValue`).
 fn validate_uuid(id: &str) -> Result<(), Response> {
-    let is_uuid = id.len() == 36
-        && id.char_indices().all(|(at, c)| match at {
-            8 | 13 | 18 | 23 => c == '-',
-            _ => c.is_ascii_hexdigit(),
-        });
-    if is_uuid {
+    if is_uuid(id) {
         return Ok(());
     }
     Err(bad_request(&format!(
         "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
         refused_value(id)
     )))
+}
+
+/// `ObjectID.isValidUUID`: 8-4-4-4-12 hex digits, in either case.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// The most of a refused value a refusal quotes (`MAX_REFUSED_VALUE_LENGTH`).
@@ -2051,83 +2051,66 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
 // 6. POST /workflow/incoming-email/trigger [cluster-key]
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IncomingEmailPayload {
-    secret_key: String,
-    email: Value,
-}
-
-async fn handle_incoming_email_trigger(
+async fn handle_incoming_email_delivery(
     State(state): State<Arc<WorkflowState>>,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<IncomingEmailPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers, raw_query.as_deref()) {
-        return resp;
-    }
+    answer(deliver_email(&state, raw_query.as_deref(), &headers, &raw_body).await)
+}
 
-    let key = payload.secret_key.trim().to_ascii_lowercase();
-    let wf = match state.store.find_workflow_by_incoming_email_key(&key).await {
-        Ok(Some(w)) => w,
-        Ok(None) => {
-            return (StatusCode::OK, Json(json!({ "status": "NoWorkflow" }))).into_response()
-        }
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+/// `{ "status": <IncomingEmailTriggerDeliveryStatus> }`.
+fn delivery_status(status: &str) -> Response {
+    (StatusCode::OK, Json(json!({ "status": status }))).into_response()
+}
+
+/// `IncomingEmailWorkflowTrigger.deliverEmail`, at `INCOMING_EMAIL_TRIGGER_DELIVERY_PATH`:
+/// an address that cannot be a workflow's is no workflow, before the email is asked for.
+///
+/// Not ported: the run's values are the email as it came, where Node's are
+/// `IncomingEmailTrigger.getReturnValues` (its fields, normalized) with
+/// MonitorPayloadRedaction's redactions; here only the address's key is masked.
+async fn deliver_email(
+    state: &WorkflowState,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let body = parse_request_body(headers, raw_body, false)?;
+    verify_cluster_key(state, headers, raw_query)?;
+    let secret_key = match body.get("secretKey") {
+        Some(Value::String(key)) => crate::js::js_trim(key).to_lowercase(),
+        _ => String::new(),
     };
-
+    if !is_uuid(&secret_key) {
+        return Ok(delivery_status("NoWorkflow"));
+    }
+    let Some(email) = body.get("email").filter(|email| email.is_object()) else {
+        return Err(bad_request("The email to deliver is missing."));
+    };
+    let workflow = state
+        .store
+        .find_workflow_by_incoming_email_key(&secret_key)
+        .await
+        .map_err(error_answer)?;
+    let Some(wf) = workflow else {
+        return Ok(delivery_status("NoWorkflow"));
+    };
     if wf.trigger_id.as_deref() != Some("incoming-email") {
-        return (
-            StatusCode::OK,
-            Json(json!({ "status": "NotIncomingEmailTrigger" })),
-        )
-            .into_response();
+        return Ok(delivery_status("NotIncomingEmailTrigger"));
     }
     if wf.is_archived {
-        return (
-            StatusCode::OK,
-            Json(json!({ "status": "WorkflowArchived" })),
-        )
-            .into_response();
+        return Ok(delivery_status("WorkflowArchived"));
     }
     if !wf.is_enabled {
-        return (
-            StatusCode::OK,
-            Json(json!({ "status": "WorkflowDisabled" })),
-        )
-            .into_response();
+        return Ok(delivery_status("WorkflowDisabled"));
     }
 
-    // Mask the bearer email secret key everywhere inside the delivered payload.
-    let masked = crate::redaction::redact_secrets_from_json(&payload.email, &[key]);
-
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: wf.id,
-                workflow_log_id: None,
-                data: masked,
-                is_test_run: false,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: None,
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
-        .await
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-
-    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+    // The address's key is masked everywhere in what the run is handed.
+    let masked = crate::redaction::redact_secrets_from_json(email, &[secret_key]);
+    enqueue_run(state, run_request(wf.id, masked)).await?;
+    Ok(delivery_status("Scheduled"))
 }
 
 // ============================================================================
