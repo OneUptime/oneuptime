@@ -331,8 +331,12 @@ async fn a_distinct_set_whose_window_ended_starts_again() -> TestResult {
 
 #[tokio::test]
 async fn the_mcp_oauth_middleware_bills_a_request_with_no_address_to_unknown() -> TestResult {
+    // Windows are aligned to the epoch: on the real clock, 61 requests can
+    // straddle the end of one. This clock stands at the last millisecond of
+    // a 15-minute window until the test moves it.
+    let clock = Arc::new(ManualClock::new(2 * 900_000 - 1));
     let limiter = Arc::new(McpOAuthRateLimit::new(
-        Arc::new(InMemoryRateLimitStore::new()),
+        Arc::new(InMemoryRateLimitStore::with_clock(clock.clone())),
         McpOAuthRateLimitConfig::default(),
     ));
     let app = Router::new()
@@ -359,6 +363,13 @@ async fn the_mcp_oauth_middleware_bills_a_request_with_no_address_to_unknown() -
         .await?;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(refused.headers().contains_key(header::RETRY_AFTER));
+    // One millisecond on, a new window has started.
+    clock.advance_ms(1);
+    let next_window = app
+        .clone()
+        .oneshot(Request::post("/oauth/register").body(Body::empty())?)
+        .await?;
+    assert_eq!(next_window.status(), StatusCode::OK);
 
     // A request from an address of its own is billed to that address.
     let mut from_peer = Request::post("/oauth/register").body(Body::empty())?;
