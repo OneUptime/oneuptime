@@ -1564,16 +1564,28 @@ impl ProbeNotifier for InMemoryProbeNotifier {
 /// Pluggable GitHub App OAuth & installation client.
 #[async_trait]
 pub trait GitHubClient: Send + Sync + std::fmt::Debug {
-    /// Exchanges an OAuth callback `code` for installation metadata.
-    async fn exchange_oauth_code(&self, code: &str, state: &str) -> Result<Value, DomainError>;
-    /// Builds the GitHub App installation URL.
+    /// Exchanges an OAuth callback `code` for the installation it connects
+    /// to `project_id`.
+    async fn exchange_oauth_code(&self, code: &str, project_id: &str)
+        -> Result<Value, DomainError>;
+    /// Builds the GitHub App installation URL, which brings `state` back.
     async fn build_install_url(
         &self,
-        project_id: &str,
+        state: &str,
         connect_existing: bool,
     ) -> Result<String, DomainError>;
     /// Lists GitHub installations available to `user_id`.
     async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError>;
+}
+
+/// A GitHub connection someone started (Node's `WorkspaceOAuthStateRecord`
+/// for the GitHub flows): the project and the person, which the callback
+/// reads back from here, never from the redirect, until it expires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubConnectStateRecord {
+    pub project_id: String,
+    pub user_id: String,
+    pub expires_at_ms: i64,
 }
 
 /// Reference in-memory `GitHubClient`.
@@ -1582,18 +1594,22 @@ pub struct InMemoryGitHubClient;
 
 #[async_trait]
 impl GitHubClient for InMemoryGitHubClient {
-    async fn exchange_oauth_code(&self, code: &str, state: &str) -> Result<Value, DomainError> {
+    async fn exchange_oauth_code(
+        &self,
+        code: &str,
+        project_id: &str,
+    ) -> Result<Value, DomainError> {
         Ok(json!({
             "connected": true,
             "code": code,
-            "state": state,
+            "projectId": project_id,
             "installationId": "10042",
         }))
     }
 
     async fn build_install_url(
         &self,
-        project_id: &str,
+        state: &str,
         connect_existing: bool,
     ) -> Result<String, DomainError> {
         let mode = if connect_existing {
@@ -1602,7 +1618,7 @@ impl GitHubClient for InMemoryGitHubClient {
             "install"
         };
         Ok(format!(
-            "https://github.com/apps/oneuptime/installations/new?state={project_id}:{mode}"
+            "https://github.com/apps/oneuptime/installations/new?state={state}&mode={mode}"
         ))
     }
 
@@ -1962,6 +1978,18 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         event_name: &str,
         payload: Value,
     ) -> Result<(), DomainError>;
+    /// Keeps a started GitHub connection under the hash of its state.
+    async fn save_github_connect_state(
+        &self,
+        state_hash: &str,
+        record: GitHubConnectStateRecord,
+    ) -> Result<(), DomainError>;
+    /// Takes the GitHub connection kept under `state_hash`: once, as Node's
+    /// state is spent once.
+    async fn take_github_connect_state(
+        &self,
+        state_hash: &str,
+    ) -> Result<Option<GitHubConnectStateRecord>, DomainError>;
 
     // --- Wave 2: Monitors, Probes, Packet Captures, Audit ---
     /// Fetches a monitor by ID.
@@ -2173,6 +2201,7 @@ struct InMemoryData {
     domains: HashMap<String, DomainRecord>,
     acme_challenges: HashMap<String, AcmeChallengeRecord>,
     github_webhooks: Vec<(String, Value)>,
+    github_connect_states: HashMap<String, GitHubConnectStateRecord>,
     monitors: HashMap<String, MonitorRecord>,
     monitor_timelines: HashMap<String, Vec<MonitorStatusTimelineRow>>,
     monitor_templates: HashMap<String, MonitorTemplateRecord>,
@@ -3033,6 +3062,25 @@ impl CoreStore for InMemoryCoreStore {
             .github_webhooks
             .push((event_name.to_string(), payload));
         Ok(())
+    }
+
+    async fn save_github_connect_state(
+        &self,
+        state_hash: &str,
+        record: GitHubConnectStateRecord,
+    ) -> Result<(), DomainError> {
+        self.inner
+            .write()
+            .github_connect_states
+            .insert(state_hash.to_string(), record);
+        Ok(())
+    }
+
+    async fn take_github_connect_state(
+        &self,
+        state_hash: &str,
+    ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
+        Ok(self.inner.write().github_connect_states.remove(state_hash))
     }
 
     async fn get_monitor(&self, id: &str) -> Result<Option<MonitorRecord>, DomainError> {

@@ -4,8 +4,8 @@
 
 use crate::reauthentication;
 use crate::state::{
-    CoreDomainState, CustomDomainKind, CustomDomainRecord, ServerAlertDestination,
-    StoredFileRecord, UserRecord,
+    CoreDomainState, CustomDomainKind, CustomDomainRecord, GitHubConnectStateRecord,
+    ServerAlertDestination, StoredFileRecord, UserRecord,
 };
 use crate::users::iso_millis;
 use crate::{
@@ -22,11 +22,14 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use ou_base_api::HEADER_PROJECT_ID;
-use ou_db_pg::{InteractionProps, PlanType};
+use ou_db_pg::{InteractionProps, PlanType, UserType};
 use ou_http_kit::verify_sha256_signature;
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1745,17 +1748,31 @@ async fn get_acme_challenge(
 // GitHubAPI (OAuth callback, Install URLs, Installation Choices, Webhook HMAC)
 // ============================================================================
 
+/// GitHub sends the browser back here. The project and the person come
+/// from the state the start kept, spent once and within its lifetime, never
+/// from the redirect; and whoever started is asked again, as they are now,
+/// before anything is connected (Node's `ConnectCallback`).
 async fn github_auth_callback(
     State(state): State<Arc<CoreDomainState>>,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
+    let raw_state = qp.get("state").map(String::as_str).unwrap_or_default();
+    let started = state
+        .store
+        .take_github_connect_state(&github_connect_state_hash(raw_state))
+        .await?
+        .filter(|record| record.expires_at_ms > state.now_ms())
+        .ok_or_else(|| DomainError::BadData(GITHUB_CONNECT_LINK_INVALID_MESSAGE.to_string()))?;
+    assert_may_finish_github_connect(&state, &started).await?;
     let code = qp
         .get("code")
         .map(String::as_str)
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| DomainError::BadData("OAuth code is required.".to_string()))?;
-    let st = qp.get("state").map(String::as_str).unwrap_or("");
-    let res = state.github_client.exchange_oauth_code(code, st).await?;
+    let res = state
+        .github_client
+        .exchange_oauth_code(code, &started.project_id)
+        .await?;
     Ok(Json(res))
 }
 
@@ -1764,13 +1781,7 @@ async fn github_install_url(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_may_start_github_connect(&state, &props)?;
-    let url = state
-        .github_client
-        .build_install_url(&project_id, false)
-        .await?;
-    Ok(Json(json!({ "url": url })))
+    github_connect_url(&state, &headers, qp, false).await
 }
 
 async fn github_connect_existing_url(
@@ -1778,13 +1789,118 @@ async fn github_connect_existing_url(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_may_start_github_connect(&state, &props)?;
+    github_connect_url(&state, &headers, qp, true).await
+}
+
+/// The address that starts connecting GitHub, for whoever may start it,
+/// with a one-use state that names them and the project (Node's
+/// `WorkspaceOAuthState.issue`).
+async fn github_connect_url(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    connect_existing: bool,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
+    let (project_id, user_id) = assert_may_start_github_connect(state, &props)?;
+    let connect_state = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+    state
+        .store
+        .save_github_connect_state(
+            &github_connect_state_hash(&connect_state),
+            GitHubConnectStateRecord {
+                project_id,
+                user_id,
+                expires_at_ms: state.now_ms() + GITHUB_CONNECT_STATE_LIFETIME_MS,
+            },
+        )
+        .await?;
     let url = state
         .github_client
-        .build_install_url(&project_id, true)
+        .build_install_url(&connect_state, connect_existing)
         .await?;
     Ok(Json(json!({ "url": url })))
+}
+
+/// How long a started GitHub connection may be finished (Node's
+/// `WorkspaceOAuthState.EXPIRES_IN_SECONDS`).
+const GITHUB_CONNECT_STATE_LIFETIME_MS: i64 = 15 * 60 * 1000;
+
+/// What a callback whose state cannot be spent is told (Node's
+/// `ConnectCallbackError.LinkInvalid` refusal).
+pub const GITHUB_CONNECT_LINK_INVALID_MESSAGE: &str = "The connection state is unknown, expired, already used, issued for another flow, or brought back by another browser.";
+
+/// What a state is kept under: its SHA-256, so the store never holds a
+/// state that would finish a connection (Node's `WorkspaceOAuthState.hash`).
+fn github_connect_state_hash(connect_state: &str) -> String {
+    hex::encode(Sha256::digest(connect_state.as_bytes()))
+}
+
+/// When GitHub sends the browser back: the person who started the
+/// connection, in its project, as they are now - still a member, neither
+/// they nor the project blocked, still on the plan, still holding the
+/// permission (Node's `GitHubConnectAccess.assertMayFinish`). The
+/// credential is asked at the start only: the callback carries none. Each
+/// refusal of the person says the one thing; the plan says its own.
+async fn assert_may_finish_github_connect(
+    state: &CoreDomainState,
+    started: &GitHubConnectStateRecord,
+) -> Result<(), DomainError> {
+    let props = started_by_props(state, started)
+        .await?
+        .ok_or_else(github_connect_refusal)?;
+    assert_on_plan(state, &props, PlanType::Growth)?;
+    if !holds_any_project_permission(
+        &props,
+        &started.project_id,
+        CODE_REPOSITORY_CREATE_PERMISSIONS,
+    ) {
+        return Err(github_connect_refusal());
+    }
+    Ok(())
+}
+
+/// The props of whoever started a connection, read now (Node's
+/// `WorkspaceOAuthCallbackAccess.getStartedByProps`): their permissions and
+/// teams in the project, the project's plan, and whether they are a master
+/// admin. `None` when they may no longer act in the project: it is gone or
+/// blocked, they are blocked, or they are no longer a member.
+async fn started_by_props(
+    state: &CoreDomainState,
+    started: &GitHubConnectStateRecord,
+) -> Result<Option<InteractionProps>, DomainError> {
+    let auth = state.auth.as_ref();
+    let (project_id, user_id) = (started.project_id.as_str(), started.user_id.as_str());
+    let Some(project) = auth.get_project(project_id).await? else {
+        return Ok(None);
+    };
+    if project.is_blocked || auth.is_user_blocked(user_id).await? {
+        return Ok(None);
+    }
+    let Some(access) = auth
+        .get_user_tenant_permissions(user_id, project_id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let is_master_admin = state
+        .store
+        .get_user(user_id)
+        .await?
+        .is_some_and(|user| user.is_master_admin);
+    Ok(Some(InteractionProps {
+        user_type: if is_master_admin {
+            UserType::MasterAdmin
+        } else {
+            UserType::User
+        },
+        is_master_admin,
+        user_tenant_access_permission: HashMap::from([(project_id.to_string(), access)]),
+        user_team_ids: auth.get_user_team_ids(user_id, project_id).await?,
+        current_plan: project.current_plan,
+        is_subscription_unpaid: project.is_subscription_unpaid,
+        ..InteractionProps::for_user(user_id, Some(project_id))
+    }))
 }
 
 /// What refuses a GitHub connection the caller may not start (Node's
@@ -1817,19 +1933,20 @@ pub const SUBSCRIPTION_UNPAID_MESSAGE: &str = "Your current subscription is in a
 fn assert_may_start_github_connect(
     state: &CoreDomainState,
     props: &InteractionProps,
-) -> Result<String, DomainError> {
+) -> Result<(String, String), DomainError> {
     assert_credentials_present(props)?;
     let project_id = props
         .tenant_id
         .clone()
         .ok_or_else(|| DomainError::BadData("Project ID is required".to_string()))?;
-    assert_authenticated_project_member(props, &project_id).map_err(github_connect_refused)?;
+    let user_id =
+        assert_authenticated_project_member(props, &project_id).map_err(github_connect_refused)?;
     assert_credential_can_write(props).map_err(github_connect_refused)?;
     assert_on_plan(state, props, PlanType::Growth)?;
     if !holds_any_project_permission(props, &project_id, CODE_REPOSITORY_CREATE_PERMISSIONS) {
         return Err(github_connect_refusal());
     }
-    Ok(project_id)
+    Ok((project_id, user_id))
 }
 
 /// The one refusal of who is connecting GitHub, as Node says it.
