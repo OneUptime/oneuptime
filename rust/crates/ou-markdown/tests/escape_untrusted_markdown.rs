@@ -134,3 +134,61 @@ fn a_backslash_does_not_keep_a_backtick_from_opening_a_code_span() {
     // getLineCodeSpans pairs backtick runs with no regard to backslashes.
     assert_eq!(neutralized("\\`a ![x](y) `"), format!("\\`a !{WJ}[x](y) `"));
 }
+
+/// What Node returns for an image without alt text, `label` its link text.
+fn image(label: &str, address: &str) -> String {
+    format!("\\![{label}]({address}")
+}
+
+#[test]
+fn an_image_link_label_is_shortened_to_80_utf16_code_units() {
+    // getImageLinkLabel: address.slice(0, 80) and "...", by length as
+    // JavaScript counts it.
+    let long = "a".repeat(81);
+    assert_eq!(
+        neutralized(&format!("![]({long})")),
+        image(&format!("{}...", "a".repeat(80)), &format!("{long})"))
+    );
+    let emoji = "😀".repeat(41);
+    assert_eq!(
+        neutralized(&format!("![]({emoji})")),
+        image(&format!("{}...", "😀".repeat(40)), &format!("{emoji})"))
+    );
+}
+
+#[test]
+fn an_image_with_an_empty_address_is_labelled_image() {
+    assert_eq!(neutralized("![](<>)"), image("image", "<>)"));
+}
+
+#[test]
+fn an_image_link_label_is_trimmed_as_javascript_trims() {
+    assert_eq!(
+        neutralized("![](<\u{feff}a\u{feff}>)"),
+        image("a", "<\u{feff}a\u{feff}>)")
+    );
+}
+
+#[test]
+fn an_image_link_label_leaves_out_the_lexer_probe_markers() {
+    // getImageLinkLabel takes MARKER_PATTERN out of every address.
+    assert_eq!(
+        neutralized("![](a\u{e000}1\u{e001}b)"),
+        image("ab", "a\u{e000}1\u{e001}b)")
+    );
+    assert_eq!(
+        neutralized("![](\u{e000}\u{e000}1\u{e001})"),
+        image("\u{e000}", "\u{e000}\u{e000}1\u{e001})")
+    );
+}
+
+#[test]
+fn a_label_cut_inside_a_surrogate_pair_ends_in_a_replacement_character() {
+    // Node's slice(0, 80) keeps a lone high surrogate, which no Rust string
+    // holds; U+FFFD is what encoding Node's label as UTF-8 gives.
+    let address = format!("{}😀)", "a".repeat(79));
+    assert_eq!(
+        neutralized(&format!("![]({address}")),
+        image(&format!("{}\u{fffd}...", "a".repeat(79)), &address)
+    );
+}

@@ -2246,17 +2246,62 @@ fn extract_empty_alt_image_label(source: &str, bang_pos: usize) -> Option<String
         &scan[start..end]
     };
 
-    let trimmed = addr_raw.trim();
-    if trimmed.is_empty() {
-        return Some(IMAGE_LINK_FALLBACK_LABEL.to_owned());
+    Some(image_link_label(addr_raw))
+}
+
+/// `text` without the markers Node's lexer probe puts into a text
+/// (`MARKER_PATTERN`, `/\uE000(\d+)\uE001/g`): Node takes them out of an
+/// image's address, wherever the address was read from.
+fn strip_probe_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(marker) = rest.find('\u{E000}') {
+        out.push_str(&rest[..marker]);
+        let after = &rest[marker + '\u{E000}'.len_utf8()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        match after[digits..].strip_prefix('\u{E001}') {
+            Some(tail) if digits > 0 => rest = tail,
+            _ => {
+                out.push('\u{E000}');
+                rest = after;
+            }
+        }
     }
-    let label = if trimmed.chars().count() > IMAGE_LINK_LABEL_MAX_LENGTH {
-        let truncated: String = trimmed.chars().take(IMAGE_LINK_LABEL_MAX_LENGTH).collect();
-        format!("{truncated}…")
-    } else {
-        trimmed.to_owned()
-    };
-    Some(escape_markdown_inline(&label))
+    out.push_str(rest);
+    out
+}
+
+/// Node's `getImageLinkLabel` (`UntrustedMarkdown.ts`): the text of the link
+/// an image without alt text becomes - its address, shortened to
+/// `IMAGE_LINK_LABEL_MAX_LENGTH` UTF-16 code units and "..." and escaped, or
+/// a plain word when it has none.
+///
+/// Where the cut falls inside a surrogate pair, Node's label ends in a lone
+/// high surrogate, which no Rust string holds: it is written as U+FFFD, what
+/// encoding Node's string as UTF-8 gives.
+fn image_link_label(address: &str) -> String {
+    let address = strip_probe_markers(address);
+    let address = js_trim(&address);
+    if address.is_empty() {
+        return IMAGE_LINK_FALLBACK_LABEL.to_owned();
+    }
+    if address.encode_utf16().count() <= IMAGE_LINK_LABEL_MAX_LENGTH {
+        return escape_markdown_inline(address);
+    }
+    let mut label = String::new();
+    let mut units = 0usize;
+    for ch in address.chars() {
+        units += ch.len_utf16();
+        if units > IMAGE_LINK_LABEL_MAX_LENGTH {
+            if units - ch.len_utf16() < IMAGE_LINK_LABEL_MAX_LENGTH {
+                label.push('\u{FFFD}');
+            }
+            break;
+        }
+        label.push(ch);
+    }
+    label.push_str("...");
+    escape_markdown_inline(&label)
 }
 
 struct Edit {
