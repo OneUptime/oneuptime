@@ -16,11 +16,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-/// Native stack of the thread each script runs on (`64 MiB`). The interpreter
-/// recurses on the native stack (statements, expressions, calls, nested
-/// values), so every run gets a thread of its own with the same deep stack,
-/// whatever thread its caller is on, instead of a Tokio worker's 2 MiB.
-pub const INTERPRETER_STACK_BYTES: usize = 64 * 1024 * 1024;
+/// Native stack of the thread each script runs on (`128 MiB`). The
+/// interpreter recurses on the native stack (statements, expressions, calls,
+/// nested values), so every run gets a thread of its own with the same deep
+/// stack, whatever thread its caller is on, instead of a Tokio worker's
+/// 2 MiB. A script at [`MAX_RECURSION_DEPTH`](crate::MAX_RECURSION_DEPTH)
+/// uses at most about half of it in an unoptimized build; pages are only
+/// touched as the stack grows.
+pub const INTERPRETER_STACK_BYTES: usize = 128 * 1024 * 1024;
 
 /// How long past a script's deadline its caller still waits for the script's
 /// thread (`5,000 ms`, `VMRunner`'s grace before its overall timeout), for a

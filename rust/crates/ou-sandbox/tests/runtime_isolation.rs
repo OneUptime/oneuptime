@@ -146,7 +146,7 @@ fn the_callers_stack_does_not_limit_the_script() -> Result<(), Box<dyn std::erro
         .map_err(|_| "the caller's thread panicked")??;
     assert_eq!(
         result.script_error.as_deref(),
-        Some("Maximum call stack size exceeded (limit 128)")
+        Some("Maximum call stack size exceeded")
     );
     Ok(())
 }

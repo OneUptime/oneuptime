@@ -33,8 +33,12 @@ use url::Url;
 /// (`VMRunner`'s `NO_TOTP_CODES_MESSAGE`).
 pub const NO_TOTP_CODES_MESSAGE: &str = "oneuptime.getTotpCode works only in a monitor's script, where the monitor's one-time code (TOTP) secrets are.";
 
-/// Maximum call stack recursion depth.
-pub const MAX_RECURSION_DEPTH: usize = 128;
+/// How deep the evaluator nests statements and expressions, through calls,
+/// before the script gets V8's RangeError "Maximum call stack size
+/// exceeded", which it can catch. That is some 800 calls of a plain
+/// recursive function, or 400 through an array callback, where Node allows
+/// about 10,000: the interpreter needs far more native stack per call.
+pub const MAX_RECURSION_DEPTH: usize = 4_000;
 
 const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -332,9 +336,7 @@ impl Evaluator {
     ) -> Pin<Box<dyn Future<Output = Result<ControlFlow, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
             if depth > MAX_RECURSION_DEPTH {
-                return Err(SandboxError::StackOverflow {
-                    max_depth: MAX_RECURSION_DEPTH,
-                });
+                return Err(stack_exceeded());
             }
             self.host.check_budget(1)?;
 
@@ -650,9 +652,7 @@ impl Evaluator {
     ) -> Pin<Box<dyn Future<Output = Result<JsValue, SandboxError>> + Send + 'a>> {
         Box::pin(async move {
             if depth > MAX_RECURSION_DEPTH {
-                return Err(SandboxError::StackOverflow {
-                    max_depth: MAX_RECURSION_DEPTH,
-                });
+                return Err(stack_exceeded());
             }
             self.host.check_budget(1)?;
 
@@ -1363,11 +1363,6 @@ impl Evaluator {
         args: Vec<JsValue>,
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
-        if depth > MAX_RECURSION_DEPTH {
-            return Err(SandboxError::StackOverflow {
-                max_depth: MAX_RECURSION_DEPTH,
-            });
-        }
         let fn_env = EnvFrame::child(Arc::clone(&func.closure));
         for (idx, (param_name, default_expr)) in func.params.iter().enumerate() {
             let val = match args.get(idx) {
@@ -2697,6 +2692,11 @@ fn array_index(key: &JsValue) -> Option<usize> {
             .filter(|index| index.to_string() == text.as_str()),
         _ => None,
     }
+}
+
+/// V8's RangeError for recursing too deep, which a script can catch.
+fn stack_exceeded() -> SandboxError {
+    SandboxError::RuntimeError("RangeError: Maximum call stack size exceeded".to_string())
 }
 
 /// V8's TypeError for spreading what cannot be iterated into a call.

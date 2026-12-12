@@ -109,3 +109,32 @@ async fn break_and_continue_outside_loops_do_not_compile() {
     assert_eq!(legal.script_error, None);
     assert_eq!(legal.return_value, json!(12));
 }
+
+#[tokio::test]
+async fn recursion_goes_hundreds_of_calls_deep_and_its_limit_can_be_caught() {
+    // Node allows some 10,000 calls; the sandbox some 800 of these.
+    let result = run("const depth = (n) => n === 0 ? 0 : 1 + depth(n - 1);
+         const tree = (n) => n === 0 ? [] : [tree(n - 1)];
+         let reached = 0;
+         const forever = (n) => { reached = n; return forever(n + 1); };
+         let error = null;
+         try { forever(0); } catch (e) { error = [e.name, e.message]; }
+         return [depth(500), JSON.stringify(tree(3)), reached > 500, error];")
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!([
+            500,
+            "[[[[]]]]",
+            true,
+            ["RangeError", "Maximum call stack size exceeded"]
+        ])
+    );
+
+    let result = run("function f(n) { return [f(n + 1)]; } return f(0);").await;
+    assert_eq!(
+        result.script_error.as_deref(),
+        Some("Maximum call stack size exceeded")
+    );
+}

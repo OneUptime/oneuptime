@@ -28,12 +28,6 @@ pub enum SandboxError {
         /// Attempted allocation size in bytes.
         attempted_bytes: usize,
     },
-    /// Execution exceeded the maximum call/recursion depth.
-    #[error("Maximum call stack size exceeded (limit {max_depth})")]
-    StackOverflow {
-        /// Configured call stack depth limit.
-        max_depth: usize,
-    },
     /// Script failed to parse.
     #[error("SyntaxError: {0}")]
     SyntaxError(String),
