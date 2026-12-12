@@ -2273,6 +2273,15 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    // 200 characters as JavaScript counts them, though more bytes: a version, if not this one.
+    let (status, _) = w
+        .post(
+            &uri,
+            Who::Member,
+            json!({ "basedOnVersion": "\u{e9}".repeat(200), "layers": schedule.layers }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
 
     // Changes made to layers that changed since are refused first, whoever sends them.
     let (status, body) = w

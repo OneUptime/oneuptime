@@ -501,10 +501,11 @@ async fn save_schedule_layers(
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
-    // `ScheduleLayersSaveUtil.parseRequest`: a version, of at most 200 characters.
+    // `ScheduleLayersSaveUtil.parseRequest`: a version, of at most 200 characters as
+    // JavaScript counts them (UTF-16 units).
     let based_on_version = body
         .based_on_version
-        .filter(|version| !version.trim().is_empty() && version.len() <= 200)
+        .filter(|version| !version.trim().is_empty() && version.encode_utf16().count() <= 200)
         .ok_or_else(|| {
             DomainError::BadData(
                 "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
