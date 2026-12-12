@@ -307,10 +307,6 @@ pub fn extract_user_access_token(headers: &HeaderMap) -> Option<String> {
     auth.strip_prefix("Bearer ").map(ToString::to_string)
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers.get(name).and_then(|v| v.to_str().ok())
-}
-
 /// One header line's value as Node reads it: its bytes as Latin-1, without the spaces and tabs
 /// around it.
 fn node_value(value: &HeaderValue) -> String {
@@ -325,8 +321,10 @@ fn node_header(headers: &HeaderMap, name: &str) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join(", "))
 }
 
+/// Whether the request asks across the caller's projects. Node reads the header as
+/// `Boolean(req.headers["is-multi-tenant-query"])`: any value but an empty one, `"false"` too.
 fn is_multi_tenant_header(headers: &HeaderMap) -> bool {
-    header_str(headers, HEADER_MULTI_TENANT).is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    node_header(headers, HEADER_MULTI_TENANT).is_some_and(|v| !v.is_empty())
 }
 
 /// The request's ID, when the `X-Request-Id` it came with is one OneUptime keeps (`RequestId`).
@@ -2110,6 +2108,46 @@ mod tests {
             extract_user_access_token(&two_spaces.headers),
             Some(format!(" {jwt}"))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn any_value_of_the_multi_tenant_header_asks_across_projects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let user = bearer(&resolver, U1, false)?;
+        for value in ["true", "1", "false"] {
+            let across = authenticate_request(
+                &resolver,
+                &request(&[
+                    ("authorization", user.clone()),
+                    (HEADER_MULTI_TENANT, HeaderValue::from_static(value)),
+                ]),
+            )
+            .await?;
+            assert!(across.is_multi_tenant_request, "{value}");
+            assert!(across.tenant_access(P1).is_some(), "{value}");
+
+            let with_project = request(&[
+                (HEADER_MULTI_TENANT, HeaderValue::from_static(value)),
+                (HEADER_TENANT_ID, HeaderValue::from_static(P1)),
+            ]);
+            assert_eq!(
+                refusal(&resolver, &with_project).await?,
+                (400, WITH_PROJECT_MESSAGE.to_string()),
+                "{value}"
+            );
+        }
+        let empty = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", user),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("")),
+            ]),
+        )
+        .await?;
+        assert!(!empty.is_multi_tenant_request);
+        assert!(empty.user_tenant_access_permission.is_empty());
         Ok(())
     }
 }
