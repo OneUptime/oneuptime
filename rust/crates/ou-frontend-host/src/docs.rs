@@ -378,23 +378,24 @@ impl DocsScreenManifest {
 pub struct DocsPlaceholderContext {
     /// Platform release version (e.g. `"18.7.0"` or `"1.0.0"` for dev).
     pub app_version: String,
-    /// Instance egress IP allowlist (`{{IP_WHITELIST}}`).
+    /// The instance's egress IP addresses as configured (`IP_WHITELIST`, comma-separated),
+    /// drawn one a line for `{{IP_WHITELIST}}`.
     pub ip_whitelist: String,
     /// Generated CLI resource commands markdown table (`{{CLI_RESOURCE_COMMANDS}}`).
     pub cli_resource_commands: String,
     /// Generated Azure kept metrics markdown table (`{{AZURE_STREAM_KEPT_METRICS}}`).
     pub azure_stream_kept_metrics: String,
-    /// Role permissions markdown table (`{{ROLE_PERMISSIONS_TABLE}}`).
+    /// Role permissions markdown tables (`{{PERMISSION_ROLE_TABLES}}`).
     pub role_permissions_table: String,
-    /// Granular permissions markdown table (`{{GRANULAR_PERMISSIONS_TABLE}}`).
+    /// Granular permissions markdown tables (`{{PERMISSION_GRANULAR_TABLES}}`).
     pub granular_permissions_table: String,
-    /// Scope-exempt roles markdown table (`{{SCOPE_EXEMPT_ROLES_TABLE}}`).
+    /// Scope-exempt roles markdown (`{{PERMISSION_SCOPE_EXEMPT_ROLES}}`).
     pub scope_exempt_roles_table: String,
-    /// Granular permission count (`{{GRANULAR_PERMISSION_COUNT}}`).
+    /// Granular permission count (`{{PERMISSION_TOTAL_COUNT}}`).
     pub granular_permission_count: String,
     /// Permission group count (`{{PERMISSION_GROUP_COUNT}}`).
     pub permission_group_count: String,
-    /// Role permission count (`{{ROLE_PERMISSION_COUNT}}`).
+    /// Role permission count (`{{PERMISSION_ROLE_COUNT}}`).
     pub role_permission_count: String,
 }
 
@@ -402,7 +403,7 @@ impl Default for DocsPlaceholderContext {
     fn default() -> Self {
         Self {
             app_version: "18.7.0".to_string(),
-            ip_whitelist: "No static egress IPs configured.".to_string(),
+            ip_whitelist: String::new(),
             cli_resource_commands: "| Command | Resource |\n| --- | --- |\n| `monitor` | Monitor |"
                 .to_string(),
             azure_stream_kept_metrics:
@@ -429,96 +430,136 @@ fn terraform_major_version(version: &str) -> Option<&str> {
         .then(|| &unprefixed[..digits])
 }
 
-fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
-    let clean = version.trim().strip_prefix('v').unwrap_or(version.trim());
-    let mut parts = clean.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next()?.parse::<u64>().ok()?;
-    let patch = parts.next()?.parse::<u64>().ok()?;
-    if parts.next().is_some() {
-        return None;
+/// Placeholders.ts's RELEASE_VERSION_PATTERN, `^v?(\d+)\.(\d+)\.(\d+)$`, on the trimmed
+/// version: its major and its three numbers, as written; `None` for no release or for the
+/// development version 1.0.0.
+fn release_numbers(version: &str) -> Option<(&str, &str)> {
+    let trimmed = version.trim_matches(is_js_space);
+    let plain = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let numbers: Vec<&str> = plain.split('.').collect();
+    let is_release = numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && plain != "1.0.0";
+    is_release.then(|| (numbers[0], plain))
+}
+
+/// Common's ProbeImage.getTag, the version read as VersionUtil.parse reads it: a release's
+/// three numbers (`18.3.0` for `v18.3.0` or `18.3.0+5`), `None` - the image's `release` tag
+/// - for a pre-release, for no version, or for the development version 1.0.0.
+fn release_image_tag(version: &str) -> Option<String> {
+    // VersionUtil.normalize: trimmed, its first 100 characters, a leading v or V off.
+    let bounded = js_prefix(version.trim_matches(is_js_space), 100);
+    let normalized = bounded.strip_prefix(['v', 'V']).unwrap_or(bounded);
+    // versionRegex: three numbers of 1 to 10 digits, a pre-release, a build.
+    let (core, build) = normalized
+        .split_once('+')
+        .map_or((normalized, None), |(core, build)| (core, Some(build)));
+    let identifiers = |text: &str| {
+        text.split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    let is_release = !core.contains('-')
+        && build.is_none_or(identifiers)
+        && numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| (1..=10).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+    let tag = numbers
+        .iter()
+        .map(|n| match n.trim_start_matches('0') {
+            "" => "0",
+            digits => digits,
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    (is_release && tag != "1.0.0").then_some(tag)
+}
+
+/// Placeholders.ts's getIpWhitelistMarkdown: each address of the comma-separated list as a
+/// Markdown list item, `- No IP addresses configured.` when it names none.
+fn ip_whitelist_markdown(list: &str) -> String {
+    let lines: Vec<String> = list
+        .split(',')
+        .map(|ip| ip.trim_matches(is_js_space))
+        .filter(|ip| !ip.is_empty())
+        .map(|ip| format!("- {ip}"))
+        .collect();
+    if lines.is_empty() {
+        "- No IP addresses configured.".to_string()
+    } else {
+        lines.join("\n")
     }
-    Some((major, minor, patch))
 }
 
 impl DocsPlaceholderContext {
-    fn is_release_version(&self) -> Option<(u64, u64, u64)> {
-        let triple = parse_semver_triple(&self.app_version)?;
-        if triple == (1, 0, 0) {
-            None
-        } else {
-            Some(triple)
-        }
-    }
-
-    /// Substitutes ONLY allow-listed `{{PLACEHOLDER}}` tokens, preserving every other
-    /// double-brace expression (such as `{{timestamp}}` or `{{variable}}`) verbatim!
+    /// Fills in the placeholders Placeholders.ts's DocsPlaceholders.render fills in, each
+    /// once and in its order, and leaves every other double-brace expression (such as
+    /// `{{timestamp}}`) as it is. The Terraform and Crossplane versions are read from the
+    /// app's version when MAJOR_VERSION_PATTERN reads it (getPlatformVersion; Node then
+    /// tries package.json's version, which this host does not have), the image tags, the
+    /// chart flag and the git ref from ProbeImage.getTag.
+    ///
+    /// Not ported yet (a follow-up): the permission tables, CLI commands and kept Azure
+    /// metrics are given here drawn already, in one language; Node draws them for the
+    /// page's language.
     pub fn render_placeholders(&self, markdown: &str) -> String {
-        let release = self.is_release_version();
-        // Placeholders.ts: the major version is MAJOR_VERSION_PATTERN's, `^v?(\d+)\.\d+`;
-        // with none, "N" and ">= 1.0". (Node then tries package.json's version, which
-        // this host does not have: the configured version is the only one.)
-        let major = terraform_major_version(&self.app_version);
+        let platform = terraform_major_version(&self.app_version).map(|_| &*self.app_version);
+        let major = platform.and_then(terraform_major_version);
         let major_str = major.unwrap_or("N").to_string();
         let tf_version = major.map_or_else(|| ">= 1.0".to_string(), |m| format!("~> {m}.0"));
-        let tf_matching = match release {
-            Some((maj, min, pat)) => format!(">= {maj}.0, <= {maj}.{min}.{pat}"),
-            None => tf_version.clone(),
-        };
-        let cp_version = match release {
-            Some((maj, min, pat)) => format!("v{maj}.{min}.{pat}"),
-            None => "v<version>".to_string(),
-        };
-        let image_tag = match release {
-            Some((maj, min, pat)) => format!("{maj}.{min}.{pat}"),
-            None => "release".to_string(),
-        };
-        let chart_flag = match release {
-            Some((maj, min, pat)) => format!(" --version {maj}.{min}.{pat}"),
-            None => String::new(),
-        };
-        let git_ref = match release {
-            Some((maj, min, pat)) => format!("{maj}.{min}.{pat}"),
-            None => "main".to_string(),
-        };
+        let release = platform.and_then(release_numbers);
+        let tf_matching = release.map_or_else(
+            || tf_version.clone(),
+            |(major, plain)| format!(">= {major}.0, <= {plain}"),
+        );
+        let cp_version = release.map_or_else(|| "v<version>".to_string(), |(_, p)| format!("v{p}"));
+        let tag = release_image_tag(&self.app_version);
+        let chart_flag = tag
+            .as_ref()
+            .map_or_else(String::new, |t| format!(" --version {t}"));
+        let git_ref = tag.clone().unwrap_or_else(|| "main".to_string());
+        let image_tag = tag.unwrap_or_else(|| "release".to_string());
+        let ip_whitelist = ip_whitelist_markdown(&self.ip_whitelist);
 
-        let replacements: &[(&str, &str)] = &[
-            ("{{IP_WHITELIST}}", &self.ip_whitelist),
+        let replacements: [(&str, &str); 18] = [
             ("{{TERRAFORM_PROVIDER_VERSION}}", &tf_version),
-            ("{{TERRAFORM_PROVIDER_MAJOR}}", &major_str),
             ("{{TERRAFORM_PROVIDER_MATCHING}}", &tf_matching),
+            ("{{TERRAFORM_PROVIDER_MAJOR}}", &major_str),
             ("{{CROSSPLANE_PROVIDER_VERSION}}", &cp_version),
             ("{{PROBE_IMAGE_TAG}}", &image_tag),
             ("{{RUNNER_IMAGE_TAG}}", &image_tag),
             ("{{RESOURCE_AI_AGENT_IMAGE_TAG}}", &image_tag),
             ("{{KUBERNETES_AGENT_CHART_VERSION_FLAG}}", &chart_flag),
             ("{{RELEASE_GIT_REF}}", &git_ref),
+            ("{{IP_WHITELIST}}", &ip_whitelist),
+            ("{{PERMISSION_ROLE_TABLES}}", &self.role_permissions_table),
+            (
+                "{{PERMISSION_GRANULAR_TABLES}}",
+                &self.granular_permissions_table,
+            ),
+            (
+                "{{PERMISSION_SCOPE_EXEMPT_ROLES}}",
+                &self.scope_exempt_roles_table,
+            ),
+            ("{{PERMISSION_ROLE_COUNT}}", &self.role_permission_count),
+            (
+                "{{PERMISSION_TOTAL_COUNT}}",
+                &self.granular_permission_count,
+            ),
             ("{{CLI_RESOURCE_COMMANDS}}", &self.cli_resource_commands),
             (
                 "{{AZURE_STREAM_KEPT_METRICS}}",
                 &self.azure_stream_kept_metrics,
             ),
-            ("{{ROLE_PERMISSIONS_TABLE}}", &self.role_permissions_table),
-            (
-                "{{GRANULAR_PERMISSIONS_TABLE}}",
-                &self.granular_permissions_table,
-            ),
-            (
-                "{{SCOPE_EXEMPT_ROLES_TABLE}}",
-                &self.scope_exempt_roles_table,
-            ),
-            (
-                "{{GRANULAR_PERMISSION_COUNT}}",
-                &self.granular_permission_count,
-            ),
             ("{{PERMISSION_GROUP_COUNT}}", &self.permission_group_count),
-            ("{{ROLE_PERMISSION_COUNT}}", &self.role_permission_count),
         ];
-
         let mut result = markdown.to_string();
-        for &(token, val) in replacements {
+        for (token, value) in replacements {
             if result.contains(token) {
-                result = result.replace(token, val);
+                result = result.replace(token, value);
             }
         }
         result

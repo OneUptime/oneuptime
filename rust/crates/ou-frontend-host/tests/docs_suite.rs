@@ -1356,3 +1356,89 @@ async fn an_english_anchor_is_no_new_id_where_the_page_has_it() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn placeholders_are_filled_as_placeholders_ts_fills_them() -> TestResult {
+    // Placeholders.ts: the permission placeholders are PermissionsTable.ts's
+    // {{PERMISSION_*}}; the IP list is drawn one address a line; a value is put
+    // in once, in Node's order; the Terraform and Crossplane versions read
+    // RELEASE_VERSION_PATTERN, the image tags ProbeImage.getTag (VersionUtil).
+    let context = DocsPlaceholderContext {
+        role_permissions_table: "ROLES".to_string(),
+        granular_permissions_table: "GRANULAR".to_string(),
+        scope_exempt_roles_table: "EXEMPT".to_string(),
+        role_permission_count: "5".to_string(),
+        granular_permission_count: "120".to_string(),
+        permission_group_count: "20".to_string(),
+        ip_whitelist: " 10.0.0.1, ,10.0.0.2 ,".to_string(),
+        ..DocsPlaceholderContext::default()
+    };
+    assert_eq!(
+        context.render_placeholders(
+            "{{PERMISSION_ROLE_TABLES}}|{{PERMISSION_GRANULAR_TABLES}}|{{PERMISSION_SCOPE_EXEMPT_ROLES}}|{{PERMISSION_ROLE_COUNT}}|{{PERMISSION_TOTAL_COUNT}}|{{PERMISSION_GROUP_COUNT}}"
+        ),
+        "ROLES|GRANULAR|EXEMPT|5|120|20"
+    );
+    assert_eq!(
+        context.render_placeholders("{{IP_WHITELIST}}"),
+        "- 10.0.0.1\n- 10.0.0.2"
+    );
+    for ip_whitelist in ["", " , "] {
+        let none = DocsPlaceholderContext {
+            ip_whitelist: ip_whitelist.to_string(),
+            ..DocsPlaceholderContext::default()
+        };
+        assert_eq!(
+            none.render_placeholders("{{IP_WHITELIST}}"),
+            "- No IP addresses configured."
+        );
+    }
+    let nested = DocsPlaceholderContext {
+        ip_whitelist: "{{RELEASE_GIT_REF}}".to_string(),
+        ..DocsPlaceholderContext::default()
+    };
+    assert_eq!(
+        nested.render_placeholders("{{IP_WHITELIST}}"),
+        "- {{RELEASE_GIT_REF}}"
+    );
+
+    let versions = |version: &str| {
+        DocsPlaceholderContext {
+            app_version: version.to_string(),
+            ..DocsPlaceholderContext::default()
+        }
+        .render_placeholders(
+            "{{TERRAFORM_PROVIDER_MATCHING}}|{{CROSSPLANE_PROVIDER_VERSION}}|{{PROBE_IMAGE_TAG}}|{{RUNNER_IMAGE_TAG}}|{{RESOURCE_AI_AGENT_IMAGE_TAG}}|{{KUBERNETES_AGENT_CHART_VERSION_FLAG}}|{{RELEASE_GIT_REF}}",
+        )
+    };
+    assert_eq!(
+        versions("01.02.03"),
+        ">= 01.0, <= 01.02.03|v01.02.03|1.2.3|1.2.3|1.2.3| --version 1.2.3|1.2.3"
+    );
+    assert_eq!(
+        versions(" v18.3.0+build-5.x "),
+        ">= 1.0|v<version>|18.3.0|18.3.0|18.3.0| --version 18.3.0|18.3.0"
+    );
+    assert_eq!(
+        versions("V18.3.0"),
+        ">= 1.0|v<version>|18.3.0|18.3.0|18.3.0| --version 18.3.0|18.3.0"
+    );
+    for (version, constraint) in [
+        ("18.3.0-rc.1", "~> 18.0"),
+        ("18.3.0+", "~> 18.0"),
+        ("1.2.3.4", "~> 1.0"),
+        ("1.0.0", "~> 1.0"),
+    ] {
+        assert_eq!(
+            versions(version),
+            format!("{constraint}|v<version>|release|release|release||main"),
+            "{version}"
+        );
+    }
+    // RELEASE_VERSION_PATTERN takes any number of digits, VersionUtil ten at most.
+    assert_eq!(
+        versions("12345678901.0.0"),
+        ">= 12345678901.0, <= 12345678901.0.0|v12345678901.0.0|release|release|release||main"
+    );
+    Ok(())
+}
