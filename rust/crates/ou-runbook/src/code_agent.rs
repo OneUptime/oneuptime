@@ -262,6 +262,16 @@ impl CodeFixBackendClient {
         map
     }
 
+    /// `route` under the OneUptime address, where Node's `URL.addRoute` puts it: after
+    /// the address's own path (a OneUptime served under a prefix), one slash between.
+    fn endpoint(&self, route: &str) -> Url {
+        let mut url = self.base_url.clone();
+        let path = url.path();
+        let joined = format!("{}{route}", path.strip_suffix('/').unwrap_or(path));
+        url.set_path(&joined);
+        url
+    }
+
     async fn post_endpoint(&self, route: &str, extra: Value) -> Result<Value, CodeAgentError> {
         let mut body = self.default_auth_envelope();
         if let Value::Object(extra_map) = extra {
@@ -269,10 +279,7 @@ impl CodeFixBackendClient {
                 body.insert(k, v);
             }
         }
-        let target = self
-            .base_url
-            .join(route)
-            .map_err(|e| CodeAgentError::BackendError(format!("invalid route `{route}`: {e}")))?;
+        let target = self.endpoint(route);
 
         let resp = self
             .http

@@ -133,3 +133,22 @@ async fn redirects_on_the_server_are_followed_as_far_as_node_follows_them() -> T
     assert!(error.to_string().contains("/api/ai-agent/alive"), "{error}");
     Ok(())
 }
+
+#[tokio::test]
+async fn requests_go_under_the_path_of_the_oneuptime_address() -> TestResult {
+    // Node appends each route to ONEUPTIME_URL (URL.addRoute), so a OneUptime served
+    // under a path prefix is reached there.
+    let app = Router::new().route(
+        "/oneuptime/api/ai-agent/alive",
+        post(|| async { Json(json!({ "alive": true })) }),
+    );
+    let addr = serve(app).await?;
+    for base in [
+        format!("http://{addr}/oneuptime"),
+        format!("http://{addr}/oneuptime/"),
+    ] {
+        let client = CodeFixBackendClient::new(&base, "agent-1", "key-1")?;
+        assert_eq!(client.alive().await?, json!({ "alive": true }), "{base}");
+    }
+    Ok(())
+}
