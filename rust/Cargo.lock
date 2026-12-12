@@ -2129,6 +2129,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-frontend-host"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "flate2",
+ "hex",
+ "hmac",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "minijinja",
+ "moka",
+ "ou-cache",
+ "ou-config",
+ "ou-http-kit",
+ "ou-schema-ir",
+ "parking_lot",
+ "percent-encoding",
+ "pulldown-cmark",
+ "rand 0.8.8",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tracing",
+ "unicode-normalization",
+ "url",
+]
+
+[[package]]
 name = "ou-geoip"
 version = "18.7.0"
 dependencies = [
