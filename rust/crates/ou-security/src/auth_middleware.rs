@@ -759,6 +759,11 @@ pub struct SlackAuthorization {
 
 impl SlackAuthorization {
     /// Creates a new `SlackAuthorization` middleware.
+    ///
+    /// The secret is trimmed, unlike Node's `SLACK_APP_SIGNING_SECRET`, which is used
+    /// as written: whitespace around it, such as a mounted secret file's trailing
+    /// newline, is no part of the secret Slack signs with, and keeping it would only
+    /// refuse every genuine request.
     pub fn new(signing_secret: Option<String>, replay_store: Arc<dyn RateLimitStore>) -> Self {
         Self {
             signing_secret: signing_secret
@@ -905,6 +910,9 @@ pub struct WhatsAppAuthorization {
 
 impl WhatsAppAuthorization {
     /// Creates a new `WhatsAppAuthorization` verifier.
+    ///
+    /// The secret is trimmed, unlike Node's, for the reason `SlackAuthorization::new`
+    /// gives: whitespace around it is no part of the secret Meta signs with.
     pub fn new(app_secret: Option<String>) -> Self {
         Self {
             app_secret: app_secret

@@ -897,6 +897,10 @@ pub struct CaptchaVerifier {
 
 impl CaptchaVerifier {
     /// Creates a new `CaptchaVerifier` targeting the default hCaptcha endpoint with a 5s timeout.
+    ///
+    /// The secret is trimmed, unlike Node's `CAPTCHA_SECRET_KEY`, which is sent as
+    /// written: whitespace around it is no part of the key hCaptcha issued, and
+    /// sending it would only fail every verification.
     pub fn new(enabled: bool, secret_key: Option<String>) -> Self {
         Self {
             enabled,
