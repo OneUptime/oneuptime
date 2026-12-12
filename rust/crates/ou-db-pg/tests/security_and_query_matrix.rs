@@ -3680,6 +3680,15 @@ fn rbac_edition_public_reads_and_global_markers() -> Result<(), Box<dyn std::err
             "SCIM requires an active OneUptime Enterprise Edition license to create.".to_string()
         )
     );
+    let update = DatabaseRequestType::Update;
+    let refused = rbac
+        .check_edition_permissions(scim, &community, update, None)
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "SCIM requires an active OneUptime Enterprise Edition license to update."
+    );
     let anonymous = InteractionProps::public();
     assert_eq!(
         rbac.check_public_and_credential_rules(reseller, &anonymous, DatabaseRequestType::Read),

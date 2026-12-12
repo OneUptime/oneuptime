@@ -1276,7 +1276,9 @@ impl RbacEngine {
                                 label_ids.insert(uuid);
                             }
                         }
-                    } else if row.is_owned_scoped() {
+                    } else {
+                        // An allow row reaching less than the project that is not limited to
+                        // labels is scoped to Owned (`UserPermission::is_project_wide`).
                         has_owned = true;
                         if let Some(tid) = row.team_id.as_deref() {
                             if let Ok(uuid) = Uuid::parse_str(tid.trim()) {
@@ -2029,6 +2031,12 @@ mod tests {
             query(&InteractionProps::root(), json!({"projectId": P2}))?,
             json!([{"projectId": P2}])
         );
+        // A read across projects names no one project.
+        admin.is_multi_tenant_request = true;
+        assert_eq!(
+            query(&admin, json!({"projectId": P2}))?,
+            json!([{"projectId": P2}])
+        );
         Ok(())
     }
 
@@ -2199,21 +2207,17 @@ mod tests {
         let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L2]);
         let some_incidents = HeldPermissions::from_rows(&[notes, labelled], &[]);
         let scope = rbac.build_record_scope_predicates(note, &props, read, &some_incidents)?;
-        let [ScopePredicate::ParentReadable {
-            child_fk_column,
-            parent_table,
-            parent_predicates,
-        }] = scope.as_slice()
-        else {
-            return Err(format!("{scope:?}").into());
+        let expected = ScopePredicate::ParentReadable {
+            child_fk_column: "incidentId".to_string(),
+            parent_table: "Incident".to_string(),
+            parent_predicates: vec![ScopePredicate::HasAnyLabel {
+                join_table: "IncidentLabel".to_string(),
+                source_fk: "incidentId".to_string(),
+                target_fk: "labelId".to_string(),
+                label_ids: vec![uuid(L2)?],
+            }],
         };
-        assert_eq!(
-            (child_fk_column.as_str(), parent_table.as_str()),
-            ("incidentId", "Incident")
-        );
-        assert!(
-            matches!(parent_predicates.as_slice(), [ScopePredicate::HasAnyLabel { label_ids, .. }] if label_ids == &vec![uuid(L2)?])
-        );
+        assert_eq!(scope, vec![expected]);
         Ok(())
     }
 
@@ -2273,8 +2277,8 @@ mod tests {
         let rbac = RbacEngine::new();
         let incident = find_table("Incident").ok_or("Incident")?;
         let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
-        let select =
-            object(json!({"title": true, "project": true, "aiInvestigationDecision": true}));
+        let select = json!({"title": true, "project": true, "aiInvestigationDecision": true, "nowhere": true});
+        let select = object(select);
         let kept = rbac.without_unreadable_columns(incident, &select, &owner);
         assert_eq!(Value::Object(kept), json!({"title": true, "project": true}));
         Ok(())
