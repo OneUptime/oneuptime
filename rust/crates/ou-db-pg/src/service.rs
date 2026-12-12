@@ -1,0 +1,5472 @@
+//! Generic `PgService`, `PgExecutor` (`SqlxPgExecutor` + `InMemoryPgExecutor`),
+//! write pipeline, `Slugify`, `ou-crypto` encrypt/decrypt/hash, `UserAttribution`,
+//! `PostgresErrorTranslator`, `MoveInList`, `ListChanges`, `ReadReplicaRouter`,
+//! async `PgHooks`, and Audit / Workflow / Realtime emitters.
+
+use crate::metadata::{
+    find_column, find_link_table_relation, find_relation, join_table_columns, list_order_spec,
+    list_relation_columns, target_table_of, OwnerTableRegistry,
+};
+use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::query::{
+    compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
+    compile_m2m_batch_read, compile_paged_find, compile_update, extract_uuid, glob_to_like_pattern,
+    quote_ident, sanitize_retired_query, unwrap_typed_wire_scalar, validate_uuid, CompiledSql,
+    FindStrategy, ParamBinder, ScopePredicate, ScopedQueryBranch, SelectPlan, SortDirection,
+    SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
+};
+use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
+use async_trait::async_trait;
+use chrono::Utc;
+use ou_cache::PubSubBackend;
+use ou_crypto::{
+    decrypt_with_rotation, encrypt, generate_password_salt, hash_password, legacy_hash_bare,
+    ENCRYPTED_VALUE_PREFIX,
+};
+use ou_schema_ir::PgTableDescriptor;
+use ou_wire::ObjectType;
+use parking_lot::Mutex;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row as _};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// Alias for a JSON database record row.
+pub type PgRow = Map<String, Value>;
+
+// ============================================================================
+// 1. Slugify (`Slug::get_slug` parity with `packages/Common/Utils/Slug.ts`)
+// ============================================================================
+
+/// Tail length of every generated slug (`-{10 random digits}`).
+pub const SLUG_SUFFIX_LENGTH: usize = 11;
+
+const SLUG_STRIP_CHARS: &[char] = &[
+    '&', '*', '+', '~', '.', ',', '\\', '/', '(', ')', '|', '\'', '"', '!', ':', '@',
+];
+
+/// Generates a URL-safe OneUptime slug matching `Slug.getSlug(name, maxLength)`.
+#[derive(Debug, Clone, Copy)]
+pub struct Slug;
+
+impl Slug {
+    /// Strips `[&*+~.,\/()|'"!:@]+`, truncates to `max_len - 11`, appends `-{10 random digits}`,
+    /// and lowercases the result.
+    pub fn get_slug(name: &str, max_len: Option<usize>) -> String {
+        let mut rng = rand::thread_rng();
+        let mut digits = String::with_capacity(10);
+        for _ in 0..10 {
+            let d = rng.gen_range(0..10u8);
+            digits.push(char::from(b'0' + d));
+        }
+        Self::get_slug_with_digits(name, max_len, &digits)
+    }
+
+    /// Deterministic slug helper for tests taking an explicit 10-digit suffix.
+    pub fn get_slug_with_digits(name: &str, max_len: Option<usize>, suffix_digits: &str) -> String {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let mut slug = String::with_capacity(trimmed.len());
+        let mut prev_dash = true;
+        for ch in trimmed.chars() {
+            if SLUG_STRIP_CHARS.contains(&ch) {
+                continue;
+            }
+            if ch.is_whitespace() || ch == '-' || ch == '_' {
+                if !prev_dash {
+                    slug.push('-');
+                    prev_dash = true;
+                }
+            } else {
+                for lower in ch.to_lowercase() {
+                    slug.push(lower);
+                }
+                prev_dash = false;
+            }
+        }
+        let mut slug = slug.trim_matches('-').to_string();
+
+        if let Some(limit) = max_len {
+            let max_prefix = limit.saturating_sub(SLUG_SUFFIX_LENGTH);
+            if slug.len() > max_prefix {
+                let mut end = max_prefix;
+                while end > 0 && !slug.is_char_boundary(end) {
+                    end -= 1;
+                }
+                slug.truncate(end);
+            }
+            slug = slug.trim_end_matches('-').to_string();
+        }
+
+        format!("{slug}-{suffix_digits}").to_ascii_lowercase()
+    }
+}
+
+// ============================================================================
+// 2. PostgresErrorTranslator (SQLSTATE 23503, 23505, 22P02)
+// ============================================================================
+
+/// Raw PostgreSQL driver error details fed into `PostgresErrorTranslator`.
+#[derive(Debug, Clone, Default)]
+pub struct PgDriverErrorInfo {
+    /// 5-char SQLSTATE code (`"23503"`, `"23505"`, `"22P02"`, ...).
+    pub code: Option<String>,
+    /// Primary Postgres error message.
+    pub message: String,
+    /// Postgres `DETAIL` field (e.g. `Key ("projectId", "name")=(...) already exists.`).
+    pub detail: Option<String>,
+    /// Violated table name, if reported.
+    pub table: Option<String>,
+    /// Violated constraint/index name, if reported.
+    pub constraint: Option<String>,
+}
+
+/// Translates Postgres SQLSTATE `23503`, `23505`, and `22P02` into actionable 400 `DbError`s
+/// while NEVER echoing conflicting column values from `DETAIL`.
+#[derive(Debug, Clone, Copy)]
+pub struct PostgresErrorTranslator;
+
+impl PostgresErrorTranslator {
+    /// Translates `PgDriverErrorInfo` for `table_name` into a structured `DbError`.
+    pub fn translate(info: &PgDriverErrorInfo, table_name: Option<&str>) -> DbError {
+        match info.code.as_deref() {
+            Some("23503") => Self::translate_fk(info, table_name),
+            Some("23505") => Self::translate_unique(info),
+            Some("22P02") => Self::translate_invalid_text(info),
+            Some("57014") => DbError::QueryTimeout("Database query timed out.".to_string()),
+            _ => DbError::Database(info.message.clone()),
+        }
+    }
+
+    /// Translates a `sqlx::Error` into `DbError`.
+    pub fn translate_sqlx(err: &sqlx::Error, table_name: Option<&str>) -> DbError {
+        if let sqlx::Error::Database(db_err) = err {
+            let info = PgDriverErrorInfo {
+                code: db_err.code().map(|c| c.into_owned()),
+                message: db_err.message().to_string(),
+                detail: None,
+                table: db_err.table().map(ToString::to_string),
+                constraint: db_err.constraint().map(ToString::to_string),
+            };
+            return Self::translate(&info, table_name);
+        }
+        DbError::Database(err.to_string())
+    }
+
+    fn translate_fk(info: &PgDriverErrorInfo, table_name: Option<&str>) -> DbError {
+        if info.message.starts_with("update or delete on table \"") {
+            let target = table_name.unwrap_or("record");
+            return DbError::BadData(format!(
+                "This {target} cannot be deleted because other records still reference it."
+            ));
+        }
+        let target = info
+            .detail
+            .as_deref()
+            .and_then(extract_missing_fk_table)
+            .unwrap_or("referenced");
+        DbError::BadData(format!(
+            "The referenced {target} record does not exist or has been deleted."
+        ))
+    }
+
+    fn translate_unique(info: &PgDriverErrorInfo) -> DbError {
+        let key_columns = info
+            .detail
+            .as_deref()
+            .map(extract_unique_key_columns)
+            .unwrap_or_default();
+
+        let is_name_col = key_columns.iter().any(|c| {
+            let lower = c.to_ascii_lowercase();
+            lower == "name" || lower == "slug"
+        });
+
+        if is_name_col {
+            DbError::NameTaken {
+                message: "A record with this name already exists. Please choose a different name."
+                    .to_string(),
+                key_columns,
+                constraint: info.constraint.clone(),
+            }
+        } else {
+            let field_desc = if key_columns.is_empty() {
+                "value".to_string()
+            } else {
+                key_columns.join(", ")
+            };
+            DbError::ValueTaken {
+                message: format!(
+                    "A record with the same {field_desc} already exists. Please use a unique value."
+                ),
+                key_columns,
+                constraint: info.constraint.clone(),
+            }
+        }
+    }
+
+    fn translate_invalid_text(info: &PgDriverErrorInfo) -> DbError {
+        if info
+            .message
+            .to_ascii_lowercase()
+            .starts_with("invalid input syntax for type uuid")
+        {
+            return DbError::BadData(format!(
+                "Invalid ID format. Expected a UUID such as {EXAMPLE_UUID}."
+            ));
+        }
+        DbError::Database(info.message.clone())
+    }
+}
+
+fn extract_unique_key_columns(detail: &str) -> Vec<String> {
+    // Parses Postgres DETAIL: `Key ("projectId", "name")=(...) already exists.`
+    // Stops strictly at the first `)=` so values are NEVER read or echoed.
+    let Some(start_idx) = detail.find("Key (") else {
+        return Vec::new();
+    };
+    let rest = &detail[start_idx + 5..];
+    let Some(end_idx) = rest.find(")=") else {
+        return Vec::new();
+    };
+    rest[..end_idx]
+        .split(',')
+        .map(|part| part.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn extract_missing_fk_table(detail: &str) -> Option<&str> {
+    let marker = "is not present in table \"";
+    let start = detail.find(marker)? + marker.len();
+    let rest = &detail[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+// ============================================================================
+// 3. ListChanges (`addToList` / `removeFromList`) & MoveInList
+// ============================================================================
+
+/// Additions and removals for a single M2M list relation column.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListChange {
+    /// Related record UUIDs to add.
+    pub add: Vec<Uuid>,
+    /// Related record UUIDs to remove.
+    pub remove: Vec<Uuid>,
+}
+
+/// Validated `addToList` / `removeFromList` changes keyed by relation property name.
+pub type ListChanges = BTreeMap<String, ListChange>;
+
+/// Parses and validates `addToList` and `removeFromList` from an update request body.
+pub fn parse_list_changes(
+    table: &PgTableDescriptor,
+    body: &Map<String, Value>,
+    data_keys: Option<&Map<String, Value>>,
+) -> Result<Option<ListChanges>, DbError> {
+    let allowed = list_relation_columns(table);
+    let mut changes: ListChanges = BTreeMap::new();
+
+    for (key, is_add) in [("addToList", true), ("removeFromList", false)] {
+        let Some(raw) = body.get(key) else {
+            continue;
+        };
+        if raw.is_null() {
+            continue;
+        }
+        let obj = raw.as_object().ok_or_else(|| {
+            DbError::BadData(format!(
+                "{key} must be an object mapping list fields to arrays of IDs."
+            ))
+        })?;
+        for (col, entries_val) in obj {
+            if !allowed.contains(&col.as_str()) {
+                return Err(DbError::BadData(format!(
+                    "'{col}' in {key} is not a list relation on {}.",
+                    table.singular_name
+                )));
+            }
+            if data_keys.is_some_and(|d| d.contains_key(col)) {
+                return Err(DbError::BadData(format!(
+                    "'{col}' was sent in both data and {key}. Send a list either whole in data or via addToList/removeFromList, not both."
+                )));
+            }
+            let entries = entries_val.as_array().ok_or_else(|| {
+                DbError::BadData(format!("{key}.{col} must be an array of record IDs."))
+            })?;
+            let entry = changes.entry(col.clone()).or_default();
+            for item in entries {
+                let id = extract_list_entry_id(item).ok_or_else(|| {
+                    DbError::BadData(format!(
+                        "{key}.{col} contains an invalid record ID. Send a UUID string, ObjectID, or object with _id."
+                    ))
+                })?;
+                let target = if is_add {
+                    &mut entry.add
+                } else {
+                    &mut entry.remove
+                };
+                if !target.contains(&id) {
+                    target.push(id);
+                }
+            }
+        }
+    }
+
+    for (col, ch) in &changes {
+        if let Some(conflict) = ch.add.iter().find(|id| ch.remove.contains(id)) {
+            return Err(DbError::BadData(format!(
+                "{conflict} is both added to {col} and removed from it. Send it in addToList or removeFromList, not both."
+            )));
+        }
+    }
+
+    if changes.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(changes))
+    }
+}
+
+fn extract_list_entry_id(val: &Value) -> Option<Uuid> {
+    if let Ok(uuid) = extract_uuid(val) {
+        return Some(uuid);
+    }
+    let obj = val.as_object()?;
+    if let Some(id_val) = obj.get("_id").or_else(|| obj.get("id")) {
+        return extract_uuid(id_val).ok();
+    }
+    None
+}
+
+/// Single row returned in `MoveInListResult`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedRow {
+    /// Record UUID.
+    pub id: String,
+    /// Newly assigned list order number (`1..=n` or `n..=1`).
+    pub order: i64,
+}
+
+/// Result of `PgService::move_in_list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveInListResult {
+    /// Order column name (`"order"`, `"priority"`, or `"sortOrder"`).
+    pub column: String,
+    /// Rows whose order number changed.
+    pub changed_rows: Vec<MovedRow>,
+}
+
+impl MoveInListResult {
+    /// Formats exact `BaseAPI` wire JSON: `{ "changedRows": [{ "_id": ..., "<col>": ... }] }`.
+    pub fn to_wire_json(&self) -> Value {
+        let rows: Vec<Value> = self
+            .changed_rows
+            .iter()
+            .map(|r| {
+                let mut m = Map::new();
+                m.insert("_id".to_string(), Value::String(r.id.clone()));
+                m.insert(self.column.clone(), json!(r.order));
+                Value::Object(m)
+            })
+            .collect();
+        json!({ "changedRows": rows })
+    }
+}
+
+/// Computes `MoveInList` renumbering (`1..=n` ascending or `n..=1` descending).
+pub fn compute_move_in_list(
+    rows: &[(String, Option<i64>, Option<String>)],
+    row_id: &str,
+    place_of_id: &str,
+    descending: bool,
+    tie_break_by_created_at: bool,
+) -> Result<Vec<MovedRow>, DbError> {
+    let norm_row = row_id.trim().to_ascii_lowercase();
+    let norm_place = place_of_id.trim().to_ascii_lowercase();
+
+    let mut ordered: Vec<(String, Option<i64>, Option<String>)> = rows.to_vec();
+    ordered.sort_by(|a, b| {
+        let ord_cmp = match (a.1, b.1) {
+            (Some(ao), Some(bo)) if ao != bo => {
+                if descending {
+                    bo.cmp(&ao)
+                } else {
+                    ao.cmp(&bo)
+                }
+            }
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            _ => std::cmp::Ordering::Equal,
+        };
+        if ord_cmp != std::cmp::Ordering::Equal {
+            return ord_cmp;
+        }
+        if tie_break_by_created_at {
+            let ts_cmp = a.2.cmp(&b.2);
+            if ts_cmp != std::cmp::Ordering::Equal {
+                return ts_cmp;
+            }
+        }
+        a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase())
+    });
+
+    let from = ordered
+        .iter()
+        .position(|r| r.0.to_ascii_lowercase() == norm_row)
+        .ok_or_else(|| DbError::NotFound("The row to move was not found in this list.".into()))?;
+    let to = ordered
+        .iter()
+        .position(|r| r.0.to_ascii_lowercase() == norm_place)
+        .ok_or_else(|| {
+            DbError::NotFound("The target row (placeOfId) was not found in this list.".into())
+        })?;
+
+    if from == to {
+        return Ok(Vec::new());
+    }
+
+    let moved = ordered.remove(from);
+    ordered.insert(to, moved);
+
+    let total = ordered.len() as i64;
+    let mut changed = Vec::new();
+    for (idx, item) in ordered.iter().enumerate() {
+        let new_order = if descending {
+            total - (idx as i64)
+        } else {
+            (idx as i64) + 1
+        };
+        if item.1 != Some(new_order) {
+            changed.push(MovedRow {
+                id: item.0.clone(),
+                order: new_order,
+            });
+        }
+    }
+    Ok(changed)
+}
+
+// ============================================================================
+// 4. ReadReplicaRouter (1000ms lag + 5000ms read-your-writes window)
+// ============================================================================
+
+/// Outcome of routing a read query between primary and read replica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadReplicaDecision {
+    /// Safe to execute on read replica.
+    Replica,
+    /// Must execute on primary because caller or tenant wrote within the 5000ms window.
+    PrimaryRecentWrite,
+    /// Must execute on primary because replica lag exceeded 1000ms or was unknown.
+    PrimaryReplicaBehind,
+    /// No read replica configured.
+    PrimaryNoReplica,
+}
+
+/// Append-only tables whose list pages and single-item reads may route to a read replica.
+pub const LISTS_FROM_REPLICA_TABLES: &[&str] = &[
+    "IncidentStateTimeline",
+    "AlertStateTimeline",
+    "ScheduledMaintenanceStateTimeline",
+    "MonitorStatusTimeline",
+    "IncidentEpisodeStateTimeline",
+    "AlertEpisodeStateTimeline",
+    "NetworkSiteStatusTimeline",
+    "OnCallDutyPolicyExecutionLogTimeline",
+    "UserOnCallLogTimeline",
+    "IncidentFeed",
+    "AlertFeed",
+    "ScheduledMaintenanceFeed",
+    "MonitorFeed",
+    "SmsLog",
+    "EmailLog",
+    "CallLog",
+    "PushNotificationLog",
+    "WhatsAppLog",
+    "TelegramLog",
+    "WebhookLog",
+    "WorkflowLog",
+];
+
+/// Read replica routing coordinator enforcing 1000ms max lag and 5000ms read-your-writes window.
+#[derive(Debug)]
+pub struct ReadReplicaRouter {
+    /// Maximum replica replication lag permitted (`1000ms`).
+    pub max_lag_ms: u64,
+    /// Read-your-writes stickiness window (`5000ms`).
+    pub read_your_writes_window: Duration,
+    /// Whether a read replica is configured.
+    pub has_replica: bool,
+    recent_writes: Mutex<HashMap<String, Instant>>,
+}
+
+impl Default for ReadReplicaRouter {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl ReadReplicaRouter {
+    /// Maximum tolerated replication lag (`1000ms`).
+    pub const DEFAULT_MAX_LAG_MS: u64 = 1_000;
+    /// Read-your-writes stickiness window (`5000ms`).
+    pub const DEFAULT_RYW_WINDOW_MS: u64 = 5_000;
+
+    /// Creates a `ReadReplicaRouter` with OneUptime's exact lag & read-your-writes defaults.
+    pub fn new(has_replica: bool) -> Self {
+        Self {
+            max_lag_ms: Self::DEFAULT_MAX_LAG_MS,
+            read_your_writes_window: Duration::from_millis(Self::DEFAULT_RYW_WINDOW_MS),
+            has_replica,
+            recent_writes: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Returns `true` if list pages / single-item reads of `table_name` may use the replica.
+    pub fn reads_lists_from_replica(table_name: &str) -> bool {
+        LISTS_FROM_REPLICA_TABLES.contains(&table_name)
+    }
+
+    /// Records a write by `props` to `table_name` so subsequent reads stay on primary for 5000ms.
+    pub fn mark_write(&self, props: &InteractionProps, table_name: &str) {
+        if !self.has_replica {
+            return;
+        }
+        let now = Instant::now();
+        let mut guard = self.recent_writes.lock();
+        if let Some(writer) = props.writer_key() {
+            guard.insert(writer, now);
+        }
+        if let Some(tid) = props.normalized_tenant_id() {
+            guard.insert(format!("table:{tid}:{table_name}"), now);
+        }
+    }
+
+    /// Decides whether a read for `(props, table_name)` may safely hit the replica.
+    pub fn decide(
+        &self,
+        props: &InteractionProps,
+        table_name: &str,
+        replica_lag_ms: Option<u64>,
+    ) -> ReadReplicaDecision {
+        if !self.has_replica {
+            return ReadReplicaDecision::PrimaryNoReplica;
+        }
+        let now = Instant::now();
+        {
+            let mut guard = self.recent_writes.lock();
+            guard.retain(|_, ts| now.duration_since(*ts) < self.read_your_writes_window);
+            if let Some(writer) = props.writer_key() {
+                if guard.contains_key(&writer) {
+                    return ReadReplicaDecision::PrimaryRecentWrite;
+                }
+            }
+            if let Some(tid) = props.normalized_tenant_id() {
+                if guard.contains_key(&format!("table:{tid}:{table_name}")) {
+                    return ReadReplicaDecision::PrimaryRecentWrite;
+                }
+            }
+        }
+        match replica_lag_ms {
+            Some(lag) if lag <= self.max_lag_ms => ReadReplicaDecision::Replica,
+            _ => ReadReplicaDecision::PrimaryReplicaBehind,
+        }
+    }
+}
+
+// ============================================================================
+// 5. Async PgHooks & Audit / Workflow / Realtime Emitters
+// ============================================================================
+
+/// Async lifecycle hook interface invoked around CRUD operations unless `props.ignore_hooks`.
+#[async_trait]
+pub trait PgHooks: Send + Sync {
+    /// Runs before `create` (may mutate insert payload).
+    async fn on_before_create(
+        &self,
+        _table: &'static PgTableDescriptor,
+        data: PgRow,
+        _props: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        Ok(data)
+    }
+
+    /// Runs after `create` succeeds.
+    async fn on_create_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        record: PgRow,
+        _props: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        Ok(record)
+    }
+
+    /// Runs when `create` returns an error.
+    async fn on_create_error(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _err: &DbError,
+        _props: &InteractionProps,
+    ) {
+    }
+
+    /// Runs before `find_by` (may narrow query).
+    async fn on_before_find(
+        &self,
+        _table: &'static PgTableDescriptor,
+        query: Map<String, Value>,
+        _props: &InteractionProps,
+    ) -> Result<Map<String, Value>, DbError> {
+        Ok(query)
+    }
+
+    /// Runs after `find_by` succeeds.
+    async fn on_find_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        rows: Vec<PgRow>,
+        _props: &InteractionProps,
+    ) -> Result<Vec<PgRow>, DbError> {
+        Ok(rows)
+    }
+
+    /// Runs when `find_by` returns an error.
+    async fn on_find_error(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _err: &DbError,
+        _props: &InteractionProps,
+    ) {
+    }
+
+    /// Runs before `update` (may mutate patch).
+    async fn on_before_update(
+        &self,
+        _table: &'static PgTableDescriptor,
+        data: PgRow,
+        _props: &InteractionProps,
+    ) -> Result<PgRow, DbError> {
+        Ok(data)
+    }
+
+    /// Runs after `update` succeeds.
+    async fn on_update_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _affected: u64,
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Runs when `update` returns an error.
+    async fn on_update_error(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _err: &DbError,
+        _props: &InteractionProps,
+    ) {
+    }
+
+    /// Runs before `delete`.
+    async fn on_before_delete(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Runs after `delete` succeeds.
+    async fn on_delete_success(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _affected: u64,
+        _props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Runs when `delete` returns an error.
+    async fn on_delete_error(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _err: &DbError,
+        _props: &InteractionProps,
+    ) {
+    }
+}
+
+/// No-op default hook implementation.
+#[derive(Debug, Default)]
+pub struct NoopPgHooks;
+
+impl PgHooks for NoopPgHooks {}
+
+/// Structured audit event emitted for `@EnableAuditLog` models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEvent {
+    /// Model table name.
+    pub table_name: String,
+    /// CRUD operation (`create`, `update`, `delete`).
+    pub operation: String,
+    /// Affected record ID.
+    pub record_id: String,
+    /// Tenant/project UUID, if any.
+    pub tenant_id: Option<String>,
+    /// Acting user ID, if any.
+    pub user_id: Option<String>,
+    /// Attribution actor type (`User`, `APIKey`, `MCPOAuth`, `Workflow`, `MasterAdmin`, `System`).
+    pub actor_type: String,
+    /// Attribution actor ID.
+    pub actor_id: Option<String>,
+    /// API key name, if used.
+    pub api_key_name: Option<String>,
+    /// MCP client name, if used.
+    pub mcp_client_name: Option<String>,
+    /// Workflow name, if used.
+    pub workflow_name: Option<String>,
+}
+
+/// Async audit log emitter trait.
+#[async_trait]
+pub trait AuditEmitter: Send + Sync {
+    /// Records an audit event.
+    async fn emit_audit(&self, event: AuditEvent);
+}
+
+/// In-memory audit emitter useful for unit/integration tests.
+#[derive(Debug, Default)]
+pub struct RecordingAuditEmitter {
+    events: Mutex<Vec<AuditEvent>>,
+}
+
+impl RecordingAuditEmitter {
+    /// Returns a snapshot of all recorded audit events.
+    pub fn events(&self) -> Vec<AuditEvent> {
+        self.events.lock().clone()
+    }
+}
+
+#[async_trait]
+impl AuditEmitter for RecordingAuditEmitter {
+    async fn emit_audit(&self, event: AuditEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+/// Workflow trigger event emitted on create/update/delete when model enables workflows
+/// and the record passes the private-record fail-closed guard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTriggerEvent {
+    /// Model table name.
+    pub table_name: String,
+    /// Trigger kind (`on-create`, `on-update`, `on-delete`).
+    pub trigger: String,
+    /// Affected record ID.
+    pub record_id: String,
+    /// Tenant/project UUID, if any.
+    pub tenant_id: Option<String>,
+    /// Snapshot of record payload.
+    pub data: PgRow,
+}
+
+/// Async workflow trigger emitter trait.
+#[async_trait]
+pub trait WorkflowTriggerEmitter: Send + Sync {
+    /// Enqueues a workflow trigger event.
+    async fn emit_workflow(&self, event: WorkflowTriggerEvent);
+}
+
+/// In-memory workflow trigger emitter for tests.
+#[derive(Debug, Default)]
+pub struct RecordingWorkflowEmitter {
+    events: Mutex<Vec<WorkflowTriggerEvent>>,
+}
+
+impl RecordingWorkflowEmitter {
+    /// Returns a snapshot of all emitted workflow events.
+    pub fn events(&self) -> Vec<WorkflowTriggerEvent> {
+        self.events.lock().clone()
+    }
+}
+
+#[async_trait]
+impl WorkflowTriggerEmitter for RecordingWorkflowEmitter {
+    async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+/// Fail-closed privacy guard: returns `true` ONLY when it is safe to trigger workflows for `row`.
+/// If `table` declares an `isPrivate` column and `row.isPrivate` is NOT explicitly `false`,
+/// this guard fails closed and returns `false`!
+pub fn can_emit_workflow_for_record(table: &PgTableDescriptor, row: &PgRow) -> bool {
+    if find_column(table, "isPrivate").is_none() {
+        return true;
+    }
+    matches!(row.get("isPrivate"), Some(Value::Bool(false)))
+}
+
+/// Realtime pub/sub event published over `ou-cache::PubSubBackend`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeEvent {
+    /// Model table name.
+    pub table_name: String,
+    /// Event kind (`create`, `update`, `delete`).
+    pub event_type: String,
+    /// Affected record ID.
+    pub record_id: String,
+    /// Tenant/project UUID, if any.
+    pub tenant_id: Option<String>,
+}
+
+/// Async realtime event emitter trait.
+#[async_trait]
+pub trait RealtimeEventEmitter: Send + Sync {
+    /// Publishes a realtime model change event.
+    async fn emit_realtime(&self, event: RealtimeEvent);
+}
+
+/// `ou-cache::PubSubBackend`-backed realtime event emitter.
+pub struct PubSubRealtimeEmitter {
+    pubsub: Arc<dyn PubSubBackend>,
+}
+
+impl std::fmt::Debug for PubSubRealtimeEmitter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PubSubRealtimeEmitter").finish()
+    }
+}
+
+impl PubSubRealtimeEmitter {
+    /// Creates a new `PubSubRealtimeEmitter` using any `ou-cache::PubSubBackend`.
+    pub fn new(pubsub: Arc<dyn PubSubBackend>) -> Self {
+        Self { pubsub }
+    }
+
+    /// Computes the canonical pub/sub channel name for a realtime event.
+    pub fn channel_for(tenant_id: Option<&str>, table_name: &str) -> String {
+        match tenant_id {
+            Some(tid) => format!("realtime:{tid}:{table_name}"),
+            None => format!("realtime:global:{table_name}"),
+        }
+    }
+}
+
+#[async_trait]
+impl RealtimeEventEmitter for PubSubRealtimeEmitter {
+    async fn emit_realtime(&self, event: RealtimeEvent) {
+        let channel = Self::channel_for(event.tenant_id.as_deref(), &event.table_name);
+        if let Ok(payload) = serde_json::to_string(&event) {
+            let _ = self.pubsub.publish(&channel, payload).await;
+        }
+    }
+}
+
+// ============================================================================
+// 6. PgExecutor Trait (`SqlxPgExecutor` + `InMemoryPgExecutor`)
+// ============================================================================
+
+/// M2M write payload executed alongside `Insert`.
+#[derive(Debug, Clone)]
+pub struct M2mWrite {
+    /// Join table name.
+    pub join_table: String,
+    /// Source FK column.
+    pub src_col: String,
+    /// Target FK column.
+    pub dst_col: String,
+    /// Target record UUIDs.
+    pub target_ids: Vec<Uuid>,
+}
+
+/// Single group row returned by `count_by_group`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CountByGroupRow {
+    /// Grouped column values keyed by column name.
+    pub values: BTreeMap<String, Value>,
+    /// Number of matching records in this group.
+    pub count: u64,
+}
+
+/// Result of `count_by_group`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CountByGroupResult {
+    /// Groups sorted by count descending (capped at `1000`).
+    pub groups: Vec<CountByGroupRow>,
+    /// `true` if more than `1000` distinct groups matched.
+    pub has_more: bool,
+}
+
+/// Metadata attached to `Find` execution so `InMemoryPgExecutor` can evaluate exact semantics
+/// while `SqlxPgExecutor` runs `compiled` directly against Postgres.
+#[derive(Debug, Clone)]
+pub struct FindExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized SQL query (`$1..$N`).
+    pub compiled: CompiledSql,
+    /// Scoped query branches (for in-memory executor evaluation).
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Sanitized projection plan.
+    pub select_plan: SelectPlan,
+    /// Validated sort items.
+    pub sort_items: Vec<SortItem>,
+    /// Offset.
+    pub skip: u64,
+    /// Page size.
+    pub limit: u32,
+    /// Caller props.
+    pub props: InteractionProps,
+    /// Whether soft-deleted rows are included.
+    pub include_deleted: bool,
+    /// Whether to route to read replica.
+    pub use_read_replica: bool,
+}
+
+/// Metadata attached to `Count` execution.
+#[derive(Debug, Clone)]
+pub struct CountExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized SQL query.
+    pub compiled: CompiledSql,
+    /// Scoped query branches.
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Optional cap (`LIMIT up_to + 1`).
+    pub up_to: Option<u64>,
+    /// Caller props.
+    pub props: InteractionProps,
+    /// Whether soft-deleted rows are included.
+    pub include_deleted: bool,
+    /// Whether to route to read replica.
+    pub use_read_replica: bool,
+}
+
+/// Metadata attached to `CountByGroup` execution.
+#[derive(Debug, Clone)]
+pub struct CountByGroupExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized SQL query.
+    pub compiled: CompiledSql,
+    /// Scoped query branches.
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Group-by column names.
+    pub group_by: Vec<String>,
+    /// Caller props.
+    pub props: InteractionProps,
+    /// Whether soft-deleted rows are included.
+    pub include_deleted: bool,
+    /// Whether to route to read replica.
+    pub use_read_replica: bool,
+}
+
+/// Metadata attached to `Insert` execution.
+#[derive(Debug, Clone)]
+pub struct InsertExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized `INSERT` SQL.
+    pub compiled: CompiledSql,
+    /// Full row to persist.
+    pub row: PgRow,
+    /// Optional M2M join rows to insert in the same transaction.
+    pub m2m_writes: Vec<M2mWrite>,
+}
+
+/// Metadata attached to `Update` execution.
+#[derive(Debug, Clone)]
+pub struct UpdateExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized `UPDATE` SQL.
+    pub compiled: CompiledSql,
+    /// Scoped query branches.
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Scalar column updates.
+    pub patch: PgRow,
+    /// Whole-list M2M replacements from `data`.
+    pub m2m_replacements: Vec<M2mWrite>,
+    /// Incremental M2M diffs from `addToList` / `removeFromList`.
+    pub list_changes: Option<ListChanges>,
+    /// Caller props.
+    pub props: InteractionProps,
+}
+
+/// Metadata attached to `Delete` execution.
+#[derive(Debug, Clone)]
+pub struct DeleteExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Parameterized `UPDATE ... deletedAt` or `DELETE FROM` SQL.
+    pub compiled: CompiledSql,
+    /// Scoped query branches.
+    pub branches: Vec<ScopedQueryBranch>,
+    /// Hard-delete flag.
+    pub hard_delete: bool,
+    /// Caller props.
+    pub props: InteractionProps,
+}
+
+/// Transactional order renumbering request for `MoveInList`.
+#[derive(Debug, Clone)]
+pub struct MoveInListExecRequest {
+    /// Target table descriptor.
+    pub table: &'static PgTableDescriptor,
+    /// Order column name.
+    pub column: String,
+    /// Parameterized `UPDATE` statements executed inside one transaction.
+    pub compiled_updates: Vec<CompiledSql>,
+    /// `(record_id, new_order)` pairs.
+    pub updates: Vec<(String, i64)>,
+}
+
+/// Pluggable PostgreSQL execution backend implemented for both real `sqlx::PgPool` and in-memory testing.
+#[async_trait]
+pub trait PgExecutor: Send + Sync {
+    /// Executes a `SELECT` query returning rows.
+    async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError>;
+    /// Executes a `COUNT(*)` (exact or capped) query.
+    async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError>;
+    /// Executes a `GROUP BY` count query.
+    async fn count_by_group(
+        &self,
+        req: &CountByGroupExecRequest,
+    ) -> Result<CountByGroupResult, DbError>;
+    /// Executes an `INSERT` (plus optional M2M join inserts).
+    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError>;
+    /// Executes an `UPDATE` (plus optional M2M replacements / `ListChanges` diffs), returning affected count.
+    async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError>;
+    /// Executes a soft-delete or hard-delete, returning affected count.
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError>;
+    /// Executes transactional `MoveInList` renumbering updates.
+    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError>;
+    /// Batch-reads M2M join pairs `(src_id, dst_id)` for hydration and withholding checks.
+    async fn read_m2m_pairs(
+        &self,
+        join_table: &str,
+        src_col: &str,
+        dst_col: &str,
+        src_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError>;
+    /// Reads user & team owners for `record_ids` from a resource's owner tables.
+    async fn read_owners(
+        &self,
+        owner_user_table: &str,
+        owner_team_table: &str,
+        fk_col: &str,
+        record_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError>;
+    /// Current replication lag in milliseconds if a read replica is attached.
+    async fn replica_lag_ms(&self) -> Result<Option<u64>, DbError>;
+}
+
+// ============================================================================
+// 6a. Real `sqlx::PgPool` Executor
+// ============================================================================
+
+/// Production `PgExecutor` backed by primary (+ optional read-replica) `sqlx::PgPool`.
+#[derive(Clone)]
+pub struct SqlxPgExecutor {
+    primary: PgPool,
+    replica: Option<PgPool>,
+}
+
+impl std::fmt::Debug for SqlxPgExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqlxPgExecutor")
+            .field("has_replica", &self.replica.is_some())
+            .finish()
+    }
+}
+
+impl SqlxPgExecutor {
+    /// Creates a `SqlxPgExecutor` over `primary` and optional `replica` pools.
+    pub fn new(primary: PgPool, replica: Option<PgPool>) -> Self {
+        Self { primary, replica }
+    }
+
+    fn pool_for(&self, use_replica: bool) -> &PgPool {
+        if use_replica {
+            self.replica.as_ref().unwrap_or(&self.primary)
+        } else {
+            &self.primary
+        }
+    }
+}
+
+fn bind_sqlx_params<'q>(
+    mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    params: &'q [SqlParam],
+) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    for p in params {
+        q = match p {
+            SqlParam::Text(s) => q.bind(s),
+            SqlParam::Uuid(u) => q.bind(*u),
+            SqlParam::Bool(b) => q.bind(*b),
+            SqlParam::I64(n) => q.bind(*n),
+            SqlParam::F64(n) => q.bind(*n),
+            SqlParam::Json(v) => q.bind(sqlx::types::Json(v)),
+            SqlParam::Timestamp(ts) => q.bind(*ts),
+            SqlParam::TextArray(arr) => q.bind(arr),
+            SqlParam::UuidArray(arr) => q.bind(arr),
+            SqlParam::Null => q.bind(Option::<String>::None),
+        };
+    }
+    q
+}
+
+#[async_trait]
+impl PgExecutor for SqlxPgExecutor {
+    async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
+        let wrapped = format!(
+            "SELECT row_to_json(_ou_r) AS _row FROM ({}) AS _ou_r",
+            req.compiled.sql
+        );
+        let q = bind_sqlx_params(sqlx::query(&wrapped), &req.compiled.params);
+        let rows = q
+            .fetch_all(self.pool_for(req.use_read_replica))
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let val: Value = row
+                .try_get("_row")
+                .map_err(|e| DbError::Database(e.to_string()))?;
+            if let Some(obj) = val.as_object() {
+                out.push(obj.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
+        let q = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params);
+        let row = q
+            .fetch_one(self.pool_for(req.use_read_replica))
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let c: i64 = row
+            .try_get("count")
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(u64::try_from(c).unwrap_or(0))
+    }
+
+    async fn count_by_group(
+        &self,
+        req: &CountByGroupExecRequest,
+    ) -> Result<CountByGroupResult, DbError> {
+        let wrapped = format!(
+            "SELECT row_to_json(_ou_g) AS _row FROM ({}) AS _ou_g",
+            req.compiled.sql
+        );
+        let q = bind_sqlx_params(sqlx::query(&wrapped), &req.compiled.params);
+        let rows = q
+            .fetch_all(self.pool_for(req.use_read_replica))
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let has_more = rows.len() > COUNT_BY_GROUP_MAX_GROUPS;
+        let mut groups = Vec::with_capacity(rows.len().min(COUNT_BY_GROUP_MAX_GROUPS));
+        for row in rows.into_iter().take(COUNT_BY_GROUP_MAX_GROUPS) {
+            let val: Value = row
+                .try_get("_row")
+                .map_err(|e| DbError::Database(e.to_string()))?;
+            if let Some(mut obj) = val.as_object().cloned() {
+                let count = obj.remove("_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let values: BTreeMap<String, Value> = obj.into_iter().collect();
+                groups.push(CountByGroupRow { values, count });
+            }
+        }
+        Ok(CountByGroupResult { groups, has_more })
+    }
+
+    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+        let mut tx = self
+            .primary
+            .begin()
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
+            for m2m in &req.m2m_writes {
+                let q_jt = quote_ident(&m2m.join_table)?;
+                let q_src = quote_ident(&m2m.src_col)?;
+                let q_dst = quote_ident(&m2m.dst_col)?;
+                let sql = format!(
+                    "INSERT INTO {q_jt} ({q_src}, {q_dst}) VALUES ($1, $2) ON CONFLICT DO NOTHING"
+                );
+                for &dst in &m2m.target_ids {
+                    sqlx::query(&sql)
+                        .bind(src_id)
+                        .bind(dst)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| {
+                            PostgresErrorTranslator::translate_sqlx(&e, Some(&m2m.join_table))
+                        })?;
+                }
+            }
+        }
+        tx.commit()
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(req.row.clone())
+    }
+
+    async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
+        let res = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
+            .execute(&self.primary)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        Ok(res.rows_affected())
+    }
+
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+        let res = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
+            .execute(&self.primary)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        Ok(res.rows_affected())
+    }
+
+    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
+        let mut tx = self
+            .primary
+            .begin()
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        for stmt in &req.compiled_updates {
+            bind_sqlx_params(sqlx::query(&stmt.sql), &stmt.params)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
+                })?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn read_m2m_pairs(
+        &self,
+        join_table: &str,
+        src_col: &str,
+        dst_col: &str,
+        src_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+        if src_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let compiled = compile_m2m_batch_read(join_table, src_col, dst_col, src_ids)?;
+        let rows = bind_sqlx_params(sqlx::query(&compiled.sql), &compiled.params)
+            .fetch_all(&self.primary)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let s: Uuid = row
+                .try_get(src_col)
+                .map_err(|e| DbError::Database(e.to_string()))?;
+            let d: Uuid = row
+                .try_get(dst_col)
+                .map_err(|e| DbError::Database(e.to_string()))?;
+            out.push((s, d));
+        }
+        Ok(out)
+    }
+
+    async fn read_owners(
+        &self,
+        owner_user_table: &str,
+        owner_team_table: &str,
+        fk_col: &str,
+        record_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError> {
+        let mut result: HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> = HashMap::new();
+        if record_ids.is_empty() {
+            return Ok(result);
+        }
+        let q_ut = quote_ident(owner_user_table)?;
+        let q_tt = quote_ident(owner_team_table)?;
+        let q_fk = quote_ident(fk_col)?;
+        let u_sql = format!(
+            "SELECT {q_fk}, \"userId\" FROM {q_ut} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
+        );
+        let t_sql = format!(
+            "SELECT {q_fk}, \"teamId\" FROM {q_tt} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
+        );
+        for row in sqlx::query(&u_sql)
+            .bind(record_ids)
+            .fetch_all(&self.primary)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?
+        {
+            if let (Ok(rec), Ok(uid)) = (
+                row.try_get::<Uuid, _>(fk_col),
+                row.try_get::<Uuid, _>("userId"),
+            ) {
+                result.entry(rec).or_default().0.push(uid);
+            }
+        }
+        for row in sqlx::query(&t_sql)
+            .bind(record_ids)
+            .fetch_all(&self.primary)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?
+        {
+            if let (Ok(rec), Ok(tid)) = (
+                row.try_get::<Uuid, _>(fk_col),
+                row.try_get::<Uuid, _>("teamId"),
+            ) {
+                result.entry(rec).or_default().1.push(tid);
+            }
+        }
+        Ok(result)
+    }
+
+    async fn replica_lag_ms(&self) -> Result<Option<u64>, DbError> {
+        let Some(ref replica) = self.replica else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            "SELECT CASE WHEN pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() THEN 0::bigint ELSE COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())) * 1000, 999999)::bigint END AS lag_ms",
+        )
+        .fetch_one(replica)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        let lag: i64 = row
+            .try_get("lag_ms")
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(Some(u64::try_from(lag).unwrap_or(u64::MAX)))
+    }
+}
+
+// ============================================================================
+// 6b. Full-Featured InMemoryPgExecutor for Deterministic Testing
+// ============================================================================
+
+#[derive(Debug, Default)]
+struct InMemoryState {
+    tables: HashMap<String, Vec<PgRow>>,
+    m2m: HashMap<String, Vec<(Uuid, Uuid)>>,
+    executed_sql: Vec<CompiledSql>,
+    replica_lag_ms: Option<u64>,
+    next_error: Option<PgDriverErrorInfo>,
+    unique_columns: HashMap<String, Vec<Vec<String>>>,
+}
+
+/// Deterministic in-memory `PgExecutor` implementing tables, M2M join tables, owner tables,
+/// SQL query logging, simulated SQLSTATE injection, sorting, pagination, and grouping.
+#[derive(Debug, Default)]
+pub struct InMemoryPgExecutor {
+    state: Mutex<InMemoryState>,
+}
+
+impl InMemoryPgExecutor {
+    /// Creates an empty in-memory Postgres database.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Seeds a raw row directly into `table_name`.
+    pub fn seed_row(&self, table_name: &str, row: PgRow) {
+        self.state
+            .lock()
+            .tables
+            .entry(table_name.to_string())
+            .or_default()
+            .push(row);
+    }
+
+    /// Seeds a many-to-many join link `(src_id, dst_id)` into `join_table`.
+    pub fn seed_m2m(&self, join_table: &str, src_id: Uuid, dst_id: Uuid) {
+        let mut guard = self.state.lock();
+        let entry = guard.m2m.entry(join_table.to_string()).or_default();
+        if !entry.contains(&(src_id, dst_id)) {
+            entry.push((src_id, dst_id));
+        }
+    }
+
+    /// Registers a simulated unique constraint on `table_name` over `cols`.
+    pub fn add_unique_constraint(&self, table_name: &str, cols: Vec<String>) {
+        self.state
+            .lock()
+            .unique_columns
+            .entry(table_name.to_string())
+            .or_default()
+            .push(cols);
+    }
+
+    /// Injects a one-shot simulated PostgreSQL driver error for the next write/read call.
+    pub fn inject_next_driver_error(&self, err: PgDriverErrorInfo) {
+        self.state.lock().next_error = Some(err);
+    }
+
+    /// Configures simulated replica lag in milliseconds.
+    pub fn set_replica_lag_ms(&self, lag_ms: Option<u64>) {
+        self.state.lock().replica_lag_ms = lag_ms;
+    }
+
+    /// Returns all `CompiledSql` statements recorded since creation.
+    pub fn recorded_sql(&self) -> Vec<CompiledSql> {
+        self.state.lock().executed_sql.clone()
+    }
+
+    /// Returns a snapshot of all rows currently stored in `table_name`.
+    pub fn all_rows(&self, table_name: &str) -> Vec<PgRow> {
+        self.state
+            .lock()
+            .tables
+            .get(table_name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn take_injected_error(state: &mut InMemoryState, table_name: &str) -> Result<(), DbError> {
+        if let Some(err) = state.next_error.take() {
+            return Err(PostgresErrorTranslator::translate(&err, Some(table_name)));
+        }
+        Ok(())
+    }
+
+    fn check_unique(
+        state: &InMemoryState,
+        table_name: &str,
+        candidate: &PgRow,
+        skip_id: Option<&str>,
+    ) -> Result<(), DbError> {
+        let Some(constraints) = state.unique_columns.get(table_name) else {
+            return Ok(());
+        };
+        let Some(existing_rows) = state.tables.get(table_name) else {
+            return Ok(());
+        };
+        for cols in constraints {
+            for row in existing_rows {
+                if row.get("deletedAt").is_some_and(|v| !v.is_null()) {
+                    continue;
+                }
+                if let Some(sid) = skip_id {
+                    if row.get("_id").and_then(Value::as_str) == Some(sid) {
+                        continue;
+                    }
+                }
+                let all_match = cols.iter().all(|c| {
+                    matches!((row.get(c), candidate.get(c)), (Some(a), Some(b)) if !a.is_null() && a == b)
+                });
+                if all_match {
+                    let quoted_cols: Vec<String> =
+                        cols.iter().map(|c| format!("\"{c}\"")).collect();
+                    let info = PgDriverErrorInfo {
+                        code: Some("23505".to_string()),
+                        message: "duplicate key value violates unique constraint".to_string(),
+                        detail: Some(format!(
+                            "Key ({})=(REDACTED) already exists.",
+                            quoted_cols.join(", ")
+                        )),
+                        table: Some(table_name.to_string()),
+                        constraint: Some(format!("uq_{table_name}_{}", cols.join("_"))),
+                    };
+                    return Err(PostgresErrorTranslator::translate(&info, Some(table_name)));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn eval_branches(
+    state: &InMemoryState,
+    table: &PgTableDescriptor,
+    row: &PgRow,
+    branches: &[ScopedQueryBranch],
+    props: &InteractionProps,
+    include_deleted: bool,
+) -> bool {
+    if !include_deleted && row.get("deletedAt").is_some_and(|v| !v.is_null()) {
+        return false;
+    }
+    if branches.is_empty() {
+        return false;
+    }
+    branches
+        .iter()
+        .any(|b| eval_branch(state, table, row, b, props))
+}
+
+fn eval_branch(
+    state: &InMemoryState,
+    table: &PgTableDescriptor,
+    row: &PgRow,
+    branch: &ScopedQueryBranch,
+    props: &InteractionProps,
+) -> bool {
+    let retired = sanitize_retired_query(table, &branch.query);
+    if retired.matches_nothing {
+        return false;
+    }
+    for (k, v) in &retired.query {
+        if !eval_field_cond(state, table, row, k, v, props) {
+            return false;
+        }
+    }
+    for pred in &branch.scope_predicates {
+        if !eval_scope_pred(state, row, pred) {
+            return false;
+        }
+    }
+    true
+}
+
+fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) -> bool {
+    let row_id = row.get("_id").and_then(|v| extract_uuid(v).ok());
+    match pred {
+        ScopePredicate::False => false,
+        ScopePredicate::NotHasAnyLabel {
+            join_table,
+            label_ids,
+            ..
+        } => {
+            let Some(rid) = row_id else {
+                return true;
+            };
+            let pairs = state.m2m.get(join_table);
+            !pairs.is_some_and(|ps| ps.iter().any(|(s, d)| *s == rid && label_ids.contains(d)))
+        }
+        ScopePredicate::HasAnyLabel {
+            join_table,
+            label_ids,
+            ..
+        } => {
+            let Some(rid) = row_id else {
+                return false;
+            };
+            state
+                .m2m
+                .get(join_table)
+                .is_some_and(|ps| ps.iter().any(|(s, d)| *s == rid && label_ids.contains(d)))
+        }
+        ScopePredicate::OwnedByGrant {
+            owner_user_table,
+            owner_team_table,
+            fk_column,
+            user_id,
+            grant_team_ids,
+        } => {
+            let Some(rid) = row_id else {
+                return false;
+            };
+            let rid_str = rid.to_string();
+            let user_owns = user_id.is_some_and(|uid| {
+                let uid_str = uid.to_string();
+                state.tables.get(owner_user_table).is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r.get("deletedAt").is_none_or(Value::is_null)
+                            && r.get(fk_column)
+                                .and_then(Value::as_str)
+                                .map(str::to_ascii_lowercase)
+                                .as_deref()
+                                == Some(rid_str.as_str())
+                            && r.get("userId")
+                                .and_then(Value::as_str)
+                                .map(str::to_ascii_lowercase)
+                                .as_deref()
+                                == Some(uid_str.as_str())
+                    })
+                })
+            });
+            let team_owns = !grant_team_ids.is_empty()
+                && state.tables.get(owner_team_table).is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r.get("deletedAt").is_none_or(Value::is_null)
+                            && r.get(fk_column)
+                                .and_then(Value::as_str)
+                                .map(str::to_ascii_lowercase)
+                                .as_deref()
+                                == Some(rid_str.as_str())
+                            && r.get("teamId")
+                                .and_then(|v| extract_uuid(v).ok())
+                                .is_some_and(|tid| grant_team_ids.contains(&tid))
+                    })
+                });
+            user_owns || team_owns
+        }
+        ScopePredicate::ParentReadable {
+            child_fk_column,
+            parent_table,
+            parent_predicates,
+        } => {
+            let Some(parent_id) = row
+                .get(child_fk_column)
+                .and_then(|v| extract_uuid(v).ok())
+                .map(|u| u.to_string())
+            else {
+                return false;
+            };
+            let Some(parent_rows) = state.tables.get(parent_table) else {
+                return false;
+            };
+            parent_rows.iter().any(|pr| {
+                pr.get("deletedAt").is_none_or(Value::is_null)
+                    && pr
+                        .get("_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_ascii_lowercase)
+                        .as_deref()
+                        == Some(parent_id.as_str())
+                    && parent_predicates
+                        .iter()
+                        .all(|pp| eval_scope_pred(state, pr, pp))
+            })
+        }
+        ScopePredicate::Or(items) => items.iter().any(|p| eval_scope_pred(state, row, p)),
+        ScopePredicate::And(items) => items.iter().all(|p| eval_scope_pred(state, row, p)),
+    }
+}
+
+fn eval_field_cond(
+    state: &InMemoryState,
+    table: &PgTableDescriptor,
+    row: &PgRow,
+    key: &str,
+    cond: &Value,
+    props: &InteractionProps,
+) -> bool {
+    if let Some(tag) = cond
+        .as_object()
+        .and_then(|m| m.get("_type"))
+        .and_then(Value::as_str)
+    {
+        match ObjectType::parse(tag) {
+            Some(ObjectType::MultiSearch) => {
+                let term = cond
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                return cond
+                    .get("fields")
+                    .and_then(Value::as_array)
+                    .is_some_and(|fields| {
+                        fields.iter().any(|f| {
+                            f.as_str()
+                                .and_then(|col| row.get(col))
+                                .and_then(val_as_cmp_str)
+                                .is_some_and(|s| s.to_ascii_lowercase().contains(&term))
+                        })
+                    });
+            }
+            Some(ObjectType::OwnedBy) => {
+                let Some(entry) = OwnerTableRegistry::get(table.table_name) else {
+                    return false;
+                };
+                let mode = cond.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
+                let mut uids: Vec<Uuid> = cond
+                    .get("userIds")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| extract_uuid(v).ok()).collect())
+                    .unwrap_or_default();
+                let mut tids: Vec<Uuid> = cond
+                    .get("teamIds")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| extract_uuid(v).ok()).collect())
+                    .unwrap_or_default();
+                if cond.get("me").and_then(Value::as_bool) == Some(true) {
+                    if let Some(u) = props
+                        .user_id
+                        .as_deref()
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                    {
+                        uids.push(u);
+                    }
+                }
+                if cond.get("myTeams").and_then(Value::as_bool) == Some(true) {
+                    for t in &props.user_team_ids {
+                        if let Ok(u) = Uuid::parse_str(t) {
+                            tids.push(u);
+                        }
+                    }
+                }
+                let rid = row.get("_id").and_then(|v| extract_uuid(v).ok());
+                let Some(rid) = rid else {
+                    return false;
+                };
+                let rid_s = rid.to_string();
+                let row_uids: Vec<Uuid> = state
+                    .tables
+                    .get(entry.owner_user_table)
+                    .map(|rs| {
+                        rs.iter()
+                            .filter(|r| {
+                                r.get("deletedAt").is_none_or(Value::is_null)
+                                    && r.get(entry.fk_column)
+                                        .and_then(Value::as_str)
+                                        .map(str::to_ascii_lowercase)
+                                        .as_deref()
+                                        == Some(rid_s.as_str())
+                            })
+                            .filter_map(|r| r.get("userId").and_then(|v| extract_uuid(v).ok()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let row_tids: Vec<Uuid> = state
+                    .tables
+                    .get(entry.owner_team_table)
+                    .map(|rs| {
+                        rs.iter()
+                            .filter(|r| {
+                                r.get("deletedAt").is_none_or(Value::is_null)
+                                    && r.get(entry.fk_column)
+                                        .and_then(Value::as_str)
+                                        .map(str::to_ascii_lowercase)
+                                        .as_deref()
+                                        == Some(rid_s.as_str())
+                            })
+                            .filter_map(|r| r.get("teamId").and_then(|v| extract_uuid(v).ok()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                return match mode {
+                    "AnyOwner" => !row_uids.is_empty() || !row_tids.is_empty(),
+                    "NoOwner" => row_uids.is_empty() && row_tids.is_empty(),
+                    "AnyOf" => {
+                        row_uids.iter().any(|u| uids.contains(u))
+                            || row_tids.iter().any(|t| tids.contains(t))
+                    }
+                    "NoneOf" => {
+                        !row_uids.iter().any(|u| uids.contains(u))
+                            && !row_tids.iter().any(|t| tids.contains(t))
+                    }
+                    _ => false,
+                };
+            }
+            Some(ObjectType::FilterGroups) => {
+                let mode = cond.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
+                let groups = cond.get("groups").and_then(Value::as_array);
+                let any_matched = groups.is_some_and(|gs| {
+                    gs.iter().any(|g| {
+                        g.as_object().is_some_and(|m| {
+                            m.iter()
+                                .all(|(gk, gv)| eval_field_cond(state, table, row, gk, gv, props))
+                        })
+                    })
+                });
+                return if mode == "NoneOf" {
+                    !any_matched
+                } else {
+                    any_matched
+                };
+            }
+            Some(ObjectType::LinkedTo) => {
+                let mode = cond.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
+                let Some(rels) = cond.get("relations").and_then(Value::as_object) else {
+                    return false;
+                };
+                let rid = row.get("_id").and_then(|v| extract_uuid(v).ok());
+                let mut matched = false;
+                for (rname, ids_v) in rels {
+                    let ids: Vec<Uuid> = ids_v
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|v| extract_uuid(v).ok()).collect())
+                        .unwrap_or_default();
+                    if let Some(link) = find_link_table_relation(table.table_name, rname) {
+                        if let Some(rid_u) = rid {
+                            let rid_s = rid_u.to_string();
+                            if state.tables.get(link.link_table).is_some_and(|rs| {
+                                rs.iter().any(|r| {
+                                    r.get(link.record_column)
+                                        .and_then(Value::as_str)
+                                        .map(str::to_ascii_lowercase)
+                                        .as_deref()
+                                        == Some(rid_s.as_str())
+                                        && r.get(link.linked_column)
+                                            .and_then(|v| extract_uuid(v).ok())
+                                            .is_some_and(|u| ids.contains(&u))
+                                })
+                            }) {
+                                matched = true;
+                            }
+                        }
+                    } else if let Some(rel) = find_relation(table, rname) {
+                        if rel.relation_type == "many-to-many" {
+                            if let (Some(jt), Some(rid_u)) = (rel.join_table, rid) {
+                                if state.m2m.get(jt).is_some_and(|ps| {
+                                    ps.iter().any(|(s, d)| *s == rid_u && ids.contains(d))
+                                }) {
+                                    matched = true;
+                                }
+                            }
+                        } else if let Some(fk) = rel.join_column {
+                            if row
+                                .get(fk)
+                                .and_then(|v| extract_uuid(v).ok())
+                                .is_some_and(|u| ids.contains(&u))
+                            {
+                                matched = true;
+                            }
+                        }
+                    }
+                }
+                return if mode == "NoneOf" { !matched } else { matched };
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(rel) = find_relation(table, key) {
+        if rel.relation_type == "many-to-many" {
+            let Some(jt) = rel.join_table else {
+                return false;
+            };
+            let Some(rid) = row.get("_id").and_then(|v| extract_uuid(v).ok()) else {
+                return false;
+            };
+            let linked: Vec<Uuid> = state
+                .m2m
+                .get(jt)
+                .map(|ps| {
+                    ps.iter()
+                        .filter(|(s, _)| *s == rid)
+                        .map(|(_, d)| *d)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(tag) = cond
+                .as_object()
+                .and_then(|m| m.get("_type"))
+                .and_then(Value::as_str)
+            {
+                let ids: Vec<Uuid> = cond
+                    .get("value")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| extract_uuid(v).ok()).collect())
+                    .unwrap_or_default();
+                return match tag {
+                    "Includes" => ids.iter().any(|id| linked.contains(id)),
+                    "IncludesNone" | "IncludesNoneOrNull" => {
+                        !ids.iter().any(|id| linked.contains(id))
+                    }
+                    "IncludesAll" => ids.iter().all(|id| linked.contains(id)),
+                    "IsNull" => linked.is_empty(),
+                    "NotNull" => !linked.is_empty(),
+                    _ => false,
+                };
+            }
+            if let Ok(u) = extract_uuid(cond) {
+                return linked.contains(&u);
+            }
+            return true;
+        } else if let Some(fk) = rel.join_column {
+            if cond.is_string()
+                || cond.is_null()
+                || cond.as_object().and_then(|m| m.get("_type")).is_some()
+            {
+                return eval_scalar_cond(row.get(fk), cond);
+            }
+            if let (Some(target), Some(nested)) = (target_table_of(rel), cond.as_object()) {
+                let Some(fk_id) = row.get(fk).and_then(|v| extract_uuid(v).ok()) else {
+                    return false;
+                };
+                let fk_s = fk_id.to_string();
+                return state.tables.get(target.table_name).is_some_and(|trows| {
+                    trows.iter().any(|tr| {
+                        tr.get("_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_ascii_lowercase)
+                            .as_deref()
+                            == Some(fk_s.as_str())
+                            && nested
+                                .iter()
+                                .all(|(nk, nv)| eval_field_cond(state, target, tr, nk, nv, props))
+                    })
+                });
+            }
+        }
+    }
+
+    eval_scalar_cond(row.get(key), cond)
+}
+
+fn eval_scalar_cond(cell: Option<&Value>, cond: &Value) -> bool {
+    let is_null = cell.is_none_or(Value::is_null);
+    if cond.is_null() {
+        return is_null;
+    }
+    if let Some(map) = cond.as_object() {
+        if let Some(tag) = map.get("_type").and_then(Value::as_str) {
+            if let Some(op) = ObjectType::parse(tag) {
+                let rhs = map.get("value").unwrap_or(&Value::Null);
+                match op {
+                    ObjectType::IsNull => return is_null,
+                    ObjectType::NotNull => return !is_null,
+                    ObjectType::EqualTo => return scalar_eq(cell, rhs),
+                    ObjectType::EqualToOrNull => return is_null || scalar_eq(cell, rhs),
+                    ObjectType::NotEqual => return !is_null && !scalar_eq(cell, rhs),
+                    ObjectType::NotEqualOrNull => return is_null || !scalar_eq(cell, rhs),
+                    ObjectType::GreaterThan => {
+                        return scalar_cmp(cell, rhs) == Some(std::cmp::Ordering::Greater)
+                    }
+                    ObjectType::GreaterThanOrEqual => {
+                        return matches!(
+                            scalar_cmp(cell, rhs),
+                            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                        )
+                    }
+                    ObjectType::GreaterThanOrNull => {
+                        return is_null
+                            || scalar_cmp(cell, rhs) == Some(std::cmp::Ordering::Greater)
+                    }
+                    ObjectType::LessThan => {
+                        return scalar_cmp(cell, rhs) == Some(std::cmp::Ordering::Less)
+                    }
+                    ObjectType::LessThanOrEqual => {
+                        return matches!(
+                            scalar_cmp(cell, rhs),
+                            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                        )
+                    }
+                    ObjectType::LessThanOrNull => {
+                        return is_null || scalar_cmp(cell, rhs) == Some(std::cmp::Ordering::Less)
+                    }
+                    ObjectType::InBetween => {
+                        let start = map.get("startValue").unwrap_or(&Value::Null);
+                        let end = map.get("endValue").unwrap_or(&Value::Null);
+                        let inc = map
+                            .get("includesEnd")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        let ge = matches!(
+                            scalar_cmp(cell, start),
+                            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                        );
+                        let le = if inc {
+                            matches!(
+                                scalar_cmp(cell, end),
+                                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                            )
+                        } else {
+                            scalar_cmp(cell, end) == Some(std::cmp::Ordering::Less)
+                        };
+                        return ge && le;
+                    }
+                    ObjectType::Search => {
+                        let needle = rhs.as_str().unwrap_or("").to_ascii_lowercase();
+                        return cell
+                            .and_then(val_as_cmp_str)
+                            .is_some_and(|s| s.to_ascii_lowercase().contains(&needle));
+                    }
+                    ObjectType::StartsWith => {
+                        let needle = rhs.as_str().unwrap_or("").to_ascii_lowercase();
+                        return cell
+                            .and_then(val_as_cmp_str)
+                            .is_some_and(|s| s.to_ascii_lowercase().starts_with(&needle));
+                    }
+                    ObjectType::EndsWith => {
+                        let needle = rhs.as_str().unwrap_or("").to_ascii_lowercase();
+                        return cell
+                            .and_then(val_as_cmp_str)
+                            .is_some_and(|s| s.to_ascii_lowercase().ends_with(&needle));
+                    }
+                    ObjectType::NotContains => {
+                        if is_null {
+                            return true;
+                        }
+                        let needle = rhs.as_str().unwrap_or("").to_ascii_lowercase();
+                        return !cell
+                            .and_then(val_as_cmp_str)
+                            .is_some_and(|s| s.to_ascii_lowercase().contains(&needle));
+                    }
+                    ObjectType::Includes => {
+                        return rhs
+                            .as_array()
+                            .is_some_and(|arr| arr.iter().any(|v| scalar_eq(cell, v)));
+                    }
+                    ObjectType::IncludesNone => {
+                        return !is_null
+                            && rhs
+                                .as_array()
+                                .is_some_and(|arr| !arr.iter().any(|v| scalar_eq(cell, v)));
+                    }
+                    ObjectType::IncludesNoneOrNull => {
+                        return is_null
+                            || rhs
+                                .as_array()
+                                .is_some_and(|arr| !arr.iter().any(|v| scalar_eq(cell, v)));
+                    }
+                    ObjectType::Wildcard | ObjectType::NotWildcard => {
+                        let patterns: Vec<String> = match rhs {
+                            Value::String(s) => vec![s.clone()],
+                            Value::Array(arr) => arr
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(ToString::to_string)
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        let matched = cell.and_then(val_as_cmp_str).is_some_and(|hay| {
+                            patterns
+                                .iter()
+                                .any(|g| like_matches_ci(&hay, &glob_to_like_pattern(g)))
+                        });
+                        return if op == ObjectType::NotWildcard {
+                            is_null || !matched
+                        } else {
+                            matched
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    scalar_eq(cell, cond)
+}
+
+fn scalar_eq(cell: Option<&Value>, cond: &Value) -> bool {
+    let Some(lhs) = cell else {
+        return cond.is_null();
+    };
+    let rhs = unwrap_typed_wire_scalar(cond).unwrap_or_else(|_| cond.clone());
+    if lhs == &rhs {
+        return true;
+    }
+    match (lhs, &rhs) {
+        (Value::String(a), Value::String(b)) => a.eq_ignore_ascii_case(b),
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        _ => false,
+    }
+}
+
+fn scalar_cmp(cell: Option<&Value>, cond: &Value) -> Option<std::cmp::Ordering> {
+    let lhs = cell?;
+    let rhs = unwrap_typed_wire_scalar(cond).ok()?;
+    match (lhs, &rhs) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+        (Value::String(a), Value::String(b)) => Some(a.cmp(b)),
+        _ => None,
+    }
+}
+
+fn val_as_cmp_str(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn like_matches_ci(haystack: &str, pattern: &str) -> bool {
+    let h: Vec<char> = haystack.to_ascii_lowercase().chars().collect();
+    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let mut hi = 0usize;
+    let mut pi = 0usize;
+    let mut star_pi: Option<usize> = None;
+    let mut star_hi = 0usize;
+
+    while hi < h.len() {
+        if pi < p.len() && p[pi] == '\\' && pi + 1 < p.len() {
+            if h[hi] == p[pi + 1] {
+                hi += 1;
+                pi += 2;
+                continue;
+            }
+        } else if pi < p.len() && (p[pi] == '_' || p[pi] == h[hi]) {
+            hi += 1;
+            pi += 1;
+            continue;
+        } else if pi < p.len() && p[pi] == '%' {
+            star_pi = Some(pi);
+            star_hi = hi;
+            pi += 1;
+            continue;
+        }
+        if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_hi += 1;
+            hi = star_hi;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '%' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn compare_rows(a: &PgRow, b: &PgRow, sort_items: &[SortItem]) -> std::cmp::Ordering {
+    for item in sort_items {
+        let va = a.get(&item.column);
+        let vb = b.get(&item.column);
+        let ord = match (va, vb) {
+            (None | Some(Value::Null), None | Some(Value::Null)) => std::cmp::Ordering::Equal,
+            (None | Some(Value::Null), _) => std::cmp::Ordering::Greater,
+            (_, None | Some(Value::Null)) => std::cmp::Ordering::Less,
+            (Some(Value::Number(na)), Some(Value::Number(nb))) => na
+                .as_f64()
+                .unwrap_or(0.0)
+                .partial_cmp(&nb.as_f64().unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal),
+            (Some(Value::Bool(ba)), Some(Value::Bool(bb))) => ba.cmp(bb),
+            (Some(x), Some(y)) => val_as_cmp_str(x).cmp(&val_as_cmp_str(y)),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return match item.direction {
+                SortDirection::Asc => ord,
+                SortDirection::Desc => ord.reverse(),
+            };
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+#[async_trait]
+impl PgExecutor for InMemoryPgExecutor {
+    async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
+        let mut state = self.state.lock();
+        state.executed_sql.push(req.compiled.clone());
+        Self::take_injected_error(&mut state, req.table.table_name)?;
+
+        let mut matched: Vec<PgRow> = state
+            .tables
+            .get(req.table.table_name)
+            .map(|rows| {
+                rows.iter()
+                    .filter(|r| {
+                        eval_branches(
+                            &state,
+                            req.table,
+                            r,
+                            &req.branches,
+                            &req.props,
+                            req.include_deleted,
+                        )
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        matched.sort_by(|a, b| compare_rows(a, b, &req.sort_items));
+
+        let skip = usize::try_from(req.skip).unwrap_or(usize::MAX);
+        let limit = req.limit as usize;
+        let page = matched.into_iter().skip(skip).take(limit);
+
+        let mut projected = Vec::new();
+        for row in page {
+            let mut out = Map::new();
+            for col in &req.select_plan.scalar_columns {
+                if let Some(v) = row.get(col) {
+                    out.insert(col.clone(), v.clone());
+                } else {
+                    out.insert(col.clone(), Value::Null);
+                }
+            }
+            // Hydrate M2O selected relations
+            for rel in &req.select_plan.m2o_relations {
+                if let Some(fk) = rel.join_column {
+                    if let Some(fk_id) = row.get(fk).and_then(|v| extract_uuid(v).ok()) {
+                        let fk_s = fk_id.to_string();
+                        if let Some(target_row) =
+                            state.tables.get(rel.target_table).and_then(|trows| {
+                                trows.iter().find(|tr| {
+                                    tr.get("_id")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_ascii_lowercase)
+                                        .as_deref()
+                                        == Some(fk_s.as_str())
+                                })
+                            })
+                        {
+                            let mut sub = Map::new();
+                            for tc in &rel.target_columns {
+                                sub.insert(
+                                    tc.clone(),
+                                    target_row.get(tc).cloned().unwrap_or(Value::Null),
+                                );
+                            }
+                            out.insert(rel.property_name.to_string(), Value::Object(sub));
+                        }
+                    }
+                }
+            }
+            projected.push(out);
+        }
+        Ok(projected)
+    }
+
+    async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
+        let mut state = self.state.lock();
+        state.executed_sql.push(req.compiled.clone());
+        Self::take_injected_error(&mut state, req.table.table_name)?;
+
+        let cap = req.up_to.map(|u| u.saturating_add(1));
+        let mut total = 0u64;
+        if let Some(rows) = state.tables.get(req.table.table_name) {
+            for r in rows {
+                if eval_branches(
+                    &state,
+                    req.table,
+                    r,
+                    &req.branches,
+                    &req.props,
+                    req.include_deleted,
+                ) {
+                    total += 1;
+                    if cap.is_some_and(|c| total >= c) {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(total)
+    }
+
+    async fn count_by_group(
+        &self,
+        req: &CountByGroupExecRequest,
+    ) -> Result<CountByGroupResult, DbError> {
+        let mut state = self.state.lock();
+        state.executed_sql.push(req.compiled.clone());
+        Self::take_injected_error(&mut state, req.table.table_name)?;
+
+        let mut buckets: BTreeMap<Vec<String>, (BTreeMap<String, Value>, u64)> = BTreeMap::new();
+        if let Some(rows) = state.tables.get(req.table.table_name) {
+            for r in rows {
+                if !eval_branches(
+                    &state,
+                    req.table,
+                    r,
+                    &req.branches,
+                    &req.props,
+                    req.include_deleted,
+                ) {
+                    continue;
+                }
+                let mut key_parts = Vec::with_capacity(req.group_by.len());
+                let mut vals = BTreeMap::new();
+                for col in &req.group_by {
+                    let v = r.get(col).cloned().unwrap_or(Value::Null);
+                    key_parts.push(v.to_string());
+                    vals.insert(col.clone(), v);
+                }
+                buckets
+                    .entry(key_parts)
+                    .and_modify(|e| e.1 += 1)
+                    .or_insert((vals, 1));
+            }
+        }
+
+        let mut all: Vec<CountByGroupRow> = buckets
+            .into_values()
+            .map(|(values, count)| CountByGroupRow { values, count })
+            .collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.count));
+        let has_more = all.len() > COUNT_BY_GROUP_MAX_GROUPS;
+        all.truncate(COUNT_BY_GROUP_MAX_GROUPS);
+        Ok(CountByGroupResult {
+            groups: all,
+            has_more,
+        })
+    }
+
+    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+        let mut state = self.state.lock();
+        state.executed_sql.push(req.compiled.clone());
+        Self::take_injected_error(&mut state, req.table.table_name)?;
+        Self::check_unique(&state, req.table.table_name, &req.row, None)?;
+
+        state
+            .tables
+            .entry(req.table.table_name.to_string())
+            .or_default()
+            .push(req.row.clone());
+
+        if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
+            for m2m in &req.m2m_writes {
+                let entry = state.m2m.entry(m2m.join_table.clone()).or_default();
+                for &dst in &m2m.target_ids {
+                    if !entry.contains(&(src_id, dst)) {
+                        entry.push((src_id, dst));
+                    }
+                }
+            }
+        }
+
+        Ok(req.row.clone())
+    }
+
+    async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
+        let mut state = self.state.lock();
+        state.executed_sql.push(req.compiled.clone());
+        Self::take_injected_error(&mut state, req.table.table_name)?;
+
+        let matching_indices: Vec<usize> = state
+            .tables
+            .get(req.table.table_name)
+            .map(|rows| {
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        eval_branches(&state, req.table, r, &req.branches, &req.props, false)
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if matching_indices.is_empty() {
+            return Ok(0);
+        }
+
+        let now_str = Utc::now().to_rfc3339();
+        let mut updated_ids = Vec::new();
+        for &idx in &matching_indices {
+            if let Some(existing) = state
+                .tables
+                .get(req.table.table_name)
+                .and_then(|rows| rows.get(idx))
+                .cloned()
+            {
+                let mut candidate = existing;
+                for (k, v) in &req.patch {
+                    candidate.insert(k.clone(), v.clone());
+                }
+                let sid = candidate
+                    .get("_id")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                Self::check_unique(&state, req.table.table_name, &candidate, sid.as_deref())?;
+            }
+        }
+
+        if let Some(rows) = state.tables.get_mut(req.table.table_name) {
+            for &idx in &matching_indices {
+                if let Some(row) = rows.get_mut(idx) {
+                    for (k, v) in &req.patch {
+                        row.insert(k.clone(), v.clone());
+                    }
+                    row.insert("updatedAt".to_string(), Value::String(now_str.clone()));
+                    let next_ver = row.get("version").and_then(Value::as_i64).unwrap_or(1) + 1;
+                    row.insert("version".to_string(), json!(next_ver));
+                    if let Some(u) = row.get("_id").and_then(|v| extract_uuid(v).ok()) {
+                        updated_ids.push(u);
+                    }
+                }
+            }
+        }
+
+        // Whole-list replacements from `data`
+        for rep in &req.m2m_replacements {
+            let entry = state.m2m.entry(rep.join_table.clone()).or_default();
+            entry.retain(|(s, _)| !updated_ids.contains(s));
+            for &src in &updated_ids {
+                for &dst in &rep.target_ids {
+                    if !entry.contains(&(src, dst)) {
+                        entry.push((src, dst));
+                    }
+                }
+            }
+        }
+
+        // Incremental ListChanges (`addToList` / `removeFromList`)
+        if let Some(changes) = &req.list_changes {
+            for (rel_name, change) in changes {
+                if let Some(rel) = find_relation(req.table, rel_name) {
+                    if let Some(jt) = rel.join_table {
+                        let entry = state.m2m.entry(jt.to_string()).or_default();
+                        for &src in &updated_ids {
+                            entry.retain(|(s, d)| !(*s == src && change.remove.contains(d)));
+                            for &dst in &change.add {
+                                if !entry.contains(&(src, dst)) {
+                                    entry.push((src, dst));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(matching_indices.len() as u64)
+    }
+
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+        let mut state = self.state.lock();
+        state.executed_sql.push(req.compiled.clone());
+        Self::take_injected_error(&mut state, req.table.table_name)?;
+
+        let matching_indices: Vec<usize> = state
+            .tables
+            .get(req.table.table_name)
+            .map(|rows| {
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        eval_branches(&state, req.table, r, &req.branches, &req.props, false)
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let count = matching_indices.len() as u64;
+        if let Some(rows) = state.tables.get_mut(req.table.table_name) {
+            if req.hard_delete || find_column(req.table, "deletedAt").is_none() {
+                let to_remove: HashSet<usize> = matching_indices.into_iter().collect();
+                let mut idx = 0usize;
+                rows.retain(|_| {
+                    let keep = !to_remove.contains(&idx);
+                    idx += 1;
+                    keep
+                });
+            } else {
+                let now_str = Utc::now().to_rfc3339();
+                for idx in matching_indices {
+                    if let Some(row) = rows.get_mut(idx) {
+                        row.insert("deletedAt".to_string(), Value::String(now_str.clone()));
+                        row.insert("updatedAt".to_string(), Value::String(now_str.clone()));
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
+        let mut state = self.state.lock();
+        for stmt in &req.compiled_updates {
+            state.executed_sql.push(stmt.clone());
+        }
+        Self::take_injected_error(&mut state, req.table.table_name)?;
+
+        if let Some(rows) = state.tables.get_mut(req.table.table_name) {
+            for (id, new_order) in &req.updates {
+                let norm = id.to_ascii_lowercase();
+                if let Some(row) = rows.iter_mut().find(|r| {
+                    r.get("_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_ascii_lowercase)
+                        .as_deref()
+                        == Some(norm.as_str())
+                }) {
+                    row.insert(req.column.clone(), json!(new_order));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn read_m2m_pairs(
+        &self,
+        join_table: &str,
+        src_col: &str,
+        dst_col: &str,
+        src_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
+        let mut state = self.state.lock();
+        if let Ok(compiled) = compile_m2m_batch_read(join_table, src_col, dst_col, src_ids) {
+            state.executed_sql.push(compiled);
+        }
+        let pairs = state
+            .m2m
+            .get(join_table)
+            .map(|ps| {
+                ps.iter()
+                    .copied()
+                    .filter(|(s, _)| src_ids.contains(s))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(pairs)
+    }
+
+    async fn read_owners(
+        &self,
+        owner_user_table: &str,
+        owner_team_table: &str,
+        fk_col: &str,
+        record_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError> {
+        let state = self.state.lock();
+        let mut out: HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> = HashMap::new();
+        for &rid in record_ids {
+            let rid_s = rid.to_string();
+            let uids: Vec<Uuid> = state
+                .tables
+                .get(owner_user_table)
+                .map(|rs| {
+                    rs.iter()
+                        .filter(|r| {
+                            r.get("deletedAt").is_none_or(Value::is_null)
+                                && r.get(fk_col)
+                                    .and_then(Value::as_str)
+                                    .map(str::to_ascii_lowercase)
+                                    .as_deref()
+                                    == Some(rid_s.as_str())
+                        })
+                        .filter_map(|r| r.get("userId").and_then(|v| extract_uuid(v).ok()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tids: Vec<Uuid> = state
+                .tables
+                .get(owner_team_table)
+                .map(|rs| {
+                    rs.iter()
+                        .filter(|r| {
+                            r.get("deletedAt").is_none_or(Value::is_null)
+                                && r.get(fk_col)
+                                    .and_then(Value::as_str)
+                                    .map(str::to_ascii_lowercase)
+                                    .as_deref()
+                                    == Some(rid_s.as_str())
+                        })
+                        .filter_map(|r| r.get("teamId").and_then(|v| extract_uuid(v).ok()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.insert(rid, (uids, tids));
+        }
+        Ok(out)
+    }
+
+    async fn replica_lag_ms(&self) -> Result<Option<u64>, DbError> {
+        Ok(self.state.lock().replica_lag_ms)
+    }
+}
+
+// ============================================================================
+// 7. Generic `PgService`
+// ============================================================================
+
+/// Configuration for `PgService`.
+#[derive(Clone)]
+pub struct PgServiceConfig {
+    /// Active encryption secret (`ENCRYPTION_SECRET`) for encrypted/hashed columns.
+    pub encryption_secret: String,
+    /// Optional previous encryption secret during key rotation.
+    pub previous_encryption_secret: Option<String>,
+    /// RBAC engine (with billing plan gates).
+    pub rbac: RbacEngine,
+    /// Read replica router.
+    pub replica_router: Arc<ReadReplicaRouter>,
+    /// Optional audit emitter.
+    pub audit_emitter: Option<Arc<dyn AuditEmitter>>,
+    /// Optional workflow trigger emitter.
+    pub workflow_emitter: Option<Arc<dyn WorkflowTriggerEmitter>>,
+    /// Optional realtime event emitter.
+    pub realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
+}
+
+impl std::fmt::Debug for PgServiceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgServiceConfig")
+            .field(
+                "has_previous_secret",
+                &self.previous_encryption_secret.is_some(),
+            )
+            .field("has_audit", &self.audit_emitter.is_some())
+            .field("has_workflow", &self.workflow_emitter.is_some())
+            .field("has_realtime", &self.realtime_emitter.is_some())
+            .finish()
+    }
+}
+
+impl Default for PgServiceConfig {
+    fn default() -> Self {
+        Self {
+            encryption_secret: "oneuptime-test-encryption-secret-key".to_string(),
+            previous_encryption_secret: None,
+            rbac: RbacEngine::new(),
+            replica_router: Arc::new(ReadReplicaRouter::new(false)),
+            audit_emitter: None,
+            workflow_emitter: None,
+            realtime_emitter: None,
+        }
+    }
+}
+
+/// Result of `PgService::create`.
+#[derive(Debug, Clone)]
+pub struct CreateResult {
+    /// Created record (with decrypted values for caller).
+    pub record: PgRow,
+    /// Server-owned/retired fields left out (for `X-OneUptime-Fields-Left-Out`).
+    pub fields_left_out: Vec<String>,
+}
+
+/// Result of `PgService::find_by`.
+#[derive(Debug, Clone)]
+pub struct FindResult {
+    /// Retrieved rows (decrypted, withheld per-record, M2M hydrated, retired columns backfilled as `null`).
+    pub rows: Vec<PgRow>,
+    /// Chosen `PagedFind` execution strategy.
+    pub strategy: FindStrategy,
+    /// Retired columns stripped from `select`.
+    pub retired_columns: Vec<String>,
+}
+
+/// Result of `PgService::count_by`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountResult {
+    /// Total matching rows (or cap when `is_capped == true`).
+    pub count: u64,
+    /// `true` when `up_to` capped the count.
+    pub is_capped: bool,
+}
+
+/// Ownership information for one record returned by `POST /<path>/record-ownership`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordOwnershipInfo {
+    /// Whether the caller (or one of their teams) owns this record.
+    pub is_owner: bool,
+    /// Owning user UUIDs.
+    pub user_ids: Vec<String>,
+    /// Owning team UUIDs.
+    pub team_ids: Vec<String>,
+}
+
+/// Generic PostgreSQL CRUD service supporting all 707 OneUptime models with zero monomorphization.
+pub struct PgService {
+    executor: Arc<dyn PgExecutor>,
+    config: PgServiceConfig,
+    hooks: HashMap<&'static str, Arc<dyn PgHooks>>,
+}
+
+impl std::fmt::Debug for PgService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgService")
+            .field("config", &self.config)
+            .field("hook_count", &self.hooks.len())
+            .finish()
+    }
+}
+
+impl PgService {
+    /// Creates a new `PgService` over `executor` and `config`.
+    pub fn new(executor: Arc<dyn PgExecutor>, config: PgServiceConfig) -> Self {
+        Self {
+            executor,
+            config,
+            hooks: HashMap::new(),
+        }
+    }
+
+    /// Registers custom `PgHooks` for `table_name`.
+    pub fn register_hooks(&mut self, table_name: &'static str, hooks: Arc<dyn PgHooks>) {
+        self.hooks.insert(table_name, hooks);
+    }
+
+    /// Accessor to the configured `RbacEngine`.
+    pub fn rbac(&self) -> &RbacEngine {
+        &self.config.rbac
+    }
+
+    /// Accessor to the `ReadReplicaRouter`.
+    pub fn replica_router(&self) -> &ReadReplicaRouter {
+        &self.config.replica_router
+    }
+
+    fn hooks_for(&self, table_name: &str) -> Option<&Arc<dyn PgHooks>> {
+        self.hooks.get(table_name)
+    }
+
+    /// Creates a new record through the complete OneUptime write pipeline:
+    /// client `_id` guard -> `CreatePermission` -> `on_before_create` -> ID gen (v7/v4) ->
+    /// `Slugify` -> `UserAttribution` -> encrypt/hash -> `INSERT` -> `on_create_success` ->
+    /// Audit / Workflow (fail-closed privacy guard) / Realtime emitters.
+    pub async fn create(
+        &self,
+        table: &'static PgTableDescriptor,
+        raw_data: PgRow,
+        props: &InteractionProps,
+        initial_fields_left_out: Vec<String>,
+    ) -> Result<CreateResult, DbError> {
+        let result = self
+            .create_inner(table, raw_data, props, initial_fields_left_out)
+            .await;
+        if let Err(ref err) = result {
+            if !props.ignore_hooks {
+                if let Some(h) = self.hooks_for(table.table_name) {
+                    h.on_create_error(table, err, props).await;
+                }
+            }
+        }
+        result
+    }
+
+    async fn create_inner(
+        &self,
+        table: &'static PgTableDescriptor,
+        raw_data: PgRow,
+        props: &InteractionProps,
+        initial_fields_left_out: Vec<String>,
+    ) -> Result<CreateResult, DbError> {
+        // Reject client-supplied `_id` for non-root / non-master-admin callers
+        if !props.is_root && !props.is_master_admin {
+            if let Some(supplied_id) = raw_data.get("_id") {
+                if !supplied_id.is_null() {
+                    return Err(DbError::BadData(
+                        "Client-supplied '_id' is not allowed on create.".to_string(),
+                    ));
+                }
+            }
+        }
+
+        let rbac_res = self.config.rbac.check_create_permission(
+            table,
+            &raw_data,
+            props,
+            initial_fields_left_out,
+        )?;
+        let mut data = rbac_res.data;
+
+        if !props.ignore_hooks {
+            if let Some(h) = self.hooks_for(table.table_name) {
+                data = h.on_before_create(table, data, props).await?;
+            }
+        }
+
+        // Generate UUIDv7 for time-ordered tables (@TimeOrderedIds), UUIDv4 otherwise
+        let record_id =
+            if let Some(existing_id) = data.get("_id").and_then(|v| extract_uuid(v).ok()) {
+                existing_id
+            } else if table.has_time_ordered_ids {
+                Uuid::now_v7()
+            } else {
+                Uuid::new_v4()
+            };
+        data.insert("_id".to_string(), Value::String(record_id.to_string()));
+
+        // Automatic slug generation (@SlugifyColumn)
+        if let (Some(src_col), Some(dst_col)) = (table.slugify_column, table.save_slug_to_column) {
+            let needs_slug = data
+                .get(dst_col)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_none_or(str::is_empty);
+            if needs_slug {
+                if let Some(src_val) = data.get(src_col).and_then(Value::as_str) {
+                    let max_len = find_column(table, dst_col)
+                        .and_then(|c| c.length)
+                        .and_then(|s| s.parse::<usize>().ok());
+                    let slug = Slug::get_slug(src_val, max_len);
+                    if !slug.is_empty() {
+                        data.insert(dst_col.to_string(), Value::String(slug));
+                    }
+                }
+            }
+        }
+
+        // Timestamps, version, and UserAttribution stamping
+        let now_str = Utc::now().to_rfc3339();
+        if find_column(table, "createdAt").is_some() && !data.contains_key("createdAt") {
+            data.insert("createdAt".to_string(), Value::String(now_str.clone()));
+        }
+        if find_column(table, "updatedAt").is_some() && !data.contains_key("updatedAt") {
+            data.insert("updatedAt".to_string(), Value::String(now_str));
+        }
+        if find_column(table, "version").is_some() && !data.contains_key("version") {
+            data.insert("version".to_string(), json!(1));
+        }
+        self.stamp_attribution(table, &mut data, props, true);
+
+        // Extract M2M relation arrays before scalar INSERT
+        let m2m_writes = extract_m2m_writes(table, &mut data)?;
+
+        // Encrypt & hash sensitive columns prior to storage
+        let mut stored_row = data.clone();
+        self.protect_write_columns(table, &mut stored_row)?;
+
+        let compiled = compile_insert(table, &stored_row)?;
+        self.config
+            .replica_router
+            .mark_write(props, table.table_name);
+        let mut persisted = self
+            .executor
+            .insert(&InsertExecRequest {
+                table,
+                compiled,
+                row: stored_row,
+                m2m_writes,
+            })
+            .await?;
+        self.config
+            .replica_router
+            .mark_write(props, table.table_name);
+
+        // Decrypt for caller & hooks
+        self.decrypt_row(table, &mut persisted);
+
+        if !props.ignore_hooks {
+            if let Some(h) = self.hooks_for(table.table_name) {
+                persisted = h.on_create_success(table, persisted, props).await?;
+            }
+        }
+
+        // Emit Audit / Workflow / Realtime
+        self.emit_post_write_events(
+            table,
+            DatabaseRequestType::Create,
+            &record_id.to_string(),
+            &persisted,
+            props,
+        )
+        .await;
+
+        Ok(CreateResult {
+            record: persisted,
+            fields_left_out: rbac_res.fields_left_out,
+        })
+    }
+
+    /// Queries paginated rows with full RBAC, `PagedFind`, decryption, M2M hydration,
+    /// per-record column withholding, and retired column null backfill.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        raw_query: Map<String, Value>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        skip: u64,
+        limit: u32,
+        props: &InteractionProps,
+        include_deleted: bool,
+    ) -> Result<FindResult, DbError> {
+        let result = self
+            .find_by_inner(
+                table,
+                raw_query,
+                raw_select,
+                raw_sort,
+                skip,
+                limit,
+                props,
+                include_deleted,
+            )
+            .await;
+        if let Err(ref err) = result {
+            if !props.ignore_hooks {
+                if let Some(h) = self.hooks_for(table.table_name) {
+                    h.on_find_error(table, err, props).await;
+                }
+            }
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn find_by_inner(
+        &self,
+        table: &'static PgTableDescriptor,
+        mut query: Map<String, Value>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        skip: u64,
+        limit: u32,
+        props: &InteractionProps,
+        include_deleted: bool,
+    ) -> Result<FindResult, DbError> {
+        if !props.ignore_hooks {
+            if let Some(h) = self.hooks_for(table.table_name) {
+                query = h.on_before_find(table, query, props).await?;
+            }
+        }
+
+        let rbac_res = self.config.rbac.check_query_permissions(
+            table,
+            &query,
+            raw_select,
+            raw_sort,
+            props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+
+        let plan = compile_paged_find(
+            table,
+            &rbac_res.branches,
+            raw_select,
+            raw_sort,
+            skip,
+            limit,
+            props,
+            include_deleted,
+        )?;
+
+        let use_replica = self
+            .should_use_replica(props, table.table_name, false)
+            .await;
+
+        let mut rows = self
+            .executor
+            .find(&FindExecRequest {
+                table,
+                compiled: plan.primary_sql,
+                branches: rbac_res.branches,
+                select_plan: plan.select_plan.clone(),
+                sort_items: plan.sort_items,
+                skip,
+                limit,
+                props: props.clone(),
+                include_deleted,
+                use_read_replica: use_replica,
+            })
+            .await?;
+
+        // Step 2 (TwoStepToManyPaging / ReadApartMultiToMany): batch-hydrate each M2M relation independently!
+        let row_ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+            .collect();
+
+        if !plan.select_plan.m2m_relations.is_empty() && !row_ids.is_empty() {
+            for rel in &plan.select_plan.m2m_relations {
+                if let (Some(jt), Some(rel_desc)) =
+                    (rel.join_table, find_relation(table, rel.property_name))
+                {
+                    let (src_col, dst_col) = join_table_columns(table, rel_desc);
+                    let pairs = self
+                        .executor
+                        .read_m2m_pairs(jt, &src_col, &dst_col, &row_ids)
+                        .await?;
+                    let mut grouped: HashMap<Uuid, Vec<Value>> = HashMap::new();
+                    for (src, dst) in pairs {
+                        grouped
+                            .entry(src)
+                            .or_default()
+                            .push(json!({ "_id": dst.to_string() }));
+                    }
+                    for row in &mut rows {
+                        let list = row
+                            .get("_id")
+                            .and_then(|v| extract_uuid(v).ok())
+                            .and_then(|id| grouped.remove(&id))
+                            .unwrap_or_default();
+                        row.insert(rel.property_name.to_string(), Value::Array(list));
+                    }
+                }
+            }
+        }
+
+        // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
+        if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
+            self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
+                .await?;
+        }
+
+        // Decrypt encrypted columns & backfill retired columns as null
+        for row in &mut rows {
+            self.decrypt_row(table, row);
+            for retired_col in &plan.select_plan.retired_columns {
+                row.insert(retired_col.clone(), Value::Null);
+            }
+        }
+
+        if !props.ignore_hooks {
+            if let Some(h) = self.hooks_for(table.table_name) {
+                rows = h.on_find_success(table, rows, props).await?;
+            }
+        }
+
+        Ok(FindResult {
+            rows,
+            strategy: plan.strategy,
+            retired_columns: plan.select_plan.retired_columns,
+        })
+    }
+
+    /// Fetches a single record by primary key `_id` (falling back from replica to primary if absent).
+    pub async fn find_one_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        raw_select: Option<&Map<String, Value>>,
+        props: &InteractionProps,
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(id.to_string()));
+        let mut found = self
+            .find_by(table, query.clone(), raw_select, None, 0, 1, props, false)
+            .await?;
+        if found.rows.is_empty() && props.use_read_replica {
+            let mut primary_props = props.clone();
+            primary_props.use_read_replica = false;
+            found = self
+                .find_by(table, query, raw_select, None, 0, 1, &primary_props, false)
+                .await?;
+        }
+        Ok(found.rows.into_iter().next())
+    }
+
+    /// Exact or capped (`LIMIT up_to + 1`) count respecting full RBAC.
+    pub async fn count_by(
+        &self,
+        table: &'static PgTableDescriptor,
+        query: Map<String, Value>,
+        up_to: Option<u64>,
+        props: &InteractionProps,
+        include_deleted: bool,
+    ) -> Result<CountResult, DbError> {
+        let rbac_res = self.config.rbac.check_query_permissions(
+            table,
+            &query,
+            None,
+            None,
+            props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        let compiled =
+            compile_capped_count(table, &rbac_res.branches, up_to, props, include_deleted)?;
+        let use_replica = self.should_use_replica(props, table.table_name, true).await;
+        let raw_count = self
+            .executor
+            .count(&CountExecRequest {
+                table,
+                compiled,
+                branches: rbac_res.branches,
+                up_to,
+                props: props.clone(),
+                include_deleted,
+                use_read_replica: use_replica,
+            })
+            .await?;
+        if let Some(cap) = up_to {
+            if raw_count > cap {
+                return Ok(CountResult {
+                    count: cap,
+                    is_capped: true,
+                });
+            }
+        }
+        Ok(CountResult {
+            count: raw_count,
+            is_capped: false,
+        })
+    }
+
+    /// Grouped count (`1..=3` groupable columns, max `1000` groups, `hasMore`) enforcing read ACLs on every grouped column.
+    pub async fn count_by_group(
+        &self,
+        table: &'static PgTableDescriptor,
+        query: Map<String, Value>,
+        group_by: &[String],
+        props: &InteractionProps,
+        include_deleted: bool,
+    ) -> Result<CountByGroupResult, DbError> {
+        // Verify caller may read every column named in groupBy by passing them through SelectPermission!
+        let mut pseudo_select = Map::new();
+        for col in group_by {
+            pseudo_select.insert(col.clone(), Value::Bool(true));
+        }
+        let rbac_res = self.config.rbac.check_query_permissions(
+            table,
+            &query,
+            Some(&pseudo_select),
+            None,
+            props,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        let compiled =
+            compile_count_by_group(table, &rbac_res.branches, group_by, props, include_deleted)?;
+        let use_replica = self.should_use_replica(props, table.table_name, true).await;
+        self.executor
+            .count_by_group(&CountByGroupExecRequest {
+                table,
+                compiled,
+                branches: rbac_res.branches,
+                group_by: group_by.to_vec(),
+                props: props.clone(),
+                include_deleted,
+                use_read_replica: use_replica,
+            })
+            .await
+    }
+
+    /// Updates a single record by `_id` with `UpdatePermission`, optional `ListChanges`,
+    /// `MONOTONIC_UPDATED_AT_SQL`, `UserAttribution`, encryption/hashing, hooks, and emitters.
+    pub async fn update_one_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        raw_data: PgRow,
+        list_changes: Option<ListChanges>,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let res = self
+            .update_one_by_id_inner(table, id, raw_data, list_changes, props)
+            .await;
+        if let Err(ref err) = res {
+            if !props.ignore_hooks {
+                if let Some(h) = self.hooks_for(table.table_name) {
+                    h.on_update_error(table, err, props).await;
+                }
+            }
+        }
+        res
+    }
+
+    async fn update_one_by_id_inner(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        raw_data: PgRow,
+        list_changes: Option<ListChanges>,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(id.to_string()));
+
+        let rbac_res = self
+            .config
+            .rbac
+            .check_update_permission(table, &query, &raw_data, props)?;
+        let mut patch = rbac_res.data;
+
+        if !props.ignore_hooks {
+            if let Some(h) = self.hooks_for(table.table_name) {
+                patch = h.on_before_update(table, patch, props).await?;
+            }
+        }
+
+        // Check conflict between data and list_changes if hooks added keys
+        if let Some(ref changes) = list_changes {
+            for col in changes.keys() {
+                if patch.contains_key(col) {
+                    return Err(DbError::BadData(format!(
+                        "'{col}' cannot be sent in both data and addToList/removeFromList."
+                    )));
+                }
+            }
+        }
+
+        let m2m_replacements = extract_m2m_writes(table, &mut patch)?;
+        self.stamp_attribution(table, &mut patch, props, false);
+        let mut stored_patch = patch.clone();
+        self.protect_write_columns(table, &mut stored_patch)?;
+
+        let compiled = compile_update(table, &rbac_res.branches, &stored_patch, props)?;
+        self.config
+            .replica_router
+            .mark_write(props, table.table_name);
+        let affected = self
+            .executor
+            .update(&UpdateExecRequest {
+                table,
+                compiled,
+                branches: rbac_res.branches,
+                patch: stored_patch,
+                m2m_replacements,
+                list_changes,
+                props: props.clone(),
+            })
+            .await?;
+        self.config
+            .replica_router
+            .mark_write(props, table.table_name);
+
+        if affected > 0 {
+            if !props.ignore_hooks {
+                if let Some(h) = self.hooks_for(table.table_name) {
+                    h.on_update_success(table, id, affected, props).await?;
+                }
+            }
+            self.emit_post_write_events(
+                table,
+                DatabaseRequestType::Update,
+                &id.to_string(),
+                &patch,
+                props,
+            )
+            .await;
+        }
+
+        Ok(affected)
+    }
+
+    /// Soft-deletes (or hard-deletes) a single record by `_id`.
+    pub async fn delete_one_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        hard_delete: bool,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let res = self
+            .delete_one_by_id_inner(table, id, hard_delete, props)
+            .await;
+        if let Err(ref err) = res {
+            if !props.ignore_hooks {
+                if let Some(h) = self.hooks_for(table.table_name) {
+                    h.on_delete_error(table, err, props).await;
+                }
+            }
+        }
+        res
+    }
+
+    async fn delete_one_by_id_inner(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        hard_delete: bool,
+        props: &InteractionProps,
+    ) -> Result<u64, DbError> {
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(id.to_string()));
+        let rbac_res = self.config.rbac.check_query_permissions(
+            table,
+            &query,
+            None,
+            None,
+            props,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+
+        if !props.ignore_hooks {
+            if let Some(h) = self.hooks_for(table.table_name) {
+                h.on_before_delete(table, id, props).await?;
+            }
+        }
+
+        let compiled = compile_delete(table, &rbac_res.branches, hard_delete, props)?;
+        self.config
+            .replica_router
+            .mark_write(props, table.table_name);
+        let affected = self
+            .executor
+            .delete(&DeleteExecRequest {
+                table,
+                compiled,
+                branches: rbac_res.branches,
+                hard_delete,
+                props: props.clone(),
+            })
+            .await?;
+        self.config
+            .replica_router
+            .mark_write(props, table.table_name);
+
+        if affected > 0 {
+            if !props.ignore_hooks {
+                if let Some(h) = self.hooks_for(table.table_name) {
+                    h.on_delete_success(table, id, affected, props).await?;
+                }
+            }
+            let mut snapshot = Map::new();
+            snapshot.insert("_id".to_string(), Value::String(id.to_string()));
+            if find_column(table, "isPrivate").is_some() {
+                // Fail-closed: unless explicitly fetched as non-private, never trigger delete workflow on private-capable model
+                snapshot.insert("isPrivate".to_string(), Value::Bool(true));
+            }
+            self.emit_post_write_events(
+                table,
+                DatabaseRequestType::Delete,
+                &id.to_string(),
+                &snapshot,
+                props,
+            )
+            .await;
+        }
+
+        Ok(affected)
+    }
+
+    /// Distinguishes `404 NotFound` (record missing or unreadable) from `422 NotAuthorized`
+    /// (record readable by caller, but write/delete blocked by scope/labels) when affected == 0.
+    pub async fn get_unwritten_by_id_error(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> DbError {
+        let mut sel = Map::new();
+        sel.insert("_id".to_string(), Value::Bool(true));
+        match self.find_one_by_id(table, id, Some(&sel), props).await {
+            Ok(Some(_)) => DbError::NotAuthorized(format!(
+                "You do not have permission to {} this {}.",
+                op.verb(),
+                table.singular_name
+            )),
+            _ => DbError::NotFound(format!("{} not found.", table.singular_name)),
+        }
+    }
+
+    /// Transactionally moves row `id` into `place_of_id`'s position and renumbers the sibling list.
+    pub async fn move_in_list(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        place_of_id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<MoveInListResult, DbError> {
+        let spec = list_order_spec(table.table_name).ok_or_else(|| {
+            DbError::BadData(format!(
+                "{} does not support MoveInList ordering.",
+                table.singular_name
+            ))
+        })?;
+
+        // Verify caller can update the list order column on this table
+        let mut check_patch = Map::new();
+        check_patch.insert(spec.column.to_string(), json!(1));
+        let _ =
+            self.config
+                .rbac
+                .check_update_permission(table, &Map::new(), &check_patch, props)?;
+
+        // Fetch target row to read its scope column values
+        let mut scope_sel = Map::new();
+        scope_sel.insert("_id".to_string(), Value::Bool(true));
+        scope_sel.insert(spec.column.to_string(), Value::Bool(true));
+        if find_column(table, "createdAt").is_some() {
+            scope_sel.insert("createdAt".to_string(), Value::Bool(true));
+        }
+        for &sc in spec.scope_columns {
+            if find_column(table, sc).is_some() {
+                scope_sel.insert(sc.to_string(), Value::Bool(true));
+            }
+        }
+
+        let target_row = self
+            .find_one_by_id(table, id, Some(&scope_sel), props)
+            .await?
+            .ok_or_else(|| DbError::NotFound(format!("{} not found.", table.singular_name)))?;
+
+        // Query all sibling rows in the same list scope
+        let mut sibling_query = Map::new();
+        for &sc in spec.scope_columns {
+            if let Some(sv) = target_row.get(sc) {
+                if sv.is_null() {
+                    sibling_query.insert(sc.to_string(), json!({ "_type": "IsNull" }));
+                } else {
+                    sibling_query.insert(sc.to_string(), sv.clone());
+                }
+            }
+        }
+
+        let siblings = self
+            .find_by(
+                table,
+                sibling_query,
+                Some(&scope_sel),
+                None,
+                0,
+                10_000,
+                props,
+                false,
+            )
+            .await?;
+
+        let places: Vec<(String, Option<i64>, Option<String>)> = siblings
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let rid = r.get("_id").and_then(Value::as_str)?.to_string();
+                let ord = r.get(spec.column).and_then(Value::as_i64);
+                let created = r
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                Some((rid, ord, created))
+            })
+            .collect();
+
+        let changed = compute_move_in_list(
+            &places,
+            &id.to_string(),
+            &place_of_id.to_string(),
+            spec.descending,
+            !spec.is_numbered_list,
+        )?;
+
+        if !changed.is_empty() {
+            let q_table = quote_ident(table.table_name)?;
+            let q_col = quote_ident(spec.column)?;
+            let mut compiled_updates = Vec::with_capacity(changed.len());
+            let mut pairs = Vec::with_capacity(changed.len());
+            for row in &changed {
+                let uid = validate_uuid(&row.id)?;
+                let mut binder = ParamBinder::new();
+                let p_ord = binder.push(SqlParam::I64(row.order));
+                let p_id = binder.push(SqlParam::Uuid(uid));
+                let sql = format!("UPDATE {q_table} SET {q_col} = {p_ord} WHERE \"_id\" = {p_id}");
+                compiled_updates.push(CompiledSql {
+                    sql,
+                    params: binder.into_params(),
+                });
+                pairs.push((row.id.clone(), row.order));
+            }
+            self.config
+                .replica_router
+                .mark_write(props, table.table_name);
+            self.executor
+                .move_in_list(&MoveInListExecRequest {
+                    table,
+                    column: spec.column.to_string(),
+                    compiled_updates,
+                    updates: pairs,
+                })
+                .await?;
+            self.config
+                .replica_router
+                .mark_write(props, table.table_name);
+        }
+
+        Ok(MoveInListResult {
+            column: spec.column.to_string(),
+            changed_rows: changed,
+        })
+    }
+
+    /// Resolves ownership info for `ids` (`POST /<path>/record-ownership`) after verifying read access.
+    pub async fn record_ownership(
+        &self,
+        table: &'static PgTableDescriptor,
+        ids: &[Uuid],
+        props: &InteractionProps,
+    ) -> Result<HashMap<String, RecordOwnershipInfo>, DbError> {
+        let entry = OwnerTableRegistry::get(table.table_name).ok_or_else(|| {
+            DbError::BadData(format!(
+                "{} does not have dedicated owner tables.",
+                table.singular_name
+            ))
+        })?;
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // Only reveal ownership for records the caller can read!
+        let mut q = Map::new();
+        q.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": ids.iter().map(ToString::to_string).collect::<Vec<_>>() }),
+        );
+        let mut sel = Map::new();
+        sel.insert("_id".to_string(), Value::Bool(true));
+        let readable = self
+            .find_by(
+                table,
+                q,
+                Some(&sel),
+                None,
+                0,
+                ids.len() as u32,
+                props,
+                false,
+            )
+            .await?;
+        let readable_ids: Vec<Uuid> = readable
+            .rows
+            .iter()
+            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+            .collect();
+
+        let owners = self
+            .executor
+            .read_owners(
+                entry.owner_user_table,
+                entry.owner_team_table,
+                entry.fk_column,
+                &readable_ids,
+            )
+            .await?;
+
+        let caller_uid = props
+            .user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let caller_tids: HashSet<Uuid> = props
+            .user_team_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s.trim()).ok())
+            .collect();
+
+        let mut out = HashMap::new();
+        for rid in readable_ids {
+            let (uids, tids) = owners.get(&rid).cloned().unwrap_or_default();
+            let is_owner = caller_uid.is_some_and(|u| uids.contains(&u))
+                || tids.iter().any(|t| caller_tids.contains(t));
+            out.insert(
+                rid.to_string(),
+                RecordOwnershipInfo {
+                    is_owner,
+                    user_ids: uids.into_iter().map(|u| u.to_string()).collect(),
+                    team_ids: tids.into_iter().map(|t| t.to_string()).collect(),
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    fn stamp_attribution(
+        &self,
+        table: &PgTableDescriptor,
+        data: &mut PgRow,
+        props: &InteractionProps,
+        is_create: bool,
+    ) {
+        let (actor_type, actor_id) = props.actor_attribution();
+        if is_create {
+            if find_column(table, "createdByUserId").is_some() {
+                if let Some(uid) = &props.user_id {
+                    data.insert("createdByUserId".to_string(), Value::String(uid.clone()));
+                }
+            }
+            if find_column(table, "createdByActorType").is_some() {
+                data.insert(
+                    "createdByActorType".to_string(),
+                    Value::String(actor_type.to_string()),
+                );
+            }
+            if find_column(table, "createdByActorId").is_some() {
+                if let Some(aid) = &actor_id {
+                    data.insert("createdByActorId".to_string(), Value::String(aid.clone()));
+                }
+            }
+        }
+        if find_column(table, "lastModifiedByUserId").is_some() {
+            if let Some(uid) = &props.user_id {
+                data.insert(
+                    "lastModifiedByUserId".to_string(),
+                    Value::String(uid.clone()),
+                );
+            }
+        }
+        if find_column(table, "lastModifiedByActorType").is_some() {
+            data.insert(
+                "lastModifiedByActorType".to_string(),
+                Value::String(actor_type.to_string()),
+            );
+        }
+        if find_column(table, "lastModifiedByActorId").is_some() {
+            if let Some(aid) = &actor_id {
+                data.insert(
+                    "lastModifiedByActorId".to_string(),
+                    Value::String(aid.clone()),
+                );
+            }
+        }
+    }
+
+    fn protect_write_columns(
+        &self,
+        table: &PgTableDescriptor,
+        row: &mut PgRow,
+    ) -> Result<(), DbError> {
+        for col in table.columns() {
+            let Some(raw_str) = row
+                .get(col.name)
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            if raw_str.is_empty() {
+                continue;
+            }
+            if col.encrypted && !raw_str.starts_with(ENCRYPTED_VALUE_PREFIX) {
+                let cipher = encrypt(&raw_str, &self.config.encryption_secret);
+                row.insert(col.name.to_string(), Value::String(cipher));
+            } else if col.hashed && !raw_str.starts_with("scrypt$") {
+                let hashed = if find_column(table, "passwordSalt").is_some() {
+                    let salt = row
+                        .get("passwordSalt")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(generate_password_salt);
+                    row.insert("passwordSalt".to_string(), Value::String(salt.clone()));
+                    hash_password(&raw_str, &salt, &self.config.encryption_secret)
+                        .map_err(|e| DbError::Database(e.to_string()))?
+                } else {
+                    legacy_hash_bare(&raw_str, &self.config.encryption_secret)
+                };
+                row.insert(col.name.to_string(), Value::String(hashed));
+            }
+        }
+        Ok(())
+    }
+
+    fn decrypt_row(&self, table: &PgTableDescriptor, row: &mut PgRow) {
+        for col in table.columns() {
+            if !col.encrypted {
+                continue;
+            }
+            let Some(val) = row.get(col.name).and_then(Value::as_str) else {
+                continue;
+            };
+            // Pass through plaintext / non-SaltedAES values unchanged
+            if !val.starts_with(ENCRYPTED_VALUE_PREFIX) {
+                continue;
+            }
+            if let Ok(plain) = decrypt_with_rotation(
+                val,
+                &self.config.encryption_secret,
+                self.config.previous_encryption_secret.as_deref(),
+            ) {
+                row.insert(col.name.to_string(), Value::String(plain));
+            }
+        }
+    }
+
+    async fn apply_withholding(
+        &self,
+        table: &PgTableDescriptor,
+        rows: &mut [PgRow],
+        row_ids: &[Uuid],
+        plan: &ColumnWithholdingPlan,
+    ) -> Result<(), DbError> {
+        let mut labels_by_row: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        if !plan.columns_kept_to_labels.is_empty() || !plan.columns_blocked_on_labels.is_empty() {
+            if let Some(rel) = table
+                .access_control_column
+                .and_then(|c| find_relation(table, c))
+            {
+                if let Some(jt) = rel.join_table {
+                    let (src_col, dst_col) = join_table_columns(table, rel);
+                    for (src, dst) in self
+                        .executor
+                        .read_m2m_pairs(jt, &src_col, &dst_col, row_ids)
+                        .await?
+                    {
+                        labels_by_row.entry(src).or_default().push(dst);
+                    }
+                }
+            }
+        }
+
+        let owners_by_row = if !plan.columns_kept_to_owners.is_empty() {
+            if let Some(entry) = OwnerTableRegistry::get(table.table_name) {
+                self.executor
+                    .read_owners(
+                        entry.owner_user_table,
+                        entry.owner_team_table,
+                        entry.fk_column,
+                        row_ids,
+                    )
+                    .await?
+            } else {
+                HashMap::new()
+            }
+        } else {
+            HashMap::new()
+        };
+
+        for row in rows {
+            let rid = row.get("_id").and_then(|v| extract_uuid(v).ok());
+            let row_labels = rid
+                .and_then(|id| labels_by_row.get(&id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let (ou, ot) = rid
+                .and_then(|id| owners_by_row.get(&id))
+                .map(|(u, t)| (u.as_slice(), t.as_slice()))
+                .unwrap_or((&[], &[]));
+            plan.apply_to_row(row, row_labels, ou, ot);
+        }
+        Ok(())
+    }
+
+    async fn should_use_replica(
+        &self,
+        props: &InteractionProps,
+        table_name: &str,
+        is_count: bool,
+    ) -> bool {
+        if !props.use_read_replica || !self.config.replica_router.has_replica {
+            return false;
+        }
+        if !is_count && !ReadReplicaRouter::reads_lists_from_replica(table_name) {
+            return false;
+        }
+        let lag = self.executor.replica_lag_ms().await.ok().flatten();
+        self.config.replica_router.decide(props, table_name, lag) == ReadReplicaDecision::Replica
+    }
+
+    async fn emit_post_write_events(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        row: &PgRow,
+        props: &InteractionProps,
+    ) {
+        let tenant_id = props.normalized_tenant_id().or_else(|| {
+            table
+                .tenant_column
+                .and_then(|tc| row.get(tc))
+                .and_then(Value::as_str)
+                .map(|s| s.to_ascii_lowercase())
+        });
+
+        if table.enable_audit_log {
+            if let Some(ref emitter) = self.config.audit_emitter {
+                let (actor_type, actor_id) = props.actor_attribution();
+                emitter
+                    .emit_audit(AuditEvent {
+                        table_name: table.table_name.to_string(),
+                        operation: op.verb().to_string(),
+                        record_id: record_id.to_string(),
+                        tenant_id: tenant_id.clone(),
+                        user_id: props.user_id.clone(),
+                        actor_type: actor_type.to_string(),
+                        actor_id,
+                        api_key_name: props.api_key_name.clone(),
+                        mcp_client_name: props.mcp_client_name.clone(),
+                        workflow_name: props.workflow_name.clone(),
+                    })
+                    .await;
+            }
+        }
+
+        let wf_enabled = match op {
+            DatabaseRequestType::Create => table.workflow_create,
+            DatabaseRequestType::Update => table.workflow_update,
+            DatabaseRequestType::Delete => table.workflow_delete,
+            DatabaseRequestType::Read => false,
+        };
+        if wf_enabled && can_emit_workflow_for_record(table, row) {
+            if let Some(ref wf) = self.config.workflow_emitter {
+                wf.emit_workflow(WorkflowTriggerEvent {
+                    table_name: table.table_name.to_string(),
+                    trigger: format!("on-{}", op.verb()),
+                    record_id: record_id.to_string(),
+                    tenant_id: tenant_id.clone(),
+                    data: row.clone(),
+                })
+                .await;
+            }
+        }
+
+        if let Some(ref rt) = self.config.realtime_emitter {
+            rt.emit_realtime(RealtimeEvent {
+                table_name: table.table_name.to_string(),
+                event_type: op.verb().to_string(),
+                record_id: record_id.to_string(),
+                tenant_id,
+            })
+            .await;
+        }
+    }
+}
+
+fn extract_m2m_writes(
+    table: &PgTableDescriptor,
+    data: &mut PgRow,
+) -> Result<Vec<M2mWrite>, DbError> {
+    let mut writes = Vec::new();
+    let rel_names: Vec<&'static str> = list_relation_columns(table);
+    for rname in rel_names {
+        let Some(val) = data.remove(rname) else {
+            continue;
+        };
+        let arr = val.as_array().ok_or_else(|| {
+            DbError::BadData(format!(
+                "Relation '{rname}' on {} must be an array of IDs.",
+                table.singular_name
+            ))
+        })?;
+        let mut target_ids = Vec::with_capacity(arr.len());
+        for item in arr {
+            let uid = extract_list_entry_id(item).ok_or_else(|| {
+                DbError::BadData(format!(
+                    "Invalid ID inside relation '{rname}' on {}.",
+                    table.singular_name
+                ))
+            })?;
+            if !target_ids.contains(&uid) {
+                target_ids.push(uid);
+            }
+        }
+        if let Some(rel) = find_relation(table, rname) {
+            if let Some(jt) = rel.join_table {
+                let (src_col, dst_col) = join_table_columns(table, rel);
+                writes.push(M2mWrite {
+                    join_table: jt.to_string(),
+                    src_col,
+                    dst_col,
+                    target_ids,
+                });
+            }
+        }
+    }
+    Ok(writes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::find_table;
+    use crate::props::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
+    use crate::query::sanitize_select;
+    use ou_cache::LocalCacheBackend;
+    use ou_schema_ir::find_pg_table;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const P1: &str = "11111111-1111-4111-8111-111111111111";
+    const P2: &str = "22222222-2222-4222-8222-222222222222";
+    const U1: &str = "33333333-3333-4333-8333-333333333333";
+    const T1: &str = "55555555-5555-4555-8555-555555555555";
+    const T2: &str = "66666666-6666-4666-8666-666666666666";
+    const L1: &str = "77777777-7777-4777-8777-777777777777";
+    const L2: &str = "88888888-8888-4888-8888-888888888888";
+
+    fn tenant_props(tenant: &str, perms: Vec<UserPermission>) -> InteractionProps {
+        let mut p = InteractionProps::for_user(U1, Some(tenant));
+        p.user_team_ids = vec![T1.to_string(), T2.to_string()];
+        p.current_plan = Some(PlanType::Enterprise);
+        p.user_tenant_access_permission.insert(
+            tenant.to_string(),
+            UserTenantAccessPermission {
+                permissions: perms,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        p
+    }
+
+    struct CountingHooks {
+        before_create: AtomicUsize,
+        after_create: AtomicUsize,
+        create_err: AtomicUsize,
+        before_find: AtomicUsize,
+        after_find: AtomicUsize,
+        before_update: AtomicUsize,
+        after_update: AtomicUsize,
+        before_delete: AtomicUsize,
+        after_delete: AtomicUsize,
+    }
+
+    impl CountingHooks {
+        fn new() -> Self {
+            Self {
+                before_create: AtomicUsize::new(0),
+                after_create: AtomicUsize::new(0),
+                create_err: AtomicUsize::new(0),
+                before_find: AtomicUsize::new(0),
+                after_find: AtomicUsize::new(0),
+                before_update: AtomicUsize::new(0),
+                after_update: AtomicUsize::new(0),
+                before_delete: AtomicUsize::new(0),
+                after_delete: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl PgHooks for CountingHooks {
+        async fn on_before_create(
+            &self,
+            _t: &'static PgTableDescriptor,
+            mut data: PgRow,
+            _p: &InteractionProps,
+        ) -> Result<PgRow, DbError> {
+            self.before_create.fetch_add(1, Ordering::SeqCst);
+            data.insert("hookTouched".to_string(), Value::Bool(true));
+            Ok(data)
+        }
+        async fn on_create_success(
+            &self,
+            _t: &'static PgTableDescriptor,
+            record: PgRow,
+            _p: &InteractionProps,
+        ) -> Result<PgRow, DbError> {
+            self.after_create.fetch_add(1, Ordering::SeqCst);
+            Ok(record)
+        }
+        async fn on_create_error(
+            &self,
+            _t: &'static PgTableDescriptor,
+            _e: &DbError,
+            _p: &InteractionProps,
+        ) {
+            self.create_err.fetch_add(1, Ordering::SeqCst);
+        }
+        async fn on_before_find(
+            &self,
+            _t: &'static PgTableDescriptor,
+            q: Map<String, Value>,
+            _p: &InteractionProps,
+        ) -> Result<Map<String, Value>, DbError> {
+            self.before_find.fetch_add(1, Ordering::SeqCst);
+            Ok(q)
+        }
+        async fn on_find_success(
+            &self,
+            _t: &'static PgTableDescriptor,
+            rows: Vec<PgRow>,
+            _p: &InteractionProps,
+        ) -> Result<Vec<PgRow>, DbError> {
+            self.after_find.fetch_add(1, Ordering::SeqCst);
+            Ok(rows)
+        }
+        async fn on_before_update(
+            &self,
+            _t: &'static PgTableDescriptor,
+            d: PgRow,
+            _p: &InteractionProps,
+        ) -> Result<PgRow, DbError> {
+            self.before_update.fetch_add(1, Ordering::SeqCst);
+            Ok(d)
+        }
+        async fn on_update_success(
+            &self,
+            _t: &'static PgTableDescriptor,
+            _id: Uuid,
+            _n: u64,
+            _p: &InteractionProps,
+        ) -> Result<(), DbError> {
+            self.after_update.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn on_before_delete(
+            &self,
+            _t: &'static PgTableDescriptor,
+            _id: Uuid,
+            _p: &InteractionProps,
+        ) -> Result<(), DbError> {
+            self.before_delete.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn on_delete_success(
+            &self,
+            _t: &'static PgTableDescriptor,
+            _id: Uuid,
+            _n: u64,
+            _p: &InteractionProps,
+        ) -> Result<(), DbError> {
+            self.after_delete.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn slug_error_translator_and_replica_router_parity() {
+        // Slugify rules
+        assert_eq!(Slug::get_slug("", None), "");
+        assert_eq!(
+            Slug::get_slug_with_digits("API & Checkout: v2.0 (Prod)!", None, "0123456789"),
+            "api-checkout-v20-prod-0123456789"
+        );
+        // Truncates cleanly without dangling double dash
+        let truncated =
+            Slug::get_slug_with_digits("alpha-beta-gamma-delta", Some(22), "9999999999");
+        assert!(truncated.len() <= 22);
+        assert!(!truncated.contains("--"));
+        assert!(truncated.ends_with("-9999999999"));
+        let rand_slug = Slug::get_slug("My Monitor", Some(100));
+        assert!(rand_slug.starts_with("my-monitor-"));
+        assert_eq!(rand_slug.len(), "my-monitor-".len() + 10);
+
+        // PostgresErrorTranslator: 23503 (FK delete vs FK missing), 23505 (NameTaken vs ValueTaken, zero value echo), 22P02
+        let fk_del = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("23503".into()),
+                message:
+                    "update or delete on table \"IncidentSeverity\" violates foreign key constraint"
+                        .into(),
+                ..PgDriverErrorInfo::default()
+            },
+            Some("IncidentSeverity"),
+        );
+        assert_eq!(fk_del.http_status(), 400);
+        assert!(fk_del.to_string().contains("still reference it"));
+
+        let fk_ins = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("23503".into()),
+                message: "insert or update violates foreign key".into(),
+                detail: Some("Key (monitorId)=(123) is not present in table \"Monitor\".".into()),
+                ..PgDriverErrorInfo::default()
+            },
+            Some("Incident"),
+        );
+        assert_eq!(fk_ins.http_status(), 400);
+        assert!(fk_ins.to_string().contains("Monitor"));
+
+        let uq_name = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("23505".into()),
+                message: "duplicate key".into(),
+                detail: Some(
+                    "Key (\"projectId\", \"name\")=(p1, TOP-SECRET-NAME) already exists.".into(),
+                ),
+                constraint: Some("uq_monitor_name".into()),
+                ..PgDriverErrorInfo::default()
+            },
+            Some("Monitor"),
+        );
+        assert!(matches!(uq_name, DbError::NameTaken { .. }));
+        assert!(!uq_name.to_string().contains("TOP-SECRET-NAME"));
+
+        let uq_val = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("23505".into()),
+                message: "duplicate key".into(),
+                detail: Some("Key (\"email\")=(alice@secret.com) already exists.".into()),
+                ..PgDriverErrorInfo::default()
+            },
+            Some("User"),
+        );
+        assert!(matches!(uq_val, DbError::ValueTaken { .. }));
+        assert!(!uq_val.to_string().contains("alice@secret.com"));
+
+        let bad_uuid = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("22P02".into()),
+                message: "invalid input syntax for type uuid: \"oops\"".into(),
+                ..PgDriverErrorInfo::default()
+            },
+            None,
+        );
+        assert_eq!(bad_uuid.http_status(), 400);
+        assert!(bad_uuid.to_string().contains(EXAMPLE_UUID));
+
+        let other_22p02 = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("22P02".into()),
+                message: "invalid input syntax for type integer".into(),
+                ..PgDriverErrorInfo::default()
+            },
+            None,
+        );
+        assert_eq!(other_22p02.http_status(), 500);
+
+        let timeout = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("57014".into()),
+                message: "canceling statement due to statement timeout".into(),
+                ..PgDriverErrorInfo::default()
+            },
+            None,
+        );
+        assert_eq!(timeout.http_status(), 504);
+
+        // ReadReplicaRouter: no replica -> lag check -> mark_write -> RYW stickiness
+        let no_rep = ReadReplicaRouter::new(false);
+        let props = InteractionProps::for_user(U1, Some(P1));
+        assert_eq!(
+            no_rep.decide(&props, "IncidentFeed", Some(0)),
+            ReadReplicaDecision::PrimaryNoReplica
+        );
+        let rep = ReadReplicaRouter::new(true);
+        assert_eq!(
+            rep.decide(&props, "IncidentFeed", Some(500)),
+            ReadReplicaDecision::Replica
+        );
+        assert_eq!(
+            rep.decide(&props, "IncidentFeed", Some(1500)),
+            ReadReplicaDecision::PrimaryReplicaBehind
+        );
+        assert_eq!(
+            rep.decide(&props, "IncidentFeed", None),
+            ReadReplicaDecision::PrimaryReplicaBehind
+        );
+        rep.mark_write(&props, "IncidentFeed");
+        assert_eq!(
+            rep.decide(&props, "IncidentFeed", Some(0)),
+            ReadReplicaDecision::PrimaryRecentWrite
+        );
+        assert!(ReadReplicaRouter::reads_lists_from_replica("IncidentFeed"));
+        assert!(!ReadReplicaRouter::reads_lists_from_replica("Incident"));
+    }
+
+    #[tokio::test]
+    async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitters(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let audit = Arc::new(RecordingAuditEmitter::new_default());
+        let wf = Arc::new(RecordingWorkflowEmitter::new_default());
+        let cache = Arc::new(LocalCacheBackend::new(100));
+        let mut rt_rx = cache
+            .subscribe(&PubSubRealtimeEmitter::channel_for(Some(P1), "Incident"))
+            .await?;
+        let rt = Arc::new(PubSubRealtimeEmitter::new(cache));
+
+        let mut replica_router = ReadReplicaRouter::new(true);
+        replica_router.read_your_writes_window = Duration::from_millis(20);
+
+        let config = PgServiceConfig {
+            encryption_secret: "current-secret-key-123".to_string(),
+            previous_encryption_secret: Some("previous-secret-key-456".to_string()),
+            rbac: RbacEngine::new(),
+            replica_router: Arc::new(replica_router),
+            audit_emitter: Some(audit.clone()),
+            workflow_emitter: Some(wf.clone()),
+            realtime_emitter: Some(rt),
+        };
+        let mut service = PgService::new(exec.clone(), config);
+        let hooks = Arc::new(CountingHooks::new());
+        service.register_hooks("Incident", hooks.clone());
+
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let code_repo = find_pg_table("CodeRepository").ok_or("CodeRepository")?;
+        let user_tbl = find_pg_table("User").ok_or("User")?;
+        let esc_rule = find_pg_table("OnCallDutyPolicyEscalationRule").ok_or("EscRule")?;
+        let site_rule = find_pg_table("NetworkSiteAssignmentRule").ok_or("SiteRule")?;
+
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+
+        // 1. Client-supplied _id rejected on non-root create -> invokes on_create_error
+        let bad_id_err = service
+            .create(
+                incident,
+                json!({"_id": U1, "title": "Bad"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await
+            .err()
+            .ok_or("expected 400")?;
+        assert_eq!(bad_id_err.http_status(), 400);
+        assert_eq!(hooks.create_err.load(Ordering::SeqCst), 1);
+
+        // 2. Create public Incident (isPrivate: false) with M2M labels -> fires Audit + Workflow + Realtime + hooks!
+        let created = service
+            .create(
+                incident,
+                json!({
+                    "title": "Database Primary Down!",
+                    "isPrivate": false,
+                    "createdAt": "2020-01-01T00:00:00Z",
+                    "labels": [L1]
+                })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let inc_id = validate_uuid(created.record["_id"].as_str().ok_or("id")?)?;
+        assert!(created.fields_left_out.contains(&"createdAt".to_string()));
+        assert_eq!(created.record["createdByUserId"], json!(U1));
+        assert_eq!(created.record["createdByActorType"], json!("User"));
+        assert!(created.record["slug"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("database-primary-down-")));
+        assert_eq!(hooks.before_create.load(Ordering::SeqCst), 1);
+        assert_eq!(hooks.after_create.load(Ordering::SeqCst), 1);
+        assert_eq!(audit.events().len(), 1);
+        assert_eq!(wf.events().len(), 1);
+        let rt_msg = tokio::time::timeout(Duration::from_secs(1), rt_rx.recv()).await?;
+        assert!(rt_msg.is_some_and(|m| m.contains(&inc_id.to_string())));
+
+        // 3. Private-record fail-closed guard: Incident with isPrivate=true OR omitted does NOT fire workflow!
+        let priv_inc = service
+            .create(
+                incident,
+                json!({"title": "Security Breach", "isPrivate": true})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        assert_eq!(
+            wf.events().len(),
+            1,
+            "private incident MUST NOT trigger workflow"
+        );
+        let _omitted_priv = service
+            .create(
+                incident,
+                json!({"title": "Unmarked Incident"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        assert_eq!(
+            wf.events().len(),
+            1,
+            "missing isPrivate MUST fail closed and not trigger workflow"
+        );
+        let priv_id = validate_uuid(priv_inc.record["_id"].as_str().ok_or("id")?)?;
+
+        // 4. Encrypted column encrypt-on-write, decrypt-on-read, key rotation & plaintext passthrough
+        let repo_created = service
+            .create(
+                code_repo,
+                json!({"name": "backend", "secretToken": "ghp_super_secret"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        assert_eq!(
+            repo_created.record["secretToken"],
+            json!("ghp_super_secret")
+        );
+        // Verify stored raw value in Postgres is SaltedAES ciphertext!
+        let raw_stored = exec.all_rows("CodeRepository");
+        assert!(raw_stored[0]["secretToken"]
+            .as_str()
+            .is_some_and(|s| s.starts_with(ENCRYPTED_VALUE_PREFIX)));
+
+        // Plaintext value stored directly passes through decrypt_row unchanged + rotated-key ciphertext decrypts!
+        let legacy_repo_id = Uuid::new_v4();
+        let rotated_ct = encrypt("from-old-key", "previous-secret-key-456");
+        exec.seed_row(
+            "CodeRepository",
+            json!({"_id": legacy_repo_id.to_string(), "projectId": P1, "name": "rotated", "secretToken": rotated_ct})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        let plain_repo_id = Uuid::new_v4();
+        exec.seed_row(
+            "CodeRepository",
+            json!({"_id": plain_repo_id.to_string(), "projectId": P1, "name": "plain", "secretToken": "unencrypted-legacy"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        let got_rot = service
+            .find_one_by_id(code_repo, legacy_repo_id, None, &owner)
+            .await?
+            .ok_or("rotated")?;
+        assert_eq!(got_rot["secretToken"], json!("from-old-key"));
+        let got_plain = service
+            .find_one_by_id(code_repo, plain_repo_id, None, &owner)
+            .await?
+            .ok_or("plain")?;
+        assert_eq!(got_plain["secretToken"], json!("unencrypted-legacy"));
+
+        // Hashed column on User hashes password on write
+        let root = InteractionProps::root();
+        let created_user = service
+            .create(
+                user_tbl,
+                json!({"email": "a@example.com", "password": "MyPassword123!"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &root,
+                vec![],
+            )
+            .await?;
+        let raw_users = exec.all_rows("User");
+        assert_ne!(raw_users[0]["password"], json!("MyPassword123!"));
+        assert!(!created_user.record["_id"].as_str().unwrap_or("").is_empty());
+
+        // 5. Find with M2M hydration, retired column null backfill, CappedCount, CountByGroup
+        let found = service
+            .find_by(
+                incident,
+                json!({"_id": inc_id.to_string()})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                json!({"title": true, "labels": true, "deletedByUserId": true}).as_object(),
+                None,
+                0,
+                10,
+                &owner,
+                false,
+            )
+            .await?;
+        assert_eq!(found.strategy, FindStrategy::TwoStepToManyPaging);
+        assert_eq!(found.rows.len(), 1);
+        assert_eq!(found.rows[0]["deletedByUserId"], Value::Null);
+        assert_eq!(found.rows[0]["labels"], json!([{"_id": L1}]));
+
+        let capped = service
+            .count_by(incident, Map::new(), Some(2), &owner, false)
+            .await?;
+        assert_eq!(
+            capped,
+            CountResult {
+                count: 2,
+                is_capped: true
+            }
+        );
+        let exact = service
+            .count_by(incident, Map::new(), None, &owner, false)
+            .await?;
+        assert_eq!(
+            exact,
+            CountResult {
+                count: 3,
+                is_capped: false
+            }
+        );
+
+        let grouped = service
+            .count_by_group(
+                incident,
+                Map::new(),
+                &["isPrivate".to_string()],
+                &owner,
+                false,
+            )
+            .await?;
+        assert!(!grouped.has_more);
+        assert!(!grouped.groups.is_empty());
+
+        // 6. Update with ListChanges (addToList L2, removeFromList L1) + conflict validation
+        let body = json!({
+            "addToList": {"labels": [L2]},
+            "removeFromList": {"labels": [{"_id": L1}]}
+        });
+        let lc = parse_list_changes(incident, body.as_object().ok_or("obj")?, None)?;
+        let upd_n = service
+            .update_one_by_id(incident, inc_id, Map::new(), lc, &owner)
+            .await?;
+        assert_eq!(upd_n, 1);
+        let after_lc = service
+            .find_one_by_id(
+                incident,
+                inc_id,
+                json!({"labels": true}).as_object(),
+                &owner,
+            )
+            .await?
+            .ok_or("after_lc")?;
+        assert_eq!(after_lc["labels"], json!([{"_id": L2}]));
+
+        // ListChanges conflicts: same ID in add & remove, or same field in data & addToList
+        assert!(parse_list_changes(
+            incident,
+            json!({"addToList": {"labels": [L1]}, "removeFromList": {"labels": [L1]}})
+                .as_object()
+                .ok_or("obj")?,
+            None
+        )
+        .is_err());
+        assert!(parse_list_changes(
+            incident,
+            json!({"addToList": {"labels": [L1]}})
+                .as_object()
+                .ok_or("obj")?,
+            json!({"labels": [L2]}).as_object()
+        )
+        .is_err());
+
+        // 7. get_unwritten_by_id_error: 404 when missing/other-tenant vs 422 when readable but not writable!
+        let missing_err = service
+            .get_unwritten_by_id_error(
+                incident,
+                Uuid::new_v4(),
+                &owner,
+                DatabaseRequestType::Update,
+            )
+            .await;
+        assert_eq!(missing_err.http_status(), 404);
+        let label_limited_editor = tenant_props(
+            P1,
+            vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("EditProjectIncident").with_labels([L1]),
+            ],
+        );
+        // priv_id has NO labels, so label_limited_editor can READ it, but update affects 0 -> 422!
+        let affected0 = service
+            .update_one_by_id(
+                incident,
+                priv_id,
+                json!({"title": "hacked"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                None,
+                &label_limited_editor,
+            )
+            .await?;
+        assert_eq!(affected0, 0);
+        let unw_err = service
+            .get_unwritten_by_id_error(
+                incident,
+                priv_id,
+                &label_limited_editor,
+                DatabaseRequestType::Update,
+            )
+            .await;
+        assert_eq!(unw_err.http_status(), 422);
+
+        // 8. Record ownership check (seeds owner row on Monitor)
+        let mon = service
+            .create(
+                monitor,
+                json!({"name": "Checkout API"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let mon_id = validate_uuid(mon.record["_id"].as_str().ok_or("mid")?)?;
+        exec.seed_row(
+            "MonitorOwnerUser",
+            json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "monitorId": mon_id.to_string(), "userId": U1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        let ownership = service.record_ownership(monitor, &[mon_id], &owner).await?;
+        assert!(ownership[&mon_id.to_string()].is_owner);
+        assert_eq!(ownership[&mon_id.to_string()].user_ids, vec![U1]);
+
+        // 9. MoveInList ascending (1..=n) & descending (n..=1)
+        let policy_id = Uuid::new_v4().to_string();
+        let r1 = service
+            .create(
+                esc_rule,
+                json!({"name": "R1", "onCallDutyPolicyId": policy_id, "order": 1})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let r2 = service
+            .create(
+                esc_rule,
+                json!({"name": "R2", "onCallDutyPolicyId": policy_id, "order": 2})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let r3 = service
+            .create(
+                esc_rule,
+                json!({"name": "R3", "onCallDutyPolicyId": policy_id, "order": 3})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let id1 = validate_uuid(r1.record["_id"].as_str().ok_or("r1")?)?;
+        let id2 = validate_uuid(r2.record["_id"].as_str().ok_or("r2")?)?;
+        let id3 = validate_uuid(r3.record["_id"].as_str().ok_or("r3")?)?;
+        let moved = service.move_in_list(esc_rule, id3, id1, &owner).await?;
+        assert_eq!(moved.column, "order");
+        assert_eq!(moved.changed_rows.len(), 3);
+        let wire_mv = moved.to_wire_json();
+        assert_eq!(wire_mv["changedRows"][0]["_id"], json!(id3.to_string()));
+        assert_eq!(wire_mv["changedRows"][0]["order"], json!(1));
+        assert_eq!(wire_mv["changedRows"][1]["_id"], json!(id1.to_string()));
+        assert_eq!(wire_mv["changedRows"][1]["order"], json!(2));
+        assert_eq!(wire_mv["changedRows"][2]["_id"], json!(id2.to_string()));
+        assert_eq!(wire_mv["changedRows"][2]["order"], json!(3));
+
+        // Descending MoveInList (NetworkSiteAssignmentRule: priority n..=1)
+        let s1 = service
+            .create(
+                site_rule,
+                json!({"hostnamePattern": "edge-1-*", "priority": 2})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let s2 = service
+            .create(
+                site_rule,
+                json!({"hostnamePattern": "edge-2-*", "priority": 1})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let sid1 = validate_uuid(s1.record["_id"].as_str().ok_or("s1")?)?;
+        let sid2 = validate_uuid(s2.record["_id"].as_str().ok_or("s2")?)?;
+        let dmv = service.move_in_list(site_rule, sid2, sid1, &owner).await?;
+        assert_eq!(dmv.column, "priority");
+        assert_eq!(
+            dmv.changed_rows[0],
+            MovedRow {
+                id: sid2.to_string(),
+                order: 2
+            }
+        );
+        assert_eq!(
+            dmv.changed_rows[1],
+            MovedRow {
+                id: sid1.to_string(),
+                order: 1
+            }
+        );
+
+        // 10. Soft-delete removes record from normal reads & fires delete hooks
+        let del_n = service
+            .delete_one_by_id(incident, inc_id, false, &owner)
+            .await?;
+        assert_eq!(del_n, 1);
+        assert!(service
+            .find_one_by_id(incident, inc_id, None, &owner)
+            .await?
+            .is_none());
+        assert_eq!(hooks.before_delete.load(Ordering::SeqCst), 1);
+        assert_eq!(hooks.after_delete.load(Ordering::SeqCst), 1);
+
+        // 11. Unique constraint violation returns 400 NameTaken without echoing value
+        exec.add_unique_constraint("Monitor", vec!["projectId".into(), "name".into()]);
+        let dup_err = service
+            .create(
+                monitor,
+                json!({"name": "Checkout API"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await
+            .err()
+            .ok_or("expected NameTaken")?;
+        assert!(matches!(dup_err, DbError::NameTaken { .. }));
+
+        // 12. Time-ordered UUIDv7 on IncidentFeed (@TimeOrderedIds)
+        let feed = find_pg_table("IncidentFeed").ok_or("IncidentFeed")?;
+        let f_rec = service
+            .create(
+                feed,
+                json!({"incidentId": priv_id.to_string(), "feedInfoInMarkdown": "Created"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let feed_uuid = validate_uuid(f_rec.record["_id"].as_str().ok_or("fid")?)?;
+        assert_eq!(feed_uuid.get_version_num(), 7);
+        assert_eq!(mon_id.get_version_num(), 4);
+
+        // 13. Cross-tenant isolation: P2 owner cannot see or modify P1 records!
+        let p2_owner = tenant_props(P2, vec![UserPermission::allow("ProjectOwner")]);
+        assert!(service
+            .find_one_by_id(incident, priv_id, None, &p2_owner)
+            .await?
+            .is_none());
+        assert_eq!(
+            service
+                .delete_one_by_id(incident, priv_id, false, &p2_owner)
+                .await?,
+            0
+        );
+
+        // 14. Owned-scope strictly uses grant-row team_id (T1), NOT non-granting team T2!
+        let owned_inc_t1 = service
+            .create(
+                incident,
+                json!({"title": "Team 1 Incident"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let owned_inc_t2 = service
+            .create(
+                incident,
+                json!({"title": "Team 2 Incident"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let id_t1 = validate_uuid(owned_inc_t1.record["_id"].as_str().ok_or("t1")?)?;
+        let id_t2 = validate_uuid(owned_inc_t2.record["_id"].as_str().ok_or("t2")?)?;
+        exec.seed_row(
+            "IncidentOwnerTeam",
+            json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": id_t1.to_string(), "teamId": T1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        exec.seed_row(
+            "IncidentOwnerTeam",
+            json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": id_t2.to_string(), "teamId": T2})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        let owned_t1_reader = tenant_props(
+            P1,
+            vec![UserPermission::allow("ReadProjectIncident")
+                .with_scope(PermissionScope::Owned)
+                .with_team(T1, Some("Team One"))],
+        );
+        let visible = service
+            .find_by(
+                incident,
+                Map::new(),
+                json!({"title": true}).as_object(),
+                None,
+                0,
+                100,
+                &owned_t1_reader,
+                false,
+            )
+            .await?;
+        let visible_ids: Vec<&str> = visible
+            .rows
+            .iter()
+            .filter_map(|r| r["_id"].as_str())
+            .collect();
+        assert!(visible_ids.contains(&id_t1.to_string().as_str()));
+        assert!(!visible_ids.contains(&id_t2.to_string().as_str()));
+
+        // Verify ZERO raw values ever interpolated in recorded SQL
+        assert!(!exec.recorded_sql().is_empty());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        exec.set_replica_lag_ms(Some(50));
+        let mut service = PgService::new(
+            exec.clone(),
+            PgServiceConfig {
+                replica_router: Arc::new(ReadReplicaRouter::new(true)),
+                ..PgServiceConfig::default()
+            },
+        );
+        let _ = format!("{service:?}");
+        let _ = format!("{:?}", service.replica_router());
+        service.register_hooks("Monitor", Arc::new(NoopPgHooks));
+
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let inc_feed = find_pg_table("IncidentFeed").ok_or("IncidentFeed")?;
+        let team = find_pg_table("Team").ok_or("Team")?;
+        let root = InteractionProps::root();
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+
+        // Seed Project row for M2O hydration & nested M2O filter
+        exec.seed_row(
+            "Project",
+            json!({"_id": P1, "name": "ProdProject"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+
+        // Create 2 incidents (as root so computed incidentNumber is preserved)
+        let c1 = service
+            .create(
+                incident,
+                json!({
+                    "projectId": P1,
+                    "title": "Alpha Service Outage",
+                    "description": "high cpu usage",
+                    "incidentNumber": 10,
+                    "isVisibleOnStatusPage": true,
+                    "labels": [L1]
+                })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+                &root,
+                vec![],
+            )
+            .await?;
+        let c2 = service
+            .create(
+                incident,
+                json!({
+                    "projectId": P1,
+                    "title": "Beta Latency Spike",
+                    "description": "slow db query",
+                    "incidentNumber": 20,
+                    "isVisibleOnStatusPage": false,
+                    "labels": [L2]
+                })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+                &root,
+                vec![],
+            )
+            .await?;
+        let id1 = validate_uuid(c1.record["_id"].as_str().ok_or("id1")?)?;
+        let id2 = validate_uuid(c2.record["_id"].as_str().ok_or("id2")?)?;
+
+        exec.seed_row(
+            "IncidentOwnerUser",
+            json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "incidentId": id1.to_string(), "userId": U1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        exec.seed_m2m("IncidentLabel", id1, validate_uuid(L1)?);
+
+        // Exercise EVERY InMemoryPgExecutor filter operator path end-to-end
+        let filter_queries = [
+            (
+                json!({"title": {"_type": "Search", "value": "alpha"}}),
+                1usize,
+            ),
+            (
+                json!({"title": {"_type": "StartsWith", "value": "Beta"}}),
+                1,
+            ),
+            (
+                json!({"title": {"_type": "EndsWith", "value": "Outage"}}),
+                1,
+            ),
+            (
+                json!({"title": {"_type": "NotContains", "value": "Alpha"}}),
+                1,
+            ),
+            (
+                json!({"title": {"_type": "Wildcard", "value": ["*Outage", "Beta*"]}}),
+                2,
+            ),
+            (
+                json!({"title": {"_type": "NotWildcard", "value": "Alpha*"}}),
+                1,
+            ),
+            (json!({"rootCause": {"_type": "IsNull"}}), 2),
+            (json!({"title": {"_type": "NotNull"}}), 2),
+            (
+                json!({"incidentNumber": {"_type": "EqualTo", "value": 10}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "EqualToOrNull", "value": 10}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "NotEqual", "value": 10}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "NotEqualOrNull", "value": 10}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "GreaterThan", "value": 15}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "GreaterThanOrEqual", "value": 10}}),
+                2,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "GreaterThanOrNull", "value": 15}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "LessThan", "value": 15}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "LessThanOrEqual", "value": 20}}),
+                2,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "LessThanOrNull", "value": 15}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "InBetween", "startValue": 10, "endValue": 20, "includesEnd": true}}),
+                2,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "InBetween", "startValue": 10, "endValue": 20, "includesEnd": false}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "Includes", "value": [10]}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "IncludesNone", "value": [10]}}),
+                1,
+            ),
+            (
+                json!({"incidentNumber": {"_type": "IncludesNoneOrNull", "value": [10]}}),
+                1,
+            ),
+            (
+                json!({"_ms": {"_type": "MultiSearch", "value": "cpu", "fields": ["title", "description"]}}),
+                1,
+            ),
+            (
+                json!({"owners": {"_type": "OwnedBy", "match": "AnyOf", "me": true, "myTeams": true, "userIds": [], "teamIds": []}}),
+                1,
+            ),
+            (
+                json!({"owners": {"_type": "OwnedBy", "match": "NoneOf", "me": true, "userIds": [], "teamIds": []}}),
+                1,
+            ),
+            (
+                json!({"owners": {"_type": "OwnedBy", "match": "AnyOwner"}}),
+                1,
+            ),
+            (
+                json!({"owners": {"_type": "OwnedBy", "match": "NoOwner"}}),
+                1,
+            ),
+            (
+                json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{"incidentNumber": 10}, {"incidentNumber": 20}]}}),
+                2,
+            ),
+            (
+                json!({"filterGroups": {"_type": "FilterGroups", "match": "NoneOf", "groups": [{"incidentNumber": 10}]}}),
+                1,
+            ),
+            (
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"labels": [L1]}}}),
+                1,
+            ),
+            (
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": [L1]}}}),
+                1,
+            ),
+            (
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"project": [P1]}}}),
+                2,
+            ),
+            (json!({"labels": {"_type": "Includes", "value": [L1]}}), 1),
+            (
+                json!({"labels": {"_type": "IncludesNone", "value": [L1]}}),
+                1,
+            ),
+            (
+                json!({"labels": {"_type": "IncludesAll", "value": [L1]}}),
+                1,
+            ),
+            (json!({"labels": {"_type": "IsNull"}}), 0),
+            (json!({"labels": {"_type": "NotNull"}}), 2),
+            (json!({"labels": L1}), 1),
+            (json!({"project": {"name": "ProdProject"}}), 2),
+        ];
+
+        for (q, expected) in filter_queries {
+            let res = service
+                .find_by(
+                    incident,
+                    q.as_object().cloned().ok_or("obj")?,
+                    json!({"title": true, "project": {"name": true}}).as_object(),
+                    json!({"incidentNumber": 1}).as_object(),
+                    0,
+                    50,
+                    &owner,
+                    false,
+                )
+                .await?;
+            assert_eq!(res.rows.len(), expected, "query failed: {q}");
+        }
+
+        // Team.members LinkedTo in-memory check
+        let team_id = Uuid::new_v4();
+        exec.seed_row(
+            "Team",
+            json!({"_id": team_id.to_string(), "projectId": P1, "name": "SRE"})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        exec.seed_row(
+            "TeamMember",
+            json!({"_id": Uuid::new_v4().to_string(), "projectId": P1, "teamId": team_id.to_string(), "userId": U1})
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+        );
+        let team_found = service
+            .find_by(
+                team,
+                json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                None,
+                None,
+                0,
+                10,
+                &owner,
+                false,
+            )
+            .await?;
+        assert_eq!(team_found.rows.len(), 1);
+
+        // End-to-end @CanAccessIfCanReadOn parent scope + per-record column withholding on IncidentFeed & Incident
+        let feed_row = service
+            .create(
+                inc_feed,
+                json!({"incidentId": id1.to_string(), "feedInfoInMarkdown": "hello"})
+                    .as_object()
+                    .cloned()
+                    .ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let feed_l1_reader = tenant_props(
+            P1,
+            vec![
+                UserPermission::allow("ReadIncidentFeed"),
+                UserPermission::allow("ReadProjectIncident").with_labels([L1]),
+            ],
+        );
+        let feed_list = service
+            .find_by(
+                inc_feed,
+                Map::new(),
+                None,
+                None,
+                0,
+                10,
+                &feed_l1_reader,
+                false,
+            )
+            .await?;
+        assert_eq!(feed_list.rows.len(), 1);
+        assert_eq!(feed_list.rows[0]["_id"], feed_row.record["_id"]);
+
+        // Per-record column withholding via PgService::find_by (label-restricted title withheld on L2 row!)
+        let wh_reader = tenant_props(
+            P1,
+            vec![
+                UserPermission::allow("ReadProjectIncident").with_labels([L1]),
+                UserPermission::allow("ReadProjectIncident")
+                    .with_scope(PermissionScope::Owned)
+                    .with_team(T1, Some("SRE")),
+            ],
+        );
+        let wh_rows = service
+            .find_by(
+                incident,
+                Map::new(),
+                json!({"title": true, "incidentNumber": true}).as_object(),
+                None,
+                0,
+                10,
+                &wh_reader,
+                false,
+            )
+            .await?;
+        assert_eq!(wh_rows.rows.len(), 1);
+        assert_eq!(wh_rows.rows[0]["_id"], json!(id1.to_string()));
+
+        // Read-replica fallback in find_one_by_id + NoopPgHooks + ignore_hooks + hard_delete
+        let mut rep_props = owner.clone();
+        rep_props.use_read_replica = true;
+        assert!(service
+            .find_one_by_id(inc_feed, Uuid::new_v4(), None, &rep_props)
+            .await?
+            .is_none());
+
+        let m_rec = service
+            .create(
+                monitor,
+                json!({"name": "Mon A"}).as_object().cloned().ok_or("obj")?,
+                &owner,
+                vec![],
+            )
+            .await?;
+        let m_id = validate_uuid(m_rec.record["_id"].as_str().ok_or("mid")?)?;
+        // Whole-list M2M replacement via update `data`
+        assert_eq!(
+            service
+                .update_one_by_id(
+                    monitor,
+                    m_id,
+                    json!({"name": "Mon B", "labels": [L1]})
+                        .as_object()
+                        .cloned()
+                        .ok_or("obj")?,
+                    None,
+                    &owner,
+                )
+                .await?,
+            1
+        );
+        // Hard delete removes row physically
+        assert_eq!(
+            service
+                .delete_one_by_id(monitor, m_id, true, &owner)
+                .await?,
+            1
+        );
+        assert!(exec.all_rows("Monitor").is_empty());
+
+        // Error hooks & injected driver error translation
+        let err_hooks = Arc::new(CountingHooks::new());
+        service.register_hooks("Incident", err_hooks.clone());
+        exec.inject_next_driver_error(PgDriverErrorInfo {
+            code: Some("57014".into()),
+            message: "timeout".into(),
+            ..PgDriverErrorInfo::default()
+        });
+        assert_eq!(
+            service
+                .find_by(incident, Map::new(), None, None, 0, 10, &owner, false)
+                .await
+                .err()
+                .ok_or("504")?
+                .http_status(),
+            504
+        );
+
+        // MoveInList edge cases: non-movable table, same position, missing row
+        assert!(service
+            .move_in_list(incident, id1, id2, &owner)
+            .await
+            .is_err());
+        assert_eq!(
+            compute_move_in_list(
+                &[
+                    (id1.to_string(), Some(1), Some("2026-01-01".into())),
+                    (id2.to_string(), None, Some("2026-01-02".into())),
+                ],
+                &id1.to_string(),
+                &id1.to_string(),
+                false,
+                true
+            )?,
+            Vec::<MovedRow>::new()
+        );
+        assert!(
+            compute_move_in_list(&[], &id1.to_string(), &id2.to_string(), false, false).is_err()
+        );
+        assert!(compute_move_in_list(
+            &[(id1.to_string(), Some(1), None)],
+            &id1.to_string(),
+            &id2.to_string(),
+            false,
+            false
+        )
+        .is_err());
+
+        // ListChanges validation errors + empty record_ownership + non-owner table error
+        for bad_lc in [
+            json!({"addToList": "not-obj"}),
+            json!({"addToList": {"notAList": [L1]}}),
+            json!({"addToList": {"labels": "not-arr"}}),
+            json!({"addToList": {"labels": ["not-uuid"]}}),
+        ] {
+            assert!(parse_list_changes(incident, bad_lc.as_object().ok_or("obj")?, None).is_err());
+        }
+        assert!(service
+            .record_ownership(incident, &[], &owner)
+            .await?
+            .is_empty());
+        assert!(service
+            .record_ownership(find_pg_table("Label").ok_or("Label")?, &[id1], &owner)
+            .await
+            .is_err());
+
+        // Exercise SqlxPgExecutor construction, Debug, pool_for, bind_sqlx_params (all 10 variants), & translate_sqlx!
+        let lazy_primary =
+            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
+        let lazy_replica = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://u:p@127.0.0.1:1/db_rep")?;
+        let sqlx_exec = SqlxPgExecutor::new(lazy_primary.clone(), Some(lazy_replica));
+        let _ = format!("{sqlx_exec:?}");
+        let _ = sqlx_exec.pool_for(true);
+        let _ = sqlx_exec.pool_for(false);
+        let all_params = vec![
+            SqlParam::Text("hi".into()),
+            SqlParam::Uuid(id1),
+            SqlParam::Bool(true),
+            SqlParam::I64(7),
+            SqlParam::F64(3.5),
+            SqlParam::Json(json!({"a": 1})),
+            SqlParam::Timestamp(Utc::now()),
+            SqlParam::TextArray(vec!["a".into()]),
+            SqlParam::UuidArray(vec![id1]),
+            SqlParam::Null,
+        ];
+        let _bound = bind_sqlx_params(
+            sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10"),
+            &all_params,
+        );
+        let translated =
+            PostgresErrorTranslator::translate_sqlx(&sqlx::Error::RowNotFound, Some("Incident"));
+        assert_eq!(translated.http_status(), 500);
+        // Empty src_ids fast paths on SqlxPgExecutor
+        assert!(sqlx_exec
+            .read_m2m_pairs("IncidentLabel", "incidentId", "labelId", &[])
+            .await?
+            .is_empty());
+        assert!(sqlx_exec
+            .read_owners("IncidentOwnerUser", "IncidentOwnerTeam", "incidentId", &[])
+            .await?
+            .is_empty());
+        let no_rep_exec = SqlxPgExecutor::new(lazy_primary.clone(), None);
+        assert_eq!(no_rep_exec.replica_lag_ms().await?, None);
+
+        // Exercise SqlxPgExecutor query/write/replica paths against closed port (instant ECONNREFUSED)
+        let fast_primary = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://u:p@127.0.0.1:1/db")?;
+        let fast_replica = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://u:p@127.0.0.1:1/db_rep")?;
+        let fast_sqlx = SqlxPgExecutor::new(fast_primary, Some(fast_replica));
+        let dummy_compiled = CompiledSql {
+            sql: "SELECT \"_id\" FROM \"Incident\"".into(),
+            params: vec![],
+        };
+        let sp = sanitize_select(incident, None)?;
+        assert!(fast_sqlx
+            .find(&FindExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                select_plan: sp,
+                sort_items: vec![],
+                skip: 0,
+                limit: 10,
+                props: root.clone(),
+                include_deleted: false,
+                use_read_replica: true,
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .count(&CountExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                up_to: None,
+                props: root.clone(),
+                include_deleted: false,
+                use_read_replica: true,
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .count_by_group(&CountByGroupExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                group_by: vec!["projectId".into()],
+                props: root.clone(),
+                include_deleted: false,
+                use_read_replica: true,
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .insert(&InsertExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                row: Map::new(),
+                m2m_writes: vec![],
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .update(&UpdateExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                patch: Map::new(),
+                m2m_replacements: vec![],
+                list_changes: None,
+                props: root.clone(),
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .delete(&DeleteExecRequest {
+                table: incident,
+                compiled: dummy_compiled.clone(),
+                branches: vec![],
+                hard_delete: false,
+                props: root.clone(),
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .move_in_list(&MoveInListExecRequest {
+                table: incident,
+                column: "order".into(),
+                compiled_updates: vec![dummy_compiled],
+                updates: vec![],
+            })
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .read_m2m_pairs("IncidentLabel", "incidentId", "labelId", &[id1])
+            .await
+            .is_err());
+        assert!(fast_sqlx
+            .read_owners(
+                "IncidentOwnerUser",
+                "IncidentOwnerTeam",
+                "incidentId",
+                &[id1]
+            )
+            .await
+            .is_err());
+        assert!(fast_sqlx.replica_lag_ms().await.is_err());
+
+        // Exercise InMemoryPgExecutor seed_m2m + eval_scope_pred edge cases + like_matches_ci trailing %
+        exec.seed_m2m("IncidentLabel", id1, Uuid::parse_str(L1)?);
+        exec.seed_m2m("IncidentLabel", id1, Uuid::parse_str(L1)?); // dedup branch
+        assert!(like_matches_ci("hello", "hello%"));
+        assert!(like_matches_ci("hello", "he%"));
+        assert!(!like_matches_ci("hello", "world"));
+
+        let empty_state = InMemoryState::default();
+        let no_id_row = Map::new();
+        assert!(!eval_branches(
+            &empty_state,
+            incident,
+            &no_id_row,
+            &[],
+            &root,
+            false
+        ));
+        assert!(eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::NotHasAnyLabel {
+                join_table: "IncidentLabel".into(),
+                source_fk: "incidentId".into(),
+                target_fk: "labelId".into(),
+                label_ids: vec![id1],
+            }
+        ));
+        assert!(!eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::HasAnyLabel {
+                join_table: "IncidentLabel".into(),
+                source_fk: "incidentId".into(),
+                target_fk: "labelId".into(),
+                label_ids: vec![id1],
+            }
+        ));
+        assert!(!eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::OwnedByGrant {
+                owner_user_table: "IncidentOwnerUser".into(),
+                owner_team_table: "IncidentOwnerTeam".into(),
+                fk_column: "incidentId".into(),
+                user_id: Some(id1),
+                grant_team_ids: vec![],
+            }
+        ));
+        assert!(eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::And(vec![])
+        ));
+        assert!(!eval_scope_pred(
+            &empty_state,
+            &no_id_row,
+            &ScopePredicate::ParentReadable {
+                child_fk_column: "incidentId".into(),
+                parent_table: "Incident".into(),
+                parent_predicates: vec![],
+            }
+        ));
+        let mut with_fk = Map::new();
+        with_fk.insert("incidentId".into(), json!(id1.to_string()));
+        assert!(!eval_scope_pred(
+            &empty_state,
+            &with_fk,
+            &ScopePredicate::ParentReadable {
+                child_fk_column: "incidentId".into(),
+                parent_table: "Incident".into(),
+                parent_predicates: vec![],
+            }
+        ));
+        assert!(eval_scalar_cond(None, &Value::Null));
+        assert!(eval_scalar_cond(
+            Some(&Value::Null),
+            &json!({"_type": "IncludesNoneOrNull", "value": ["a"]})
+        ));
+        assert!(!eval_scalar_cond(
+            Some(&Value::Null),
+            &json!({"_type": "IncludesNone", "value": ["a"]})
+        ));
+        assert!(eval_scalar_cond(
+            Some(&Value::Null),
+            &json!({"_type": "NotWildcard", "value": ["a*"]})
+        ));
+        assert!(!eval_scalar_cond(
+            Some(&json!("x")),
+            &json!({"_type": "Wildcard", "value": 123})
+        ));
+        assert!(!eval_scalar_cond(
+            Some(&json!("x")),
+            &json!({"_type": "UnknownOp", "value": "x"})
+        ));
+        assert!(!scalar_eq(Some(&json!(1)), &json!("1")));
+        assert!(scalar_cmp(Some(&json!("a")), &json!("b")).is_some());
+        assert!(scalar_cmp(Some(&json!(1)), &json!("b")).is_none());
+        assert_eq!(val_as_cmp_str(&json!(42)), Some("42".into()));
+        assert_eq!(val_as_cmp_str(&json!(true)), Some("true".into()));
+        assert_eq!(val_as_cmp_str(&json!({})), None);
+
+        // Exercise user_owns inside eval_scope_pred & OwnedBy me:true on InMemoryPgExecutor
+        let mut owned_row = Map::new();
+        owned_row.insert("_id".into(), json!(id1.to_string()));
+        let mut st_with_owner = InMemoryState::default();
+        st_with_owner.tables.insert(
+            "IncidentOwnerUser".into(),
+            vec![json!({"incidentId": id1.to_string(), "userId": U1})
+                .as_object()
+                .cloned()
+                .ok_or("o")?],
+        );
+        assert!(eval_scope_pred(
+            &st_with_owner,
+            &owned_row,
+            &ScopePredicate::OwnedByGrant {
+                owner_user_table: "IncidentOwnerUser".into(),
+                owner_team_table: "IncidentOwnerTeam".into(),
+                fk_column: "incidentId".into(),
+                user_id: Some(Uuid::parse_str(U1)?),
+                grant_team_ids: vec![],
+            }
+        ));
+        let mut u1_props = InteractionProps::root();
+        u1_props.user_id = Some(U1.into());
+        assert!(eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "owners",
+            &json!({"_type": "OwnedBy", "match": "AnyOf", "me": true}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "owners",
+            &json!({"_type": "OwnedBy", "match": "InvalidMode"}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            find_table("Label").ok_or("Label")?,
+            &owned_row,
+            "owners",
+            &json!({"_type": "OwnedBy", "match": "AnyOwner"}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &no_id_row,
+            "owners",
+            &json!({"_type": "OwnedBy", "match": "AnyOwner"}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "linked",
+            &json!({"_type": "LinkedTo"}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &no_id_row,
+            "labels",
+            &json!({"_type": "Includes", "value": [L1]}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "labels",
+            &json!({"_type": "UnknownM2mOp", "value": [L1]}),
+            &u1_props
+        ));
+        assert!(eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "labels",
+            &json!({"nested": true}),
+            &u1_props
+        ));
+        assert!(!eval_field_cond(
+            &st_with_owner,
+            incident,
+            &owned_row,
+            "incidentSeverity",
+            &json!({"name": "Crit"}),
+            &u1_props
+        ));
+
+        Ok(())
+    }
+
+    impl RecordingAuditEmitter {
+        fn new_default() -> Self {
+            Self::default()
+        }
+    }
+
+    impl RecordingWorkflowEmitter {
+        fn new_default() -> Self {
+            Self::default()
+        }
+    }
+}

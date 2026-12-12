@@ -15,6 +15,7 @@ members = [
     "crates/ou-db-pg",
     "crates/ou-db-ch",
     "crates/ou-analytics-api",
+    "crates/ou-base-api",
     "crates/ou-jobs",
     "crates/ou-harness",
     "crates/ou-home",
