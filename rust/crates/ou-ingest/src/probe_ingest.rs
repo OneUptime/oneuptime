@@ -338,10 +338,12 @@ pub struct SchedulingSlotGuard<'a> {
 
 impl Drop for SchedulingSlotGuard<'_> {
     fn drop(&mut self) {
+        // `try_acquire` made the lane's entry before handing out this slot,
+        // and entries are never removed.
         let mut guard = self.limiter.active.lock();
-        if let Some(count) = guard.get_mut(&self.lane) {
-            *count = count.saturating_sub(1);
-        }
+        guard
+            .entry(self.lane)
+            .and_modify(|count| *count = count.saturating_sub(1));
     }
 }
 
@@ -475,9 +477,12 @@ impl ProbeIngestState {
             let writes = Arc::clone(&self.last_alive_write_count);
             let id = probe_id.to_string();
             tokio::spawn(async move {
-                if let Some(p) = probes.write().get_mut(&id) {
-                    p.last_alive = Some(Utc::now());
-                }
+                // Probes are never removed, so the one a request
+                // authenticated as is still there.
+                probes
+                    .write()
+                    .entry(id.clone())
+                    .and_modify(|p| p.last_alive = Some(Utc::now()));
                 *writes.lock().entry(id).or_insert(0) += 1;
             });
         }
