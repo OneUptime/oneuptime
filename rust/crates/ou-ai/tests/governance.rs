@@ -122,3 +122,260 @@ fn an_untrusted_line_is_cut_as_prompt_text_cuts_it() {
     );
     assert_eq!(quoted_untrusted_line("short\n line", 40), "\"short line\"");
 }
+
+fn log(project_id: &str, feature: &str, tokens: u64, at: DateTime<Utc>) -> LlmLogEntry {
+    LlmLogEntry {
+        id: format!("{project_id}-{feature}-{tokens}"),
+        project_id: project_id.to_string(),
+        feature: feature.to_string(),
+        model_name: "m".to_string(),
+        prompt_tokens: tokens,
+        completion_tokens: 0,
+        total_tokens: tokens,
+        cached_input_tokens: None,
+        cache_creation_tokens: None,
+        incident_id: None,
+        alert_id: None,
+        status: LlmLogStatus::Success,
+        created_at: at,
+    }
+}
+
+#[test]
+fn autonomous_tokens_are_summed_from_the_ledger() -> TestResult {
+    let store = LlmLogStore::new();
+    let since = noon()?;
+    store.record(log("p1", AI_INCIDENT_INVESTIGATION_FEATURE, 100, since));
+    store.record(log(
+        "p1",
+        "Sentinel Alert Investigation",
+        50,
+        since + ChronoDuration::hours(1),
+    ));
+    store.record(log("p1", "Ask AI Chat", 1_000, since));
+    store.record(log(
+        "p1",
+        AI_INCIDENT_INVESTIGATION_FEATURE,
+        7,
+        since - ChronoDuration::seconds(1),
+    ));
+    store.record(log("p2", AI_INCIDENT_INVESTIGATION_FEATURE, 9, since));
+    assert_eq!(store.autonomous_tokens_since("p1", since), 150);
+    assert_eq!(store.list_for_project("p2").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn billing_refuses_what_node_refuses() -> TestResult {
+    let card = Arc::new(Card::default());
+    let service = billing(Arc::clone(&card));
+    assert!(format!("{service:?}").contains("project_count: 0"));
+    let missing = || GovernanceError::ProjectNotFound("nope".to_string());
+    assert_eq!(
+        service.ensure_can_run("nope", 1, noon()?).await.err(),
+        Some(missing())
+    );
+    assert_eq!(
+        service.deduct_balance_atomic("nope", 1).err(),
+        Some(missing())
+    );
+    assert_eq!(service.manual_recharge("nope", 1).err(), Some(missing()));
+    assert_eq!(
+        service.try_auto_recharge("nope", noon()?).await.err(),
+        Some(missing())
+    );
+
+    service.upsert_project(ProjectBillingState::enabled("poor", 5));
+    assert_eq!(
+        service.deduct_balance_atomic("poor", 6),
+        Err(GovernanceError::InsufficientBalance(
+            AI_BALANCE_INSUFFICIENT_MESSAGE.to_string()
+        ))
+    );
+    // Without auto-recharge set up, there is nothing to charge.
+    assert!(!service.try_auto_recharge("poor", noon()?).await?);
+
+    // Inside the hour after a declined charge, the card is not tried again.
+    let mut declined = auto_recharging("declined", 100);
+    declined.auto_recharge_last_failed_at = Some(noon()? - ChronoDuration::minutes(10));
+    service.upsert_project(declined);
+    assert!(!service.try_auto_recharge("declined", noon()?).await?);
+    assert!(card.charges.lock().is_empty());
+
+    // Another server holding the recharge lock means no charge here.
+    let lock = Arc::new(LocalCacheBackend::new(100));
+    let shared: Arc<dyn DistributedLock> = lock.clone();
+    let locked = AIBillingService::new(Arc::clone(&shared), Arc::new(AlwaysSucceedCharger));
+    locked.upsert_project(auto_recharging("busy", 100));
+    let lease = shared
+        .acquire("ai:auto-recharge:busy", std::time::Duration::from_secs(30))
+        .await?
+        .ok_or("lock not taken")?;
+    assert!(!locked.try_auto_recharge("busy", noon()?).await?);
+    shared.release(&lease).await?;
+    // Free again, the self-hosted charger always succeeds.
+    assert!(locked.try_auto_recharge("busy", noon()?).await?);
+    assert_eq!(
+        locked.get_project("busy").map(|p| p.balance_usd_cents),
+        Some(2_100)
+    );
+    Ok(())
+}
+
+#[test]
+fn daily_limits_hold_each_lane_as_node_holds_them() -> TestResult {
+    // A legacy incident feature without a subject counts in the incident lane.
+    assert_eq!(
+        get_daily_usage_lanes(AI_INCIDENT_INVESTIGATION_FEATURE, None, None),
+        vec![AiDailyUsageLane::Incident]
+    );
+    assert_eq!(
+        get_daily_usage_lanes(AI_ALERT_INVESTIGATION_FEATURE, None, Some("a1")),
+        vec![AiDailyUsageLane::Alert]
+    );
+
+    let counter = AiDailyUsageCounter::new();
+    let now = noon()?;
+    // No limits set: nothing is held.
+    assert!(counter
+        .check_budget("free", &[AiDailyUsageLane::Alert], now)
+        .is_ok());
+
+    counter.set_limits(
+        "p",
+        DailyUsageLimits {
+            incident_daily_token_limit: None,
+            alert_daily_token_limit: Some(10),
+            project_daily_token_limit: Some(100),
+        },
+    );
+    counter.record(
+        "p",
+        &[AiDailyUsageLane::Alert, AiDailyUsageLane::Alert],
+        10,
+        now,
+    );
+    // Counted once per lane however often it is named.
+    assert_eq!(counter.snapshot("p", now).alert_tokens, 10);
+    assert!(matches!(
+        counter.check_budget("p", &[AiDailyUsageLane::Alert], now),
+        Err(GovernanceError::DailyLimitExceeded {
+            lane: AiDailyUsageLane::Alert,
+            used: 10,
+            limit: 10
+        })
+    ));
+    // A lane without a limit, or the project lane named, holds nothing more.
+    assert!(counter
+        .check_budget(
+            "p",
+            &[AiDailyUsageLane::Incident, AiDailyUsageLane::Project],
+            now
+        )
+        .is_ok());
+    counter.record("p", &[AiDailyUsageLane::Project], 90, now);
+    assert!(matches!(
+        counter.check_budget("p", &[], now),
+        Err(GovernanceError::DailyLimitExceeded {
+            lane: AiDailyUsageLane::Project,
+            used: 100,
+            limit: 100
+        })
+    ));
+    Ok(())
+}
+
+#[test]
+fn run_limits_merge_to_the_tighter_of_each() {
+    let loose = AIAgentRunLimits {
+        max_wall_clock_ms: 1_000,
+        max_model_calls: None,
+        max_tool_calls: Some(5),
+        max_total_tokens: None,
+    };
+    let tight = AIAgentRunLimits {
+        max_wall_clock_ms: 2_000,
+        max_model_calls: Some(3),
+        max_tool_calls: None,
+        max_total_tokens: None,
+    };
+    let merged = loose.merge_min(&tight);
+    assert_eq!(merged.max_wall_clock_ms, 1_000);
+    assert_eq!(merged.max_model_calls, Some(3));
+    assert_eq!(merged.max_tool_calls, Some(5));
+    assert_eq!(merged.max_total_tokens, None);
+}
+
+#[test]
+fn the_pager_refuses_what_node_refuses() -> TestResult {
+    let pager = ToolOutputPager::default();
+    let short = pager.paginate("x", "short", None);
+    assert!(!short.is_paged);
+    assert_eq!(
+        pager.execute_read(&Map::from_iter([("outputId".to_string(), json!("  "))])),
+        Err("outputId is required — use the outputId named in the long output's note (e.g. \"out-1\").".to_string())
+    );
+    assert_eq!(
+        pager.execute_read(&Map::from_iter([("outputId".to_string(), json!("out-9"))])),
+        Err("No stored output is called \"out-9\" in this run (it may have been released to save memory). Re-run the command, narrowing it if you only need part of its output.".to_string())
+    );
+    Ok(())
+}
+
+#[test]
+fn the_serializer_redacts_what_node_redacts() {
+    let redact = |text: &str| ToolResultSerializer::redact(text).text;
+    // Nested values are redacted wherever they are.
+    let (value, count) = ToolResultSerializer::redact_json_value(
+        &json!({"logs": ["password=hunter2", 7, null], "who": "alice@example.com"}),
+        RedactionOptions::default(),
+    );
+    assert_eq!(
+        value,
+        json!({"logs": ["password=[redacted-secret]", 7, null], "who": "[redacted-email]"})
+    );
+    assert_eq!(count, 2);
+
+    // An image URI without base64 is left; a key block without its end is
+    // redacted to the end; "-----BEGIN " without a private key is left.
+    assert_eq!(
+        redact("data:image/svg+xml,<svg/>"),
+        "data:image/svg+xml,<svg/>"
+    );
+    assert_eq!(
+        redact("key: -----BEGIN PRIVATE KEY-----\nMIIE"),
+        "key: [redacted-private-key]"
+    );
+    assert_eq!(
+        redact("-----BEGIN CERTIFICATE-----"),
+        "-----BEGIN CERTIFICATE-----"
+    );
+    // A short bearer token is not a secret; a three-part JWT is.
+    assert_eq!(redact("Bearer abc"), "Bearer abc");
+    assert_eq!(
+        redact("eyJhbGciOiJIUzI1NiJ9xxxxxxxxxxxxxxx"),
+        "eyJhbGciOiJIUzI1NiJ9xxxxxxxxxxxxxxx"
+    );
+    // A value already redacted, or empty, is left as it is.
+    assert_eq!(redact("password= next"), "password= next");
+    assert_eq!(redact("password=[redacted-x]"), "password=[redacted-x]");
+    // A long run of digits is no card; a domain without a real TLD is no
+    // email; 999.1.1.1 is no address.
+    assert_eq!(
+        redact("id 12345678901234567890123"),
+        "id 12345678901234567890123"
+    );
+    assert_eq!(redact("bob@localhost.1"), "bob@localhost.1");
+    assert_eq!(redact("at 999.1.1.1 now"), "at 999.1.1.1 now");
+}
+
+#[test]
+fn audiences_meet_and_posts_stay_where_their_subject_is_read() {
+    let ops = ReadAudience::restricted(vec!["ops".to_string()], Vec::new(), Vec::new());
+    assert_eq!(ops.intersect(&ReadAudience::project_wide()), ops);
+    // An incident run posts only where everyone reading may read its
+    // subject: never project-wide for a restricted subject.
+    let filter = AIRunPrivacyFilter::for_sre_subject(ops.clone());
+    assert!(!filter.may_post_to(&ReadAudience::project_wide()));
+    assert!(filter.may_post_to(&ops));
+}
