@@ -3,8 +3,12 @@
 //! checks it, and the listeners, PROXY protocol and certificates as nginx serves them.
 
 use ou_frontend_host::tls::{
-    parse_ssl_ecdh_curve, parse_x509_der, KeyExchangeGroup, TlsPolicy, TlsProtocolPolicy,
+    parse_ssl_ecdh_curve, parse_x509_der, validate_own_cert_files, KeyExchangeGroup, TlsPolicy,
+    TlsProtocolPolicy,
 };
+
+use chrono::Utc;
+use tempfile::tempdir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -291,5 +295,33 @@ fn a_certificate_time_of_anything_but_digits_is_unreadable() -> TestResult {
     )?;
     assert_eq!(info.not_before.to_rfc3339(), "1950-01-01T00:00:00+00:00");
     assert_eq!(info.not_after.to_rfc3339(), "2050-01-01T00:00:00+00:00");
+    Ok(())
+}
+
+// ============================================================================
+// Your own certificate for HOST, as HostCertificate.js checks it
+// ============================================================================
+
+/// HostCertificate.js reads ENOENT and ENOTDIR alike: a path through a file names nothing.
+#[test]
+fn a_path_through_a_file_names_a_missing_file() -> TestResult {
+    let dir = tempdir()?;
+    let file = dir.path().join("config.env");
+    std::fs::write(&file, "HOST=oneuptime.example.com\n")?;
+    let validation = validate_own_cert_files(
+        &file.join("tls.crt"),
+        &file.join("tls.key"),
+        "oneuptime.example.com",
+        Utc::now(),
+    );
+    let ids: Vec<&str> = validation.findings.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "own-certificate-file-missing",
+            "own-certificate-file-missing"
+        ]
+    );
+    assert!(!validation.is_servable());
     Ok(())
 }

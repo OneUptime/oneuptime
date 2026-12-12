@@ -1537,7 +1537,11 @@ pub fn validate_own_cert_pem(
 
 fn read_bounded_pem_file(path: &Path, setting: &str) -> Result<String, CertFinding> {
     let meta = fs::metadata(path).map_err(|err| {
-        let id = if err.kind() == std::io::ErrorKind::NotFound {
+        // HostCertificate.js: ENOENT, or ENOTDIR for a path through a file, names nothing.
+        let id = if matches!(
+            err.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ) {
             "own-certificate-file-missing"
         } else {
             "own-certificate-file-unreadable"
