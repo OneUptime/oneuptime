@@ -1,7 +1,9 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{ndjson, owner_headers, send_json, MockClickHouse, TEST_TENANT_ID};
+use common::{
+    ndjson, owner_headers, send_json, send_json_with_headers, MockClickHouse, TEST_TENANT_ID,
+};
 use ou_analytics_api::base_api::{escape_csv_field, rows_to_csv, CLOUD_COST_FOCUS_VERSION};
 use ou_schema_ir::ch_tables;
 use serde_json::{json, Value};
@@ -733,6 +735,98 @@ async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std:
     ];
     let row = create("/logs", master_admin, json!({"projectId": "p-named"})).await?;
     assert_eq!(row["projectId"], "p-named");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_csv_never_hands_a_spreadsheet_a_formula_or_a_browser_a_page(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("groupKey") {
+            return (
+                200,
+                ndjson(&[
+                    json!({"groupKey": "@SUM(A1)", "billedCost": -60.5, "effectiveCost": "7"}),
+                ]),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({
+                "_id": "+1-555",
+                "body": "=HYPERLINK(\"http://x\")",
+                "severityText": "-1",
+                "traceId": "\tcmd",
+                "spanId": "\rcmd",
+                "severityNumber": -3
+            })]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let select = json!({"select": {"_id": true, "body": true, "severityText": true,
+        "traceId": true, "spanId": true, "severityNumber": true}});
+
+    let (status, headers, csv) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/logs/get-list?output-type=csv",
+        &hdrs,
+        Some(select.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    for (name, value) in [
+        ("content-type", "text/csv; charset=utf-8"),
+        ("content-disposition", "attachment; filename=\"export.csv\""),
+        ("x-content-type-options", "nosniff"),
+        (
+            "content-security-policy",
+            "sandbox; default-src 'none'; frame-ancestors 'none'",
+        ),
+    ] {
+        assert_eq!(
+            headers.get(name).and_then(|v| v.to_str().ok()),
+            Some(value),
+            "{name}"
+        );
+    }
+    let row = csv.lines().nth(1).ok_or("no row")?;
+    for cell in [
+        "'+1-555",
+        "\"'=HYPERLINK(\"\"http://x\"\")\"",
+        "'-1",
+        "'\tcmd",
+        "-3",
+    ] {
+        assert!(row.contains(cell), "{cell} in {row}");
+    }
+    assert!(csv.contains("\"'\rcmd\""), "{csv}");
+
+    // Only "csv" asks for CSV, as Node compares it.
+    let (_, headers, body) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/logs/get-list?output-type=CSV",
+        &hdrs,
+        Some(select),
+    )
+    .await?;
+    assert!(serde_json::from_str::<Value>(&body)?["data"].is_array());
+    assert!(headers.get("content-disposition").is_none());
+
+    // A cost breakdown's names are defused too; its figures are figures.
+    let (status, csv) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &hdrs,
+        Some(json!({"by": "service", "period": "last-30-days", "format": "csv"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert!(csv.contains("'@SUM(A1),-60.5,7"), "{csv}");
     Ok(())
 }
 

@@ -222,17 +222,9 @@ async fn handle_get_list(
         rows.truncate(limit as usize);
     }
 
-    if params
-        .output_type
-        .as_deref()
-        .is_some_and(|t| t.eq_ignore_ascii_case("csv"))
-    {
-        let csv = rows_to_csv(&compiled.columns, &rows);
-        return Ok(csv_response(
-            csv,
-            &format!("{}.csv", table.table_name.to_lowercase()),
-            None,
-        ));
+    // Exactly "csv", as Node's Response compares it.
+    if params.output_type.as_deref() == Some("csv") {
+        return Ok(list_csv_response(rows_to_csv(&compiled.columns, &rows)));
     }
 
     let lower_bound = skip
@@ -1437,9 +1429,16 @@ pub fn escape_csv_field(field: &str) -> String {
     }
 }
 
+/// Text a CSV cell holds. A string that would start a spreadsheet formula
+/// (`=`, `+`, `-`, `@`, a tab or a return) starts with an apostrophe instead,
+/// as Node's `JsonToCsv` and `toCloudCostCsvField` defuse it; a number is a
+/// number, its sign no formula.
 fn value_to_csv_cell(val: Option<&Value>) -> String {
     match val {
         None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.starts_with(['=', '+', '-', '@', '\t', '\r']) => {
+            format!("'{s}")
+        }
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::Bool(b)) => b.to_string(),
@@ -1453,6 +1452,32 @@ fn json_as_f64(val: Option<&Value>) -> f64 {
         Some(Value::String(s)) => s.parse::<f64>().unwrap_or(0.0),
         _ => 0.0,
     }
+}
+
+/// A list answered as CSV, with the headers Node's `setCsvResponseHeaders`
+/// sends: a download, never a page a browser would sniff and run.
+///
+/// The cells are quoted only where they must be (RFC 4180), where Node's
+/// json2csv quotes every string; and an empty list answers its header row,
+/// where Node fails with a server error.
+fn list_csv_response(csv: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"export.csv\"",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox; default-src 'none'; frame-ancestors 'none'",
+            ),
+        ],
+        csv,
+    )
+        .into_response()
 }
 
 fn csv_response(csv: String, filename: &str, focus_version: Option<&str>) -> Response {

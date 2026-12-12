@@ -155,6 +155,34 @@ pub async fn send_json(
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
+pub async fn send_json_with_headers(
+    router: &Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> Result<(StatusCode, axum::http::HeaderMap, String), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for &(k, v) in headers {
+        builder = builder.header(k, v);
+    }
+    let req = match body {
+        Some(val) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(val.to_string()))?,
+        None => builder.body(Body::empty())?,
+    };
+    let resp = router.clone().oneshot(req).await?;
+    let status = resp.status();
+    let response_headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    Ok((
+        status,
+        response_headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    ))
+}
+
 pub async fn send_raw(
     router: &Router,
     method: Method,
