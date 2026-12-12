@@ -26,6 +26,9 @@ pub const SUPPORTED_COLLECTORS: &[&str] = &[
 /// Environment variable overriding the host agent `config.json` path.
 pub const ONEUPTIME_AGENT_CONFIG_PATH_ENV: &str = "ONEUPTIME_AGENT_CONFIG_PATH";
 
+/// System-wide `config.json` directory, used when it is writable.
+const SYSTEM_CONFIG_DIR: &str = "/etc/oneuptime-infrastructure-agent";
+
 /// Errors raised while parsing or persisting agent configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -171,11 +174,15 @@ impl HostConfigFile {
     /// When unset, checks `/etc/oneuptime-infrastructure-agent` if writable,
     /// otherwise falls back to `$HOME/.oneuptime-infrastructure-agent/config.json`.
     pub fn resolve_path(env: &EnvSource) -> PathBuf {
+        Self::resolve_path_in(env, Path::new(SYSTEM_CONFIG_DIR))
+    }
+
+    /// `resolve_path` with the system directory injected (tests use temp dirs).
+    fn resolve_path_in(env: &EnvSource, system_dir: &Path) -> PathBuf {
         if let Some(explicit) = env.get_non_empty(ONEUPTIME_AGENT_CONFIG_PATH_ENV) {
             return PathBuf::from(explicit);
         }
-        let system_dir = PathBuf::from("/etc/oneuptime-infrastructure-agent");
-        if is_dir_usable(&system_dir) {
+        if is_dir_usable(system_dir) {
             return system_dir.join("config.json");
         }
         if let Some(home) = env.get_non_empty("HOME") {
@@ -395,11 +402,6 @@ mod tests {
         env.set(ONEUPTIME_AGENT_CONFIG_PATH_ENV, path.to_string_lossy());
         assert_eq!(HostConfigFile::resolve_path(&env), path);
 
-        let mut home_env = EnvSource::new();
-        home_env.set("HOME", dir.path().to_string_lossy());
-        let resolved = HostConfigFile::resolve_path(&home_env);
-        assert!(resolved.ends_with("config.json"));
-
         HostConfigFile::remove_at_path(&path)?;
         assert!(!path.exists());
 
@@ -455,5 +457,71 @@ mod tests {
 
         assert_eq!(parse_csv_list("a, b , ,c"), vec!["a", "b", "c"]);
         Ok(())
+    }
+
+    #[test]
+    fn resolve_path_prefers_a_writable_system_dir_over_home(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let system_dir = tempdir()?;
+        let mut env = EnvSource::new();
+        env.set("HOME", "/home/someone");
+        assert_eq!(
+            HostConfigFile::resolve_path_in(&env, system_dir.path()),
+            system_dir.path().join("config.json")
+        );
+        // The write probe is cleaned up again.
+        assert_eq!(fs::read_dir(system_dir.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_path_falls_back_to_home_then_system_dir_when_system_dir_is_unusable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let blocker = tmp.path().join("not-a-dir");
+        fs::write(&blocker, b"")?;
+        // A directory below a regular file can never be created.
+        let system_dir = blocker.join("agent");
+
+        let mut home_env = EnvSource::new();
+        home_env.set("HOME", tmp.path().join("home").to_string_lossy());
+        assert_eq!(
+            HostConfigFile::resolve_path_in(&home_env, &system_dir),
+            tmp.path()
+                .join("home")
+                .join(".oneuptime-infrastructure-agent")
+                .join("config.json")
+        );
+
+        assert_eq!(
+            HostConfigFile::resolve_path_in(&EnvSource::new(), &system_dir),
+            system_dir.join("config.json")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn is_dir_usable_rejects_an_existing_regular_file() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempdir()?;
+        let file = tmp.path().join("config.json");
+        fs::write(&file, b"{}")?;
+        assert!(!is_dir_usable(&file));
+        assert_eq!(fs::read(&file)?, b"{}");
+        Ok(())
+    }
+
+    #[test]
+    fn save_to_path_reports_io_errors_for_paths_with_no_or_empty_parent() {
+        let cfg = HostConfigFile::default();
+        // ".." has an empty parent (nothing to create) and "/" has none; both
+        // are directories, so writing the file itself must fail.
+        assert!(matches!(
+            cfg.save_to_path(Path::new("..")),
+            Err(ConfigError::Io(_))
+        ));
+        assert!(matches!(
+            cfg.save_to_path(Path::new("/")),
+            Err(ConfigError::Io(_))
+        ));
     }
 }

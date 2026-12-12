@@ -584,4 +584,43 @@ mod tests {
             Some(("  indent".to_string(), 9))
         );
     }
+
+    #[test]
+    fn recognized_severity_word_outside_the_table_stops_reader_evaluation() {
+        // Under Unicode case folding "ſ" (long s) matches the `SEVERE` alternative of
+        // parse-severity-from-body, but its ASCII-uppercased text is no known level:
+        // evaluation stops there and the stream fallback applies.
+        let stdout = derive_severity("ſevere: disk failing", LogStreamKind::Stdout);
+        assert_eq!(
+            stdout,
+            DerivedSeverity {
+                text: "INFO".to_string(),
+                number: 9,
+                parsed: false,
+            }
+        );
+        let stderr = derive_severity("ſevere: disk failing", LogStreamKind::Stderr);
+        assert_eq!(
+            stderr,
+            DerivedSeverity {
+                text: String::new(),
+                number: 0,
+                parsed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn multiline_recombiner_buffers_a_leading_continuation_line_as_its_own_record() {
+        let mut rec = MultilineRecombiner::new(true, 64);
+        // Nothing pending yet: the indented line cannot be appended, so it is buffered.
+        assert_eq!(rec.push("  orphan".to_string(), 1), None);
+        assert!(rec.has_pending());
+        assert_eq!(
+            rec.push("next".to_string(), 2),
+            Some(("  orphan".to_string(), 1))
+        );
+        assert_eq!(rec.flush(), Some(("next".to_string(), 2)));
+        assert!(!rec.has_pending());
+    }
 }
