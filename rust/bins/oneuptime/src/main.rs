@@ -338,6 +338,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generate_runs_before_and_without_the_server_configuration(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A secret the server could not read and a missing env file: generate reads neither.
+        let mut env =
+            EnvSource::from_pairs([("DATABASE_PASSWORD_FILE", "/nonexistent/secret.txt")]);
+        let out = tempdir()?;
+        let dir = out.path().to_str().ok_or("non-utf8 path")?;
+        let written = run_cli(
+            [
+                "oneuptime",
+                "--env-file",
+                "/nonexistent/config.env",
+                "generate",
+                "ts-sdk",
+                "--out",
+                dir,
+            ],
+            &mut env,
+        )
+        .await?;
+        assert!(written.starts_with("ts-sdk: wrote "), "{written}");
+        assert!(out.path().join("src/generated/Index.ts").is_file());
+
+        // What fails is the generator's, in its words.
+        let elsewhere = tempdir()?;
+        let root = elsewhere.path().to_str().ok_or("non-utf8 path")?;
+        let missing = run_cli(
+            ["oneuptime", "generate", "mcp", "--repo-root", root],
+            &mut env,
+        )
+        .await;
+        assert!(
+            missing.as_ref().is_err_and(|e| e.contains("VERSION")),
+            "{missing:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn runtime_info_endpoint_returns_active_role() -> Result<(), Box<dyn std::error::Error>> {
         let cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::StatusPage), None)?;
         let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
