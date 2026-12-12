@@ -1,0 +1,1117 @@
+//! Pluggable `IdentityStore` async trait and full in-memory reference implementation
+//! (`InMemoryIdentityStore`) for end-to-end Identity, Session, SSO/OIDC, Passkey,
+//! and StatusPage/Dashboard/Form Private User routes.
+
+use crate::crypto_tokens::{generate_opaque_token, PasswordHash};
+use crate::passkeys::StoredWebAuthnCredential;
+use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::AuthError;
+use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Server-wide authentication settings stored in `GlobalConfig`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GlobalAuthSettings {
+    /// Disable public email/password sign-up.
+    pub disable_signup: bool,
+    /// Require Global SSO for all non-master-admin sign-ins.
+    pub is_sso_required: bool,
+    /// Require 2FA of every covered master admin (`MasterAdminTwoFactorRequirement`).
+    pub require_two_factor_for_master_admins: bool,
+    /// Optional fail-closed simulation flag for tests.
+    pub simulate_config_outage: bool,
+    /// Optional one-time setup token for self-hosted first-account creation.
+    pub first_account_setup_token: Option<String>,
+}
+
+/// Persisted OneUptime user record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserRecord {
+    /// User UUID.
+    pub id: String,
+    /// Lowercase email address.
+    pub email: String,
+    /// Display name.
+    pub name: String,
+    /// Optional timezone.
+    pub timezone: Option<String>,
+    /// Optional profile picture UUID.
+    pub profile_pic_id: Option<String>,
+    /// Stored password hash (`scrypt$...` or legacy SHA-256).
+    pub password_hash: String,
+    /// Per-user 64-hex salt.
+    pub password_salt: Option<String>,
+    /// Whether the password was randomly generated (SSO-only account).
+    pub is_password_generated: bool,
+    /// Whether the email address is verified.
+    pub is_email_verified: bool,
+    /// Whether the account is blocked.
+    pub is_blocked: bool,
+    /// Whether the account has master admin privileges.
+    pub is_master_admin: bool,
+    /// Whether the account has 2FA enabled.
+    pub enable_two_factor_auth: bool,
+    /// Active verified TOTP base32 secret (if enrolled).
+    pub totp_secret: Option<String>,
+    /// Pending unverified TOTP base32 secret (during enrolment).
+    pub pending_totp_secret: Option<String>,
+    /// SHA-256 hashes of unused backup codes.
+    pub backup_code_hashes: Vec<String>,
+    /// Active email verification token.
+    pub email_verification_token: Option<String>,
+    /// Active password reset token.
+    pub reset_password_token: Option<String>,
+    /// Active magic link login token.
+    pub magic_link_token: Option<String>,
+}
+
+/// Active user session record (`UserSession`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserSessionRecord {
+    /// Session UUID.
+    pub id: String,
+    /// Owning user UUID.
+    pub user_id: String,
+    /// Current opaque refresh token (rotated on every refresh).
+    pub refresh_token: String,
+    /// Refresh token expiry.
+    pub refresh_token_expires_at: DateTime<Utc>,
+    /// Whether this was a global login.
+    pub is_global_login: bool,
+    /// Whether this session has been revoked.
+    pub is_revoked: bool,
+    /// Optional user agent.
+    pub user_agent: Option<String>,
+    /// Optional IP address.
+    pub ip_address: Option<String>,
+    /// Sign-in timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last activity timestamp.
+    pub last_active_at: DateTime<Utc>,
+    /// Whether session recently confirmed re-authentication.
+    pub reauthenticated_at: Option<DateTime<Utc>>,
+}
+
+/// Team invitation record for `/sign-up-invitation` & `/invitation-sso-sign-in`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InvitationRecord {
+    /// Invitation token / ID.
+    pub token: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Team UUID.
+    pub team_id: String,
+    /// Invited email address.
+    pub email: String,
+    /// Whether already accepted.
+    pub accepted: bool,
+}
+
+/// Configured SAML 2.0 Identity Provider (Project, Global, StatusPage, Dashboard, or Form).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SamlProviderConfig {
+    /// Provider UUID.
+    pub id: String,
+    /// Optional owning resource ID (`projectId`, `statusPageId`, `dashboardId`, `formId`).
+    pub owner_id: Option<String>,
+    /// Human-readable display name.
+    pub name: String,
+    /// Description shown on sign-in pages.
+    pub description: String,
+    /// Whether enabled.
+    pub is_enabled: bool,
+    /// IdP SSO Sign-On URL.
+    pub sign_on_url: String,
+    /// Optional IdP Single Logout URL.
+    pub sign_out_url: Option<String>,
+    /// IdP Issuer URI.
+    pub issuer_url: String,
+    /// IdP X.509 signing certificate PEM.
+    pub public_certificate_pem: String,
+    /// Default teams to join (Project SSO).
+    pub default_team_ids: Vec<String>,
+    /// Disable sign-up via this Global SSO provider.
+    pub disable_sign_up_with_sso: bool,
+    /// Global SSO attached projects.
+    pub global_attachments: Vec<GlobalSsoAttachment>,
+}
+
+/// Configured OIDC Identity Provider (Project, Global, StatusPage, Dashboard, or Form).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OidcProviderConfig {
+    /// Provider UUID.
+    pub id: String,
+    /// Optional owning resource ID.
+    pub owner_id: Option<String>,
+    /// Display name.
+    pub name: String,
+    /// Description.
+    pub description: String,
+    /// Whether enabled.
+    pub is_enabled: bool,
+    /// OIDC discovery URL.
+    pub discovery_url: String,
+    /// Authorization endpoint (cached / direct).
+    pub authorization_endpoint: String,
+    /// OAuth Client ID.
+    pub client_id: String,
+    /// OAuth Client Secret.
+    pub client_secret: String,
+    /// Scopes string (default `"openid email profile"`).
+    pub scopes: String,
+    /// Email claim name (default `"email"`).
+    pub email_claim: String,
+    /// Default teams (Project OIDC).
+    pub default_team_ids: Vec<String>,
+    /// Disable sign-up via this Global OIDC provider.
+    pub disable_sign_up_with_sso: bool,
+    /// Global OIDC attached projects.
+    pub global_attachments: Vec<GlobalSsoAttachment>,
+}
+
+/// Reseller partner credential record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResellerRecord {
+    /// Reseller UUID / ID.
+    pub id: String,
+    /// Username.
+    pub username: String,
+    /// Plain/hashed password check (stored hashed via `PasswordHash`).
+    pub password_hash: String,
+    /// Salt.
+    pub password_salt: Option<String>,
+}
+
+/// Private-access resource scope (StatusPage, Dashboard, or Form).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PrivateResourceKind {
+    /// Status page private user.
+    StatusPage,
+    /// Public dashboard private user.
+    Dashboard,
+    /// Public form private user.
+    Form,
+}
+
+/// Private resource configuration (for StatusPage, Dashboard, or Form sign-in).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateResourceConfig {
+    /// Resource kind.
+    pub kind: PrivateResourceKind,
+    /// Resource UUID.
+    pub resource_id: String,
+    /// Whether this resource requires sign-in.
+    pub require_sign_in: bool,
+    /// Whether password sign-in is allowed (false => SSO only).
+    pub allow_password_sign_in: bool,
+    /// Public link base URL for SSO login code redirect.
+    pub public_url: String,
+}
+
+/// Private user belonging to a StatusPage, Dashboard, or Form.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateUserRecord {
+    /// Private user UUID.
+    pub id: String,
+    /// Resource kind.
+    pub kind: PrivateResourceKind,
+    /// Owning resource UUID.
+    pub resource_id: String,
+    /// Lowercase email address.
+    pub email: String,
+    /// Password hash (`scrypt$...`).
+    pub password_hash: String,
+    /// Password salt.
+    pub password_salt: Option<String>,
+    /// Reset password token.
+    pub reset_password_token: Option<String>,
+    /// Magic link token (StatusPage).
+    pub magic_link_token: Option<String>,
+}
+
+/// Active private user session (StatusPage, Dashboard, or Form).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateSessionRecord {
+    /// Session UUID.
+    pub id: String,
+    /// Resource kind.
+    pub kind: PrivateResourceKind,
+    /// Resource UUID.
+    pub resource_id: String,
+    /// Private user UUID.
+    pub user_id: String,
+    /// Opaque refresh token.
+    pub refresh_token: String,
+    /// Expiry timestamp.
+    pub expires_at: DateTime<Utc>,
+    /// Revoked flag.
+    pub is_revoked: bool,
+}
+
+/// Pluggable persistence backend for all OneUptime Identity HTTP routers.
+#[async_trait]
+pub trait IdentityStore: Send + Sync + std::fmt::Debug {
+    /// Reads global authentication settings (returns `Err` on simulated/real outage -> fail-closed!).
+    async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError>;
+    /// Counts total registered users (for self-hosted first-account detection).
+    async fn count_users(&self) -> Result<usize, AuthError>;
+    /// Finds a user by case-insensitive email.
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError>;
+    /// Finds a user by UUID.
+    async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, AuthError>;
+    /// Finds a user by email verification token.
+    async fn find_user_by_verification_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<UserRecord>, AuthError>;
+    /// Finds a user by reset-password token.
+    async fn find_user_by_reset_token(&self, token: &str) -> Result<Option<UserRecord>, AuthError>;
+    /// Finds a user by magic-link token.
+    async fn find_user_by_magic_link_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<UserRecord>, AuthError>;
+    /// Inserts or updates a user record.
+    async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
+
+    /// Creates a new active `UserSession`.
+    async fn create_session(
+        &self,
+        user_id: &str,
+        is_global_login: bool,
+        user_agent: Option<String>,
+        ip_address: Option<String>,
+    ) -> Result<UserSessionRecord, AuthError>;
+    /// Finds a session by ID.
+    async fn find_session_by_id(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<UserSessionRecord>, AuthError>;
+    /// Finds an active session by refresh token and atomically rotates its refresh token.
+    async fn rotate_session_refresh_token(
+        &self,
+        refresh_token: &str,
+    ) -> Result<Option<UserSessionRecord>, AuthError>;
+    /// Lists non-revoked sessions for `user_id`.
+    async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError>;
+    /// Revokes a single session (if owned by `user_id`, or unconditionally when `user_id` is `None`).
+    async fn revoke_session(
+        &self,
+        session_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<bool, AuthError>;
+    /// Revokes all active sessions of `user_id` except `except_session_id`.
+    async fn revoke_other_sessions(
+        &self,
+        user_id: &str,
+        except_session_id: &str,
+    ) -> Result<usize, AuthError>;
+    /// Revokes all active sessions of `user_id` (e.g. password reset, SAML SLO).
+    async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError>;
+
+    /// Lists WebAuthn credentials for `user_id`.
+    async fn list_webauthn_credentials(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<StoredWebAuthnCredential>, AuthError>;
+    /// Finds a WebAuthn credential by `credential_id`.
+    async fn find_webauthn_credential_by_cred_id(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<StoredWebAuthnCredential>, AuthError>;
+    /// Saves or updates a WebAuthn credential (e.g. registration or updated `signCount`).
+    async fn save_webauthn_credential(
+        &self,
+        cred: StoredWebAuthnCredential,
+    ) -> Result<(), AuthError>;
+
+    /// Looks up a pending invitation by token.
+    async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError>;
+    /// Marks an invitation accepted and adds `user_id` to its project/team.
+    async fn accept_invitation(&self, token: &str, user_id: &str) -> Result<(), AuthError>;
+
+    /// Lists enabled Global SAML & OIDC providers.
+    async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError>;
+    async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError>;
+    /// Lists enabled SAML & OIDC providers owned by `owner_id` (project, status page, dashboard, form).
+    async fn list_scoped_saml_providers(
+        &self,
+        owner_id: &str,
+    ) -> Result<Vec<SamlProviderConfig>, AuthError>;
+    async fn list_scoped_oidc_providers(
+        &self,
+        owner_id: &str,
+    ) -> Result<Vec<OidcProviderConfig>, AuthError>;
+    /// Finds a single SAML provider by ID.
+    async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError>;
+    /// Finds a single OIDC provider by ID.
+    async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError>;
+
+    /// Project SSO Entra objectId binding lookup & atomic bind.
+    async fn get_project_sso_binding(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError>;
+    async fn bind_project_sso_identity(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+        object_id: &str,
+    ) -> Result<bool, AuthError>;
+    /// Project SSO hosted mailbox consent check & grant.
+    async fn has_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError>;
+    async fn grant_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<(), AuthError>;
+    /// Valid teams of `project_id`, and adding `user_id` to `team_ids` respecting seat limits.
+    async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError>;
+    async fn add_user_to_project_teams(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        team_ids: &[String],
+    ) -> Result<SsoTeamMembershipOutcome, AuthError>;
+    /// Projects `user_id` currently belongs to.
+    async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError>;
+
+    /// Reseller lookup.
+    async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError>;
+
+    /// Private resource (StatusPage / Dashboard / Form) lookups & session management.
+    async fn find_private_resource(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceConfig>, AuthError>;
+    async fn find_private_user_by_email(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        email: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError>;
+    async fn find_private_user_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError>;
+    async fn find_private_user_by_reset_token(
+        &self,
+        kind: PrivateResourceKind,
+        token: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError>;
+    async fn find_private_user_by_magic_link(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        token: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError>;
+    async fn upsert_private_user(
+        &self,
+        user: PrivateUserRecord,
+    ) -> Result<PrivateUserRecord, AuthError>;
+    async fn create_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+    ) -> Result<PrivateSessionRecord, AuthError>;
+    async fn rotate_private_session_refresh(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        refresh_token: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError>;
+    async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError>;
+}
+
+// ============================================================================
+// In-Memory Reference Store (Full Implementation for Tests & Local Wiring)
+// ============================================================================
+
+#[derive(Debug, Default)]
+struct MemState {
+    settings: GlobalAuthSettings,
+    users: HashMap<String, UserRecord>,
+    sessions: HashMap<String, UserSessionRecord>,
+    webauthn: HashMap<String, StoredWebAuthnCredential>,
+    invitations: HashMap<String, InvitationRecord>,
+    saml_providers: HashMap<String, SamlProviderConfig>,
+    oidc_providers: HashMap<String, OidcProviderConfig>,
+    sso_bindings: HashMap<(String, String), String>,
+    sso_consents: HashSet<(String, String)>,
+    project_teams: HashMap<String, HashSet<String>>,
+    project_members: HashMap<String, HashSet<String>>,
+    project_seat_limits: HashMap<String, usize>,
+    resellers: HashMap<String, ResellerRecord>,
+    private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceConfig>,
+    private_users: HashMap<String, PrivateUserRecord>,
+    private_sessions: HashMap<String, PrivateSessionRecord>,
+}
+
+/// Complete thread-safe in-memory `IdentityStore` reference implementation.
+#[derive(Debug, Default, Clone)]
+pub struct InMemoryIdentityStore {
+    inner: Arc<RwLock<MemState>>,
+}
+
+impl InMemoryIdentityStore {
+    /// Creates an empty in-memory identity store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Updates global auth settings.
+    pub fn set_global_settings(&self, settings: GlobalAuthSettings) {
+        self.inner.write().settings = settings;
+    }
+
+    /// Registers a project's valid team IDs and optional seat limit.
+    pub fn seed_project(&self, project_id: &str, team_ids: Vec<String>, seat_limit: Option<usize>) {
+        let mut guard = self.inner.write();
+        guard.project_teams.insert(
+            project_id.to_string(),
+            team_ids
+                .into_iter()
+                .map(|t| t.to_ascii_lowercase())
+                .collect(),
+        );
+        if let Some(lim) = seat_limit {
+            guard
+                .project_seat_limits
+                .insert(project_id.to_string(), lim);
+        }
+    }
+
+    /// Seeds a SAML provider.
+    pub fn seed_saml_provider(&self, provider: SamlProviderConfig) {
+        self.inner
+            .write()
+            .saml_providers
+            .insert(provider.id.clone(), provider);
+    }
+
+    /// Seeds an OIDC provider.
+    pub fn seed_oidc_provider(&self, provider: OidcProviderConfig) {
+        self.inner
+            .write()
+            .oidc_providers
+            .insert(provider.id.clone(), provider);
+    }
+
+    /// Seeds a team invitation.
+    pub fn seed_invitation(&self, invitation: InvitationRecord) {
+        self.inner
+            .write()
+            .invitations
+            .insert(invitation.token.clone(), invitation);
+    }
+
+    /// Seeds a reseller account with a hashed password.
+    pub fn seed_reseller(
+        &self,
+        id: &str,
+        username: &str,
+        plain_password: &str,
+        secret: &str,
+    ) -> Result<(), AuthError> {
+        let salt = PasswordHash::generate_salt();
+        let hash = PasswordHash::hash(plain_password, &salt, secret)?;
+        self.inner.write().resellers.insert(
+            id.to_string(),
+            ResellerRecord {
+                id: id.to_string(),
+                username: username.to_string(),
+                password_hash: hash,
+                password_salt: Some(salt),
+            },
+        );
+        Ok(())
+    }
+
+    /// Seeds a StatusPage, Dashboard, or Form private-access resource.
+    pub fn seed_private_resource(&self, cfg: PrivateResourceConfig) {
+        self.inner
+            .write()
+            .private_resources
+            .insert((cfg.kind, cfg.resource_id.clone()), cfg);
+    }
+
+    /// Marks an existing session as recently re-authenticated (for WebAuthn registration tests).
+    pub fn mark_session_reauthenticated(&self, session_id: &str) {
+        if let Some(s) = self.inner.write().sessions.get_mut(session_id) {
+            s.reauthenticated_at = Some(Utc::now());
+        }
+    }
+}
+
+#[async_trait]
+impl IdentityStore for InMemoryIdentityStore {
+    async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError> {
+        let cfg = self.inner.read().settings.clone();
+        if cfg.simulate_config_outage {
+            return Err(AuthError::ServiceUnavailable(
+                "Global auth configuration is unavailable.".to_string(),
+            ));
+        }
+        Ok(cfg)
+    }
+
+    async fn count_users(&self) -> Result<usize, AuthError> {
+        Ok(self.inner.read().users.len())
+    }
+
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError> {
+        let target = email.trim().to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .users
+            .values()
+            .find(|u| u.email == target)
+            .cloned())
+    }
+
+    async fn find_user_by_id(&self, user_id: &str) -> Result<Option<UserRecord>, AuthError> {
+        Ok(self.inner.read().users.get(user_id).cloned())
+    }
+
+    async fn find_user_by_verification_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<UserRecord>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .users
+            .values()
+            .find(|u| u.email_verification_token.as_deref() == Some(token))
+            .cloned())
+    }
+
+    async fn find_user_by_reset_token(&self, token: &str) -> Result<Option<UserRecord>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .users
+            .values()
+            .find(|u| u.reset_password_token.as_deref() == Some(token))
+            .cloned())
+    }
+
+    async fn find_user_by_magic_link_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<UserRecord>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .users
+            .values()
+            .find(|u| u.magic_link_token.as_deref() == Some(token))
+            .cloned())
+    }
+
+    async fn upsert_user(&self, mut user: UserRecord) -> Result<UserRecord, AuthError> {
+        user.email = user.email.trim().to_ascii_lowercase();
+        self.inner
+            .write()
+            .users
+            .insert(user.id.clone(), user.clone());
+        Ok(user)
+    }
+
+    async fn create_session(
+        &self,
+        user_id: &str,
+        is_global_login: bool,
+        user_agent: Option<String>,
+        ip_address: Option<String>,
+    ) -> Result<UserSessionRecord, AuthError> {
+        let now = Utc::now();
+        let rec = UserSessionRecord {
+            id: Uuid::new_v4().to_string(),
+            user_id: user_id.to_string(),
+            refresh_token: generate_opaque_token(),
+            refresh_token_expires_at: now + ChronoDuration::days(30),
+            is_global_login,
+            is_revoked: false,
+            user_agent,
+            ip_address,
+            created_at: now,
+            last_active_at: now,
+            reauthenticated_at: None,
+        };
+        self.inner
+            .write()
+            .sessions
+            .insert(rec.id.clone(), rec.clone());
+        Ok(rec)
+    }
+
+    async fn find_session_by_id(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<UserSessionRecord>, AuthError> {
+        Ok(self.inner.read().sessions.get(session_id).cloned())
+    }
+
+    async fn rotate_session_refresh_token(
+        &self,
+        refresh_token: &str,
+    ) -> Result<Option<UserSessionRecord>, AuthError> {
+        let mut guard = self.inner.write();
+        let now = Utc::now();
+        let found_id = guard
+            .sessions
+            .values()
+            .find(|s| {
+                !s.is_revoked
+                    && s.refresh_token == refresh_token
+                    && s.refresh_token_expires_at > now
+            })
+            .map(|s| s.id.clone());
+        let Some(id) = found_id else {
+            return Ok(None);
+        };
+        if let Some(sess) = guard.sessions.get_mut(&id) {
+            sess.refresh_token = generate_opaque_token();
+            sess.last_active_at = now;
+            return Ok(Some(sess.clone()));
+        }
+        Ok(None)
+    }
+
+    async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .sessions
+            .values()
+            .filter(|s| s.user_id == user_id && !s.is_revoked)
+            .cloned()
+            .collect())
+    }
+
+    async fn revoke_session(
+        &self,
+        session_id: &str,
+        user_id: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let mut guard = self.inner.write();
+        if let Some(s) = guard.sessions.get_mut(session_id) {
+            if user_id.is_none_or(|uid| s.user_id == uid) {
+                s.is_revoked = true;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn revoke_other_sessions(
+        &self,
+        user_id: &str,
+        except_session_id: &str,
+    ) -> Result<usize, AuthError> {
+        let mut guard = self.inner.write();
+        let mut count = 0;
+        for s in guard.sessions.values_mut() {
+            if s.user_id == user_id && s.id != except_session_id && !s.is_revoked {
+                s.is_revoked = true;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError> {
+        let mut guard = self.inner.write();
+        let mut count = 0;
+        for s in guard.sessions.values_mut() {
+            if s.user_id == user_id && !s.is_revoked {
+                s.is_revoked = true;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    async fn list_webauthn_credentials(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<StoredWebAuthnCredential>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .webauthn
+            .values()
+            .filter(|c| c.user_id == user_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn find_webauthn_credential_by_cred_id(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<StoredWebAuthnCredential>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .webauthn
+            .values()
+            .find(|c| c.credential_id == credential_id)
+            .cloned())
+    }
+
+    async fn save_webauthn_credential(
+        &self,
+        cred: StoredWebAuthnCredential,
+    ) -> Result<(), AuthError> {
+        self.inner.write().webauthn.insert(cred.id.clone(), cred);
+        Ok(())
+    }
+
+    async fn find_invitation(&self, token: &str) -> Result<Option<InvitationRecord>, AuthError> {
+        Ok(self.inner.read().invitations.get(token).cloned())
+    }
+
+    async fn accept_invitation(&self, token: &str, user_id: &str) -> Result<(), AuthError> {
+        let mut guard = self.inner.write();
+        let project_id = guard.invitations.get_mut(token).map(|inv| {
+            inv.accepted = true;
+            inv.project_id.clone()
+        });
+        if let Some(pid) = project_id {
+            guard
+                .project_members
+                .entry(pid)
+                .or_default()
+                .insert(user_id.to_string());
+        }
+        Ok(())
+    }
+
+    async fn list_global_saml_providers(&self) -> Result<Vec<SamlProviderConfig>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .saml_providers
+            .values()
+            .filter(|p| p.owner_id.is_none() && p.is_enabled)
+            .cloned()
+            .collect())
+    }
+
+    async fn list_global_oidc_providers(&self) -> Result<Vec<OidcProviderConfig>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .oidc_providers
+            .values()
+            .filter(|p| p.owner_id.is_none() && p.is_enabled)
+            .cloned()
+            .collect())
+    }
+
+    async fn list_scoped_saml_providers(
+        &self,
+        owner_id: &str,
+    ) -> Result<Vec<SamlProviderConfig>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .saml_providers
+            .values()
+            .filter(|p| p.owner_id.as_deref() == Some(owner_id) && p.is_enabled)
+            .cloned()
+            .collect())
+    }
+
+    async fn list_scoped_oidc_providers(
+        &self,
+        owner_id: &str,
+    ) -> Result<Vec<OidcProviderConfig>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .oidc_providers
+            .values()
+            .filter(|p| p.owner_id.as_deref() == Some(owner_id) && p.is_enabled)
+            .cloned()
+            .collect())
+    }
+
+    async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {
+        Ok(self.inner.read().saml_providers.get(id).cloned())
+    }
+
+    async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
+        Ok(self.inner.read().oidc_providers.get(id).cloned())
+    }
+
+    async fn get_project_sso_binding(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .sso_bindings
+            .get(&(provider_id.to_string(), user_id.to_string()))
+            .cloned())
+    }
+
+    async fn bind_project_sso_identity(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+        object_id: &str,
+    ) -> Result<bool, AuthError> {
+        let mut guard = self.inner.write();
+        let key = (provider_id.to_string(), user_id.to_string());
+        match guard.sso_bindings.get(&key) {
+            Some(existing) => Ok(existing == object_id),
+            None => {
+                guard.sso_bindings.insert(key, object_id.to_string());
+                Ok(true)
+            }
+        }
+    }
+
+    async fn has_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .sso_consents
+            .contains(&(project_id.to_string(), user_id.to_string())))
+    }
+
+    async fn grant_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<(), AuthError> {
+        self.inner
+            .write()
+            .sso_consents
+            .insert((project_id.to_string(), user_id.to_string()));
+        Ok(())
+    }
+
+    async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .project_teams
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn add_user_to_project_teams(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        team_ids: &[String],
+    ) -> Result<SsoTeamMembershipOutcome, AuthError> {
+        let mut guard = self.inner.write();
+        let valid_teams = guard
+            .project_teams
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default();
+        let filtered = crate::saml::filter_project_teams(team_ids, &valid_teams);
+        if filtered.is_empty() {
+            return Ok(SsoTeamMembershipOutcome::NoTeams);
+        }
+        let limit = guard.project_seat_limits.get(project_id).copied();
+        let members = guard
+            .project_members
+            .entry(project_id.to_string())
+            .or_default();
+        if !members.contains(user_id) {
+            if let Some(max_seats) = limit {
+                if members.len() >= max_seats {
+                    return Ok(SsoTeamMembershipOutcome::NoRoom);
+                }
+            }
+            members.insert(user_id.to_string());
+        }
+        Ok(SsoTeamMembershipOutcome::Added)
+    }
+
+    async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .project_members
+            .iter()
+            .filter_map(|(pid, members)| {
+                if members.contains(user_id) {
+                    Some(pid.clone())
+                } else {
+                    None
+                }
+            })
+            .collect())
+    }
+
+    async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError> {
+        Ok(self.inner.read().resellers.get(reseller_id).cloned())
+    }
+
+    async fn find_private_resource(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceConfig>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .private_resources
+            .get(&(kind, resource_id.to_string()))
+            .cloned())
+    }
+
+    async fn find_private_user_by_email(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        email: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        let target = email.trim().to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .private_users
+            .values()
+            .find(|u| u.kind == kind && u.resource_id == resource_id && u.email == target)
+            .cloned())
+    }
+
+    async fn find_private_user_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        Ok(self.inner.read().private_users.get(user_id).cloned())
+    }
+
+    async fn find_private_user_by_reset_token(
+        &self,
+        kind: PrivateResourceKind,
+        token: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .private_users
+            .values()
+            .find(|u| u.kind == kind && u.reset_password_token.as_deref() == Some(token))
+            .cloned())
+    }
+
+    async fn find_private_user_by_magic_link(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        token: &str,
+    ) -> Result<Option<PrivateUserRecord>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .private_users
+            .values()
+            .find(|u| {
+                u.kind == kind
+                    && u.resource_id == resource_id
+                    && u.magic_link_token.as_deref() == Some(token)
+            })
+            .cloned())
+    }
+
+    async fn upsert_private_user(
+        &self,
+        mut user: PrivateUserRecord,
+    ) -> Result<PrivateUserRecord, AuthError> {
+        user.email = user.email.trim().to_ascii_lowercase();
+        self.inner
+            .write()
+            .private_users
+            .insert(user.id.clone(), user.clone());
+        Ok(user)
+    }
+
+    async fn create_private_session(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        let rec = PrivateSessionRecord {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            resource_id: resource_id.to_string(),
+            user_id: user_id.to_string(),
+            refresh_token: generate_opaque_token(),
+            expires_at: Utc::now() + ChronoDuration::days(30),
+            is_revoked: false,
+        };
+        self.inner
+            .write()
+            .private_sessions
+            .insert(rec.id.clone(), rec.clone());
+        Ok(rec)
+    }
+
+    async fn rotate_private_session_refresh(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        refresh_token: &str,
+    ) -> Result<Option<PrivateSessionRecord>, AuthError> {
+        let mut guard = self.inner.write();
+        let now = Utc::now();
+        let found_id = guard
+            .private_sessions
+            .values()
+            .find(|s| {
+                s.kind == kind
+                    && s.resource_id == resource_id
+                    && !s.is_revoked
+                    && s.refresh_token == refresh_token
+                    && s.expires_at > now
+            })
+            .map(|s| s.id.clone());
+        let Some(id) = found_id else {
+            return Ok(None);
+        };
+        if let Some(sess) = guard.private_sessions.get_mut(&id) {
+            sess.refresh_token = generate_opaque_token();
+            return Ok(Some(sess.clone()));
+        }
+        Ok(None)
+    }
+
+    async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
+        if let Some(s) = self.inner.write().private_sessions.get_mut(session_id) {
+            s.is_revoked = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}

@@ -1,0 +1,46 @@
+[package]
+name = "ou-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+flate2.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+ou-cache.workspace = true
+ou-config.workspace = true
+ou-crypto.workspace = true
+ou-http-kit.workspace = true
+ou-wire.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+quick-xml.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+scrypt.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true

@@ -9,6 +9,7 @@ members = [
     "crates/ou-i18n",
     "crates/ou-geoip",
     "crates/ou-http-kit",
+    "crates/ou-auth",
     "crates/ou-blob",
     "crates/ou-cache",
     "crates/ou-db-pg",
@@ -46,6 +47,7 @@ panic = "deny"
 [workspace.dependencies]
 aes = "0.8"
 async-trait = "0.1"
+aws-lc-rs = "1"
 axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
 bytes = "1"
