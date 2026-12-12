@@ -5,7 +5,8 @@
 use crate::js;
 use crate::types::{WorkflowVariable, WorkflowVariableType};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 /// Replacement marker substituted in place of redacted secrets and sensitive values.
 pub const WORKFLOW_LOG_REDACTED_VALUE: &str = "[REDACTED]";
@@ -23,48 +24,83 @@ pub const MIN_CARRIED_PIECE_LENGTH: usize = 32;
 /// shorter ones are matched (`LONG_REDACTED_VALUE_LENGTH`).
 pub const LONG_REDACTED_VALUE_LENGTH: usize = 256;
 
+/// The start of `text` within `units` UTF-16 units, ending on a whole
+/// character.
+fn utf16_prefix(text: &str, units: usize) -> &str {
+    let end = text
+        .char_indices()
+        .scan(0, |count, (index, c)| {
+            *count += c.len_utf16();
+            Some((index, *count))
+        })
+        .find(|(_, count)| *count > units)
+        .map_or(text.len(), |(index, _)| index);
+    &text[..end]
+}
+
+/// `text` from UTF-16 unit `start` on, starting on a whole character.
+fn utf16_suffix(text: &str, start: usize) -> &str {
+    let begin = text
+        .char_indices()
+        .scan(0, |count, (index, c)| {
+            let before = *count;
+            *count += c.len_utf16();
+            Some((index, before))
+        })
+        .find(|(_, before)| *before >= start)
+        .map_or(text.len(), |(index, _)| index);
+    &text[begin..]
+}
+
 /// Caps `logs_text` to `max_chars` using head+tail truncation so both the startup
 /// banner and the failure tail remain intact (`capWorkflowLogsText`).
+///
+/// Characters are counted as JavaScript counts them, in UTF-16 units. Where
+/// Node's cut falls between the two halves of an emoji it keeps half of it;
+/// Rust text cannot hold half a character, so that character is left out.
 pub fn cap_workflow_logs_text(logs_text: &str, max_chars: usize) -> String {
-    let total_chars = logs_text.chars().count();
-    if total_chars <= max_chars {
+    let total = js::utf16_len(logs_text);
+    if total <= max_chars {
         return logs_text.to_string();
     }
 
-    let omitted = total_chars - max_chars;
+    let omitted = total - max_chars;
     let marker =
         format!("\n... [truncated {omitted} characters to fit workflow log size limit] ...\n");
-    let marker_chars = marker.chars().count();
-    if max_chars <= marker_chars + 16 {
-        return logs_text.chars().take(max_chars).collect();
+    let marker_len = marker.len();
+    if max_chars <= marker_len + 16 {
+        return utf16_prefix(logs_text, max_chars).to_string();
     }
 
-    let available = max_chars - marker_chars;
-    let head_chars = available / 2;
-    let tail_chars = available - head_chars;
-
-    let head: String = logs_text.chars().take(head_chars).collect();
-    let tail: String = logs_text
-        .chars()
-        .skip(total_chars.saturating_sub(tail_chars))
-        .collect();
-    format!("{head}{marker}{tail}")
+    let available = max_chars - marker_len;
+    let head = available / 2;
+    let tail = available - head;
+    format!(
+        "{}{marker}{}",
+        utf16_prefix(logs_text, head),
+        utf16_suffix(logs_text, total - tail)
+    )
 }
 
-/// Deduplicates non-empty secret strings and sorts them longest-first so shorter
-/// substrings never expose the tail of longer secrets.
+/// Deduplicates non-empty secret strings and sorts them longest-first (in
+/// UTF-16 units, as Node measures them) so shorter substrings never expose
+/// the tail of longer secrets. Values of one length keep the order they came
+/// in.
 pub fn get_secret_values_for_redaction<'a, I>(values: I) -> Vec<String>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let mut unique: BTreeSet<String> = BTreeSet::new();
-    for val in values {
-        if !val.is_empty() {
-            unique.insert(val.to_string());
-        }
-    }
-    let mut list: Vec<String> = unique.into_iter().collect();
-    list.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secret_values_longest_first(values.into_iter().collect())
+}
+
+fn secret_values_longest_first(values: Vec<&str>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut list: Vec<String> = values
+        .into_iter()
+        .filter(|value| !value.is_empty() && seen.insert(*value))
+        .map(str::to_string)
+        .collect();
+    list.sort_by_key(|value| Reverse(js::utf16_len(value)));
     list
 }
 
@@ -207,17 +243,65 @@ pub fn redact_sensitive_fields(values: &Value, sensitive_field_ids: &[&str]) -> 
     Value::Object(out)
 }
 
+/// What one sensitive value leaves to be redacted downstream (`CarriedValue`).
 #[derive(Debug, Clone)]
 struct CarriedValue {
+    /// The value as JSON: what tells two carried values apart.
+    json: String,
+    /// The forms the whole value takes in text.
     whole_forms: Vec<String>,
+    /// Every text to take out of logs: the whole forms, then long pieces.
     texts: Vec<String>,
+}
+
+/// `carryValue`: text of 8 or more characters, or an object or list holding
+/// text of 32 or more, counted in UTF-16 units as Node counts them. Whole
+/// forms are written as this crate writes JSON, the form values take in its
+/// logs and traces.
+fn carried_value(value: &Value) -> Option<CarriedValue> {
+    let json = value.to_string();
+    match value {
+        Value::String(text) => {
+            (js::utf16_len(text) >= MIN_CARRIED_STRING_LENGTH).then(|| CarriedValue {
+                json,
+                whole_forms: vec![text.clone()],
+                texts: vec![text.clone()],
+            })
+        }
+        Value::Array(_) | Value::Object(_) => {
+            let mut found = Vec::new();
+            collect_json_strings(value, &mut found);
+            let mut pieces: Vec<String> = Vec::new();
+            for text in found {
+                if js::utf16_len(&text) >= MIN_CARRIED_PIECE_LENGTH && !pieces.contains(&text) {
+                    pieces.push(text);
+                }
+            }
+            if pieces.is_empty() {
+                return None;
+            }
+            // Holding text, the value spans lines when indented, so its
+            // indented form always differs from its compact one.
+            let whole_forms = vec![json.clone(), format!("{value:#}")];
+            let mut texts = whole_forms.clone();
+            texts.extend(pieces);
+            Some(CarriedValue {
+                json,
+                whole_forms,
+                texts,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Tracks sensitive outputs produced by upstream steps so downstream arguments,
 /// traces, logs, warnings, and errors redact them everywhere (`SensitiveValues.ts`).
 #[derive(Debug, Default, Clone)]
 pub struct SensitiveValues {
-    carried: BTreeMap<String, CarriedValue>,
+    /// In the order they were carried.
+    carried: Vec<CarriedValue>,
+    carried_json: BTreeSet<String>,
     whole_forms: BTreeSet<String>,
 }
 
@@ -241,51 +325,12 @@ impl SensitiveValues {
 
     /// Carries an individual JSON value if it contains redactable sensitive text.
     pub fn carry_value(&mut self, value: &Value) {
-        let Ok(compact_json) = serde_json::to_string(value) else {
+        let Some(entry) = carried_value(value) else {
             return;
         };
-        if self.carried.contains_key(&compact_json) {
-            return;
-        }
-
-        let carried = match value {
-            Value::String(s) if s.chars().count() >= MIN_CARRIED_STRING_LENGTH => {
-                Some(CarriedValue {
-                    whole_forms: vec![s.clone()],
-                    texts: vec![s.clone()],
-                })
-            }
-            Value::Array(_) | Value::Object(_) => {
-                let mut found = Vec::new();
-                collect_json_strings(value, &mut found);
-                let mut pieces = Vec::new();
-                for text in found {
-                    if text.chars().count() >= MIN_CARRIED_PIECE_LENGTH && !pieces.contains(&text) {
-                        pieces.push(text);
-                    }
-                }
-                if pieces.is_empty() {
-                    None
-                } else {
-                    let indented = serde_json::to_string_pretty(value)
-                        .unwrap_or_else(|_| compact_json.clone());
-                    let mut whole_forms = vec![compact_json.clone()];
-                    if indented != compact_json {
-                        whole_forms.push(indented);
-                    }
-                    let mut texts = whole_forms.clone();
-                    texts.extend(pieces);
-                    Some(CarriedValue { whole_forms, texts })
-                }
-            }
-            _ => None,
-        };
-
-        if let Some(entry) = carried {
-            for form in &entry.whole_forms {
-                self.whole_forms.insert(form.clone());
-            }
-            self.carried.insert(compact_json, entry);
+        if self.carried_json.insert(entry.json.clone()) {
+            self.whole_forms.extend(entry.whole_forms.iter().cloned());
+            self.carried.push(entry);
         }
     }
 
@@ -294,56 +339,46 @@ impl SensitiveValues {
         self.carried.is_empty()
     }
 
-    /// Returns all carried text fragments that should be scrubbed from downstream logs/traces.
+    /// Returns all carried text fragments that should be scrubbed from
+    /// downstream logs/traces, in the order they were carried (`getTexts`).
     pub fn texts(&self) -> Vec<String> {
-        let mut set = BTreeSet::new();
-        for entry in self.carried.values() {
-            for t in &entry.texts {
-                set.insert(t.clone());
-            }
-        }
-        get_secret_values_for_redaction(set.iter().map(String::as_str))
+        let mut seen = BTreeSet::new();
+        self.carried
+            .iter()
+            .flat_map(|entry| entry.texts.iter())
+            .filter(|text| seen.insert(text.as_str()))
+            .cloned()
+            .collect()
     }
 
     /// Checks whether `value` equals any carried sensitive value whole (compact or pretty JSON).
     pub fn is_carried(&self, value: &Value) -> bool {
-        if self.carried.is_empty() {
-            return false;
-        }
         match value {
-            Value::String(s) => self.whole_forms.contains(s),
-            Value::Array(_) | Value::Object(_) => serde_json::to_string(value)
-                .ok()
-                .is_some_and(|j| self.carried.contains_key(&j)),
+            Value::String(text) => self.whole_forms.contains(text),
+            Value::Array(_) | Value::Object(_) => self.carried_json.contains(&value.to_string()),
             _ => false,
         }
     }
 
     /// Replaces any top-level field of `values` that matches a carried sensitive value whole
-    /// with `[REDACTED]`.
+    /// with `[REDACTED]`. Node's version takes only objects; a value that is
+    /// not an object is replaced whole when it is carried.
     pub fn redact_carried_values(&self, values: &Value) -> Value {
-        if self.carried.is_empty() {
-            return values.clone();
-        }
-        let Value::Object(map) = values else {
-            return if self.is_carried(values) {
+        let redacted = |value: &Value| {
+            if self.is_carried(value) {
                 Value::String(WORKFLOW_LOG_REDACTED_VALUE.to_string())
             } else {
-                values.clone()
-            };
-        };
-        let mut out = Map::new();
-        for (k, v) in map {
-            if self.is_carried(v) {
-                out.insert(
-                    k.clone(),
-                    Value::String(WORKFLOW_LOG_REDACTED_VALUE.to_string()),
-                );
-            } else {
-                out.insert(k.clone(), v.clone());
+                value.clone()
             }
+        };
+        match values {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, value)| (key.clone(), redacted(value)))
+                    .collect(),
+            ),
+            other => redacted(other),
         }
-        Value::Object(out)
     }
 }
 
@@ -372,6 +407,10 @@ mod tests {
 
     fn owned(list: &[&str]) -> Vec<String> {
         list.iter().map(|text| text.to_string()).collect()
+    }
+
+    fn emoji(count: usize) -> String {
+        "😀".repeat(count)
     }
 
     #[test]
@@ -405,7 +444,7 @@ mod tests {
         // 150 emoji are 300 UTF-16 units, so Node counts this secret as long
         // though it has 151 characters. Cut out first, it keeps "ab" from
         // taking its first letter and leaving the rest in view.
-        let long = format!("b{}", "😀".repeat(150));
+        let long = format!("b{}", emoji(150));
         let text = format!("a{long}|{long}a");
         let secrets = [long.clone(), "ab".to_string()];
         assert_eq!(
@@ -457,5 +496,172 @@ mod tests {
             redact_sensitive_fields(&json!("text"), &["password"]),
             json!("text")
         );
+    }
+
+    #[test]
+    fn secrets_are_sorted_longest_first_in_utf16_units_keeping_ties_in_order() {
+        let sorted = get_secret_values_for_redaction(["xy", "ééé", "", "abcd", "ab", "xy", "😀"]);
+        assert_eq!(sorted, ["abcd", "ééé", "xy", "ab", "😀"]);
+    }
+
+    #[test]
+    fn secret_values_come_from_secret_variables_and_oauth_tokens() {
+        let variable = |name: &str, content: &str, is_secret: bool| WorkflowVariable {
+            id: name.to_string(),
+            project_id: "project".to_string(),
+            workflow_id: None,
+            name: name.to_string(),
+            content: content.to_string(),
+            is_secret,
+            variable_type: WorkflowVariableType::Text,
+            oauth_access_token: None,
+            oauth_client_secret: None,
+            oauth_refresh_token: None,
+            oauth_token_expires_at: None,
+        };
+        let mut connected = variable("connected", "not used", false);
+        connected.variable_type = WorkflowVariableType::OAuth2;
+        connected.oauth_access_token = Some("access-token".to_string());
+        connected.oauth_client_secret = Some("client-secret".to_string());
+        connected.oauth_refresh_token = Some("refresh".to_string());
+        let mut unconnected = variable("unconnected", "not used either", true);
+        unconnected.variable_type = WorkflowVariableType::OAuth2;
+        let variables = [
+            variable("plain", "visible", false),
+            connected,
+            variable("key", "api-key", true),
+            unconnected,
+            variable("empty", "", true),
+        ];
+        assert_eq!(
+            get_secret_workflow_variable_values(&variables),
+            ["client-secret", "access-token", "refresh", "api-key"]
+        );
+    }
+
+    #[test]
+    fn logs_are_cut_in_utf16_units_keeping_head_and_tail() {
+        let marker = |omitted: usize| {
+            format!("\n... [truncated {omitted} characters to fit workflow log size limit] ...\n")
+        };
+        let cases = [
+            ("abc".to_string(), 3, "abc".to_string()),
+            ("0123456789abcdef".to_string(), 10, "0123456789".to_string()),
+            // Three emoji are six UTF-16 units: too long for four.
+            (emoji(3), 4, emoji(2)),
+            (
+                emoji(60),
+                102,
+                format!("{}{}{}", emoji(9), marker(18), emoji(9)),
+            ),
+            // Where Node's cut falls inside an emoji it keeps half of it;
+            // the half is left out here.
+            (emoji(3), 3, emoji(1)),
+            (
+                emoji(60),
+                101,
+                format!("{}{}{}", emoji(8), marker(19), emoji(9)),
+            ),
+            (
+                format!("a{}", emoji(60)),
+                100,
+                format!("a{}{}{}", emoji(8), marker(21), emoji(8)),
+            ),
+        ];
+        let capped: Vec<String> = cases
+            .iter()
+            .map(|(text, max, _)| cap_workflow_logs_text(text, *max))
+            .collect();
+        let expected: Vec<&str> = cases
+            .iter()
+            .map(|(_, _, expected)| expected.as_str())
+            .collect();
+        assert_eq!(capped, expected);
+    }
+
+    #[test]
+    fn values_long_enough_in_utf16_units_are_carried() {
+        let mut sensitive = SensitiveValues::new();
+        assert!(sensitive.is_empty());
+        // Four emoji are eight UTF-16 units, long enough for Node; three are not.
+        let outputs =
+            json!({ "short": emoji(3), "token": emoji(4), "count": 12_345_678, "missing": null });
+        sensitive.carry(&outputs, &["short", "token", "count", "absent"]);
+        sensitive.carry(&json!("not an object"), &["token"]);
+        assert!(!sensitive.is_empty());
+        assert_eq!(sensitive.texts(), [emoji(4)]);
+    }
+
+    #[test]
+    fn texts_come_in_the_order_values_were_carried() {
+        let blob = "b".repeat(32);
+        let mut sensitive = SensitiveValues::new();
+        let values = [
+            json!("zzzzzzzz"),
+            json!("aaaaaaaaaa"),
+            json!("zzzzzzzz"),
+            json!([blob, "short", blob]),
+            json!({ blob.clone(): 1, "z": emoji(16) }),
+            // 31 UTF-16 units: no piece is long enough.
+            json!({ "y": format!("{}a", emoji(15)) }),
+            json!(["😀"]),
+        ];
+        for value in &values {
+            sensitive.carry(&json!({ "field": value }), &["field"]);
+        }
+        let object = format!("{{\"{blob}\":1,\"z\":\"{}\"}}", emoji(16));
+        let indented_object = format!("{{\n  \"{blob}\": 1,\n  \"z\": \"{}\"\n}}", emoji(16));
+        assert_eq!(
+            sensitive.texts(),
+            [
+                "zzzzzzzz".to_string(),
+                "aaaaaaaaaa".to_string(),
+                format!("[\"{blob}\",\"short\",\"{blob}\"]"),
+                format!("[\n  \"{blob}\",\n  \"short\",\n  \"{blob}\"\n]"),
+                blob,
+                object,
+                indented_object,
+                emoji(16),
+            ]
+        );
+    }
+
+    #[test]
+    fn whole_carried_values_are_replaced() {
+        let blob = "c".repeat(32);
+        let object = json!({ "data": blob, "name": "a.png" });
+        let mut sensitive = SensitiveValues::new();
+        let probes = [
+            object.clone(),
+            json!(object.to_string()),
+            json!(format!("{object:#}")),
+            json!("password"),
+            json!(blob),
+            json!({ "data": blob }),
+            json!(5),
+            Value::Null,
+        ];
+        let before: Vec<bool> = probes
+            .iter()
+            .map(|probe| sensitive.is_carried(probe))
+            .collect();
+        assert_eq!(before, [false; 8]);
+
+        sensitive.carry_value(&object);
+        sensitive.carry_value(&json!("password"));
+        let after: Vec<bool> = probes
+            .iter()
+            .map(|probe| sensitive.is_carried(probe))
+            .collect();
+        assert_eq!(after, [true, true, true, true, false, false, false, false]);
+
+        let step = json!({ "file": object, "text": "password", "other": "kept", "n": 1 });
+        assert_eq!(
+            sensitive.redact_carried_values(&step),
+            json!({ "file": "[REDACTED]", "text": "[REDACTED]", "other": "kept", "n": 1 })
+        );
+        let single =
+            [json!("password"), json!("kept")].map(|value| sensitive.redact_carried_values(&value));
+        assert_eq!(single, [json!("[REDACTED]"), json!("kept")]);
     }
 }
