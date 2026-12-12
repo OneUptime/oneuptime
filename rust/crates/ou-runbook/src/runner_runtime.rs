@@ -25,8 +25,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::process::ExitStatusExt as _;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -42,6 +44,11 @@ use uuid::Uuid;
 // ============================================================================
 // Constants
 // ============================================================================
+
+/// The future the Runner's public async calls return. Boxed, their bodies
+/// are compiled once, in this crate, whichever crate awaits them (an
+/// `async fn`'s body is compiled into every crate that awaits it).
+pub type BoxedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Default Runner concurrency (`ONEUPTIME_RUNNER_CONCURRENCY`).
 pub const DEFAULT_RUNNER_CONCURRENCY: usize = 1;
@@ -570,6 +577,14 @@ impl RunnerIngestClient {
         runner_id: Uuid,
         runner_key: impl Into<String>,
     ) -> Result<Self, RunnerRuntimeError> {
+        Self::with_key(oneuptime_url, runner_id, runner_key.into())
+    }
+
+    fn with_key(
+        oneuptime_url: &str,
+        runner_id: Uuid,
+        runner_key: String,
+    ) -> Result<Self, RunnerRuntimeError> {
         let parsed = Url::parse(oneuptime_url)
             .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https"))
@@ -597,7 +612,7 @@ impl RunnerIngestClient {
         Ok(Self {
             base_url: parsed,
             runner_id,
-            runner_key: runner_key.into(),
+            runner_key,
             http,
             result_base_delay_ms: RESULT_SUBMIT_BASE_DELAY_MS,
             result_max_delay_ms: RESULT_SUBMIT_MAX_DELAY_MS,
@@ -643,7 +658,16 @@ impl RunnerIngestClient {
 
     /// `POST /runner-ingest/heartbeat`: the Runner's version as
     /// `agentVersion` (left out when empty), as Node's `AgentClient.heartbeat`.
-    pub async fn heartbeat(
+    pub fn heartbeat<'a>(
+        &'a self,
+        version: &'a str,
+        host_info: Value,
+        takes_code_fixes: bool,
+    ) -> BoxedFuture<'a, Result<RunnerHeartbeatReply, RunnerRuntimeError>> {
+        Box::pin(self.send_heartbeat(version, host_info, takes_code_fixes))
+    }
+
+    async fn send_heartbeat(
         &self,
         version: &str,
         host_info: Value,
@@ -677,7 +701,16 @@ impl RunnerIngestClient {
     }
 
     /// `POST /runner-ingest/claim-next-job`
-    pub async fn claim_next_job(
+    pub fn claim_next_job<'a>(
+        &'a self,
+        allowed_origins: &'a [RunnerJobOrigin],
+        step_types: &'a [RunbookStepType],
+        cluster_identifier: Option<&'a str>,
+    ) -> BoxedFuture<'a, Result<Option<ClaimedRunnerJob>, RunnerRuntimeError>> {
+        Box::pin(self.send_claim(allowed_origins, step_types, cluster_identifier))
+    }
+
+    async fn send_claim(
         &self,
         allowed_origins: &[RunnerJobOrigin],
         step_types: &[RunbookStepType],
@@ -717,7 +750,15 @@ impl RunnerIngestClient {
 
     /// `POST /runner-ingest/job/{jobId}/heartbeat` with explicit per-call `timeout`
     /// (5s for pre-spawn check; 10s cadence for active lease renewal).
-    pub async fn heartbeat_job(
+    pub fn heartbeat_job(
+        &self,
+        job_id: Uuid,
+        timeout: Duration,
+    ) -> BoxedFuture<'_, Result<JobHeartbeatOutcome, RunnerRuntimeError>> {
+        Box::pin(self.send_job_heartbeat(job_id, timeout))
+    }
+
+    async fn send_job_heartbeat(
         &self,
         job_id: Uuid,
         timeout: Duration,
@@ -766,23 +807,26 @@ impl RunnerIngestClient {
 
     /// `POST /runner-ingest/job/{jobId}/result`, tried up to
     /// `RESULT_SUBMIT_MAX_ATTEMPTS` times as Node's `deliverResult` tries it
-    /// (`delivery_job_result`), giving up once the next attempt would fall
+    /// (`deliver_job_result`), giving up once the next attempt would fall
     /// after `lease_expires_at`. `Ok(false)`: the server will not take it.
-    pub async fn submit_job_result(
-        &self,
+    pub fn submit_job_result<'a>(
+        &'a self,
         job_id: Uuid,
-        result: &RunnerJobResult,
+        result: &'a RunnerJobResult,
         lease_expires_at: Option<DateTime<Utc>>,
-    ) -> Result<bool, RunnerRuntimeError> {
-        self.deliver_job_result(job_id, result, |delay| {
-            lease_expires_at.is_none_or(|end| {
-                chrono::Duration::from_std(delay)
-                    .ok()
-                    .and_then(|delay| Utc::now().checked_add_signed(delay))
-                    .is_some_and(|next_attempt| next_attempt < end)
-            })
-        })
-        .await
+    ) -> BoxedFuture<'a, Result<bool, RunnerRuntimeError>> {
+        Box::pin(self.deliver_job_result(
+            job_id,
+            result,
+            Box::new(move |delay| {
+                lease_expires_at.is_none_or(|end| {
+                    chrono::Duration::from_std(delay)
+                        .ok()
+                        .and_then(|delay| Utc::now().checked_add_signed(delay))
+                        .is_some_and(|next_attempt| next_attempt < end)
+                })
+            }),
+        ))
     }
 
     /// Node's `deliverResult` (RunbookExecutor.ts): each failed attempt waits
@@ -795,7 +839,7 @@ impl RunnerIngestClient {
         &self,
         job_id: Uuid,
         result: &RunnerJobResult,
-        may_retry_after: impl Fn(Duration) -> bool,
+        may_retry_after: Box<dyn Fn(Duration) -> bool + Send + Sync + '_>,
     ) -> Result<bool, RunnerRuntimeError> {
         let url = self.endpoint(&format!("/job/{job_id}/result"));
         let payload = self.auth_body(json!({
@@ -870,7 +914,11 @@ impl RunnerIngestClient {
     }
 
     /// `POST /runner-ingest/disconnect` on clean shutdown.
-    pub async fn disconnect(&self) -> Result<(), RunnerRuntimeError> {
+    pub fn disconnect(&self) -> BoxedFuture<'_, Result<(), RunnerRuntimeError>> {
+        Box::pin(self.send_disconnect())
+    }
+
+    async fn send_disconnect(&self) -> Result<(), RunnerRuntimeError> {
         let url = self.endpoint("/disconnect");
         let resp = self
             .http
@@ -1049,6 +1097,21 @@ fn lossy_environment(vars: Vec<(OsString, OsString)>) -> BTreeMap<String, String
         .collect()
 }
 
+/// A command's stdout or stderr, read the same way whichever it is.
+struct Pipe(Box<dyn AsyncRead + Unpin + Send>);
+
+impl From<tokio::process::ChildStdout> for Pipe {
+    fn from(pipe: tokio::process::ChildStdout) -> Self {
+        Self(Box::new(pipe))
+    }
+}
+
+impl From<tokio::process::ChildStderr> for Pipe {
+    fn from(pipe: tokio::process::ChildStderr) -> Self {
+        Self(Box::new(pipe))
+    }
+}
+
 /// How much of a stream a command's run keeps.
 #[derive(Debug, Clone, Copy)]
 enum Keep {
@@ -1110,8 +1173,8 @@ async fn run_command(
         Err(err) => return CommandRun::NotStarted(err),
     };
     let group = child.id();
-    let stdout = tokio::spawn(read_stream(child.stdout.take(), stdout));
-    let stderr = tokio::spawn(read_stream(child.stderr.take(), stderr));
+    let stdout = tokio::spawn(read_stream(child.stdout.take().map(Pipe::from), stdout));
+    let stderr = tokio::spawn(read_stream(child.stderr.take().map(Pipe::from), stderr));
     // Ended: exited, and both streams closed (Node's "close").
     let closed = async move {
         let status = child.wait().await.ok();
@@ -1157,10 +1220,10 @@ fn spawn_error(program: &str, err: &std::io::Error) -> String {
 }
 
 /// Reads `pipe` to its end, keeping what `keep` says.
-async fn read_stream<R: AsyncRead + Unpin>(pipe: Option<R>, keep: Keep) -> Captured {
+async fn read_stream(pipe: Option<Pipe>, keep: Keep) -> Captured {
     let mut kept = Vec::new();
     let mut total = 0usize;
-    if let Some(mut pipe) = pipe {
+    if let Some(Pipe(mut pipe)) = pipe {
         let mut chunk = [0u8; 8_192];
         while let Ok(read) = pipe.read(&mut chunk).await {
             if read == 0 {
@@ -1354,7 +1417,11 @@ impl RunnerStepExecutor {
     }
 
     /// Executes a claimed job and guarantees Runner-side secret redaction of output & error.
-    pub async fn execute(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+    pub fn execute<'a>(&'a self, job: &'a ClaimedRunnerJob) -> BoxedFuture<'a, RunnerJobResult> {
+        Box::pin(self.execute_job(job))
+    }
+
+    async fn execute_job(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
         if let Some(refusal) = self.refusal(job) {
             return RunnerJobResult {
                 success: false,
@@ -2050,7 +2117,21 @@ async fn run_step(
 /// while the lease is renewed beside it (`renew_lease_in_background`), and
 /// delivers its double-redacted result while the lease holds
 /// (`deliver_job_result`). `Ok(false)`: the server did not take the result.
-pub async fn run_claimed_job_lifecycle(
+pub fn run_claimed_job_lifecycle<'a>(
+    client: &'a RunnerIngestClient,
+    executor: &'a RunnerStepExecutor,
+    job: ClaimedRunnerJob,
+    job_heartbeat_interval: Duration,
+) -> BoxedFuture<'a, Result<bool, RunnerRuntimeError>> {
+    Box::pin(run_claimed_job(
+        client,
+        executor,
+        job,
+        job_heartbeat_interval,
+    ))
+}
+
+async fn run_claimed_job(
     client: &RunnerIngestClient,
     executor: &RunnerStepExecutor,
     job: ClaimedRunnerJob,
@@ -2065,7 +2146,11 @@ pub async fn run_claimed_job_lifecycle(
     ));
     let result = run_step(client, executor, &job, &lease).await;
     let delivered = client
-        .deliver_job_result(job.job_id, &result, |delay| lease.lock().holds_after(delay))
+        .deliver_job_result(
+            job.job_id,
+            &result,
+            Box::new(|delay| lease.lock().holds_after(delay)),
+        )
         .await;
     lease.lock().is_finished = true;
     renewals.abort();
@@ -2115,7 +2200,11 @@ impl RunnerMetricsState {
     /// count is forgotten); else the count OneUptime gave less than 10s ago,
     /// or a fresh one, kept for 10s. A count OneUptime does not give is an
     /// error, and nothing is kept.
-    pub async fn get_queue_size(&self) -> Result<u64, RunnerRuntimeError> {
+    pub fn get_queue_size(&self) -> BoxedFuture<'_, Result<u64, RunnerRuntimeError>> {
+        Box::pin(self.fetch_queue_size())
+    }
+
+    async fn fetch_queue_size(&self) -> Result<u64, RunnerRuntimeError> {
         let mut cached = self.cached_queue_size.lock().await;
         if !self.capabilities.read().can_run_code_fix_tasks {
             *cached = None;
@@ -2232,7 +2321,14 @@ impl RunnerRuntime {
 
     /// Runs the Runner loops and `/metrics` server until `shutdown_rx` signals `true`,
     /// then sends a clean `/runner-ingest/disconnect`.
-    pub async fn run_until(
+    pub fn run_until(
+        self,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> BoxedFuture<'static, Result<(), RunnerRuntimeError>> {
+        Box::pin(self.run_loops(shutdown_rx))
+    }
+
+    async fn run_loops(
         self,
         mut shutdown_rx: watch::Receiver<bool>,
     ) -> Result<(), RunnerRuntimeError> {
