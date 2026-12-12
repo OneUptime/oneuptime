@@ -206,18 +206,76 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
 // Security Helpers: Cluster-Key Auth, Header Stripping, Member Auth
 // ============================================================================
 
-/// Returns `HeaderMap` stripped of `CLUSTER_KEY_HEADER` and `x-{CLUSTER_KEY_HEADER}`
-/// so public webhook requests can never pass internal service credentials into workflow runs.
-pub fn strip_cluster_key_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+/// The headers whose repeats Node's `http.IncomingMessage` drops, keeping the first.
+const NODE_FIRST_VALUE_HEADERS: &[&str] = &[
+    "age",
+    "authorization",
+    "content-length",
+    "content-type",
+    "etag",
+    "expires",
+    "from",
+    "host",
+    "if-modified-since",
+    "if-unmodified-since",
+    "last-modified",
+    "location",
+    "max-forwards",
+    "proxy-authorization",
+    "referer",
+    "retry-after",
+    "server",
+    "user-agent",
+];
+
+/// A request header as Node's `req.headers` holds it: its bytes read as Latin-1, as
+/// Node's HTTP parser reads them; a repeated header's values joined with `", "` (`"; "`
+/// for `cookie`), or only its first for the headers Node holds once; and `set-cookie`
+/// always as a list.
+fn node_header_value(headers: &HeaderMap, name: &str) -> Option<Value> {
+    let mut values = headers.get_all(name).iter().map(|value| {
+        value
+            .as_bytes()
+            .iter()
+            .copied()
+            .map(char::from)
+            .collect::<String>()
+    });
+    let first = values.next()?;
+    let all = std::iter::once(first.clone()).chain(values);
+    Some(match name {
+        "set-cookie" => Value::Array(all.map(Value::String).collect()),
+        "cookie" => Value::String(all.collect::<Vec<_>>().join("; ")),
+        _ if NODE_FIRST_VALUE_HEADERS.contains(&name) => Value::String(first),
+        _ => Value::String(all.collect::<Vec<_>>().join(", ")),
+    })
+}
+
+/// A request header as Node's `WebhookVerification` reads one: its text, trimmed, and
+/// nothing for a header Node holds as a list.
+fn node_header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    Some(
+        node_header_value(headers, name)?
+            .as_str()?
+            .trim()
+            .to_string(),
+    )
+}
+
+/// The request's headers as Node's `req.headers` holds them (see [`node_header_value`]),
+/// without `CLUSTER_KEY_HEADER` and `x-{CLUSTER_KEY_HEADER}`, as Node's
+/// `ClusterKeyAuthorization.withoutClusterKeyHeaders` hands them to a run: public webhook
+/// requests can never pass internal service credentials into workflow runs.
+pub fn strip_cluster_key_headers(headers: &HeaderMap) -> Map<String, Value> {
     let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
-    let mut out = BTreeMap::new();
-    for (name, value) in headers {
-        let lower = name.as_str().to_ascii_lowercase();
-        if lower == CLUSTER_KEY_HEADER || lower == prefixed {
+    let mut out = Map::new();
+    for name in headers.keys() {
+        let name = name.as_str();
+        if name == CLUSTER_KEY_HEADER || name == prefixed {
             continue;
         }
-        if let Ok(text) = value.to_str() {
-            out.insert(lower, text.to_string());
+        if let Some(value) = node_header_value(headers, name) {
+            out.insert(name.to_string(), value);
         }
     }
     out
@@ -796,7 +854,9 @@ pub fn recognize_webhook_handshake(
     match *method {
         Method::POST => {
             // 1. Azure Event Grid SubscriptionValidation
-            if header_str(headers, "aeg-event-type") == Some("SubscriptionValidation") {
+            if node_header_text(headers, "aeg-event-type").as_deref()
+                == Some("SubscriptionValidation")
+            {
                 if let Some(arr) = body.as_array() {
                     if arr.len() == 1 {
                         let ev = &arr[0];
@@ -844,8 +904,8 @@ pub fn recognize_webhook_handshake(
         }
         Method::GET => {
             // 4. Okta event hook verification
-            let challenge = header_str(headers, "x-okta-verification-challenge")?;
-            if is_opaque_verification_token(challenge) {
+            let challenge = node_header_text(headers, "x-okta-verification-challenge")?;
+            if is_opaque_verification_token(&challenge) {
                 Some(WebhookHandshakeAnswer::Json(
                     json!({ "verification": challenge }),
                 ))
@@ -855,13 +915,13 @@ pub fn recognize_webhook_handshake(
         }
         Method::OPTIONS => {
             // 5. CloudEvents webhook abuse protection (must NOT be a CORS preflight)
-            if header_str(headers, "access-control-request-method").is_some() {
+            if node_header_text(headers, "access-control-request-method").is_some() {
                 return None;
             }
-            let origin = header_str(headers, "webhook-request-origin")?;
-            if is_valid_hostname(origin) {
+            let origin = node_header_text(headers, "webhook-request-origin")?;
+            if is_valid_hostname(&origin) {
                 Some(WebhookHandshakeAnswer::CloudEvents {
-                    allowed_origin: origin.to_string(),
+                    allowed_origin: origin,
                 })
             } else {
                 None
@@ -869,10 +929,6 @@ pub fn recognize_webhook_handshake(
         }
         _ => None,
     }
-}
-
-fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers.get(name)?.to_str().ok().map(str::trim)
 }
 
 fn is_opaque_verification_token(s: &str) -> bool {
@@ -1122,31 +1178,32 @@ async fn handle_huntress_webhook(
     // (`webhook-id`/`svix-id`, `webhook-timestamp`/`svix-timestamp`, `webhook-signature`/`svix-signature`)
     // AND direct `x-huntress-signature: sha256=<hex>`.
     let now_secs = Utc::now().timestamp();
-    let svix_id = header_str(&headers, "webhook-id").or_else(|| header_str(&headers, "svix-id"));
-    let svix_ts = header_str(&headers, "webhook-timestamp")
-        .or_else(|| header_str(&headers, "svix-timestamp"));
-    let svix_sig = header_str(&headers, "webhook-signature")
-        .or_else(|| header_str(&headers, "svix-signature"));
+    let svix_id =
+        node_header_text(&headers, "webhook-id").or_else(|| node_header_text(&headers, "svix-id"));
+    let svix_ts = node_header_text(&headers, "webhook-timestamp")
+        .or_else(|| node_header_text(&headers, "svix-timestamp"));
+    let svix_sig = node_header_text(&headers, "webhook-signature")
+        .or_else(|| node_header_text(&headers, "svix-signature"));
 
     let (verified, message_id) = match (svix_id, svix_ts, svix_sig) {
         (Some(id), Some(ts), Some(sig)) => (
             verify_standard_webhook(
                 signing_secret,
-                id,
-                ts,
-                sig,
+                &id,
+                &ts,
+                &sig,
                 &raw_body,
                 now_secs,
                 DEFAULT_TIMESTAMP_TOLERANCE_SECS,
             ),
-            Some(id.to_string()),
+            Some(id),
         ),
         _ => {
-            let direct_sig = header_str(&headers, "x-huntress-signature")
-                .or_else(|| header_str(&headers, "x-hub-signature-256"))
-                .unwrap_or("");
+            let direct_sig = node_header_text(&headers, "x-huntress-signature")
+                .or_else(|| node_header_text(&headers, "x-hub-signature-256"))
+                .unwrap_or_default();
             (
-                verify_sha256_signature(signing_secret, &raw_body, direct_sig),
+                verify_sha256_signature(signing_secret, &raw_body, &direct_sig),
                 None,
             )
         }

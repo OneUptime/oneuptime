@@ -183,3 +183,55 @@ async fn public_webhook_refuses_with_nodes_sentences() -> TestResult {
     assert!(f.queue.queued_jobs().is_empty());
     Ok(())
 }
+
+// A run's "request-headers" are Node's req.headers (Node's http IncomingMessage):
+// a repeated header's values joined with ", " ("; " for cookie), set-cookie as a
+// list, only the first of the headers Node holds once, and bytes read as Latin-1.
+// The verification handshakes read their headers from the same object
+// (Common/Server/Utils/WebhookVerification.ts header()).
+#[tokio::test]
+async fn webhook_runs_get_the_headers_node_reads() -> TestResult {
+    let f = fixture();
+    f.store.upsert_workflow(make_wf("wh", "webhook"));
+
+    let request = post("/workflow/trigger/sec-wh")
+        .header("x-dup", "a")
+        .header("x-dup", "b")
+        .header(header::COOKIE, "c1=1")
+        .header(header::COOKIE, "c2=2")
+        .header(header::SET_COOKIE, "s=1")
+        .header(header::USER_AGENT, "first-agent")
+        .header(header::USER_AGENT, "second-agent")
+        .header("x-latin", axum::http::HeaderValue::from_bytes(b"caf\xe9")?)
+        .body(Body::from(r#"{"a":1}"#))?;
+    let answer = send(&f.app, request).await?;
+    assert_eq!(answer.status, StatusCode::OK);
+    let job = f.queue.pop_front().ok_or("no run was queued")?;
+    let headers = &job.request.data["request-headers"];
+    assert_eq!(headers["x-dup"], Value::from("a, b"));
+    assert_eq!(headers["cookie"], Value::from("c1=1; c2=2"));
+    assert_eq!(headers["set-cookie"], serde_json::json!(["s=1"]));
+    assert_eq!(headers["user-agent"], Value::from("first-agent"));
+    assert_eq!(headers["x-latin"], Value::from("caf\u{e9}"));
+
+    // Two challenges are one header to Node, "a1, b2", which is no token: so
+    // this GET is no Okta verification, and it starts the workflow.
+    let okta = send(
+        &f.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/workflow/trigger/sec-wh")
+            .header("x-okta-verification-challenge", "a1")
+            .header("x-okta-verification-challenge", "b2")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(okta.status, StatusCode::OK);
+    assert_eq!(okta.json()?, serde_json::json!({ "status": "Scheduled" }));
+    let job = f.queue.pop_front().ok_or("the GET queued no run")?;
+    assert_eq!(
+        job.request.data["request-headers"]["x-okta-verification-challenge"],
+        Value::from("a1, b2")
+    );
+    Ok(())
+}
