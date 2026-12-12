@@ -193,3 +193,28 @@ async fn a_bash_step_that_cannot_start_says_why() -> TestResult {
     assert_eq!(result, failed("", None, "spawn bash ENOENT"));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_bash_step_sent_without_inputs_gets_no_input_variables() -> TestResult {
+    let listing = "env | grep '^ONEUPTIME_' | sort";
+    let without = executor()?
+        .execute(&ClaimedRunnerJob {
+            inputs: serde_json::Value::Null,
+            trigger: Some("Manual".to_string()),
+            ..bash(listing, 10_000)
+        })
+        .await;
+    assert_eq!(without.output, "");
+    let with = executor()?
+        .execute(&ClaimedRunnerJob {
+            inputs: json!({"Region": "eu"}),
+            trigger: Some("Manual".to_string()),
+            ..bash(listing, 10_000)
+        })
+        .await;
+    assert_eq!(
+        with.output,
+        "[stdout]\nONEUPTIME_INPUTS={\"Region\":\"eu\"}\nONEUPTIME_INPUT_REGION=eu\nONEUPTIME_TRIGGER=Manual\n"
+    );
+    Ok(())
+}

@@ -1220,11 +1220,14 @@ impl RunnerStepExecutor {
         let mut clean_env = without_runner_own_environment(&base_env);
 
         // Inject runbook inputs strictly as `ONEUPTIME_INPUT_*` / `ONEUPTIME_INPUTS` / `ONEUPTIME_TRIGGER`
-        // — NEVER interpolated into script text.
-        let empty_map = Map::new();
-        let inputs_map = job.inputs.as_object().unwrap_or(&empty_map);
-        let input_env = build_runbook_input_env(inputs_map, job.trigger.as_deref());
-        clean_env.extend(input_env);
+        // — NEVER interpolated into script text. A job sent without inputs
+        // (one outside a run, such as an AI command) gets none of them, as
+        // Node's `getBashEnvironment`.
+        if !job.inputs.is_null() {
+            let empty_map = Map::new();
+            let inputs_map = job.inputs.as_object().unwrap_or(&empty_map);
+            clean_env.extend(build_runbook_input_env(inputs_map, job.trigger.as_deref()));
+        }
 
         let mut command = Command::new("bash");
         command
