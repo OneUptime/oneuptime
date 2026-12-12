@@ -13,6 +13,7 @@ use crate::http_bridge::{
 use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
 };
+use crate::js::date;
 use crate::js::heap::Tracked;
 use crate::js::value::{check_nesting_at, Builtin, EnvFrame, JsFunction, JsValue, NativeHandle};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -862,8 +863,20 @@ impl Evaluator {
             BinOp::Add => match (left, right) {
                 // An array or object is added as its string, as JavaScript's
                 // ToPrimitive makes it.
-                (JsValue::String(_) | JsValue::Array(_) | JsValue::Object(_), _)
-                | (_, JsValue::String(_) | JsValue::Array(_) | JsValue::Object(_)) => {
+                (
+                    JsValue::String(_)
+                    | JsValue::Array(_)
+                    | JsValue::Object(_)
+                    | JsValue::Native(NativeHandle::Date(_)),
+                    _,
+                )
+                | (
+                    _,
+                    JsValue::String(_)
+                    | JsValue::Array(_)
+                    | JsValue::Object(_)
+                    | JsValue::Native(NativeHandle::Date(_)),
+                ) => {
                     let a = left.to_js_string();
                     let b = right.to_js_string();
                     let total = a.len().saturating_add(b.len());
@@ -1266,17 +1279,12 @@ impl Evaluator {
             if (*mem_opt || optional) && matches!(early, Ok(JsValue::Null | JsValue::Undefined)) {
                 return Ok(JsValue::Undefined);
             }
-            // `o.f?.()` is undefined when `o.f` is null or undefined. (A
-            // date's methods are not properties of the object it is.)
+            // `o.f?.()` is undefined when `o.f` is null or undefined.
             if let (true, Ok(JsValue::Object(map))) = (optional, &early) {
-                let date_method = map.contains_key("_ms")
-                    && matches!(property.as_str(), "getTime" | "toISOString");
-                if !date_method
-                    && matches!(
-                        map.get(property.as_str()),
-                        None | Some(JsValue::Null | JsValue::Undefined)
-                    )
-                {
+                if matches!(
+                    map.get(property.as_str()),
+                    None | Some(JsValue::Null | JsValue::Undefined)
+                ) {
                     return Ok(JsValue::Undefined);
                 }
             }
@@ -1351,20 +1359,20 @@ impl Evaluator {
                 Some(new_error(name, args.first()))
             }
             JsValue::Native(NativeHandle::DateNs) => {
-                let now_ms = if let Some(first) = args.first() {
-                    match first {
-                        JsValue::Number(n) => *n as i64,
-                        JsValue::String(s) => chrono::DateTime::parse_from_rfc3339(s)
-                            .map(|d| d.timestamp_millis())
-                            .unwrap_or_else(|_| Utc::now().timestamp_millis()),
-                        _ => Utc::now().timestamp_millis(),
-                    }
-                } else {
-                    Utc::now().timestamp_millis()
-                };
-                let mut obj = BTreeMap::new();
-                obj.insert("_ms".to_string(), JsValue::Number(now_ms as f64));
-                Some(JsValue::object(obj))
+                Some(JsValue::Native(NativeHandle::Date(match args.as_slice() {
+                    [] => Utc::now().timestamp_millis() as f64,
+                    [JsValue::Native(NativeHandle::Date(time))] => *time,
+                    // A primitive is a time value; anything else is read as
+                    // its string, as ToPrimitive makes it.
+                    [value @ (JsValue::Number(_)
+                    | JsValue::Bool(_)
+                    | JsValue::Null
+                    | JsValue::Undefined)] => date::time_clip(value.to_number()),
+                    [value] => date::parse(&value.to_js_string()),
+                    numbers => date::from_components(
+                        &numbers.iter().map(JsValue::to_number).collect::<Vec<_>>(),
+                    ),
+                })))
             }
             _ => None,
         }
@@ -1553,18 +1561,6 @@ impl Evaluator {
                 Ok(res)
             }
             JsValue::Object(map) => {
-                if method == "getTime" {
-                    if let Some(JsValue::Number(ms)) = map.get("_ms") {
-                        return Ok(JsValue::Number(*ms));
-                    }
-                }
-                if method == "toISOString" {
-                    if let Some(JsValue::Number(ms)) = map.get("_ms") {
-                        let dt = chrono::DateTime::from_timestamp_millis(*ms as i64)
-                            .unwrap_or_else(Utc::now);
-                        return Ok(JsValue::string(dt.to_rfc3339()));
-                    }
-                }
                 if let Some(JsValue::Function(func)) = map.get(method) {
                     return self.call_user_fn(func, args, depth + 1).await;
                 }
@@ -1878,6 +1874,13 @@ impl Evaluator {
                 "reject" => {
                     Err(self.throw_value(args.into_iter().next().unwrap_or(JsValue::Undefined)))
                 }
+                _ => Err(callee.not_a_function()),
+            },
+            NativeHandle::Date(time) => match method {
+                "getTime" => Ok(JsValue::Number(*time)),
+                "toISOString" => date::iso_string(*time).map(JsValue::string).ok_or_else(|| {
+                    SandboxError::RuntimeError("RangeError: Invalid time value".to_string())
+                }),
                 _ => Err(callee.not_a_function()),
             },
             NativeHandle::DateNs => match method {

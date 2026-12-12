@@ -3,6 +3,7 @@
 use crate::crypto_host::HashAlgorithm;
 use crate::error::SandboxError;
 use crate::js::ast::{Expr, Stmt};
+use crate::js::date;
 use crate::js::heap::{self, Tracked, BINDING_BYTES};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -304,6 +305,9 @@ pub enum NativeHandle {
     PromiseNs,
     /// `Date` global namespace.
     DateNs,
+    /// A date `new Date(...)` made: its time value, milliseconds since 1970
+    /// UTC, NaN if the date is invalid.
+    Date(f64),
     /// `Buffer` global namespace.
     BufferNs,
     /// Built-in global function (e.g., `setTimeout`, `clearTimeout`, `sleep`, `parseInt`, etc.).
@@ -408,7 +412,7 @@ impl JsValue {
                     0.0
                 }
             }
-            Self::Number(n) => *n,
+            Self::Number(n) | Self::Native(NativeHandle::Date(n)) => *n,
             Self::String(s) => string_to_number(s),
             // An array is the number its string is: `[]` is 0, `[5]` is 5.
             Self::Array(_) => string_to_number(&self.to_js_string()),
@@ -448,6 +452,7 @@ impl JsValue {
                 .collect::<Vec<_>>()
                 .join(","),
             Self::Object(_) => "[object Object]".to_string(),
+            Self::Native(NativeHandle::Date(time)) => date::display_string(*time),
             Self::Function(_) | Self::Native(_) => "[Function]".to_string(),
         }
     }
@@ -455,7 +460,7 @@ impl JsValue {
     /// Console log formatting (JSON-stringifies objects/arrays like `VMRunner.ts`).
     pub fn to_console_string(&self) -> String {
         match self {
-            Self::Array(_) | Self::Object(_) => self
+            Self::Array(_) | Self::Object(_) | Self::Native(NativeHandle::Date(_)) => self
                 .to_json()
                 .and_then(|v| serde_json::to_string(&v).ok())
                 .unwrap_or_else(|| self.to_js_string()),
@@ -569,6 +574,10 @@ impl JsValue {
     /// Converts a `JsValue` into a `serde_json::Value` (`None` for `Undefined`/functions).
     pub fn to_json(&self) -> Option<Value> {
         match self {
+            // A date is written by its `toJSON`: its ISO string, or null.
+            Self::Native(NativeHandle::Date(time)) => {
+                Some(date::iso_string(*time).map_or(Value::Null, Value::String))
+            }
             Self::Undefined | Self::Function(_) | Self::Native(_) => None,
             Self::Null => Some(Value::Null),
             Self::Bool(b) => Some(Value::Bool(*b)),
