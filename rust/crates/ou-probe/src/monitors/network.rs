@@ -956,11 +956,7 @@ async fn check_ntp_with(
 ) -> NtpMonitorResponse {
     match ntp_exchange(resolver, host, port, timeout).await {
         Ok(response) => response,
-        Err(NtpFailure {
-            cause,
-            is_timeout,
-            phase,
-        }) => ntp_error_response(cause, is_timeout, phase),
+        Err(failure) => ntp_error_response(failure.cause, failure.is_timeout, failure.phase),
     }
 }
 
@@ -969,6 +965,9 @@ struct NtpFailure {
     cause: String,
     is_timeout: bool,
     phase: RequestFailedPhase,
+    /// The request could not leave this probe (`EADDRNOTAVAIL`, `EAFNOSUPPORT`,
+    /// `ENETUNREACH`): the only failure the TS `NtpMonitor` tries another address after.
+    could_not_send: bool,
 }
 
 impl NtpFailure {
@@ -977,32 +976,89 @@ impl NtpFailure {
             cause,
             is_timeout,
             phase,
+            could_not_send: false,
         }
     }
 }
 
-/// Resolves `host` and runs one SNTP exchange.
+/// `EAFNOSUPPORT`, which `std::io::ErrorKind` has no kind for.
+#[cfg(target_os = "linux")]
+const EAFNOSUPPORT: i32 = 97;
+/// `EAFNOSUPPORT`, which `std::io::ErrorKind` has no kind for.
+#[cfg(not(target_os = "linux"))]
+const EAFNOSUPPORT: i32 = 47;
+
+/// Whether `error` means the request could not leave this probe rather than that the
+/// server did not take it: the TS `NtpMonitor`'s `PROBE_SIDE_ERROR_CODES`.
+fn could_not_send(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::NetworkUnreachable
+    ) || error.raw_os_error() == Some(EAFNOSUPPORT)
+}
+
+/// The addresses an NTP request goes to, in order, as the TS `NtpMonitor.getCandidates`
+/// picks them: the resolver's first, then the first of the other family, if there is one.
+fn ntp_candidates(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
+    let Some(first) = addrs.first() else {
+        return Vec::new();
+    };
+    let other_family = addrs.iter().find(|addr| addr.is_ipv4() != first.is_ipv4());
+    std::iter::once(*first)
+        .chain(other_family.copied())
+        .collect()
+}
+
+/// Asks `candidates` in turn until `deadline`, as the TS `NtpMonitor.exchange` does: the next
+/// one only when the request could not even leave this probe for the one before. A missing
+/// reply, a refusal or a bad answer ends the attempt.
+async fn first_answer<T, F, Fut>(
+    candidates: &[SocketAddr],
+    deadline: tokio::time::Instant,
+    mut exchange: F,
+) -> Result<T, NtpFailure>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<T, NtpFailure>>,
+{
+    let mut last_failure = None;
+    for &candidate in candidates {
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        match exchange(candidate).await {
+            Ok(answer) => return Ok(answer),
+            Err(failure) if failure.could_not_send => last_failure = Some(failure),
+            Err(failure) => return Err(failure),
+        }
+    }
+    let first = candidates.iter().map(ToString::to_string).next();
+    Err(last_failure.unwrap_or_else(|| {
+        NtpFailure::new(
+            format!(
+                "NTP server {} did not reply within timeout",
+                first.unwrap_or_default()
+            ),
+            true,
+            RequestFailedPhase::RequestTimeout,
+        )
+    }))
+}
+
+/// Resolves `host` and runs one SNTP exchange; the lookup and the exchange share `timeout`.
 async fn ntp_exchange(
     resolver: &dyn HostResolver,
     host: &str,
     port: u16,
     timeout: Duration,
 ) -> Result<NtpMonitorResponse, NtpFailure> {
-    let (target_addr, dns_ms) = if let Ok(ip) = host.parse::<IpAddr>() {
-        (SocketAddr::new(ip, port), None)
+    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let (addrs, dns_ms) = if let Ok(ip) = host.parse::<IpAddr>() {
+        (vec![SocketAddr::new(ip, port)], None)
     } else {
-        let dns_start = Instant::now();
-        match tokio::time::timeout(timeout, resolver.lookup(host, port)).await {
-            Ok(Ok(addrs)) => match addrs.into_iter().next() {
-                Some(sa) => (sa, Some(dns_start.elapsed().as_secs_f64() * 1000.0)),
-                None => {
-                    return Err(NtpFailure::new(
-                        format!("DNS returned no addresses for '{host}'"),
-                        false,
-                        RequestFailedPhase::DnsResolution,
-                    ));
-                }
-            },
+        match tokio::time::timeout_at(deadline, resolver.lookup(host, port)).await {
+            Ok(Ok(addrs)) => (addrs, Some(started.elapsed().as_secs_f64() * 1000.0)),
             Ok(Err(e)) => {
                 return Err(NtpFailure::new(
                     format!("DNS resolution failed for '{host}': {e}"),
@@ -1019,10 +1075,35 @@ async fn ntp_exchange(
             }
         }
     };
+    let candidates = ntp_candidates(&addrs);
+    if candidates.is_empty() {
+        return Err(NtpFailure::new(
+            format!("DNS returned no addresses for '{host}'"),
+            false,
+            RequestFailedPhase::DnsResolution,
+        ));
+    }
+    first_answer(&candidates, deadline, |target| {
+        ntp_exchange_with(target, deadline, dns_ms)
+    })
+    .await
+}
 
-    let socket = UdpSocket::bind(wildcard_bind_addr(target_addr))
+/// One SNTP exchange with `target` until `deadline`, on a connected UDP socket as in the TS
+/// `NtpMonitor`: the kernel then delivers only the server's datagrams, and reports an ICMP
+/// port unreachable as a refusal instead of leaving the check to wait out its time.
+async fn ntp_exchange_with(
+    target: SocketAddr,
+    deadline: tokio::time::Instant,
+    dns_ms: Option<f64>,
+) -> Result<NtpMonitorResponse, NtpFailure> {
+    let socket = UdpSocket::bind(wildcard_bind_addr(target))
         .await
-        .map_err(ntp_socket_error("bind"))?;
+        .map_err(ntp_socket_error("bind", target))?;
+    socket
+        .connect(target)
+        .await
+        .map_err(ntp_socket_error("connect", target))?;
 
     let nonce = NtpPacket::random_transmit_nonce();
     let req_bytes = NtpPacket::build_client_request(nonce);
@@ -1030,31 +1111,22 @@ async fn ntp_exchange(
     let send_start = Instant::now();
 
     socket
-        .send_to(&req_bytes, target_addr)
+        .send(&req_bytes)
         .await
-        .map_err(ntp_socket_error("send"))?;
+        .map_err(ntp_socket_error("send", target))?;
 
-    let deadline = Instant::now() + timeout;
     let mut recv_buf = [0u8; 256];
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(NtpFailure::new(
-                format!("NTP server {target_addr} did not reply within timeout"),
-                true,
-                RequestFailedPhase::RequestTimeout,
-            ));
-        }
-        let (len, _src) = tokio::time::timeout(remaining, socket.recv_from(&mut recv_buf))
+        let len = tokio::time::timeout_at(deadline, socket.recv(&mut recv_buf))
             .await
             .map_err(|_| {
                 NtpFailure::new(
-                    format!("NTP server {target_addr} timed out"),
+                    format!("NTP server {target} timed out"),
                     true,
                     RequestFailedPhase::RequestTimeout,
                 )
             })?
-            .map_err(ntp_socket_error("recv"))?;
+            .map_err(ntp_socket_error("recv", target))?;
         let t4_ms = Utc::now().timestamp_millis() as f64;
         let rtt_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         if let Ok(reply) = NtpPacket::parse_server_reply(&recv_buf[..len], &nonce) {
@@ -1063,23 +1135,34 @@ async fn ntp_exchange(
                 t1_ms,
                 t4_ms,
                 rtt_ms,
-                target_addr.ip().to_string(),
-                port,
+                target.ip().to_string(),
+                target.port(),
                 dns_ms,
             ));
         }
-        // Ignore stale/spoofed datagrams and keep waiting until deadline
+        // Not this request's reply: keep waiting for the real one until the deadline.
     }
 }
 
-/// Maps a UDP socket error during `step` (`bind`, `send`, `recv`) to an NTP failure.
-fn ntp_socket_error(step: &'static str) -> impl FnOnce(std::io::Error) -> NtpFailure {
+/// Maps a UDP socket error during `step` (`bind`, `connect`, `send`, `recv`) with `target` to
+/// an NTP failure.
+fn ntp_socket_error(
+    step: &'static str,
+    target: SocketAddr,
+) -> impl FnOnce(std::io::Error) -> NtpFailure {
     move |e| {
-        NtpFailure::new(
-            format!("UDP {step} failed: {e}"),
-            false,
-            RequestFailedPhase::NetworkError,
-        )
+        let cause = if e.kind() == std::io::ErrorKind::ConnectionRefused {
+            format!(
+                "{target} refused the request: nothing is listening for NTP on UDP port {} there (ICMP port unreachable)",
+                target.port()
+            )
+        } else {
+            format!("UDP {step} failed: {e}")
+        };
+        NtpFailure {
+            could_not_send: could_not_send(&e),
+            ..NtpFailure::new(cause, false, RequestFailedPhase::NetworkError)
+        }
     }
 }
 
@@ -1328,7 +1411,7 @@ pub fn parse_traceroute_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::FakeResolver;
+    use crate::test_support::{joined, FakeResolver};
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use tokio::io::AsyncReadExt;
@@ -2005,7 +2088,7 @@ mod tests {
 
         let ntp_res = check_ntp("127.0.0.1", port, Duration::from_secs(5)).await;
 
-        server.await??;
+        joined(server).await??;
         assert!(ntp_res.is_online, "{}", ntp_res.failure_cause);
         assert!(ntp_res.is_synchronized);
         assert_eq!(ntp_res.stratum, Some(1));
@@ -2032,7 +2115,7 @@ mod tests {
         )
         .await;
 
-        server.await??;
+        joined(server).await??;
         assert!(ntp_res.is_online, "{}", ntp_res.failure_cause);
         assert!(ntp_res.dns_lookup_in_ms.is_some());
         assert_eq!(ntp_res.server_address.as_deref(), Some("127.0.0.1"));
@@ -2047,7 +2130,7 @@ mod tests {
 
         let ntp_res = check_ntp("127.0.0.1", addr.port(), Duration::from_millis(100)).await;
 
-        server.await??;
+        joined(server).await??;
         assert!(!ntp_res.is_online);
         assert_eq!(ntp_res.is_timeout, Some(true));
         assert_eq!(
@@ -2072,19 +2155,150 @@ mod tests {
 
     #[tokio::test]
     async fn check_ntp_reports_send_failures() {
-        // Sending to the limited broadcast address without SO_BROADCAST is refused locally.
+        // The limited broadcast address without SO_BROADCAST is refused locally.
         let ntp_res = check_ntp("255.255.255.255", 123, Duration::from_secs(5)).await;
         assert!(!ntp_res.is_online);
         assert_eq!(ntp_res.is_timeout, Some(false));
-        assert!(
-            ntp_res.failure_cause.starts_with("UDP send failed: "),
-            "{}",
-            ntp_res.failure_cause
+        assert_eq!(
+            ntp_res.failure_cause,
+            "UDP connect failed: Permission denied (os error 13)"
         );
         assert_eq!(
             ntp_res.request_failed_details.map(|d| d.failed_phase),
             Some(RequestFailedPhase::NetworkError)
         );
+    }
+
+    #[test]
+    fn ntp_candidates_are_the_first_answer_and_the_first_of_the_other_family() -> TestResult {
+        let v6a: SocketAddr = "[2001:db8::1]:123".parse()?;
+        let v6b: SocketAddr = "[2001:db8::2]:123".parse()?;
+        let v4a: SocketAddr = "192.0.2.1:123".parse()?;
+        let v4b: SocketAddr = "192.0.2.2:123".parse()?;
+        assert_eq!(ntp_candidates(&[v6a, v6b, v4a, v4b]), [v6a, v4a]);
+        assert_eq!(ntp_candidates(&[v4b, v6b, v6a]), [v4b, v6b]);
+        assert_eq!(ntp_candidates(&[v4a, v4b]), [v4a]);
+        assert!(ntp_candidates(&[]).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn only_errors_that_keep_a_request_on_the_probe_count_as_not_sent() {
+        for (error, expected) in [
+            (
+                std::io::Error::from(std::io::ErrorKind::AddrNotAvailable),
+                true,
+            ),
+            (
+                std::io::Error::from(std::io::ErrorKind::NetworkUnreachable),
+                true,
+            ),
+            (std::io::Error::from_raw_os_error(EAFNOSUPPORT), true),
+            (
+                std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+                false,
+            ),
+            (std::io::Error::from(std::io::ErrorKind::TimedOut), false),
+        ] {
+            assert_eq!(could_not_send(&error), expected, "{error}");
+        }
+    }
+
+    /// A failed exchange, `could_not_send` or not.
+    fn ntp_failure(could_not_send: bool) -> NtpFailure {
+        NtpFailure {
+            could_not_send,
+            ..NtpFailure::new(String::new(), false, RequestFailedPhase::NetworkError)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ntp_request_tries_the_other_family_only_after_failing_to_send() -> TestResult {
+        let v6: SocketAddr = "[2001:db8::123]:123".parse()?;
+        let v4: SocketAddr = "192.0.2.123:123".parse()?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let answering_over_v4 = |v6_could_not_send: bool| {
+            move |addr: SocketAddr| {
+                std::future::ready(if addr.is_ipv6() {
+                    Err(ntp_failure(v6_could_not_send))
+                } else {
+                    Ok(addr)
+                })
+            }
+        };
+
+        // The IPv6 request never left the probe: the IPv4 address is asked and answers.
+        let answered = first_answer(&[v6, v4], deadline, answering_over_v4(true)).await;
+        assert_eq!(answered.ok(), Some(v4));
+
+        // The IPv6 request went out and was refused or met silence: that is the verdict.
+        let mut asked = Vec::new();
+        let v6_exchange = answering_over_v4(false);
+        let answered = first_answer(&[v6, v4], deadline, |addr| {
+            asked.push(addr);
+            v6_exchange(addr)
+        })
+        .await;
+        assert!(answered.is_err_and(|failure| !failure.could_not_send));
+        assert_eq!(asked, [v6]);
+
+        // Neither could be sent: the last failure is the verdict.
+        let answered: Result<SocketAddr, NtpFailure> = first_answer(&[v6, v4], deadline, |_| {
+            std::future::ready(Err(ntp_failure(true)))
+        })
+        .await;
+        assert!(answered.is_err_and(|failure| failure.could_not_send));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_ntp_asks_the_first_address_of_a_dual_stack_name() -> TestResult {
+        let socket = UdpSocket::bind("[::1]:0").await?;
+        let port = socket.local_addr()?.port();
+        let server = tokio::spawn(serve_ntp(socket, valid_reply));
+
+        let ntp_res = check_ntp_with(
+            &FakeResolver::answering(&[IpAddr::V6(Ipv6Addr::LOCALHOST), LOOPBACK]),
+            "time.example",
+            port,
+            Duration::from_secs(5),
+        )
+        .await;
+
+        joined(server).await??;
+        assert!(ntp_res.is_online, "{}", ntp_res.failure_cause);
+        assert_eq!(ntp_res.server_address.as_deref(), Some("::1"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refusal_from_the_first_address_is_the_answer() -> TestResult {
+        // Nothing listens on ::1, so its request is refused; like the TS probe, the check
+        // does not go on to ask 127.0.0.1.
+        let ipv4_server = UdpSocket::bind("127.0.0.1:0").await?;
+        let port = ipv4_server.local_addr()?.port();
+
+        let ntp_res = check_ntp_with(
+            &FakeResolver::answering(&[IpAddr::V6(Ipv6Addr::LOCALHOST), LOOPBACK]),
+            "time.example",
+            port,
+            Duration::from_secs(5),
+        )
+        .await;
+
+        assert!(!ntp_res.is_online);
+        assert_eq!(ntp_res.is_timeout, Some(false));
+        assert_eq!(
+            ntp_res.failure_cause,
+            format!(
+                "[::1]:{port} refused the request: nothing is listening for NTP on UDP port \
+                 {port} there (ICMP port unreachable)"
+            )
+        );
+        let mut buf = [0u8; 64];
+        let asked = tokio::time::timeout(Duration::from_millis(100), ipv4_server.recv(&mut buf));
+        assert!(asked.await.is_err(), "the IPv4 server was asked too");
+        Ok(())
     }
 
     #[tokio::test]
