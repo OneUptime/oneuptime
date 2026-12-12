@@ -10,7 +10,9 @@ use ou_ingest::auth::TelemetryState;
 use ou_ingest::build_combined_router;
 use ou_ingest::monitor_ingest::{
     self, recognize_webhook_verification, sanitize_incoming_headers, IncomingRequestMonitorPolicy,
-    MonitorIngestState, ServerMonitorRecord, REDACTED_VALUE,
+    MonitorIngestState, ServerMonitorRecord, INCOMING_REQUEST_SECRET_MISSING_MESSAGE,
+    INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE, INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE,
+    REDACTED_VALUE,
 };
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
@@ -1854,5 +1856,146 @@ async fn incoming_bearer_tokens_are_presented_as_node_reads_them() -> TestResult
         [sha256_hex(b"TOK")]
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: "ir-sec".to_string(),
+        secret_key: "sec-key".to_string(),
+        require_secret: true,
+        project_secrets: vec!["proj-secret".to_string()],
+        coalesce_pending: false,
+    });
+    let app = monitor_ingest::router(state.clone());
+
+    // A key no monitor has goes on to the worker, which decides.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/incoming-request/no-such-key")
+        .header("content-type", "text/plain")
+        .body(Body::from("not json {"))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+    let job = jobs.snapshot().pop().ok_or("expected a job")?;
+    assert_eq!(job.payload["secretKey"], "no-such-key");
+    assert_eq!(job.payload["requestBody"], "not json {");
+    jobs.clear();
+
+    // Refused in Node's words: "not recognized" for a wrong secret or a
+    // signature that was checked, "expired" when the only signatures are too
+    // old to check, "missing" when nothing, or nothing Node can parse, is.
+    let now = chrono::Utc::now().timestamp();
+    let old = now - 301;
+    let digest = "0".repeat(64);
+    let (missing, wrong, expired) = (
+        INCOMING_REQUEST_SECRET_MISSING_MESSAGE,
+        INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
+        INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE,
+    );
+    let refusals: Vec<(Vec<(&str, String)>, &str)> = vec![
+        (vec![], missing),
+        (vec![("x-oneuptime-secret", "wrong".to_string())], wrong),
+        (
+            vec![("x-hub-signature-256", format!("SHA256={digest}"))],
+            wrong,
+        ),
+        (
+            vec![("x-hub-signature-256", "sha1=abc".to_string())],
+            missing,
+        ),
+        (
+            vec![("x-hub-signature-256", "sha256=xyz".to_string())],
+            missing,
+        ),
+        (
+            vec![
+                ("x-slack-signature", format!("v0={digest}")),
+                ("x-slack-request-timestamp", now.to_string()),
+            ],
+            wrong,
+        ),
+        (
+            vec![
+                ("x-slack-signature", format!("v0={digest}")),
+                ("x-slack-request-timestamp", old.to_string()),
+            ],
+            expired,
+        ),
+        (vec![("x-slack-signature", format!("v0={digest}"))], missing),
+        (
+            vec![
+                ("x-slack-signature", format!("v0={digest}")),
+                ("x-slack-request-timestamp", "1e9".to_string()),
+            ],
+            missing,
+        ),
+        (
+            vec![("stripe-signature", format!("t={now},v0=x,v1={digest}"))],
+            wrong,
+        ),
+        (
+            vec![("stripe-signature", format!("t={old},v1={digest}"))],
+            expired,
+        ),
+        (
+            vec![("x-oneuptime-signature", format!("t={now},v1={digest}"))],
+            wrong,
+        ),
+        (
+            vec![(
+                "x-oneuptime-signature",
+                format!("t={now},t={now},v1={digest}"),
+            )],
+            missing,
+        ),
+        (
+            vec![("x-oneuptime-signature", format!("t={now},v1=zz"))],
+            missing,
+        ),
+        (
+            vec![("x-oneuptime-signature", format!("t=soon,v1={digest}"))],
+            missing,
+        ),
+        (vec![("x-oneuptime-signature", format!("t={now}"))], missing),
+        (
+            vec![("x-oneuptime-signature", format!("v1={digest}"))],
+            missing,
+        ),
+        (
+            vec![("x-oneuptime-signature", format!("t={now},=x,v1={digest}"))],
+            missing,
+        ),
+        (
+            vec![("x-oneuptime-signature", "garbage".to_string())],
+            missing,
+        ),
+        (
+            vec![
+                ("x-oneuptime-signature", format!("t={old},v1={digest}")),
+                ("x-hub-signature-256", format!("sha256={digest}")),
+            ],
+            wrong,
+        ),
+    ];
+    for (index, (sent, said)) in refusals.into_iter().enumerate() {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request/sec-key")
+            .header("x-forwarded-for", format!("10.0.0.{index}"))
+            .header("content-type", "application/json");
+        for (name, value) in &sent {
+            req = req.header(*name, value.as_str());
+        }
+        let (status, _, body) = send(&app, req.body(Body::from("{\"a\":1}"))?).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{sent:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body)?["message"],
+            said,
+            "{sent:?}"
+        );
+    }
+    assert!(jobs.snapshot().is_empty());
     Ok(())
 }

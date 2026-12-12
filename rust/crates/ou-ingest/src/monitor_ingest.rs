@@ -40,6 +40,23 @@ pub const MAX_VERIFICATION_ORIGIN_LEN: usize = 253;
 /// Redacted sentinel for masked third-party webhook signature headers.
 pub const REDACTED_VALUE: &str = "[REDACTED]";
 
+/// Node's refusal when a monitor whose project requires a secret gets a
+/// request that presents none (INCOMING_REQUEST_SECRET_MISSING_MESSAGE).
+pub const INCOMING_REQUEST_SECRET_MISSING_MESSAGE: &str = "This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign the request with one (X-OneUptime-Signature). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.";
+
+/// Node's refusal when what a request presents is not one of the project's
+/// secrets, or its signature was not made with one
+/// (INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE).
+pub const INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE: &str = "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.";
+
+/// Node's refusal when the only signatures a request carries were made too
+/// far from now to be checked (INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE).
+pub const INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE: &str = "This request's signature was made more than 5 minutes away from OneUptime's clock, so it is refused: a request someone captured cannot be sent again later. Sign each request when you send it, with the current time, and check the sender's clock.";
+
+/// How far from now a signature's time may be
+/// (INCOMING_REQUEST_SIGNATURE_TOLERANCE_SECONDS).
+const SIGNATURE_TOLERANCE_SECS: i64 = 300;
+
 // ============================================================================
 // 1. ServerMonitorIngest & IncomingRequestIngest State Models
 // ============================================================================
@@ -695,7 +712,7 @@ async fn handle_incoming_request(
                 }
                 return json_error(
                     StatusCode::UNAUTHORIZED,
-                    "This monitor requires an incoming request secret in X-OneUptime-Secret, Authorization: Bearer, or a valid webhook signature.",
+                    incoming_secret_refusal(&sanitized.presented_secret_hashes, &headers),
                 );
             }
         }
@@ -737,6 +754,83 @@ async fn handle_incoming_request(
     }
 
     (StatusCode::OK, Json(json!({}))).into_response()
+}
+
+/// What a monitor whose project requires a secret answers a request that
+/// matched none, as Node's IncomingRequestSecretPolicy words it: "not
+/// recognized" when it presented a secret or a signature that was checked,
+/// "expired" when its only signatures were too old to check, else "missing".
+/// A signature header Node cannot parse presents nothing.
+fn incoming_secret_refusal(
+    presented_secret_hashes: &[String],
+    headers: &HeaderMap,
+) -> &'static str {
+    if !presented_secret_hashes.is_empty() {
+        return INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE;
+    }
+    // The time of each signature Node's readPresentedSignatures parses;
+    // `None` for GitHub's, which has none and so is always checked.
+    let mut times: Vec<Option<i64>> = Vec::new();
+    for name in ["x-oneuptime-signature", "stripe-signature"] {
+        let time = header_str(headers, name).and_then(timed_signature_time);
+        times.extend(time.map(Some));
+    }
+    if header_str(headers, "x-hub-signature-256").is_some_and(|v| is_digest_after(v, "sha256=")) {
+        times.push(None);
+    }
+    if header_str(headers, "x-slack-signature").is_some_and(|v| is_digest_after(v, "v0=")) {
+        let time = header_str(headers, "x-slack-request-timestamp").and_then(unix_seconds);
+        times.extend(time.map(Some));
+    }
+    let now = Utc::now().timestamp();
+    let checked =
+        |time: &Option<i64>| time.is_none_or(|t| (now - t).abs() <= SIGNATURE_TOLERANCE_SECS);
+    if times.is_empty() {
+        INCOMING_REQUEST_SECRET_MISSING_MESSAGE
+    } else if times.iter().any(checked) {
+        INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE
+    } else {
+        INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE
+    }
+}
+
+/// `<prefix><SHA-256 hex digest>`, the prefix in any case, as Node's
+/// GITHUB_SIGNATURE and SLACK_SIGNATURE match.
+fn is_digest_after(value: &str, prefix: &str) -> bool {
+    let value = value.trim();
+    value
+        .get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        && is_sha256_hex(&value[prefix.len()..])
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Seconds as Node's UNIX_SECONDS reads them: one to twelve digits.
+fn unix_seconds(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let is_seconds = (1..=12).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
+    is_seconds.then(|| value.bytes().fold(0, |n, b| n * 10 + i64::from(b - b'0')))
+}
+
+/// The time of a `t=<secs>,v1=<hex>` signature as Node's parseTimedList
+/// reads one: every part `key=value`, one `t`, each `v1` a digest and at
+/// least one of them; `None` when it does not parse.
+fn timed_signature_time(value: &str) -> Option<i64> {
+    let mut time = None;
+    let mut has_digest = false;
+    for part in value.trim().split(',') {
+        let (key, part_value) = part.split_once('=').filter(|(key, _)| !key.is_empty())?;
+        match (key.trim(), part_value.trim()) {
+            ("t", secs) if time.is_none() => time = Some(unix_seconds(secs)?),
+            ("v1", digest) if is_sha256_hex(digest) => has_digest = true,
+            ("t" | "v1", _) => return None,
+            _ => {}
+        }
+    }
+    time.filter(|_| has_digest)
 }
 
 fn parse_incoming_body(headers: &HeaderMap, bytes: &[u8]) -> Value {
