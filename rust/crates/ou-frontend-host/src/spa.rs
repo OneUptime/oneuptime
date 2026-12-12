@@ -290,6 +290,8 @@ pub fn apply_product_branding_to_manifest(
     branding: Option<&ProductBranding>,
 ) -> Option<serde_json::Value> {
     let branding = branding.filter(|b| b.is_customized())?;
+    // The manifest is the build's own object. Node would spread anything else into one; here a
+    // manifest that is no object is served as it is.
     let mut obj = manifest.as_object()?.clone();
     let is_renamed = branding.is_renamed();
     let product_name = branding.effective_product_name();
@@ -335,6 +337,8 @@ pub fn apply_product_branding_to_manifest(
         let updated: Vec<serde_json::Value> = shortcuts
             .into_iter()
             .map(|item| {
+                // As with the manifest: a shortcut that is no object stays as it is, where Node
+                // would spread it into one.
                 let Some(mut sc) = item.as_object().cloned() else {
                     return item;
                 };
@@ -753,9 +757,10 @@ impl SpaHostState {
             header::CONTENT_TYPE,
             HeaderValue::from_static(content_type_for_path(&path)),
         );
-        if let Ok(cc) = HeaderValue::from_str(cache_control) {
-            headers.insert(header::CACHE_CONTROL, cc);
-        }
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
         if is_hashed_immutable {
             apply_static_asset_headers(StatusCode::OK, &mut headers, is_primary);
         } else {
@@ -921,7 +926,7 @@ impl SpaHostState {
         if let Some(branded) =
             apply_product_branding_to_manifest(&self.config.base_manifest, branding.as_ref())
         {
-            let body = serde_json::to_string(&branded).unwrap_or_else(|_| "{}".to_string());
+            let body = branded.to_string();
             return (
                 StatusCode::OK,
                 [
@@ -935,8 +940,7 @@ impl SpaHostState {
             )
                 .into_response();
         }
-        let body =
-            serde_json::to_string(&self.config.base_manifest).unwrap_or_else(|_| "{}".to_string());
+        let body = self.config.base_manifest.to_string();
         (
             StatusCode::OK,
             [
@@ -1791,6 +1795,8 @@ impl InstallScriptHost {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
+        // A version that cannot be a header value (a control character in it) goes without the
+        // header: Node's setHeader would throw, and every install address answer 500.
         if let Some(ver) = served_version(&self.version) {
             if let Ok(val) = HeaderValue::from_str(ver) {
                 headers.insert(HeaderName::from_static("x-oneuptime-version"), val);
@@ -1823,9 +1829,12 @@ impl InstallScriptHost {
                 .into_response();
         };
         let basename = file.rsplit('/').next().unwrap_or(file);
-        if let Ok(disp) = HeaderValue::from_str(&format!("inline; filename=\"{basename}\"")) {
-            headers.insert(header::CONTENT_DISPOSITION, disp);
-        }
+        // Every listed file's name can be a header value; one that could not would go without it.
+        headers.extend(
+            HeaderValue::from_str(&format!("inline; filename=\"{basename}\""))
+                .ok()
+                .map(|disposition| (header::CONTENT_DISPOSITION, disposition)),
+        );
         (StatusCode::OK, headers, Body::from(content.clone())).into_response()
     }
 
