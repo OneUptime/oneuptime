@@ -9,10 +9,10 @@ use crate::incidents_api::{
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, DomainClock, DomainError,
-    FeedItemRecord, FileRecord, IncidentsStore, NoteKind, NoteRecord, PublicNoteApprovalPolicy,
-    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
-    PublicNoteApprovalStepRecord, WriteSource,
+    assert_authenticated_user, assert_credential_can_write, DomainClock, DomainError, EpisodeKind,
+    FeedItemRecord, FileRecord, IncidentsStore, NoteKind, NoteRecord, PrivacyScope,
+    PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
+    PublicNoteApprovalStatus, PublicNoteApprovalStepRecord, WriteSource,
 };
 use crate::state_timeline::can_access_related_record;
 use chrono::{DateTime, Duration, Utc};
@@ -754,17 +754,33 @@ impl PublicNoteApprovalEngine {
         let Some(note) = note else {
             return Ok(None);
         };
-        if note_kind != NoteKind::IncidentPublicNote {
-            return Ok(Some(note));
-        }
-        let privacy = self
-            .store
-            .get_incident(&note.parent_id)
-            .await?
-            .map(|incident| incident.privacy);
-        let readable = privacy.is_none_or(|privacy| {
-            can_access_related_record(&privacy, project_id, props, caller_team_ids)
-        });
+        // As its service reads it (`applyIncidentRelatedRecordPrivacyFilter`,
+        // `applyIncidentEpisodeRelatedRecordPrivacyFilter`): only a note whose incident or
+        // episode is there and the caller may see; one whose parent is gone, only by a caller
+        // who sees every private record.
+        let parent = match note_kind {
+            NoteKind::IncidentPublicNote => self
+                .store
+                .get_incident(&note.parent_id)
+                .await?
+                .map(|incident| incident.privacy),
+            NoteKind::IncidentEpisodePublicNote => self
+                .store
+                .get_episode(EpisodeKind::Incident, &note.parent_id)
+                .await?
+                .map(|episode| episode.privacy),
+            _ => return Ok(Some(note)),
+        };
+        let gone = PrivacyScope {
+            is_private: true,
+            ..PrivacyScope::default()
+        };
+        let readable = can_access_related_record(
+            parent.as_ref().unwrap_or(&gone),
+            project_id,
+            props,
+            caller_team_ids,
+        );
         Ok(readable.then_some(note))
     }
 

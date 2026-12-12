@@ -780,6 +780,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             resolved_at: None,
             reopen_timestamps: Vec::new(),
             is_flapping: false,
+            privacy: PrivacyScope::default(),
             created_at: t0,
         })
         .await?;
@@ -801,6 +802,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             resolved_at: None,
             reopen_timestamps: Vec::new(),
             is_flapping: false,
+            privacy: PrivacyScope::default(),
             created_at: t0,
         })
         .await?;

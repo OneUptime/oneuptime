@@ -798,6 +798,10 @@ pub struct EpisodeRecord {
     pub reopen_timestamps: Vec<DateTime<Utc>>,
     /// Whether flapping has been flagged.
     pub is_flapping: bool,
+    /// Who may see an incident episode that is private (`IncidentEpisode.isPrivate`, its
+    /// owner users and teams: `IncidentEpisodePrivacyFilter`). An alert episode keeps none.
+    #[serde(default)]
+    pub privacy: PrivacyScope,
 }
 
 /// Episode membership row.

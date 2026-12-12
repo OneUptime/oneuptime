@@ -146,6 +146,7 @@ fn episode(id: &str, kind: EpisodeKind) -> EpisodeRecord {
         resolved_at: None,
         reopen_timestamps: Vec::new(),
         is_flapping: false,
+        privacy: PrivacyScope::default(),
     }
 }
 
@@ -1020,6 +1021,115 @@ async fn public_note_reach_names_the_event_as_event_id_for_note_writers() -> Tes
     assert_eq!(
         body,
         json!({ "isVisibleOnStatusPage": true, "statusPageCount": 1, "notifiedSubscriberCount": 6 })
+    );
+    Ok(())
+}
+
+/// An incident episode can be private, as an incident can (`IncidentEpisodePrivacyFilter`):
+/// to everybody but its owners - users, and members of its teams - and those who see every
+/// private record, it is not there, through any route that reads it or its notes.
+#[tokio::test]
+async fn a_private_episode_is_there_only_for_those_it_is_private_to() -> TestResult {
+    let w = World::new().await?;
+    w.store
+        .upsert_project(ProjectRecord::new(PROJ, "Acme"))
+        .await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = episode(EP_1, EpisodeKind::Incident);
+    secret.privacy = private_to(&[OWNER], &[TEAM_1]);
+    w.store.upsert_episode(secret).await?;
+    let kind = NoteKind::IncidentEpisodePublicNote;
+    w.store
+        .upsert_approval_policy(
+            kind,
+            approval_steps(&[(1, "Comms", &[MEMBER, LIMITED], &[])]),
+        )
+        .await?;
+    let mut draft = note(NOTE_1, kind, EP_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    let perms = &["ProjectMember", "EditIncidentEpisode"];
+    let member = w.sign_in(MEMBER, perms)?;
+    let teammate = w.sign_in_to(LIMITED, PROJ, allow(perms), &[TEAM_1])?;
+
+    let postmortem = format!("/incident-episode/generate-postmortem-from-ai/{EP_1}");
+    let reach = "/incident-episode/public-note-reach";
+    let add = "/incident-episode-member/add-incidents";
+    let approve = format!("/incident-episode-public-note/{NOTE_1}/approve");
+    let answer = w.post(&postmortem, &member, json!({})).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Episode not found");
+    let answer = w.post(reach, &member, json!({ "eventId": EP_1 })).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Episode not found.");
+    let answer = w
+        .post(
+            add,
+            &member,
+            json!({ "incidentEpisodeId": EP_1, "incidentIds": [INC_1] }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, "The episode to add the incidents to does not exist in this project, or you do not have access to it.");
+    let answer = w.post(&approve, &member, json!({})).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Public note not found.");
+    assert!(w
+        .store
+        .list_members_of_episode(EpisodeKind::Incident, EP_1)
+        .await?
+        .is_empty());
+
+    // A member of a team it is private to sees it.
+    assert_eq!(
+        w.post(&postmortem, &teammate, json!({})).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        w.post(reach, &teammate, json!({ "eventId": EP_1 }))
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    let (status, body) = w
+        .post(
+            add,
+            &teammate,
+            json!({ "incidentEpisodeId": EP_1, "incidentIds": [INC_1] }),
+        )
+        .await?;
+    assert_eq!(
+        (status, body["added"].clone()),
+        (StatusCode::OK, json!([INC_1]))
+    );
+    let (status, body) = w.post(&approve, &teammate, json!({})).await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("Published"))
+    );
+    Ok(())
+}
+
+/// A public note whose incident is gone is read as the privacy filter on its incident reads
+/// it: not there, but for a caller who sees every private record.
+#[tokio::test]
+async fn a_public_note_of_a_gone_incident_is_not_there() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store
+        .upsert_approval_policy(
+            kind,
+            approval_steps(&[(1, "Comms", &[MEMBER, LIMITED], &[])]),
+        )
+        .await?;
+    let mut draft = note(NOTE_1, kind, INC_1);
+    draft.is_published = false;
+    w.store.upsert_note(draft).await?;
+    let approve = format!("/incident-public-note/{NOTE_1}/approve");
+    let member = w.sign_in(MEMBER, &["ProjectMember"])?;
+    let answer = w.post(&approve, &member, json!({})).await?;
+    assert_refused(&answer, StatusCode::NOT_FOUND, "Public note not found.");
+    let admin = w.sign_in(LIMITED, &["ProjectAdmin"])?;
+    let (status, body) = w.post(&approve, &admin, json!({})).await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("Published"))
     );
     Ok(())
 }
@@ -2519,6 +2629,9 @@ async fn deciding_names_the_step_as_node_does() -> TestResult {
     let w = World::new().await?;
     let owner = w.owner()?;
     let member = w.sign_in(MEMBER, &["ProjectMember"])?;
+    w.store
+        .upsert_episode(episode(EP_1, EpisodeKind::Incident))
+        .await?;
     for kind in [
         NoteKind::IncidentEpisodePublicNote,
         NoteKind::ScheduledMaintenancePublicNote,
