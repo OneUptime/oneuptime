@@ -78,7 +78,11 @@ pub fn build_home_config(
     let host = app_config.host.clone();
     let home_url = format!("{}://{host}", app_config.http_protocol);
     let mut warnings = Vec::new();
-    let enable_gtm = env.parse_bool("GOOGLE_TAG_MANAGER_ENABLED", false, false, &mut warnings);
+    // As `GoogleTagManagerEnabled` in EnvironmentConfig.ts: only where billing is on (exactly
+    // "true"), so a self-hosted install never loads googletagmanager.com; on there by default.
+    let billing_enabled = env.parse_bool("BILLING_ENABLED", false, true, &mut warnings);
+    let enable_gtm =
+        billing_enabled && env.parse_bool("GOOGLE_TAG_MANAGER_ENABLED", true, false, &mut warnings);
     let disable_mcp_oauth = env.parse_bool("DISABLE_MCP_OAUTH", false, false, &mut warnings);
     let api_host = env
         .get_non_empty("APP_API_HOSTNAME")
@@ -465,6 +469,39 @@ mod tests {
         let cfg = home_config_from(&[("TRUSTED_PROXY_HOPS", "0"), ("HSTS_MAX_AGE_SECONDS", "0")])?;
         assert_eq!(cfg.trusted_proxy_hops, 0);
         assert_eq!(cfg.hsts_max_age_seconds, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn google_tag_manager_loads_only_where_billing_is_on() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let cases: [(&[(&str, &str)], bool); 6] = [
+            // Self-hosted: never, even when asked for.
+            (&[], false),
+            (&[("GOOGLE_TAG_MANAGER_ENABLED", "true")], false),
+            // Billing is on only for exactly "true".
+            (&[("BILLING_ENABLED", "TRUE")], false),
+            // The hosted product: on unless turned off.
+            (&[("BILLING_ENABLED", "true")], true),
+            (
+                &[
+                    ("BILLING_ENABLED", "true"),
+                    ("GOOGLE_TAG_MANAGER_ENABLED", "false"),
+                ],
+                false,
+            ),
+            (
+                &[
+                    ("BILLING_ENABLED", "true"),
+                    ("GOOGLE_TAG_MANAGER_ENABLED", " True "),
+                ],
+                true,
+            ),
+        ];
+        for (pairs, expected) in cases {
+            let cfg = home_config_from(pairs)?;
+            assert_eq!(cfg.enable_google_tag_manager, expected, "{pairs:?}");
+        }
         Ok(())
     }
 
