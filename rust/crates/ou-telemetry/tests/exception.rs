@@ -606,3 +606,91 @@ fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
     );
     assert!(edge_frames.len() >= 2);
 }
+
+/*
+ * What Node's ExceptionSanitizer.ts and ExceptionGrouping.ts return for the
+ * same input (run through an esbuild bundle of those modules on Node v26).
+ */
+#[test]
+fn folds_keep_numbers_run_into_words_as_node_does() {
+    // foldSeparatedNumbers: a phone number running into a word is no phone number.
+    assert_eq!(
+        fold_separated_numbers_v3("call 555-123-4567x now"),
+        "call 555-123-4567x now"
+    );
+    assert_eq!(
+        fold_separated_numbers_v3("call 555-123-4567 now"),
+        "call <PHONE> now"
+    );
+    // foldSeparatedNumbersV4: nor is an international one after a word
+    // character or a "+", or before a word character or a "<".
+    for kept in [
+        "a+44 20 7946 0958 failed",
+        "++44 20 7946 0958 failed",
+        "call +44 20 7946 0958x failed",
+        "call +44 20 7946 0958<b failed",
+    ] {
+        assert_eq!(fold_separated_numbers_v4(kept), kept);
+    }
+    assert_eq!(
+        fold_separated_numbers_v4("call +44 20 7946 0958 failed"),
+        "call <PHONE> failed"
+    );
+}
+
+#[test]
+fn frame_module_of_a_bare_host_is_the_host_as_in_node() {
+    assert_eq!(
+        normalize_frame_module("https://cdn.example.com"),
+        "cdn.example.com"
+    );
+    assert_eq!(
+        normalize_frame_module("https://cdn.example.com/static/js/main.3f2a9c1b.js?v=1#x"),
+        "static/js/main.js"
+    );
+}
+
+#[test]
+fn changed_only_where_folded_reads_adjacent_placeholders_as_node_does() {
+    // isChangedOnlyWhereFolded: two placeholders side by side leave an empty
+    // literal between them, which matches anywhere.
+    assert!(is_changed_only_where_folded("a<UUID><EMAIL>b", "aXYb"));
+    assert!(is_changed_only_where_folded(
+        "x<UUID>m<EMAIL><IP>y",
+        "x1m23y"
+    ));
+    assert!(!is_changed_only_where_folded(
+        "x<UUID>m<EMAIL><IP>y",
+        "x1n23y"
+    ));
+}
+
+#[test]
+fn stack_lines_the_parser_cannot_read_leave_the_message_as_in_node() {
+    let key_of = |stack: &str| {
+        grouping_key_v2(&ExceptionContent {
+            exception_type: "Error".to_string(),
+            message: "boom".to_string(),
+            stack_trace: stack.to_string(),
+        })
+    };
+    // A Python frame whose file name never closes, and a JS frame whose
+    // parentheses are the wrong way round, are no frames.
+    for unread in [
+        "Traceback (most recent call last):\n  File \"/app/src/cart.py, line 42, in checkout\nValueError: boom",
+        "Error: boom\n    at foo) bar (baz",
+    ] {
+        let key = key_of(unread);
+        assert_eq!(key.basis, ExceptionGroupingBasis::Message);
+        assert_eq!(key.parts, vec!["boom".to_string()]);
+    }
+    // A bare "at file:line:col" frame without a directory is read by its extension.
+    for (stack, part) in [
+        ("Error: boom\n    at cart.ts:10:5", "cart.ts|<anonymous>"),
+        ("Error: boom\n    at cart.js:10:5", "cart.js|<anonymous>"),
+    ] {
+        let key = key_of(stack);
+        assert_eq!(key.basis, ExceptionGroupingBasis::InAppFrames);
+        assert_eq!(key.parts, vec![part.to_string()]);
+    }
+}
