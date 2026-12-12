@@ -538,12 +538,25 @@ impl OnCallRunDescriptor {
         self.policy_id.is_none()
     }
 
+    /// Whether a person sent this page from a chat (Node's `isOnCallPersonPage`): a direct
+    /// page started by a person with no workflow behind it. A workflow's direct page
+    /// records who ran the workflow too, and is the workflow's page.
     pub fn is_person_page(&self) -> bool {
-        self.is_direct_page() && self.triggered_by_user_id.is_some()
+        self.is_direct_page()
+            && self.triggered_by_user_id.is_some()
+            && self.triggered_by_workflow_id.is_none()
     }
 
+    /// Whether a person started this policy by hand (Node's `isOnCallPolicyStartedByHand`):
+    /// a policy run started by a person with no workflow behind it, that is not a page
+    /// again, an observer's page or a test page.
     pub fn is_started_by_hand(&self) -> bool {
-        !self.is_direct_page() && self.triggered_by_user_id.is_some()
+        !self.is_direct_page()
+            && self.triggered_by_user_id.is_some()
+            && self.triggered_by_workflow_id.is_none()
+            && self.page_again_number == 0
+            && !self.is_observer_page
+            && !self.is_test_page()
     }
 
     pub fn is_ended_only_by_answer(&self) -> bool {
@@ -708,7 +721,25 @@ pub fn get_on_call_page_merge_taken_over_message(
     }
 }
 
-/// Find the earliest open cover page from another run about the same record & event type.
+/// Whether a person's page is open (Node's `OnCallPageMerge.isOpen`): not answered, and
+/// its notifications still going out, or all sent while its run is still paging.
+fn is_page_open(page: &UserOnCallPageRecord) -> bool {
+    let sending = matches!(
+        page.status,
+        UserOnCallPageStatus::Scheduled
+            | UserOnCallPageStatus::Started
+            | UserOnCallPageStatus::Executing
+    );
+    let run_paging = matches!(
+        page.run_status,
+        PolicyRunStatus::Scheduled | PolicyRunStatus::Started | PolicyRunStatus::Executing
+    );
+    page.acknowledged_at.is_none()
+        && (sending || (page.status == UserOnCallPageStatus::Completed && run_paging))
+}
+
+/// Find the earliest open cover page from another run about the same record & event type
+/// (Node's `OnCallPageMerge.findCovers`, for one person).
 pub fn find_cover_page(
     incoming_run: &OnCallRunDescriptor,
     user_id: &str,
@@ -719,33 +750,19 @@ pub fn find_cover_page(
         return None;
     }
 
+    // Another run's page about the same record: Node compares user and run ids lower-cased.
     let mut candidates: Vec<&UserOnCallPageRecord> = existing_pages
         .iter()
         .filter(|page| {
             page.user_id.eq_ignore_ascii_case(user_id)
                 && page.record_key == record_key
-                && page.run.execution_log_id != incoming_run.execution_log_id
+                && !page
+                    .run
+                    .execution_log_id
+                    .eq_ignore_ascii_case(&incoming_run.execution_log_id)
                 && page.run.event_type == incoming_run.event_type
                 && is_on_call_page_a_cover(&page.run)
-                && page.acknowledged_at.is_none()
-                && !matches!(
-                    page.status,
-                    UserOnCallPageStatus::Acknowledged
-                        | UserOnCallPageStatus::Escalated
-                        | UserOnCallPageStatus::Error
-                        | UserOnCallPageStatus::AlreadyPaged
-                )
-                && (matches!(
-                    page.status,
-                    UserOnCallPageStatus::Scheduled
-                        | UserOnCallPageStatus::Started
-                        | UserOnCallPageStatus::Executing
-                ) || matches!(
-                    page.run_status,
-                    PolicyRunStatus::Scheduled
-                        | PolicyRunStatus::Started
-                        | PolicyRunStatus::Executing
-                ))
+                && is_page_open(page)
         })
         .filter(|page| {
             let cover = get_on_call_page_cover_name(&page.run);
@@ -793,20 +810,7 @@ pub fn evaluate_merged_page_standing(
         };
     }
 
-    let still_open = !matches!(
-        cover.status,
-        UserOnCallPageStatus::Escalated | UserOnCallPageStatus::Error
-    ) && (matches!(
-        cover.status,
-        UserOnCallPageStatus::Scheduled
-            | UserOnCallPageStatus::Started
-            | UserOnCallPageStatus::Executing
-    ) || matches!(
-        cover.run_status,
-        PolicyRunStatus::Scheduled | PolicyRunStatus::Started | PolicyRunStatus::Executing
-    ));
-
-    if still_open {
+    if is_page_open(cover) {
         return OnCallMergedPageReading {
             standing: OnCallMergedPageStanding::Waits,
             acknowledged_at: None,
@@ -816,10 +820,10 @@ pub fn evaluate_merged_page_standing(
     }
 
     let cover_name = get_on_call_page_cover_name(&cover.run);
-    // When the cover page failed, import NO claims so every rule goes out fresh.
-    let claims_to_import = if cover.status == UserOnCallPageStatus::Error
-        || cover.run_status == PolicyRunStatus::Error
-    {
+    // When the cover PAGE failed, import NO claims so every rule goes out fresh. A page
+    // that sent its notifications counts them as sent even when its run failed later
+    // (Node's `OnCallPageMerge.readMergedPage`), so nobody is paged twice for them.
+    let claims_to_import = if cover.status == UserOnCallPageStatus::Error {
         HashMap::new()
     } else {
         cover.executed_claims.clone()
