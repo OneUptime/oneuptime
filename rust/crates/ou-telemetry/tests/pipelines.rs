@@ -170,20 +170,23 @@ fn linear_time_filter_evaluator_and_drop_filters_with_openstack_preservation() {
     assert!(!evaluate_filter(&log, &compile_filter("", false)));
     assert!(evaluate_filter(&log, &compile_filter("", true)));
 
-    // Boolean expressions: AND, OR, NOT, parens, !=, >, >=, <, <=, IN, LIKE, CONTAINS
+    // Boolean expressions: AND, OR, NOT, parens, =, !=, IN, LIKE
     let f = compile_filter(
-        "(severityText = 'Information' AND attributes.latency_ms >= 200) AND NOT (attributes.env = 'dev')",
+        "(severityText = 'Information' AND attributes.latency_ms = '250') AND NOT (attributes.env = 'dev')",
         false,
     );
     assert!(evaluate_filter(&log, &f));
 
     let f_in = compile_filter(
-        "attributes.env IN ('prod', 'staging') AND body LIKE '%Healthcheck%200' AND body CONTAINS 'OK'",
+        "attributes.env IN ('prod', 'staging') AND body LIKE '%Healthcheck%200' AND body LIKE 'OK'",
         false,
     );
     assert!(evaluate_filter(&log, &f_in));
 
-    let f_not_in = compile_filter("attributes.env NOT IN ('dev', 'qa') AND attributes.latency_ms < 500 AND attributes.latency_ms > 100 AND attributes.latency_ms <= 250 AND attributes.env != 'local'", false);
+    let f_not_in = compile_filter(
+        "NOT attributes.env IN ('dev', 'qa') AND attributes.env != 'local'",
+        false,
+    );
     assert!(evaluate_filter(&log, &f_not_in));
 
     // Sampling helpers (fail-safe: None / <=0 / >=100 keeps all -> returns false)
@@ -600,7 +603,7 @@ fn log_and_trace_pipelines_all_five_processors_each() -> TestResult {
                 target_key: "log.category".into(),
                 categories: vec![CategoryRule {
                     name: "server_error".into(),
-                    filter_query: "attributes.http_status >= 500".into(),
+                    filter_query: "attributes.http_status LIKE '5%'".into(),
                 }],
             }],
         },
@@ -1141,7 +1144,7 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
     // Malformed filter query safely compiles to AlwaysFalse
     assert!(!evaluate_filter(&log, &compile_filter("= = =", false)));
     // Escaped quote inside string literal
-    let f_esc = compile_filter(r"body CONTAINS '\'bob\''", false);
+    let f_esc = compile_filter(r"body LIKE '\'bob\''", false);
     assert!(evaluate_filter(&log, &f_esc));
 
     let span = make_span(
@@ -2328,4 +2331,73 @@ fn filter_queries_that_crashed_the_tokenizer_compile_safely() {
         &compile_filter("body = 'é' AND !", false)
     ));
     assert!(!evaluate_filter(&log, &compile_filter("!", true)));
+}
+
+#[test]
+fn filters_read_queries_as_nodes_log_filter_evaluator_does() {
+    // Each query's answer is what Node's compileFilter and
+    // evaluateCompiledFilter (LogFilterEvaluator.ts) give for this record.
+    let log = make_log(
+        "user_id 5 failed\nsecond line",
+        "WARN",
+        13,
+        &[("env", "prod"), ("k", "10")],
+    );
+    for (query, node) in [
+        // LIKE without `%` is a substring, its `_` literal; with `%`, an
+        // anchored pattern whose `%` and `_` do not cross a line break.
+        ("body LIKE 'user_id'", true),
+        ("severityText LIKE 'w_rn'", false),
+        ("severityText LIKE 'w_rn%'", true),
+        ("body LIKE '%failed%'", false),
+        ("body LIKE 'user%'", false),
+        // Only `=`, `!=`, LIKE and IN are operators: anything else fails to
+        // parse, and an unparsable filter never matches.
+        ("k > 5", false),
+        ("body CONTAINS 'user'", false),
+        ("env NOT IN ('dev')", false),
+        ("NOT env = 'dev'", true),
+        // A comma is part of a word, so a list item written straight after
+        // a comma is passed over, as is an unquoted item after `(`.
+        ("env IN ('dev','prod')", false),
+        ("env IN ('dev', 'prod')", true),
+        ("env IN (prod)", false),
+        // An IN list without parentheses takes every later value.
+        ("env IN 'prod' AND k = '99'", true),
+        // A field is a word, never a quoted string; a value may be either.
+        ("'env' = 'prod'", false),
+        ("env = prod", true),
+        ("env='prod' OR k='99'", true),
+        ("env = 'prod' AND", false),
+        ("(env = 'prod'", true),
+        // JavaScript's white space, a no-break space among it, separates.
+        ("env\u{a0}= 'prod'", true),
+    ] {
+        assert_eq!(
+            evaluate_filter(&log, &compile_filter(query, false)),
+            node,
+            "{query}"
+        );
+    }
+
+    // Keywords are whole words in any case; `ORDER` and `INDEX` are fields.
+    let cased = make_log("x", "INFO", 9, &[("ORDER", "1"), ("INDEX", "2")]);
+    assert!(evaluate_filter(
+        &cased,
+        &compile_filter("ORDER = '1' and INDEX in ('2')", false)
+    ));
+    // A backslash ending the query is kept.
+    let slash = make_log("a\\", "INFO", 9, &[]);
+    assert!(evaluate_filter(
+        &slash,
+        &compile_filter("body = 'a\\", false)
+    ));
+    // `_` is no carriage return either, as JavaScript's `.` is none.
+    let cr = make_log("a\rb", "INFO", 9, &[]);
+    assert!(!evaluate_filter(
+        &cr,
+        &compile_filter("body LIKE 'a_b%'", false)
+    ));
+    // A query of white space alone, JavaScript's included, is empty.
+    assert!(evaluate_filter(&slash, &compile_filter("\u{feff}", true)));
 }

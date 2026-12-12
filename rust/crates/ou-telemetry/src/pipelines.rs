@@ -58,7 +58,10 @@ pub struct ScrubRulesUnreadableError {
 // 1. Linear-Time Filter Query Compiler & Evaluator
 // ============================================================================
 
-/// Compiled boolean filter AST (`=`, `!=`, `LIKE`, `IN`, `AND`, `OR`, `NOT`, `()`).
+/// Compiled boolean filter AST: a query as Node's `TelemetryFilterQuery`
+/// tokenizes and parses it and `LogFilterEvaluator` compiles it (`=`, `!=`,
+/// `LIKE`, `IN`, `AND`, `OR`, `NOT`, `()`). A query Node cannot parse - one
+/// using any other operator, say - never matches.
 #[derive(Debug)]
 pub enum CompiledFilter {
     /// Always matches (used for pipeline with empty filter query).
@@ -91,139 +94,139 @@ pub enum FilterOp {
     Eq(String),
     /// Inequality (`!=`).
     Ne(String),
-    /// Numeric greater-than (`>`).
-    Gt(f64),
-    /// Numeric greater-than-or-equal (`>=`).
-    Gte(f64),
-    /// Numeric less-than (`<`).
-    Lt(f64),
-    /// Numeric less-than-or-equal (`<=`).
-    Lte(f64),
-    /// Case-insensitive substring (`LIKE` without `%` or `_`, or `CONTAINS`).
+    /// `LIKE` whose pattern has no `%`: a substring, compared lowercased (an
+    /// `_` in it is literal).
     LikeSubstring(String),
-    /// Linear-time `regex-automata` wildcard regex (`LIKE` with `%` / `_`).
+    /// `LIKE` whose pattern has a `%`: the whole value must match, `%` any run
+    /// and `_` any one character, neither crossing a line break, case aside.
     LikeRegex(Regex),
-    /// O(1) membership (`IN (...)`).
+    /// Membership (`IN (...)`).
     In(HashSet<String>),
-    /// O(1) negated membership (`NOT IN (...)`).
-    NotIn(HashSet<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterOperator {
+    Eq,
+    Ne,
+    Like,
+    In,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
-    Ident(String),
-    Str(String),
-    Eq,
-    Ne,
-    Gt,
-    Gte,
-    Lt,
-    Lte,
-    LParen,
-    RParen,
-    Comma,
+    Field(String),
+    Operator(FilterOperator),
+    Value(String),
     And,
     Or,
     Not,
-    Like,
-    Contains,
-    In,
+    LParen,
+    RParen,
 }
 
-/// `None` for a `!` not followed by `=`, which no token starts with.
+/// JavaScript's `\s`: its white space and line terminators.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// JavaScript's `\w`, whose edges `\b` matches.
+fn is_js_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The keyword Node's `/^(AND|OR|NOT|LIKE|IN|!=)\b/i` finds at the start of
+/// `rest`, with its length. (Its `!=` gives the same token as the plain `!=`
+/// check after it, so it is left to that.)
+fn keyword_at(rest: &[char]) -> Option<(Tok, usize)> {
+    [
+        ("AND", Tok::And),
+        ("OR", Tok::Or),
+        ("NOT", Tok::Not),
+        ("LIKE", Tok::Operator(FilterOperator::Like)),
+        ("IN", Tok::Operator(FilterOperator::In)),
+    ]
+    .into_iter()
+    .find(|(word, _)| {
+        rest.len() >= word.len()
+            && rest
+                .iter()
+                .zip(word.chars())
+                .all(|(c, w)| c.eq_ignore_ascii_case(&w))
+            && !rest.get(word.len()).copied().is_some_and(is_js_word)
+    })
+    .map(|(word, tok)| (tok, word.len()))
+}
+
+/// Tokens of `query` as Node's `tokenizeTelemetryFilterQuery` makes them: a
+/// word right after an operator is a value and any other word a field; a
+/// comma is part of a word. `None` for a `!` not followed by `=`, on which
+/// Node's loop stops advancing and never returns; here the query is then
+/// unparsable.
 fn tokenize_filter(query: &str) -> Option<Vec<Tok>> {
+    let chars: Vec<char> = query.chars().collect();
     let mut toks = Vec::new();
-    let bytes = query.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
+    while let Some(&c) = chars.get(i) {
+        if is_js_space(c) {
             i += 1;
-            continue;
-        }
-        match b {
-            b'(' => {
-                toks.push(Tok::LParen);
-                i += 1;
-            }
-            b')' => {
-                toks.push(Tok::RParen);
-                i += 1;
-            }
-            b',' => {
-                toks.push(Tok::Comma);
-                i += 1;
-            }
-            b'=' => {
-                toks.push(Tok::Eq);
-                i += 1;
-            }
-            b'!' if bytes.get(i + 1) == Some(&b'=') => {
-                toks.push(Tok::Ne);
-                i += 2;
-            }
-            b'>' if bytes.get(i + 1) == Some(&b'=') => {
-                toks.push(Tok::Gte);
-                i += 2;
-            }
-            b'>' => {
-                toks.push(Tok::Gt);
-                i += 1;
-            }
-            b'<' if bytes.get(i + 1) == Some(&b'=') => {
-                toks.push(Tok::Lte);
-                i += 2;
-            }
-            b'<' => {
-                toks.push(Tok::Lt);
-                i += 1;
-            }
-            b'\'' | b'"' => {
-                let quote = b;
-                i += 1;
-                let mut val = String::new();
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        // The whole next character, which may be several bytes.
-                        let escaped = query[i + 1..].chars().next().unwrap_or('\\');
-                        val.push(escaped);
-                        i += 1 + escaped.len_utf8();
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        let ch_start = i;
-                        i += 1;
-                        while i < bytes.len() && !query.is_char_boundary(i) {
-                            i += 1;
-                        }
-                        val.push_str(&query[ch_start..i]);
-                    }
-                }
-                toks.push(Tok::Str(val));
-            }
-            _ => {
-                let start = i;
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b'(' | b')' | b',' | b'=' | b'!' | b'>' | b'<')
-                {
+        } else if c == '(' {
+            toks.push(Tok::LParen);
+            i += 1;
+        } else if c == ')' {
+            toks.push(Tok::RParen);
+            i += 1;
+        } else if let Some((tok, len)) = keyword_at(&chars[i..]) {
+            toks.push(tok);
+            i += len;
+        } else if c == '!' && chars.get(i + 1) == Some(&'=') {
+            toks.push(Tok::Operator(FilterOperator::Ne));
+            i += 2;
+        } else if c == '=' {
+            toks.push(Tok::Operator(FilterOperator::Eq));
+            i += 1;
+        } else if c == '\'' || c == '"' {
+            i += 1;
+            let mut val = String::new();
+            while let Some(&ch) = chars.get(i).filter(|&&ch| ch != c) {
+                // A backslash takes the next character as it is, unless the
+                // backslash ends the query.
+                if ch == '\\' && i + 1 < chars.len() {
                     i += 1;
+                    val.push(chars[i]);
+                } else {
+                    val.push(ch);
                 }
-                if i == start {
-                    return None;
-                }
-                let word = &query[start..i];
-                match word.to_ascii_uppercase().as_str() {
-                    "AND" => toks.push(Tok::And),
-                    "OR" => toks.push(Tok::Or),
-                    "NOT" => toks.push(Tok::Not),
-                    "LIKE" => toks.push(Tok::Like),
-                    "CONTAINS" => toks.push(Tok::Contains),
-                    "IN" => toks.push(Tok::In),
-                    _ => toks.push(Tok::Ident(word.to_string())),
-                }
+                i += 1;
             }
+            i += 1;
+            toks.push(Tok::Value(val));
+        } else {
+            let start = i;
+            while chars
+                .get(i)
+                .is_some_and(|&ch| !is_js_space(ch) && !matches!(ch, '(' | ')' | '=' | '!'))
+            {
+                i += 1;
+            }
+            if i == start {
+                return None;
+            }
+            let word: String = chars[start..i].iter().collect();
+            toks.push(if matches!(toks.last(), Some(Tok::Operator(_))) {
+                Tok::Value(word)
+            } else {
+                Tok::Field(word)
+            });
         }
     }
     Some(toks)
@@ -235,24 +238,14 @@ struct FilterParser {
 }
 
 impl FilterParser {
-    fn peek(&self) -> Option<&Tok> {
-        self.toks.get(self.pos)
-    }
-
-    fn bump(&mut self) -> Option<Tok> {
-        if self.pos < self.toks.len() {
-            let t = self.toks[self.pos].clone();
-            self.pos += 1;
-            Some(t)
-        } else {
-            None
-        }
+    fn next_is(&self, tok: &Tok) -> bool {
+        self.toks.get(self.pos) == Some(tok)
     }
 
     fn parse_or(&mut self) -> Option<CompiledFilter> {
         let mut left = self.parse_and()?;
-        while self.peek() == Some(&Tok::Or) {
-            self.bump();
+        while self.next_is(&Tok::Or) {
+            self.pos += 1;
             let right = self.parse_and()?;
             left = CompiledFilter::Or(Box::new(left), Box::new(right));
         }
@@ -261,8 +254,8 @@ impl FilterParser {
 
     fn parse_and(&mut self) -> Option<CompiledFilter> {
         let mut left = self.parse_not()?;
-        while self.peek() == Some(&Tok::And) {
-            self.bump();
+        while self.next_is(&Tok::And) {
+            self.pos += 1;
             let right = self.parse_not()?;
             left = CompiledFilter::And(Box::new(left), Box::new(right));
         }
@@ -270,92 +263,94 @@ impl FilterParser {
     }
 
     fn parse_not(&mut self) -> Option<CompiledFilter> {
-        if self.peek() == Some(&Tok::Not) {
-            self.bump();
+        if self.next_is(&Tok::Not) {
+            self.pos += 1;
             let inner = self.parse_not()?;
             return Some(CompiledFilter::Not(Box::new(inner)));
         }
         self.parse_primary()
     }
 
+    /// A parenthesized expression (its `)` optional) or `field operator
+    /// value`; `None` where Node's parser throws.
     fn parse_primary(&mut self) -> Option<CompiledFilter> {
-        if self.peek() == Some(&Tok::LParen) {
-            self.bump();
+        if self.next_is(&Tok::LParen) {
+            self.pos += 1;
             let inner = self.parse_or()?;
-            if self.peek() == Some(&Tok::RParen) {
-                self.bump();
+            if self.next_is(&Tok::RParen) {
+                self.pos += 1;
             }
             return Some(inner);
         }
-        let field = match self.bump()? {
-            Tok::Ident(s) | Tok::Str(s) => s,
-            _ => return None,
+        let (Some(Tok::Field(field)), Some(Tok::Operator(operator))) =
+            (self.toks.get(self.pos), self.toks.get(self.pos + 1))
+        else {
+            return None;
         };
-        let op = match self.bump()? {
-            Tok::Eq => FilterOp::Eq(self.read_value()?),
-            Tok::Ne => FilterOp::Ne(self.read_value()?),
-            Tok::Gt => FilterOp::Gt(self.read_value()?.parse::<f64>().ok()?),
-            Tok::Gte => FilterOp::Gte(self.read_value()?.parse::<f64>().ok()?),
-            Tok::Lt => FilterOp::Lt(self.read_value()?.parse::<f64>().ok()?),
-            Tok::Lte => FilterOp::Lte(self.read_value()?.parse::<f64>().ok()?),
-            Tok::Contains => FilterOp::LikeSubstring(self.read_value()?.to_ascii_lowercase()),
-            Tok::Like => {
-                let raw = self.read_value()?;
-                if !raw.contains('%') && !raw.contains('_') {
-                    FilterOp::LikeSubstring(raw.to_ascii_lowercase())
-                } else {
-                    let mut pat = String::from("(?is)^");
-                    for ch in raw.chars() {
-                        match ch {
-                            '%' => pat.push_str(".*"),
-                            '_' => pat.push('.'),
-                            c => push_regex_escaped(&mut pat, c),
-                        }
-                    }
-                    pat.push('$');
-                    let re = Regex::new(&pat).ok()?;
-                    FilterOp::LikeRegex(re)
-                }
-            }
-            Tok::Not if self.peek() == Some(&Tok::In) => {
-                self.bump();
-                FilterOp::NotIn(self.read_in_set())
-            }
-            Tok::In => FilterOp::In(self.read_in_set()),
-            _ => return None,
+        let (field, operator) = (field.clone(), *operator);
+        self.pos += 2;
+        let op = match operator {
+            FilterOperator::In => FilterOp::In(self.parse_in_values()),
+            FilterOperator::Eq => FilterOp::Eq(self.take_value()?),
+            FilterOperator::Ne => FilterOp::Ne(self.take_value()?),
+            FilterOperator::Like => like_op(self.take_value()?)?,
         };
         Some(CompiledFilter::Comparison(FilterComparison { field, op }))
     }
 
-    fn read_in_set(&mut self) -> HashSet<String> {
-        if self.peek() == Some(&Tok::LParen) {
-            self.bump();
-        }
-        let mut set = HashSet::new();
-        while let Some(t) = self.peek() {
-            if t == &Tok::RParen {
-                self.bump();
-                break;
-            }
-            if t == &Tok::Comma {
-                self.bump();
-                continue;
-            }
-            if let Some(v) = self.read_value() {
-                set.insert(v);
-            } else {
-                break;
-            }
-        }
-        set
+    fn take_value(&mut self) -> Option<String> {
+        let Some(Tok::Value(value)) = self.toks.get(self.pos) else {
+            return None;
+        };
+        self.pos += 1;
+        Some(value.clone())
     }
 
-    fn read_value(&mut self) -> Option<String> {
-        match self.bump()? {
-            Tok::Str(s) | Tok::Ident(s) => Some(s),
-            _ => None,
+    /// Node's `parseInValues`: an optional `(`, then every value token up to
+    /// the next `)`, passing over any other token - a word holding a comma,
+    /// or the `AND` of a list left unclosed.
+    fn parse_in_values(&mut self) -> HashSet<String> {
+        if self.next_is(&Tok::LParen) {
+            self.pos += 1;
+        }
+        let mut values = HashSet::new();
+        while let Some(tok) = self.toks.get(self.pos) {
+            self.pos += 1;
+            match tok {
+                Tok::RParen => break,
+                Tok::Value(value) => {
+                    values.insert(value.clone());
+                }
+                _ => {}
+            }
+        }
+        values
+    }
+}
+
+/// JavaScript's `.` without the `s` flag: any character but a line break.
+const JS_DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
+
+/// Node's `compileExpr` for `LIKE`: a pattern without `%` is a lowercased
+/// substring; one with `%` an anchored, case-insensitive pattern in which `%`
+/// is any run and `_` any one character (one UTF-16 unit in Node).
+fn like_op(raw: String) -> Option<FilterOp> {
+    if !raw.contains('%') {
+        return Some(FilterOp::LikeSubstring(raw.to_lowercase()));
+    }
+    let mut pat = String::from("(?i)^");
+    for ch in raw.chars() {
+        match ch {
+            '%' => {
+                pat.push_str(JS_DOT);
+                pat.push('*');
+            }
+            '_' => pat.push_str(JS_DOT),
+            c => push_regex_escaped(&mut pat, c),
         }
     }
+    pat.push('$');
+    Regex::new(&pat).ok().map(FilterOp::LikeRegex)
 }
 
 fn push_regex_escaped(out: &mut String, ch: char) {
@@ -368,20 +363,20 @@ fn push_regex_escaped(out: &mut String, ch: char) {
     out.push(ch);
 }
 
-/// Compiles a OneUptime telemetry filter query.
-/// Set `empty_query_matches = false` for drop filters (so an empty filter NEVER drops everything!).
+/// Compiles a OneUptime telemetry filter query as Node's `compileFilter`
+/// does. Set `empty_query_matches = false` for drop filters (so an empty
+/// filter NEVER drops everything!).
 pub fn compile_filter(query: &str, empty_query_matches: bool) -> CompiledFilter {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
+    let Some(toks) = tokenize_filter(query) else {
+        return CompiledFilter::AlwaysFalse;
+    };
+    if toks.is_empty() {
         return if empty_query_matches {
             CompiledFilter::AlwaysTrue
         } else {
             CompiledFilter::AlwaysFalse
         };
     }
-    let Some(toks) = tokenize_filter(trimmed) else {
-        return CompiledFilter::AlwaysFalse;
-    };
     let mut parser = FilterParser { toks, pos: 0 };
     parser.parse_or().unwrap_or(CompiledFilter::AlwaysFalse)
 }
@@ -451,14 +446,9 @@ pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> b
             match &cmp.op {
                 FilterOp::Eq(target) => &val == target,
                 FilterOp::Ne(target) => &val != target,
-                FilterOp::Gt(n) => val.trim().parse::<f64>().is_ok_and(|v| v > *n),
-                FilterOp::Gte(n) => val.trim().parse::<f64>().is_ok_and(|v| v >= *n),
-                FilterOp::Lt(n) => val.trim().parse::<f64>().is_ok_and(|v| v < *n),
-                FilterOp::Lte(n) => val.trim().parse::<f64>().is_ok_and(|v| v <= *n),
-                FilterOp::LikeSubstring(sub) => val.to_ascii_lowercase().contains(sub.as_str()),
+                FilterOp::LikeSubstring(sub) => val.to_lowercase().contains(sub.as_str()),
                 FilterOp::LikeRegex(re) => re.is_match(&val),
                 FilterOp::In(set) => set.contains(&val),
-                FilterOp::NotIn(set) => !set.contains(&val),
             }
         }
     }
