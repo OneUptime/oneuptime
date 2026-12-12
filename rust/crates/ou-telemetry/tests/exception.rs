@@ -651,6 +651,31 @@ fn frame_module_of_a_bare_host_is_the_host_as_in_node() {
 }
 
 #[test]
+fn frame_text_is_cut_at_1024_utf16_units_as_node_slices_it() {
+    // Node: fileName.slice(0, 1024) counts UTF-16 code units, not bytes.
+    let accented = normalize_frame_function(&"é".repeat(1100));
+    assert_eq!(accented.chars().count(), 1024);
+    assert_eq!(
+        normalize_frame_module(&"é".repeat(1100)).chars().count(),
+        1024
+    );
+    // An astral character the cut halves leaves a lone surrogate in Node,
+    // which UTF-8 (and so every fingerprint hash) writes as U+FFFD.
+    let astral = normalize_frame_function(&format!("a{}", "😀".repeat(600)));
+    assert_eq!(astral.encode_utf16().count(), 1024);
+    assert!(astral.ends_with("😀\u{FFFD}"));
+    // A message is cut at 64 Ki units the same way before it is grouped.
+    let long_message = ExceptionContent {
+        exception_type: "Error".to_string(),
+        message: "é".repeat(40_000),
+        stack_trace: String::new(),
+    };
+    let key = grouping_key_v2(&long_message);
+    assert_eq!(key.parts.len(), 1);
+    assert_eq!(key.parts[0].chars().count(), 40_000);
+}
+
+#[test]
 fn changed_only_where_folded_reads_adjacent_placeholders_as_node_does() {
     // isChangedOnlyWhereFolded: two placeholders side by side leave an empty
     // literal between them, which matches anywhere.

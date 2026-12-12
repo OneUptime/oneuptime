@@ -23,21 +23,22 @@ use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use regex_automata::meta::Regex;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Maximum stack trace bytes inspected for grouping.
+/// Maximum stack trace length inspected for grouping, in UTF-16 code units as Node counts.
 pub const MAX_GROUPING_STACK_TRACE_LEN: usize = 64 * 1024;
-/// Maximum message bytes inspected for grouping.
+/// Maximum message length inspected for grouping, in UTF-16 code units as Node counts.
 pub const MAX_GROUPING_MESSAGE_LEN: usize = 64 * 1024;
 /// Maximum frames retained in a grouping key.
 pub const MAX_GROUPING_FRAMES: usize = 50;
 /// Maximum trailing path segments retained in a normalized module path.
 pub const GROUPING_MODULE_SEGMENTS: usize = 3;
-/// Maximum frame file/function text length.
+/// Maximum frame file/function text length, in UTF-16 code units as Node counts.
 const MAX_FRAME_TEXT_LEN: usize = 1024;
 /// Project key derivation label for HMAC-keyed exception fingerprints.
 pub const KEYED_FINGERPRINT_DERIVATION_LABEL: &str = "oneuptime-exception-fingerprint";
@@ -437,7 +438,8 @@ fn is_content_hash(piece: &str) -> bool {
 /// scheme/host, drops `>=6`-char hex build hashes between name and extension,
 /// collapses `4+`-digit runs to `<n>`, and keeps at most the last 3 segments.
 pub fn normalize_frame_module(file_name: &str) -> String {
-    let mut path = truncate_chars(file_name, MAX_FRAME_TEXT_LEN).trim();
+    let bounded = truncate_utf16(file_name, MAX_FRAME_TEXT_LEN);
+    let mut path = bounded.trim();
     for sep in ['?', '#'] {
         if let Some(idx) = path.find(sep) {
             path = &path[..idx];
@@ -473,7 +475,8 @@ pub fn normalize_frame_module(file_name: &str) -> String {
 
 /// Normalizes a stack frame's function name.
 pub fn normalize_frame_function(function_name: &str) -> String {
-    let mut name = truncate_chars(function_name, MAX_FRAME_TEXT_LEN).trim();
+    let bounded = truncate_utf16(function_name, MAX_FRAME_TEXT_LEN);
+    let mut name = bounded.trim();
     while let Some(rest) = name.strip_prefix("async ") {
         name = rest.trim();
     }
@@ -489,15 +492,29 @@ pub fn normalize_frame_function(function_name: &str) -> String {
     collapse_long_digit_runs(&collapsed)
 }
 
-fn truncate_chars(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
+/// The first `max_units` UTF-16 code units of `s`, as Node's `slice(0, max_units)`
+/// cuts a string. Where the cut halves an astral character, Node keeps its first
+/// surrogate alone, which UTF-8 - and so every fingerprint hash - writes as
+/// U+FFFD; here that half is U+FFFD. (Node's unkeyed SHA-256 refuses such a
+/// text outright, `FingerprintHash.ts`; that refusal is not copied.)
+fn truncate_utf16(s: &str, max_units: usize) -> Cow<'_, str> {
+    // A string never has more UTF-16 units than UTF-8 bytes.
+    if s.len() <= max_units {
+        return Cow::Borrowed(s);
     }
-    let mut idx = max_bytes;
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
+    let mut units = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > max_units {
+            return if units < max_units {
+                Cow::Owned(format!("{}\u{FFFD}", &s[..idx]))
+            } else {
+                Cow::Borrowed(&s[..idx])
+            };
+        }
+        units = next;
     }
-    &s[..idx]
+    Cow::Borrowed(s)
 }
 
 fn is_library_frame(file_name: &str, function_name: &str) -> bool {
@@ -521,7 +538,7 @@ fn is_library_frame(file_name: &str, function_name: &str) -> bool {
 /// Parses common multi-language stack traces (JS/TS, Python, Java, Go/Rust)
 /// into structured `StackFrame`s with in-app classification.
 pub fn parse_stack_trace(stack_trace: &str) -> Vec<StackFrame> {
-    let bounded = truncate_chars(stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
+    let bounded = truncate_utf16(stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
     let mut frames = Vec::new();
     let lines: Vec<&str> = bounded.lines().collect();
 
@@ -693,7 +710,7 @@ pub fn grouping_key_v2(content: &ExceptionContent) -> ExceptionGroupingKey {
         };
     }
 
-    let msg = normalize_exception_text(truncate_chars(&content.message, MAX_GROUPING_MESSAGE_LEN))
+    let msg = normalize_exception_text(&truncate_utf16(&content.message, MAX_GROUPING_MESSAGE_LEN))
         .trim()
         .to_string();
     ExceptionGroupingKey {
@@ -755,8 +772,8 @@ pub fn grouping_text_v1(
     content: &ExceptionContent,
 ) -> String {
     let norm_msg =
-        normalize_exception_text(truncate_chars(&content.message, MAX_GROUPING_MESSAGE_LEN));
-    let norm_stack = normalize_exception_text(truncate_chars(
+        normalize_exception_text(&truncate_utf16(&content.message, MAX_GROUPING_MESSAGE_LEN));
+    let norm_stack = normalize_exception_text(&truncate_utf16(
         &content.stack_trace,
         MAX_GROUPING_STACK_TRACE_LEN,
     ));
