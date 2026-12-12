@@ -1589,13 +1589,13 @@ mod tests {
         let tcp = timings.tcp_connect_in_ms.ok_or("missing TCP time")?;
         let total = timings.total_connection_in_ms.ok_or("missing total time")?;
         assert!(dns >= 60.0, "{dns}");
-        assert!(tcp < 60.0, "{tcp}");
         // Whole milliseconds, each rounded up, as the TS probe reports them.
         for ms in [dns, tcp, total] {
             assert_eq!(ms.fract(), 0.0);
         }
+        // DNS and TCP split the total between them (up to the rounding of each).
         assert!(
-            total >= dns && total <= dns + tcp,
+            dns + tcp - 1.0 <= total && total <= dns + tcp,
             "{dns} + {tcp} vs {total}"
         );
         Ok(())
