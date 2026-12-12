@@ -423,7 +423,7 @@ async fn send_even_without_images_and_broadcast_batches() -> TestResult {
 async fn http_mail_api_retries_and_secret_scrubbing() -> TestResult {
     assert_eq!(
         HttpMailApi::scrub_secrets("token=super-secret-key failed", &["super-secret-key"]),
-        "token=[REDACTED] failed"
+        "token=[redacted] failed"
     );
     let slot = HttpMailApi::slot_key("Resend", Some("cfg-1"), "re_secret");
     assert_eq!(slot.len(), 64);

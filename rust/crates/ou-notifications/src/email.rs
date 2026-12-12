@@ -570,16 +570,36 @@ impl Default for HttpMailApi {
     }
 }
 
+/// A non-redirecting HTTP client with `timeout`, as every mail provider call uses.
+///
+/// reqwest's builder fails only when its TLS backend cannot start; `Client::default()`
+/// (`Client::new()`) fails the same way, so it is the fallback without a second path.
+fn no_redirect_client(timeout: Duration) -> Client {
+    Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .unwrap_or_default()
+}
+
+/// Cuts `text` to at most `max_units` UTF-16 code units, as JavaScript's
+/// `slice(0, max_units)` counts them, and marks the cut with `…`.
+fn cut_to_utf16_units(text: String, max_units: usize) -> String {
+    let mut units = 0usize;
+    for (index, ch) in text.char_indices() {
+        units += ch.len_utf16();
+        if units > max_units {
+            return format!("{}…", &text[..index]);
+        }
+    }
+    text
+}
+
 impl HttpMailApi {
     /// Builds a non-redirecting HTTP client for mail provider APIs.
     pub fn new(timeout: Duration) -> Self {
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .timeout(timeout)
-            .build()
-            .unwrap_or_else(|_| Client::new());
         Self {
-            client,
+            client: no_redirect_client(timeout),
             max_attempts: HTTP_MAIL_MAX_ATTEMPTS,
             base_delay: Duration::from_millis(200),
             max_retry_wait: Duration::from_secs(HTTP_MAIL_MAX_RETRY_WAIT_SECS),
@@ -594,21 +614,25 @@ impl HttpMailApi {
         hex::encode(Sha256::digest(input.as_bytes()))
     }
 
-    /// Redacts every non-empty secret (`len >= 4`) from provider error messages.
-    pub fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
+    /// Replaces every non-empty secret (`len >= 4`, trimmed) in `text` with `[redacted]`.
+    fn redact_secrets(text: &str, secrets: &[&str]) -> String {
         let mut out = text.to_owned();
         for &sec in secrets {
             let trimmed = sec.trim();
             if trimmed.len() >= 4 {
-                out = out.replace(trimmed, "[REDACTED]");
+                out = out.replace(trimmed, "[redacted]");
             }
         }
-        if out.len() > MAX_PROVIDER_DETAIL_LENGTH {
-            let cut = ou_markdown::floor_char_boundary(&out, MAX_PROVIDER_DETAIL_LENGTH);
-            out.truncate(cut);
-            out.push('…');
-        }
         out
+    }
+
+    /// A provider's own words, made safe to show, as Node's `HttpMailApi.scrub` makes
+    /// them: every secret (`len >= 4`) replaced with `[redacted]`, whitespace collapsed,
+    /// and cut to [`MAX_PROVIDER_DETAIL_LENGTH`] characters followed by `…`.
+    pub fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
+        let redacted = Self::redact_secrets(text, secrets);
+        let collapsed = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+        cut_to_utf16_units(collapsed, MAX_PROVIDER_DETAIL_LENGTH)
     }
 
     /// Returns `true` for transient HTTP statuses (`408`, `429`, `5xx`).
@@ -616,8 +640,50 @@ impl HttpMailApi {
         status == 408 || status == 429 || status >= 500
     }
 
+    /// The concurrency gate of one config slot, made on first use.
+    fn slot(&self, slot_key: &str) -> Arc<Semaphore> {
+        let mut map = self.slots.lock();
+        Arc::clone(
+            map.entry(slot_key.to_owned())
+                .or_insert_with(|| Arc::new(Semaphore::new(self.max_in_flight_per_config.max(1)))),
+        )
+    }
+
+    /// How long to wait before attempt `attempt + 1`: the provider's own wait
+    /// (`asked_secs`, else its `Retry-After` header), else an exponential backoff,
+    /// never more than `max_retry_wait`.
+    fn retry_wait(
+        &self,
+        asked_secs: Option<u64>,
+        headers: Option<&HeaderMap>,
+        attempt: u32,
+    ) -> Duration {
+        asked_secs
+            .map(Duration::from_secs)
+            .or_else(|| {
+                let raw = headers?.get(http::header::RETRY_AFTER)?.to_str().ok()?;
+                parse_retry_after(raw, Utc::now(), self.max_retry_wait)
+            })
+            .unwrap_or_else(|| {
+                self.base_delay
+                    .saturating_mul(1u32 << (attempt - 1).min(10))
+            })
+            .min(self.max_retry_wait)
+    }
+
+    /// The error a send ends with: a provider's words scrubbed of `secrets`.
+    fn scrub_error(mut err: EmailError, secrets: &[&str]) -> EmailError {
+        if let EmailError::Provider { message, .. } = &mut err {
+            *message = Self::scrub_secrets(message, secrets);
+        }
+        err
+    }
+
     /// Executes an HTTP mail API request with per-config concurrency gating,
     /// 4 attempts, `408 | 429 | 5xx` retries honoring `Retry-After <= 60s`, and secret scrubbing.
+    ///
+    /// `parse_response` reads the provider's answer with secrets already redacted
+    /// (never cut short, so a long JSON error still parses).
     #[allow(clippy::too_many_arguments)]
     pub async fn send<F, R>(
         &self,
@@ -632,90 +698,39 @@ impl HttpMailApi {
     where
         F: Fn(StatusCode, &HeaderMap, &str) -> Result<R, EmailError>,
     {
-        let sem =
-            {
-                let mut map = self.slots.lock();
-                Arc::clone(map.entry(slot_key.to_owned()).or_insert_with(|| {
-                    Arc::new(Semaphore::new(self.max_in_flight_per_config.max(1)))
-                }))
-            };
-        let _permit = sem
-            .acquire_owned()
-            .await
-            .map_err(|e| EmailError::Transport(e.to_string()))?;
+        // The gate is never closed, so a permit always comes.
+        let _permit = self.slot(slot_key).acquire_owned().await.ok();
 
         let attempts = self.max_attempts.max(1);
-        for attempt in 0..attempts {
-            let resp_res = self
+        let mut attempt = 0u32;
+        loop {
+            attempt += 1;
+            let is_last = attempt >= attempts;
+            let answer = self
                 .client
                 .post(url)
                 .headers(headers.clone())
                 .body(body.clone())
                 .send()
                 .await;
-
-            match resp_res {
+            let (asked_secs, answer_headers) = match answer {
                 Ok(resp) => {
                     let status = resp.status();
                     let resp_headers = resp.headers().clone();
                     let body_text = resp.text().await.unwrap_or_default();
-                    let scrubbed = Self::scrub_secrets(&body_text, secrets);
-
-                    match parse_response(status, &resp_headers, &scrubbed) {
+                    let redacted = Self::redact_secrets(&body_text, secrets);
+                    match parse_response(status, &resp_headers, &redacted) {
                         Ok(val) => return Ok(val),
                         Err(EmailError::Provider {
-                            provider: p,
-                            status_code,
-                            message,
-                            is_retryable,
+                            is_retryable: true,
                             retry_after_secs,
-                            refused_inline_images,
-                        }) => {
-                            if is_retryable && attempt + 1 < attempts {
-                                let wait = retry_after_secs
-                                    .map(Duration::from_secs)
-                                    .or_else(|| {
-                                        resp_headers
-                                            .get(http::header::RETRY_AFTER)
-                                            .and_then(|v| v.to_str().ok())
-                                            .and_then(|raw| {
-                                                parse_retry_after(
-                                                    raw,
-                                                    Utc::now(),
-                                                    self.max_retry_wait,
-                                                )
-                                            })
-                                    })
-                                    .unwrap_or_else(|| {
-                                        self.base_delay
-                                            .saturating_mul(1u32 << attempt.min(10))
-                                            .min(self.max_retry_wait)
-                                    })
-                                    .min(self.max_retry_wait);
-                                tokio::time::sleep(wait).await;
-                                continue;
-                            }
-                            return Err(EmailError::Provider {
-                                provider: p,
-                                status_code,
-                                message: Self::scrub_secrets(&message, secrets),
-                                is_retryable,
-                                retry_after_secs,
-                                refused_inline_images,
-                            });
-                        }
-                        Err(other) => return Err(other),
+                            ..
+                        }) if !is_last => (retry_after_secs, Some(resp_headers)),
+                        Err(err) => return Err(Self::scrub_error(err, secrets)),
                     }
                 }
+                Err(_) if !is_last => (None, None),
                 Err(err) => {
-                    if attempt + 1 < attempts {
-                        let wait = self
-                            .base_delay
-                            .saturating_mul(1u32 << attempt.min(10))
-                            .min(self.max_retry_wait);
-                        tokio::time::sleep(wait).await;
-                        continue;
-                    }
                     return Err(EmailError::Provider {
                         provider: provider.to_owned(),
                         status_code: None,
@@ -723,14 +738,11 @@ impl HttpMailApi {
                         is_retryable: true,
                         retry_after_secs: None,
                         refused_inline_images: false,
-                    });
+                    })
                 }
-            }
+            };
+            tokio::time::sleep(self.retry_wait(asked_secs, answer_headers.as_ref(), attempt)).await;
         }
-
-        Err(EmailError::Transport(format!(
-            "{provider} request exhausted all attempts"
-        )))
     }
 }
 
