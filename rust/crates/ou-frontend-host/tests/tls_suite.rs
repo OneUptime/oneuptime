@@ -2,7 +2,9 @@
 //! as `envsubst-on-templates.sh` reads them, your own certificate as `HostCertificate.js`
 //! checks it, and the listeners, PROXY protocol and certificates as nginx serves them.
 
-use ou_frontend_host::tls::{parse_ssl_ecdh_curve, KeyExchangeGroup, TlsPolicy, TlsProtocolPolicy};
+use ou_frontend_host::tls::{
+    parse_ssl_ecdh_curve, parse_x509_der, KeyExchangeGroup, TlsPolicy, TlsProtocolPolicy,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -155,5 +157,139 @@ fn nginx_ssl_ecdh_curve_is_read_as_envsubst_on_templates_reads_it() -> TestResul
         parse_ssl_ecdh_curve(Some("X25519:secp384r1:x25519")),
         (vec![X25519, SecP384r1], None)
     );
+    Ok(())
+}
+
+// ============================================================================
+// Certificates built byte by byte (DER), to hand the parser what CAs never write
+// ============================================================================
+
+const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+const OID_ORGANIZATION: &[u8] = &[0x55, 0x04, 0x0a];
+const OID_ECDSA_WITH_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+
+/// DER: a tag, the length of its content, its content.
+fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let len = content.len();
+    let mut out = vec![tag];
+    if len < 0x80 {
+        out.push(len as u8);
+    } else if len <= 0xff {
+        out.extend([0x81, len as u8]);
+    } else {
+        out.extend([0x82, (len >> 8) as u8, len as u8]);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+fn seq(parts: &[Vec<u8>]) -> Vec<u8> {
+    tlv(0x30, &parts.concat())
+}
+
+fn utc(text: &str) -> Vec<u8> {
+    tlv(0x17, text.as_bytes())
+}
+
+fn generalized(text: &str) -> Vec<u8> {
+    tlv(0x18, text.as_bytes())
+}
+
+/// A Name: one attribute (OID, UTF8String) in each RDN.
+fn name(attributes: &[(&[u8], &str)]) -> Vec<u8> {
+    let rdns: Vec<Vec<u8>> = attributes
+        .iter()
+        .map(|(oid, value)| tlv(0x31, &seq(&[tlv(0x06, oid), tlv(0x0c, value.as_bytes())])))
+        .collect();
+    seq(&rdns)
+}
+
+/// A certificate's fields, well formed until a test swaps one.
+#[derive(Clone)]
+struct Cert {
+    version: Vec<u8>,
+    serial: Vec<u8>,
+    signature: Vec<u8>,
+    issuer: Vec<u8>,
+    validity: Vec<u8>,
+    subject: Vec<u8>,
+    spki: Vec<u8>,
+    /// issuerUniqueID, subjectUniqueID and extensions, as written.
+    rest: Vec<u8>,
+}
+
+impl Cert {
+    fn new() -> Self {
+        Self {
+            version: tlv(0xa0, &tlv(0x02, &[2])),
+            serial: tlv(0x02, &[1]),
+            signature: seq(&[tlv(0x06, OID_ECDSA_WITH_SHA256)]),
+            issuer: name(&[
+                (OID_ORGANIZATION, "Acme Corp"),
+                (OID_COMMON_NAME, "Acme CA"),
+            ]),
+            validity: seq(&[utc("250101000000Z"), utc("350101000000Z")]),
+            subject: name(&[(OID_COMMON_NAME, "oneuptime.example.com")]),
+            spki: seq(&[seq(&[tlv(0x06, OID_EC_PUBLIC_KEY)]), tlv(0x03, &[0, 4])]),
+            rest: Vec::new(),
+        }
+    }
+
+    fn with_validity(not_before: Vec<u8>, not_after: Vec<u8>) -> Self {
+        Self {
+            validity: seq(&[not_before, not_after]),
+            ..Self::new()
+        }
+    }
+
+    fn tbs(&self) -> Vec<u8> {
+        tlv(
+            0x30,
+            &[
+                self.version.clone(),
+                self.serial.clone(),
+                self.signature.clone(),
+                self.issuer.clone(),
+                self.validity.clone(),
+                self.subject.clone(),
+                self.spki.clone(),
+                self.rest.clone(),
+            ]
+            .concat(),
+        )
+    }
+
+    fn der(&self) -> Vec<u8> {
+        seq(&[self.tbs(), self.signature.clone(), tlv(0x03, &[0, 1])])
+    }
+}
+
+/// An X.509 time is digits and a Z: any other byte, a sign or a multi-byte character among
+/// them, makes the certificate unreadable, and never stops the ingress.
+#[test]
+fn a_certificate_time_of_anything_but_digits_is_unreadable() -> TestResult {
+    for time in [
+        &b"1\xc3\xa9010100000Z"[..],
+        b"2\xc3\xa90101000000Z",
+        b"+50101000000Z",
+        b"25+101000000Z",
+        b"250101 00000Z",
+        b"2501010000-0Z",
+    ] {
+        let der = Cert::with_validity(tlv(0x17, time), utc("350101000000Z")).der();
+        assert!(parse_x509_der(&der).is_err(), "{time:?}");
+        let der = Cert::with_validity(utc("250101000000Z"), tlv(0x17, time)).der();
+        assert!(parse_x509_der(&der).is_err(), "{time:?}");
+    }
+    for time in [&b"+0500101000000Z"[..], b"\xc3\xa9500101000000Z"] {
+        let der = Cert::with_validity(utc("250101000000Z"), tlv(0x18, time)).der();
+        assert!(parse_x509_der(&der).is_err(), "{time:?}");
+    }
+    let info = parse_x509_der(
+        &Cert::with_validity(utc("500101000000Z"), generalized("20500101000000Z")).der(),
+    )?;
+    assert_eq!(info.not_before.to_rfc3339(), "1950-01-01T00:00:00+00:00");
+    assert_eq!(info.not_after.to_rfc3339(), "2050-01-01T00:00:00+00:00");
     Ok(())
 }

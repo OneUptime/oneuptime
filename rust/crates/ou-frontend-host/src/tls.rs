@@ -744,50 +744,50 @@ fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), TlsError> {
     Ok((tag, &rest[..len], &rest[len..]))
 }
 
+/// Reads an X.509 validity time as RFC 5280 (4.1.2.5) has them written: a UTCTime
+/// (`YYMMDDHHMMSSZ`, YY from 50 meaning 1950 to 49 meaning 2049) or a GeneralizedTime
+/// (`YYYYMMDDHHMMSSZ`), in digits alone, in UTC.
 fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Result<DateTime<Utc>, TlsError> {
-    let s = std::str::from_utf8(bytes)
-        .map_err(|_| TlsError::Certificate("non-UTF8 ASN.1 time".to_string()))?;
-    let s = s
-        .strip_suffix('Z')
-        .ok_or_else(|| TlsError::Certificate(format!("unsupported ASN.1 time '{s}'")))?;
-    let (year, rest) = match tag {
-        0x17 if s.len() == 12 => {
-            let yy: i32 = s[0..2]
-                .parse()
-                .map_err(|_| TlsError::Certificate("bad UTCTime year".to_string()))?;
-            let year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
-            (year, &s[2..])
-        }
-        0x18 if s.len() == 14 => {
-            let yyyy: i32 = s[0..4]
-                .parse()
-                .map_err(|_| TlsError::Certificate("bad GeneralizedTime year".to_string()))?;
-            (yyyy, &s[4..])
+    let year_digits = match tag {
+        0x17 => 2,
+        0x18 => 4,
+        _ => 0,
+    };
+    let digits = match bytes.split_last() {
+        Some((b'Z', digits))
+            if year_digits > 0
+                && digits.len() == year_digits + 10
+                && digits.iter().all(u8::is_ascii_digit) =>
+        {
+            digits
         }
         _ => {
             return Err(TlsError::Certificate(format!(
-                "invalid ASN.1 time tag 0x{tag:02x} value '{s}'"
+                "invalid ASN.1 time tag 0x{tag:02x} value '{}'",
+                String::from_utf8_lossy(bytes)
             )));
         }
     };
-    let month: u32 = rest[0..2]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad month".to_string()))?;
-    let day: u32 = rest[2..4]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad day".to_string()))?;
-    let hour: u32 = rest[4..6]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad hour".to_string()))?;
-    let minute: u32 = rest[6..8]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad minute".to_string()))?;
-    let second: u32 = rest[8..10]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad second".to_string()))?;
-    Utc.with_ymd_and_hms(year, month, day, hour, minute, second)
-        .single()
-        .ok_or_else(|| TlsError::Certificate("invalid calendar date in certificate".to_string()))
+    let (year, rest) = digits.split_at(year_digits);
+    let number = |pair: &[u8]| {
+        pair.iter()
+            .fold(0u32, |value, digit| value * 10 + u32::from(digit - b'0'))
+    };
+    let year = match (year_digits, number(year)) {
+        (2, yy) if yy >= 50 => 1900 + yy,
+        (2, yy) => 2000 + yy,
+        (_, yyyy) => yyyy,
+    };
+    Utc.with_ymd_and_hms(
+        year as i32,
+        number(&rest[0..2]),
+        number(&rest[2..4]),
+        number(&rest[4..6]),
+        number(&rest[6..8]),
+        number(&rest[8..10]),
+    )
+    .single()
+    .ok_or_else(|| TlsError::Certificate("invalid calendar date in certificate".to_string()))
 }
 
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
