@@ -626,7 +626,7 @@ async fn post_reauthentication(
         }
     } else if let Some(code) = totp {
         match user.totp_secret.as_deref() {
-            Some(sec) => verify_totp_code(sec, code, state.clock.now_ms() / 1_000).unwrap_or(false),
+            Some(sec) => verify_totp_code(sec, code, state.clock.now_ms() / 1_000),
             None => false,
         }
     } else {
@@ -972,8 +972,7 @@ async fn validate_totp(
         .totp_secret
         .as_deref()
         .ok_or_else(|| DomainError::BadData("No TOTP authenticator is configured.".to_string()))?;
-    let valid = verify_totp_code(secret, code, state.clock.now_ms() / 1_000)
-        .map_err(|e| DomainError::BadData(e.to_string()))?;
+    let valid = verify_totp_code(secret, code, state.clock.now_ms() / 1_000);
     if !valid {
         return Err(DomainError::BadData("Invalid TOTP code.".to_string()));
     }
@@ -992,7 +991,7 @@ async fn generate_user_backup_codes(
     let uid = assert_authenticated_user(&props)?;
     assert_credential_can_write(&props)?;
     let mut user = require_user(&state, &uid).await?;
-    let generated = generate_backup_codes(10);
+    let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
     let plain_codes: Vec<String> = generated.iter().map(|(plain, _)| plain.clone()).collect();
     user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
     user.backup_codes_generated_at_ms = Some(state.now_ms());
