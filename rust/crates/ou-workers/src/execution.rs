@@ -222,10 +222,29 @@ struct PartialCount {
     first_error: Option<String>,
 }
 
+/// The parts of a run that failed outright: how many, and the first one's error.
+#[derive(Debug)]
+struct DirectFailures {
+    count: u64,
+    first_error: String,
+}
+
+impl DirectFailures {
+    /// "<first>", or "<n> parts of the run failed, the first: <first>".
+    fn describe(&self) -> String {
+        let first = describe_error_line(&self.first_error);
+        if self.count == 1 {
+            first
+        } else {
+            format!("{} parts of the run failed, the first: {first}", self.count)
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct CronRunReportInner {
-    failures: u64,
-    first_error: Option<String>,
+    /// `None` until a part fails: a count of failures always has a first error.
+    failures: Option<DirectFailures>,
     partials: Vec<PartialCount>,
 }
 
@@ -255,6 +274,12 @@ fn describe_error_line(raw: &str) -> String {
 ///
 /// The runner inspects `report.into_failure()` **after** releasing the distributed cron
 /// lease so partial failures are never silently swallowed and never delay lock release.
+///
+/// Failures are told as messages, not error values, so a run whose only failure
+/// is one `failed` call ends with that message described as Node describes a
+/// non-`Error` value (its first line, at most 500 characters). Node ends such a
+/// run with the very `Error` it was told, stack and all; a Rust error has no
+/// stack to keep, and its first line is the message the run record shows.
 #[derive(Clone, Default)]
 pub struct CronRunReport {
     inner: Arc<Mutex<CronRunReportInner>>,
@@ -264,7 +289,7 @@ impl fmt::Debug for CronRunReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = self.inner.lock();
         f.debug_struct("CronRunReport")
-            .field("failures", &guard.failures)
+            .field("failures", &guard.failures.as_ref().map_or(0, |f| f.count))
             .field("partial_kinds", &guard.partials.len())
             .finish()
     }
@@ -279,10 +304,15 @@ impl CronRunReport {
     /// Records a step-level failure while allowing the run to continue with later steps.
     pub fn failed(&self, error: impl Into<String>) {
         let mut guard = self.inner.lock();
-        if guard.failures == 0 {
-            guard.first_error = Some(error.into());
+        match guard.failures.as_mut() {
+            Some(failures) => failures.count += 1,
+            None => {
+                guard.failures = Some(DirectFailures {
+                    count: 1,
+                    first_error: error.into(),
+                });
+            }
         }
-        guard.failures += 1;
     }
 
     /// Records per-page/per-batch item outcomes under `what` (e.g. `"projects"`, `"monitors"`).
@@ -309,7 +339,7 @@ impl CronRunReport {
     /// Returns `true` if any direct failure or non-zero partial failure was recorded.
     pub fn has_failed(&self) -> bool {
         let guard = self.inner.lock();
-        guard.failures > 0 || guard.partials.iter().any(|p| p.failed > 0)
+        guard.failures.is_some() || guard.partials.iter().any(|p| p.failed > 0)
     }
 
     /// Builds the final aggregated [`CronReportError`], or `None` if all work succeeded.
@@ -334,37 +364,16 @@ impl CronRunReport {
             })
             .collect();
 
-        if guard.failures == 0 && partial_lines.is_empty() {
+        // "<direct failures>; <each kind of item that failed>", as getFailure joins them.
+        let mut parts: Vec<String> = guard
+            .failures
+            .iter()
+            .map(DirectFailures::describe)
+            .collect();
+        parts.extend(partial_lines);
+        if parts.is_empty() {
             return None;
         }
-
-        if guard.failures == 1 && partial_lines.is_empty() {
-            let msg = guard
-                .first_error
-                .as_deref()
-                .map(describe_error_line)
-                .unwrap_or_else(|| "an error with no message".to_string());
-            return Some(CronReportError { message: msg });
-        }
-
-        let mut parts = Vec::new();
-        if guard.failures == 1 {
-            if let Some(err) = &guard.first_error {
-                parts.push(describe_error_line(err));
-            }
-        } else if guard.failures > 1 {
-            let first = guard
-                .first_error
-                .as_deref()
-                .map(describe_error_line)
-                .unwrap_or_else(|| "an error with no message".to_string());
-            parts.push(format!(
-                "{} parts of the run failed, the first: {first}",
-                guard.failures
-            ));
-        }
-        parts.extend(partial_lines);
-
         Some(CronReportError {
             message: parts.join("; "),
         })
