@@ -143,7 +143,8 @@ pub fn sniff_image_magic(bytes: &[u8]) -> Option<SniffedImageKind> {
 }
 
 /// Rejects dangerous SVG constructs: `<script>`, `on*=` event handlers, `<foreignObject>`,
-/// `javascript:` URIs, and embedded HTML (`<html`, `<iframe`, `<object`, `<embed`).
+/// `javascript:` URIs, embedded HTML (`<html`, `<iframe`, `<object`, `<embed`), entity
+/// declarations (`<!ENTITY`) and stylesheets pulled in by `<?xml-stylesheet`.
 pub fn is_safe_svg(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
@@ -159,6 +160,10 @@ pub fn is_safe_svg(bytes: &[u8]) -> bool {
         "<body",
         "javascript:",
         "data:text/html",
+        // Entity expansion and external entities (`isUnsafeSvg`).
+        "<!entity",
+        // A stylesheet (CSS or XSLT) from anywhere (`isUnsafeSvg`).
+        "<?xml-stylesheet",
     ] {
         if lower.contains(forbidden) {
             return false;
