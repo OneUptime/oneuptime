@@ -37,6 +37,7 @@ const SPOTTED_ELSEWHERE: &str = "5d000000-0000-4000-8000-000000000009";
 const SCAN: &str = "5c000000-0000-4000-8000-000000000001";
 const IMPORT_DONE: &str = "5e000000-0000-4000-8000-000000000001";
 const IMPORT_RUNNING: &str = "5e000000-0000-4000-8000-000000000002";
+const IMPORT_QUEUED: &str = "5e000000-0000-4000-8000-000000000003";
 const IMPORT_ELSEWHERE: &str = "5e000000-0000-4000-8000-000000000009";
 const CONNECTION: &str = "47000000-0000-4000-8000-000000000001";
 const RULE: &str = "46000000-0000-4000-8000-000000000001";
@@ -1545,6 +1546,41 @@ async fn retrying_a_finished_import_runs_it_again() -> TestResult {
     .await?
     .assert_error(StatusCode::NOT_FOUND, "Discovery import not found.");
     assert_eq!(stored_import(&fx, IMPORT_ELSEWHERE).await?.retry_count, 0);
+    Ok(())
+}
+
+/// An import that has not finished - queued or running - is not retried,
+/// as Node's `DiscoveryImportRunner.retry` refuses it; it stays as it was.
+/// Once stopped, it can be.
+#[tokio::test]
+async fn an_import_that_has_not_finished_is_not_retried() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_imports(&fx).await?;
+    fx.store
+        .upsert_discovery_import(import(IMPORT_QUEUED, PROJECT, "Queued"))
+        .await?;
+    let retry = |id: &str| format!("/api/network-device-discovery-import/import/{id}/retry");
+    for (id, status) in [(IMPORT_RUNNING, "Running"), (IMPORT_QUEUED, "Queued")] {
+        fx.post(&retry(id)).as_owner().send().await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            "This import is still running. Its failed hosts can be tried again once it finishes.",
+        );
+        let stored = stored_import(&fx, id).await?;
+        assert_eq!((stored.status.as_str(), stored.retry_count), (status, 0));
+    }
+    fx.post(&format!(
+        "/api/network-device-discovery-import/import/{IMPORT_RUNNING}/stop"
+    ))
+    .as_owner()
+    .send()
+    .await?
+    .assert_ok();
+    let reply = fx.post(&retry(IMPORT_RUNNING)).as_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "import": import_json(IMPORT_RUNNING, "Running", 1) })
+    );
     Ok(())
 }
 

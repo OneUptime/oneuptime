@@ -936,6 +936,12 @@ async fn discovery_import_stop(
     Ok(Json(json!({ "import": job })))
 }
 
+/// Whether an import has not finished: queued or running, as Node's
+/// `isDiscoveryImportActive` (`Types/NetworkDevice/DiscoveryImport.ts`) has it.
+fn is_import_active(job: &NetworkDiscoveryImportRecord) -> bool {
+    matches!(job.status.as_str(), "Queued" | "Running")
+}
+
 async fn discovery_import_retry(
     State(state): State<Arc<CoreDomainState>>,
     Path(import_id): Path<String>,
@@ -951,6 +957,12 @@ async fn discovery_import_retry(
         .await?
         .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
+    if is_import_active(&job) {
+        return Err(DomainError::BadData(
+            "This import is still running. Its failed hosts can be tried again once it finishes."
+                .to_string(),
+        ));
+    }
     job.status = "Running".to_string();
     job.retry_count = job.retry_count.saturating_add(1);
     state.store.upsert_discovery_import(job.clone()).await?;
