@@ -8,6 +8,10 @@ use ou_analytics_api::base_api::{escape_csv_field, rows_to_csv, CLOUD_COST_FOCUS
 use ou_schema_ir::ch_tables;
 use serde_json::{json, Value};
 
+/// ClickHouse's answer to a query it stopped at its `max_execution_time`, as
+/// the server sends it: ou-db-ch tells a timeout by its code and type, as Node does.
+const TIMED_OUT: &str = "Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))";
+
 #[test]
 fn csv_escaping_and_formatting() {
     assert_eq!(escape_csv_field("plain"), "plain");
@@ -97,7 +101,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|req| {
         if req.contains("TIMEOUT_ROW") {
-            return (504, "Code: 159. TIMEOUT_EXCEEDED".to_string());
+            return (408, TIMED_OUT.to_string());
         }
         if req.contains("MISSING_ID") || req.contains("00000000-0000-0000-0000-000000000000") {
             return (200, String::new());

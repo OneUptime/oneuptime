@@ -14,6 +14,10 @@ use ou_db_ch::Statement;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// ClickHouse's answer to a query it stopped at its `max_execution_time`, as
+/// the server sends it: ou-db-ch tells a timeout by its code and type, as Node does.
+const TIMED_OUT: &str = "Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))";
+
 #[test]
 fn promql_parser_duration_sql_and_histogram_quantile() -> Result<(), Box<dyn std::error::Error>> {
     // Duration parsing (single, compound, float seconds, invalid)
@@ -218,7 +222,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|req| {
         if req.contains("TIMEOUT_METRIC") || req.contains("TIMEOUTLOG") {
-            return (504, "Code: 159. TIMEOUT_EXCEEDED".to_string());
+            return (408, TIMED_OUT.to_string());
         }
         if req.contains("arrayJoin(attributeKeys)") {
             return (
@@ -848,7 +852,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
     .await?;
     assert_eq!(st_l_conf, StatusCode::BAD_REQUEST);
 
-    mock.set_responder(|_| (504, "TIMEOUT_EXCEEDED".to_string()));
+    mock.set_responder(|_| (408, TIMED_OUT.to_string()));
     let (st_lm_to, _) = send_json(
         &router,
         Method::POST,
