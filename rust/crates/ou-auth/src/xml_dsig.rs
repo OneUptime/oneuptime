@@ -245,14 +245,12 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                 }
                 seen_decl = true;
             }
-            Ok(Event::DocType(_)) => {
+            // A DOCTYPE is refused above, before reading begins, wherever it
+            // stands; should one ever get this far it is refused here too.
+            Ok(Event::PI(_) | Event::DocType(_)) => {
                 return Err(AuthError::BadData(
-                    "DOCTYPE declarations are not permitted in SAML XML.".to_string(),
-                ));
-            }
-            Ok(Event::PI(_)) => {
-                return Err(AuthError::BadData(
-                    "Processing instructions are not permitted in SAML XML.".to_string(),
+                    "Processing instructions and DOCTYPE declarations are not permitted in SAML XML."
+                        .to_string(),
                 ));
             }
             Ok(Event::Start(e)) => {
@@ -285,21 +283,13 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                 let parent_ns = stack.last().map(|p| &p.in_scope_ns);
                 let elem = build_element(&e, parent_ns, next_id)?;
                 next_id += 1;
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(XmlNode::Element(elem));
-                } else {
-                    root = Some(elem);
-                }
+                attach_element(&mut stack, &mut root, elem);
             }
             Ok(Event::End(_)) => {
-                let elem = stack.pop().ok_or_else(|| {
-                    AuthError::BadData("Unexpected closing tag in XML.".to_string())
-                })?;
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(XmlNode::Element(elem));
-                } else {
-                    root = Some(elem);
-                }
+                // The reader refuses an end tag that closes nothing
+                // (`allow_unmatched_ends = false`), so one is always open here.
+                let Some(elem) = stack.pop() else { continue };
+                attach_element(&mut stack, &mut root, elem);
             }
             Ok(Event::Text(t)) => {
                 let unescaped = t
@@ -315,8 +305,8 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                 }
             }
             Ok(Event::CData(c)) => {
-                let text = String::from_utf8(c.into_inner().into_owned())
-                    .map_err(|_| AuthError::BadData("Invalid UTF-8 in XML CDATA.".to_string()))?;
+                // Read from a `str`, so always UTF-8.
+                let text = String::from_utf8_lossy(&c.into_inner()).into_owned();
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(XmlNode::CData(text));
                 } else {
@@ -326,8 +316,8 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                 }
             }
             Ok(Event::Comment(c)) => {
-                let text = String::from_utf8(c.into_inner().into_owned())
-                    .map_err(|_| AuthError::BadData("Invalid UTF-8 in XML comment.".to_string()))?;
+                // Read from a `str`, so always UTF-8.
+                let text = String::from_utf8_lossy(&c.into_inner()).into_owned();
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(XmlNode::Comment(text));
                 }
@@ -345,28 +335,31 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
     root.ok_or_else(|| AuthError::BadData("XML document has no root element.".to_string()))
 }
 
+/// Puts a finished element under the element still open around it, or makes
+/// it the document's root when none is.
+fn attach_element(stack: &mut [XmlElement], root: &mut Option<XmlElement>, elem: XmlElement) {
+    match stack.last_mut() {
+        Some(parent) => parent.children.push(XmlNode::Element(elem)),
+        None => *root = Some(elem),
+    }
+}
+
 fn build_element(
     start: &BytesStart<'_>,
     parent_ns: Option<&BTreeMap<String, String>>,
     node_id: usize,
 ) -> Result<XmlElement, AuthError> {
-    let qname = String::from_utf8(start.name().as_ref().to_vec())
-        .map_err(|_| AuthError::BadData("Invalid UTF-8 in XML tag name.".to_string()))?;
+    // Names are read from a `str`, so always UTF-8.
+    let qname = String::from_utf8_lossy(start.name().as_ref()).into_owned();
 
     let mut in_scope_ns = parent_ns.cloned().unwrap_or_default();
     let mut raw_attrs: Vec<(String, String)> = Vec::new();
-    let mut seen_attr_names: BTreeSet<String> = BTreeSet::new();
 
-    for attr_res in start.attributes() {
+    // The reader refuses an element that names an attribute twice.
+    for attr_res in start.attributes().with_checks(true) {
         let attr =
             attr_res.map_err(|e| AuthError::BadData(format!("Malformed XML attribute: {e}")))?;
-        let key = String::from_utf8(attr.key.as_ref().to_vec())
-            .map_err(|_| AuthError::BadData("Invalid UTF-8 in XML attribute name.".to_string()))?;
-        if !seen_attr_names.insert(key.clone()) {
-            return Err(AuthError::BadData(format!(
-                "Duplicate XML attribute '{key}' on <{qname}>."
-            )));
-        }
+        let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
         let val = attr
             .unescape_value()
             .map_err(|e| AuthError::BadData(format!("Invalid XML attribute value: {e}")))?
@@ -758,14 +751,34 @@ fn read_der_tlv<'a>(data: &'a [u8], pos: &mut usize) -> Result<(u8, &'a [u8]), A
         }
         acc
     };
-    let end = pos
-        .checked_add(len)
-        .ok_or_else(|| AuthError::BadData("DER length overflow.".to_string()))?;
     let slice = data
-        .get(*pos..end)
+        .get(*pos..)
+        .and_then(|rest| rest.get(..len))
         .ok_or_else(|| AuthError::BadData("Truncated DER TLV value.".to_string()))?;
-    *pos = end;
+    *pos += len;
     Ok((tag, slice))
+}
+
+/// An RSASSA-PKCS1-v1_5 SHA-256 signature of `message` (`rsa-sha256`). aws-lc
+/// refuses only a buffer of another length than the key's modulus, which this
+/// is not, so the error is built up front rather than in a branch that never runs.
+pub(crate) fn rsa_sha256_signature(
+    key_pair: &RsaKeyPair,
+    message: &[u8],
+) -> Result<Vec<u8>, AuthError> {
+    let mut signature = vec![0u8; key_pair.public_modulus_len()];
+    key_pair
+        .sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            message,
+            &mut signature,
+        )
+        .ok()
+        .ok_or(AuthError::Internal(
+            "RSA-SHA256 signing failed.".to_string(),
+        ))?;
+    Ok(signature)
 }
 
 /// Builds a standards-compliant self-signed X.509 v3 PEM certificate for an `RsaKeyPair`.
@@ -832,15 +845,7 @@ pub fn build_self_signed_rsa_x509_pem(
     tbs_body.extend_from_slice(&spki);
     let tbs = tlv(0x30, &tbs_body);
 
-    let mut sig_bytes = vec![0u8; key_pair.public_modulus_len()];
-    key_pair
-        .sign(
-            &RSA_PKCS1_SHA256,
-            &SystemRandom::new(),
-            &tbs,
-            &mut sig_bytes,
-        )
-        .map_err(|_| AuthError::Internal("Failed to sign self-signed X.509 cert.".to_string()))?;
+    let sig_bytes = rsa_sha256_signature(key_pair, &tbs)?;
 
     let mut sig_bit_val = Vec::with_capacity(1 + sig_bytes.len());
     sig_bit_val.push(0x00);
@@ -853,11 +858,10 @@ pub fn build_self_signed_rsa_x509_pem(
 
     let b64 = STANDARD.encode(cert_der);
     let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    // Base64 is ASCII, so each line is text.
     for chunk in b64.as_bytes().chunks(64) {
-        if let Ok(line) = std::str::from_utf8(chunk) {
-            pem.push_str(line);
-            pem.push('\n');
-        }
+        pem.push_str(&String::from_utf8_lossy(chunk));
+        pem.push('\n');
     }
     pem.push_str("-----END CERTIFICATE-----");
     Ok(pem)
@@ -1220,16 +1224,7 @@ pub fn build_enveloped_rsa_sha256_signature_xml(
     let signed_info_dom = parse_xml_strict(&signed_info_xml)?;
     let canonical_si = canonicalize_xml(&signed_info_dom, &c14n_opts);
 
-    let mut sig_buf = vec![0u8; key_pair.public_modulus_len()];
-    key_pair
-        .sign(
-            &RSA_PKCS1_SHA256,
-            &SystemRandom::new(),
-            canonical_si.as_bytes(),
-            &mut sig_buf,
-        )
-        .map_err(|_| AuthError::Internal("RSA-SHA256 XML-DSig signing failed.".to_string()))?;
-    let sig_b64 = STANDARD.encode(&sig_buf);
+    let sig_b64 = STANDARD.encode(rsa_sha256_signature(key_pair, canonical_si.as_bytes())?);
 
     let key_info = match embedded_cert_b64 {
         Some(cert) => format!(
@@ -1287,7 +1282,7 @@ mod tests {
     #[test]
     fn rsa_self_signed_cert_and_enveloped_xml_dsig_roundtrip(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa gen")?;
+        let kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
         let pem = build_self_signed_rsa_x509_pem(&kp, "test-idp.example.com")?;
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"));
 
@@ -1303,7 +1298,7 @@ mod tests {
         assert_eq!(verified[0].target_node_id, doc.node_id);
 
         // Wrong certificate fails even if embedded KeyInfo matches!
-        let other_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa gen 2")?;
+        let other_kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
         let other_pem = build_self_signed_rsa_x509_pem(&other_kp, "evil-idp.example.com")?;
         assert!(verify_xml_signature(&doc, sig_elem, &other_pem).is_err());
 
@@ -1381,7 +1376,7 @@ mod tests {
         assert!(compute_digest("urn:md5", b"abc").is_err());
 
         // RSA SHA384 / SHA512 signature verification
-        let kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+        let kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
         let pem = build_self_signed_rsa_x509_pem(&kp, "rsa.example.com")?;
         let pub_key = extract_public_key_from_pem_cert(&pem)?;
         let rng = SystemRandom::new();
@@ -1390,8 +1385,7 @@ mod tests {
             (SIG_RSA_SHA512, &RSA_PKCS1_SHA512),
         ] {
             let mut sig = vec![0u8; kp.public_modulus_len()];
-            kp.sign(enc, &rng, b"payload", &mut sig)
-                .map_err(|_| "sign")?;
+            kp.sign(enc, &rng, b"payload", &mut sig)?;
             verify_signature_bytes(&pub_key, alg, b"payload", &sig)?;
         }
         assert!(verify_signature_bytes(&pub_key, "urn:unknown", b"payload", &[0; 4]).is_err());
@@ -1426,37 +1420,34 @@ mod tests {
             STANDARD.encode(cert)
         }
 
-        let p256_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-            .map_err(|_| "p256")?;
-        let p256_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, p256_pk8.as_ref())
-            .map_err(|_| "p256 kp")?;
+        let p256_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)?;
+        let p256_kp =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, p256_pk8.as_ref())?;
         let p256_pub = extract_public_key_from_pem_cert(&build_minimal_ec_cert_pem(
             OID_PRIME256V1,
             p256_kp.public_key().as_ref(),
         ))?;
-        let p256_sig = p256_kp.sign(&rng, b"ec-msg").map_err(|_| "p256 sig")?;
+        let p256_sig = p256_kp.sign(&rng, b"ec-msg")?;
         verify_signature_bytes(&p256_pub, SIG_ECDSA_SHA256, b"ec-msg", p256_sig.as_ref())?;
 
-        let p384_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)
-            .map_err(|_| "p384")?;
-        let p384_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, p384_pk8.as_ref())
-            .map_err(|_| "p384 kp")?;
+        let p384_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &rng)?;
+        let p384_kp =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, p384_pk8.as_ref())?;
         let p384_pub = extract_public_key_from_pem_cert(&build_minimal_ec_cert_pem(
             OID_SECP384R1,
             p384_kp.public_key().as_ref(),
         ))?;
-        let p384_sig = p384_kp.sign(&rng, b"ec-msg").map_err(|_| "p384 sig")?;
+        let p384_sig = p384_kp.sign(&rng, b"ec-msg")?;
         verify_signature_bytes(&p384_pub, SIG_ECDSA_SHA384, b"ec-msg", p384_sig.as_ref())?;
 
-        let p521_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, &rng)
-            .map_err(|_| "p521")?;
-        let p521_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, p521_pk8.as_ref())
-            .map_err(|_| "p521 kp")?;
+        let p521_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, &rng)?;
+        let p521_kp =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P521_SHA512_FIXED_SIGNING, p521_pk8.as_ref())?;
         let p521_pub = extract_public_key_from_pem_cert(&build_minimal_ec_cert_pem(
             OID_SECP521R1,
             p521_kp.public_key().as_ref(),
         ))?;
-        let p521_sig = p521_kp.sign(&rng, b"ec-msg").map_err(|_| "p521 sig")?;
+        let p521_sig = p521_kp.sign(&rng, b"ec-msg")?;
         verify_signature_bytes(&p521_pub, SIG_ECDSA_SHA512, b"ec-msg", p521_sig.as_ref())?;
 
         // Malformed certs & reference URIs & transforms
@@ -1590,18 +1581,16 @@ mod tests {
 
         // 3. RSA-SHA1 legacy + ECDSA ASN1 fallback signature verification
         let rng = SystemRandom::new();
-        let kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
+        let kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
         let pem = build_self_signed_rsa_x509_pem(&kp, "sha1.example.com")?;
         let pub_key = extract_public_key_from_pem_cert(&pem)?;
         let mut sig_sha1 = vec![0u8; kp.public_modulus_len()];
         sig_sha1[0] = 0x01;
         assert!(verify_signature_bytes(&pub_key, SIG_RSA_SHA1, b"legacy", &sig_sha1).is_err());
 
-        let p256_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
-            .map_err(|_| "p256 asn1")?;
-        let p256_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, p256_pk8.as_ref())
-            .map_err(|_| "p256 asn1 kp")?;
-        let p256_sig = p256_kp.sign(&rng, b"asn1").map_err(|_| "sign")?;
+        let p256_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)?;
+        let p256_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, p256_pk8.as_ref())?;
+        let p256_sig = p256_kp.sign(&rng, b"asn1")?;
         verify_signature_bytes(
             &CertPublicKey::EcdsaP256 {
                 point: p256_kp.public_key().as_ref().to_vec(),
@@ -1611,11 +1600,9 @@ mod tests {
             p256_sig.as_ref(),
         )?;
 
-        let p384_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_ASN1_SIGNING, &rng)
-            .map_err(|_| "p384 asn1")?;
-        let p384_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_ASN1_SIGNING, p384_pk8.as_ref())
-            .map_err(|_| "p384 asn1 kp")?;
-        let p384_sig = p384_kp.sign(&rng, b"asn1").map_err(|_| "sign")?;
+        let p384_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_ASN1_SIGNING, &rng)?;
+        let p384_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_ASN1_SIGNING, p384_pk8.as_ref())?;
+        let p384_sig = p384_kp.sign(&rng, b"asn1")?;
         verify_signature_bytes(
             &CertPublicKey::EcdsaP384 {
                 point: p384_kp.public_key().as_ref().to_vec(),
@@ -1625,11 +1612,9 @@ mod tests {
             p384_sig.as_ref(),
         )?;
 
-        let p521_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P521_SHA512_ASN1_SIGNING, &rng)
-            .map_err(|_| "p521 asn1")?;
-        let p521_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P521_SHA512_ASN1_SIGNING, p521_pk8.as_ref())
-            .map_err(|_| "p521 asn1 kp")?;
-        let p521_sig = p521_kp.sign(&rng, b"asn1").map_err(|_| "sign")?;
+        let p521_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P521_SHA512_ASN1_SIGNING, &rng)?;
+        let p521_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P521_SHA512_ASN1_SIGNING, p521_pk8.as_ref())?;
+        let p521_sig = p521_kp.sign(&rng, b"asn1")?;
         verify_signature_bytes(
             &CertPublicKey::EcdsaP521 {
                 point: p521_kp.public_key().as_ref().to_vec(),
@@ -1666,8 +1651,7 @@ mod tests {
                 },
             );
             let mut sb = vec![0u8; kp.public_modulus_len()];
-            kp.sign(&RSA_PKCS1_SHA256, &rng, can.as_bytes(), &mut sb)
-                .map_err(|_| "sign")?;
+            kp.sign(&RSA_PKCS1_SHA256, &rng, can.as_bytes(), &mut sb)?;
             Ok(format!(
                 r#"<Root ID="_r"><Body ID="_b">ok</Body><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#">{si_xml}<ds:SignatureValue>{}</ds:SignatureValue></ds:Signature></Root>"#,
                 STANDARD.encode(&sb)
@@ -1732,6 +1716,49 @@ mod tests {
         )?;
         assert!(parse_reference_transforms(&missing_alg_tf).is_err());
 
+        Ok(())
+    }
+
+    /// Character data stands only inside the root element.
+    #[test]
+    fn cdata_outside_the_root_element_is_refused() {
+        assert!(parse_xml_strict("<![CDATA[x]]><a/>").is_err());
+        assert!(parse_xml_strict("<a/><![CDATA[x]]>").is_err());
+        assert!(parse_xml_strict("<a><![CDATA[x]]></a>").is_ok());
+        assert!(parse_xml_strict("\n<a/>\n").is_ok());
+    }
+
+    /// A certificate whose key is neither RSA nor EC is refused, as is a name
+    /// long enough to need a one-byte DER length.
+    #[test]
+    fn certificate_keys_other_than_rsa_and_ec_are_refused() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
+        let pem = build_self_signed_rsa_x509_pem(&kp, &"n".repeat(130))?;
+        assert!(matches!(
+            extract_public_key_from_pem_cert(&pem)?,
+            CertPublicKey::Rsa { .. }
+        ));
+        let mut der = decode_pem_certificate_der(&pem)?;
+        let at = der
+            .windows(9)
+            .position(|w| w == OID_RSA_ENCRYPTION)
+            .ok_or("no OID")?;
+        der[at + 8] = 0x7f;
+        let other = extract_public_key_from_pem_cert(&STANDARD.encode(&der));
+        assert_eq!(
+            other.err().map(|e| e.to_string()).as_deref(),
+            Some("Unsupported public key algorithm in X.509 certificate.")
+        );
+        Ok(())
+    }
+
+    /// Only an `InclusiveNamespaces` child's `PrefixList` names the prefixes kept.
+    #[test]
+    fn inclusive_prefixes_come_from_a_prefix_list() -> Result<(), Box<dyn std::error::Error>> {
+        let xml = r#"<ds:Transform xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#"><ds:Other/><ec:InclusiveNamespaces/><ec:InclusiveNamespaces PrefixList="a  b"/></ds:Transform>"#;
+        let transform = parse_xml_strict(xml)?;
+        assert_eq!(extract_inclusive_prefixes(&transform), vec!["a", "b"]);
         Ok(())
     }
 }
