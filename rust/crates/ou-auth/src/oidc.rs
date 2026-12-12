@@ -3608,15 +3608,16 @@ mod tests {
         )
         .await
         .is_err());
-        assert!(complete_oidc_code_exchange(
+        // A userinfo answer about the token's subject, without an address
+        let no_address = complete_oidc_code_exchange(
             &run_mock(
                 ok_disc.clone(),
                 Some(ok_tok_with_at),
                 Some(ok_jwks.clone()),
                 Some(OidcHttpResponse {
                     status: 200,
-                    body: b"{}".to_vec()
-                })
+                    body: br#"{"sub":"u1"}"#.to_vec(),
+                }),
             ),
             "https://idp.test/disc",
             "cid",
@@ -3626,10 +3627,13 @@ mod tests {
             "v",
             "n1",
             "email",
-            Some(now)
+            Some(now),
         )
-        .await
-        .is_err());
+        .await;
+        assert!(matches!(
+            no_address,
+            Err(AuthError::BadData(message)) if message == "OIDC userinfo missing email claim 'email'."
+        ));
         // An ID token issued to another party of the provider, or naming no subject
         for (azp, sub) in [("other", json!("s1")), ("cid", Value::Null)] {
             let mut claims = json!({
