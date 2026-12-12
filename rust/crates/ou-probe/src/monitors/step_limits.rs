@@ -17,6 +17,14 @@ pub(crate) const LOOKUP_REQUEST_TIMEOUT_MS: u64 = 10_000;
 /// The most retries a step's `retryCount` may ask for (`MAX_MONITOR_RETRY_COUNT`), and what
 /// one that is not a usable count means (`DEFAULT_MONITOR_RETRY_COUNT`).
 pub(crate) const MAX_RETRY_COUNT: u32 = 3;
+/// The pause before every retry (`MONITOR_RETRY_PAUSE_IN_MS`).
+pub(crate) const RETRY_PAUSE: Duration = Duration::from_secs(1);
+
+/// Whether a check whose attempt `attempt_number` (counted from 1) failed may try again with
+/// `retries` retries (`MonitorRetry.canRetry`).
+pub(crate) fn can_retry(attempt_number: u32, retries: u32) -> bool {
+    attempt_number <= retries
+}
 
 /// The retries after a check's first attempt: the step's `retryCount` (clamped to 0..=3),
 /// else the monitor type's own setting (`config_retries`, a negative one meaning the type's
@@ -77,6 +85,13 @@ pub(crate) fn resolve_timeout(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_failed_attempt_is_retried_while_retries_remain() {
+        assert!(can_retry(1, 1));
+        assert!(!can_retry(2, 1));
+        assert!(!can_retry(1, 0));
+    }
 
     #[test]
     fn a_step_retry_count_wins_and_is_clamped() {
