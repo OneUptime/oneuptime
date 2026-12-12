@@ -1273,6 +1273,55 @@ pub fn decode_character_references(text: &str) -> String {
     out
 }
 
+/// Whitespace as JavaScript reads it in `\s`, `trim()` and `parseInt`: the space separators,
+/// the line terminators, tab, vertical tab, form feed and the byte order mark - but not
+/// U+0085, which Rust's `char::is_whitespace` counts.
+const fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{B}' | '\u{C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// `parseInt(value, 10)` as JavaScript reads it: whitespace, a sign, then the digits up to
+/// the first character that is not one - `None` (`NaN`) when no digit follows. A number past
+/// what a double holds reads as infinity, as in Node.
+fn parse_js_int(value: &str) -> Option<f64> {
+    let rest = value.trim_start_matches(is_js_whitespace);
+    let (negative, unsigned) = match rest.strip_prefix('-') {
+        Some(unsigned) => (true, unsigned),
+        None => (false, rest.strip_prefix('+').unwrap_or(rest)),
+    };
+    let digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+    let magnitude: f64 = unsigned[..digits].parse().ok()?;
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+/// A whole number as JavaScript writes it (`String(n)`): its digits below 10^21, exponent
+/// notation from there (`1e+21`), and `Infinity`.
+fn js_number_text(number: f64) -> String {
+    if number.is_infinite() {
+        return if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_owned();
+    }
+    if number.abs() < 1e21 {
+        // Every whole double below 10^21 fits an i128 exactly; -0 is written "0".
+        return (number as i128).to_string();
+    }
+    format!("{number:e}").replacen('e', "e+", 1)
+}
+
 fn is_never_shown_tag(name: &str) -> bool {
     matches!(
         name,
@@ -1348,7 +1397,7 @@ struct ParsedStartTag {
     class: Option<String>,
     aria_hidden: Option<String>,
     hidden: bool,
-    start: Option<u32>,
+    start: Option<String>,
     is_self_closing: bool,
 }
 
@@ -1426,7 +1475,7 @@ fn parse_start_tag(markup: &str) -> ParsedStartTag {
             "class" => tag.class = Some(val),
             "aria-hidden" => tag.aria_hidden = Some(val),
             "hidden" => tag.hidden = true,
-            "start" => tag.start = val.trim().parse().ok(),
+            "start" => tag.start = Some(val),
             _ => {}
         }
     }
@@ -1475,7 +1524,7 @@ struct OpenEl {
     is_hidden: bool,
     is_pre: bool,
     is_ordered_list: bool,
-    next_item: u32,
+    next_item: f64,
     address: Option<String>,
     words_start: usize,
     has_cell: bool,
@@ -1826,8 +1875,8 @@ impl EmailPlainText {
                             .map(|list| {
                                 if list.is_ordered_list {
                                     let n = list.next_item;
-                                    list.next_item += 1;
-                                    format!("{n}. ")
+                                    list.next_item = n + 1.0;
+                                    format!("{}. ", js_number_text(n))
                                 } else {
                                     "- ".to_owned()
                                 }
@@ -1902,7 +1951,9 @@ impl EmailPlainText {
             };
             let is_pre = open.last().is_some_and(|e| e.is_pre) || tag.name == "pre";
             let is_ordered_list = tag.name == "ol";
-            let next_item = tag.start.unwrap_or(1);
+            // `parseInt(start || "1", 10)`, and 1 for a start that is no number.
+            let start = tag.start.as_deref().filter(|start| !start.is_empty());
+            let next_item = parse_js_int(start.unwrap_or("1")).unwrap_or(1.0);
 
             open.push(OpenEl {
                 name: tag.name,
