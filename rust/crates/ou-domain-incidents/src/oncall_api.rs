@@ -23,10 +23,11 @@
 //!   - `GET|POST /on-call-test-page/acknowledge/:userOnCallLogTimelineId`
 //!   - `GET /on-call-test-page/result/:executionLogId`
 //! - `UserOnCallLogTimelineAPI` (`/user-notification-log-timeline`):
-//!   - `POST .../call/gather-input/:itemId` (Twilio DTMF keypad `1` ack / `2` escalate)
+//!   - `POST .../call/gather-input/:itemId` (Twilio's keypad callback: it cannot tell that
+//!     Twilio signed a press, so it takes none)
 //!   - `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId` (the page, which
-//!     acknowledges nothing), `POST .../acknowledge/:itemId`
-//!   - `GET .../pass-on-page/:itemId`, `POST .../pass-on/:itemId`
+//!     acknowledges nothing), `POST .../acknowledge/:itemId` (with the page's own token)
+//!   - `GET .../pass-on-page/:itemId`, `POST .../pass-on/:itemId` (with the page's own token)
 //! - `PagingLadderAPI`: `POST /paging-ladder/{apply-default,apply}`
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
 
