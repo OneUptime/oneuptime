@@ -300,6 +300,11 @@ impl MonitorExecutor {
                 let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(53) as u16;
                 // Without a server the TS probe's `dns.Resolver` keeps the system's
                 // nameservers (and their ports): the dashboard saves a blank `hostname`.
+                // A server named by host name differs on purpose: the TS probe handed it to
+                // `Resolver.setServers`, which takes IP addresses only, so every such check
+                // failed with "Invalid IP address: <name>", saying nothing of the server. The
+                // dashboard's field is free text, so the name is looked up and its first
+                // address asked instead.
                 let server = if resolver_str.is_empty() {
                     Ok(system_dns_server(&self.resolv_conf_path).await)
                 } else {
