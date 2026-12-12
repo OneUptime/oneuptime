@@ -140,3 +140,64 @@ fn a_value_given_twice_is_hidden_once_and_wholly() -> TestResult {
     assert_eq!(redact_secret_values("", &secrets), "");
     Ok(())
 }
+
+/// The Runner's side (Node's RunbookExecutor: redactJobResult, then
+/// redactRunnerCredentialsFromResult): the secrets the job was handed, then
+/// the Runner's own credentials, before the result leaves its host.
+#[tokio::test]
+async fn the_runner_hides_secrets_and_its_own_credentials_before_sending() -> TestResult {
+    use ou_config::EnvSource;
+    use ou_runbook::{ClaimedRunnerJob, RunnerConfig, RunnerStepExecutor};
+    use std::collections::BTreeMap;
+
+    let mut executor = RunnerStepExecutor::new(
+        RunnerConfig::from_env(&EnvSource::new())?,
+        "issued-runner-key-1",
+    );
+    executor.base_env_override = Some(BTreeMap::from([
+        ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+        (
+            "ONEUPTIME_RUNNER_KEY".to_string(),
+            " started-key-123 ".to_string(),
+        ),
+        (
+            "ONEUPTIME_INGESTION_KEY".to_string(),
+            "ingest-key-1234".to_string(),
+        ),
+        // Shorter than eight characters: not one Node looks for.
+        ("ONEUPTIME_SECRET".to_string(), "short".to_string()),
+    ]));
+    let job = ClaimedRunnerJob {
+        job_id: Uuid::new_v4(),
+        runbook_execution_id: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "print".to_string(),
+        step_type: RunbookStepType::Bash,
+        script: "echo pw=hunter2 pin=123 a=issued-runner-key-1 b=started-key-123 \
+                 c=ingest-key-1234 d=short; echo hunter2 >&2; exit 3"
+            .to_string(),
+        payload: json!({}),
+        credential: None,
+        inputs: json!({}),
+        trigger: None,
+        timeout_in_ms: 10_000,
+        lease_expires_at: None,
+        secret_values: vec!["hunter2".to_string(), "123".to_string()],
+    };
+    let result = executor.execute(&job).await;
+    assert!(
+        result
+            .output
+            .contains("pw=[REDACTED] pin=123 a=[REDACTED] b=[REDACTED] c=[REDACTED] d=short"),
+        "{result:?}"
+    );
+    assert!(!result.output.contains("hunter2"), "{result:?}");
+    assert!(
+        result
+            .error_message
+            .as_deref()
+            .is_some_and(|message| !message.contains("hunter2")),
+        "{result:?}"
+    );
+    Ok(())
+}

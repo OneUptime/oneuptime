@@ -9,8 +9,9 @@ use crate::code_agent::{
     RunnerSandboxConfig, SandboxRuntimeMode,
 };
 use crate::governance::{
-    build_runbook_input_env, evaluate_kubectl_argv, redact_secrets, CommandPolicy, KubectlPosture,
-    RunbookStepType, RunnerJobOrigin, RunnerJobResult,
+    build_runbook_input_env, evaluate_kubectl_argv, redact_runner_own_credentials,
+    redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
+    RunnerJobResult,
 };
 use crate::server_api::RunnerCapabilitySet;
 use async_trait::async_trait;
@@ -1379,6 +1380,21 @@ async fn kill_process_group(group: Option<u32>) {
         .await;
 }
 
+/// The environment variables holding the Runner's own credentials, besides
+/// the key it presents: the key it was started with and Node's
+/// `RUNNER_OWN_ENVIRONMENT_NAMES` (Runner/Utils/RunnerCredentialRedaction.ts).
+const RUNNER_OWN_CREDENTIAL_NAMES: &[&str] = &[
+    "ONEUPTIME_RUNNER_KEY",
+    "ONEUPTIME_INGESTION_KEY",
+    "ONEUPTIME_SECRET",
+];
+
+/// Node's `redactJobResult` then `redactRunnerCredentialsFromResult`
+/// (Runner/Services/RunbookExecutor.ts), on one text of a step's result.
+fn hide_step_secrets(text: &str, secret_values: &[String], credentials: &[String]) -> String {
+    redact_runner_own_credentials(&redact_secret_values(text, secret_values), credentials)
+}
+
 /// Step execution context passed to `RunnerStepExecutor`.
 #[derive(Debug)]
 pub struct RunnerStepExecutor {
@@ -1471,12 +1487,24 @@ impl RunnerStepExecutor {
             _ => self.execute_kubectl(job).await,
         };
 
-        // Runner-side pass of the double-redaction invariant (scrubs secretValues AND runnerKey).
-        raw.output = redact_secrets(&raw.output, &job.secret_values, Some(&self.runner_key));
+        // Runner-side pass of the double-redaction invariant, as Node's
+        // RunbookExecutor does it: the secret runbook variables the job was
+        // handed (redactJobResult), then the Runner's own credentials
+        // (redactRunnerCredentialsFromResult): the key it presents and the
+        // ones it was started with (RunnerCredentialRedaction).
+        let base = self.base_environment();
+        let credentials: Vec<String> = std::iter::once(self.runner_key.clone())
+            .chain(
+                RUNNER_OWN_CREDENTIAL_NAMES
+                    .iter()
+                    .filter_map(|name| base.get(*name).cloned()),
+            )
+            .collect();
+        raw.output = hide_step_secrets(&raw.output, &job.secret_values, &credentials);
         raw.error_message = raw
             .error_message
             .as_deref()
-            .map(|m| redact_secrets(m, &job.secret_values, Some(&self.runner_key)));
+            .map(|message| hide_step_secrets(message, &job.secret_values, &credentials));
         raw
     }
 

@@ -275,7 +275,7 @@ async fn step_executors_bash_js_kubectl_ssh_and_mcp_proxy() -> Result<(), Box<dy
     assert!(bash_res.output.contains("ik= "));
     assert!(bash_res.output.contains("safe=kept"));
     assert!(!bash_res.output.contains("my-job-secret-val"));
-    assert!(bash_res.output.contains("[redacted:secret]"));
+    assert!(bash_res.output.contains("sec=[REDACTED]"));
 
     // Bash 50 KiB output cap check
     let big_bash = ClaimedRunnerJob {
