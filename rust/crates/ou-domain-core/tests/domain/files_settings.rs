@@ -5,7 +5,7 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
-use ou_db_pg::PlanType;
+use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
     DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
@@ -1959,17 +1959,34 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
 }
 
 /// What Auto Recharge of a project's SMS and call balance would do now -
-/// Off, Ready or Failed, anything else read as Off - for any signed-in
-/// member of the project.
+/// Off, Ready or Failed, anything else read as Off - for the project's
+/// members, whatever credential they came with, and for master admins
+/// (Node's `AutoRechargeStateRequest`). With billing off it does nothing.
 #[tokio::test]
 async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/notification/auto-recharge-state";
-    for call in [fx.get(uri).by_member(), fx.get(uri).by_master()] {
+    for call in [
+        fx.get(uri).by_member(),
+        fx.get(uri).by_master(),
+        fx.get(uri).with_api_key(),
+    ] {
         let reply = call.send().await?;
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "state": "Ready" }));
     }
+    let free = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let reply = free.get(uri).by_member().send().await?;
+    assert_eq!(
+        (reply.status, reply.json),
+        (StatusCode::OK, json!({ "state": "Off" }))
+    );
     for (stored, read) in [
         ("Failed", "Failed"),
         ("Off", "Off"),
@@ -1995,26 +2012,35 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         (
             fx.get(uri).bearer(&fx.member),
             StatusCode::BAD_REQUEST,
-            "Project ID is required. Please pass the project ID in the 'tenantid' header.",
-        ),
-        (
-            fx.get(uri).with_api_key(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "A logged-in user session is required.",
+            "Project ID is required",
         ),
         (
             fx.get(uri).by_outsider(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "You are not authorized to access this project's data.",
+            StatusCode::BAD_REQUEST,
+            "You do not have access to this project",
         ),
         (
             fx.get(uri).bearer(&fx.master).project(UNKNOWN_PROJECT),
-            StatusCode::NOT_FOUND,
-            "Project not found.",
+            StatusCode::BAD_REQUEST,
+            "Project not found",
         ),
     ] {
         call.send().await?.assert_error(status, message);
     }
+    // Somebody still to sign in with the project's SSO is no member yet.
+    fx.resolver.set_user_tenant_permissions(
+        MEMBER,
+        PROJECT,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectMember")],
+            is_sso_sign_in_awaited: true,
+        },
+        Vec::new(),
+    );
+    fx.get(uri).by_member().send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "You do not have access to this project",
+    );
     Ok(())
 }
 
@@ -2713,20 +2739,24 @@ async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResul
         ("/api/github/install-url", "install"),
         ("/api/github/connect-existing-url", "connect-existing"),
     ] {
-        for call in [fx.get(uri).by_member(), fx.get(uri).by_master()] {
-            let reply = call.send().await?;
-            reply.assert_ok();
-            assert_eq!(
-                reply.json,
-                json!({
-                    "url": format!(
-                        "https://github.com/apps/oneuptime/installations/new?state={PROJECT}:{mode}"
-                    ),
-                })
-            );
-        }
+        let reply = fx.get(uri).by_member().send().await?;
+        reply.assert_ok();
+        assert_eq!(
+            reply.json,
+            json!({
+                "url": format!(
+                    "https://github.com/apps/oneuptime/installations/new?state={PROJECT}:{mode}"
+                ),
+            })
+        );
         for (call, status, message) in [
             (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
+            // Being a master admin makes nobody a member.
+            (
+                fx.get(uri).by_master(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "You are not authorized to access this project's data.",
+            ),
             (
                 fx.get(uri).bearer(&fx.member),
                 StatusCode::BAD_REQUEST,

@@ -355,21 +355,31 @@ pub(crate) fn assert_authenticated_user(props: &InteractionProps) -> Result<Stri
         .ok_or_else(|| DomainError::NotAuthorized(USER_SESSION_REQUIRED_MESSAGE.to_string()))
 }
 
-/// Requires a signed-in human member of `project_id` (master admins/root allowed).
+/// Requires a signed-in human member of `project_id` (Node's
+/// `CommonAPI.assertAuthenticatedProjectMember`): someone, and a member of
+/// the project. Being a master admin makes nobody a member - neither a
+/// signed-in master admin of a project they are not in, nor the master API
+/// key, which holds no project's permissions.
 pub(crate) fn assert_authenticated_project_member(
     props: &InteractionProps,
     project_id: &str,
 ) -> Result<String, DomainError> {
     let uid = assert_authenticated_user(props)?;
-    if props.is_root || props.is_master_admin {
-        return Ok(uid);
-    }
     if props.tenant_access(project_id).is_none() {
         return Err(DomainError::NotAuthorized(
             NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(uid)
+}
+
+/// Whether the caller is a member of `project_id` (Node's
+/// `CallerPermission.isProjectMember`): it holds the project's permissions,
+/// and is not still to sign in with the project's SSO.
+pub(crate) fn is_project_member(props: &InteractionProps, project_id: &str) -> bool {
+    props
+        .tenant_access(project_id)
+        .is_some_and(|access| !access.is_sso_sign_in_awaited)
 }
 
 /// Requires an authenticated project principal (human member OR project API key scoped to `project_id`).

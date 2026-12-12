@@ -2214,7 +2214,11 @@ async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResu
         reply.json,
         json!({ "probeId": PROJECT_PROBE, "capacity": 100, "activePolls": 12, "remaining": 88 })
     );
-    fx.get(&uri).by_master().send().await?.assert_ok();
+    // A probe's page is for its project's members: being a master admin makes nobody one.
+    fx.get(&uri).by_master().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You are not authorized to access this project's data.",
+    );
 
     grant(&fx.resolver, MEMBER, PROJECT, &["ReadProjectIncident"]);
     fx.get(&uri).by_member().send().await?.assert_error(

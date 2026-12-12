@@ -919,6 +919,7 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+    grant(&fx.resolver, MASTER, UNKNOWN_PROJECT, &["ProjectOwner"]);
     for uri in [
         "/api/project-products/visibility",
         "/api/project-products/pins",
@@ -1009,6 +1010,13 @@ async fn member_onboarding_is_configured_by_owners_and_finished_by_each_member()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
     }
+    // Being a master admin makes nobody a member.
+    fx.get("/api/member-onboarding")
+        .by_master()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
+    grant(&fx.resolver, MASTER, UNKNOWN_PROJECT, &["ProjectOwner"]);
     for (get, uri) in [
         (true, "/api/member-onboarding"),
         (false, "/api/member-onboarding/config"),

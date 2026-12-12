@@ -13,8 +13,8 @@ use crate::{
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
     assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_project_permission,
-    master_api_key_hash, no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint,
-    DomainError,
+    is_project_member, master_api_key_hash, no_cache_json, no_store_json, parse_json_object,
+    parse_uuid, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -1367,19 +1367,33 @@ async fn notification_recharge(
     })))
 }
 
+/// What Auto Recharge of the project's SMS and call balance would do now
+/// (Node's `AutoRechargeStateRequest.getState`): for the project's members,
+/// whatever credential they came with, and for master admins.
 async fn notification_auto_recharge_state(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    assert_credentials_present(&props)?;
+    let project_id = props
+        .tenant_id
+        .clone()
+        .ok_or_else(|| DomainError::BadData("Project ID is required".to_string()))?;
+    if !is_project_member(&props, &project_id) && !props.is_master_admin {
+        return Err(DomainError::BadData(
+            "You do not have access to this project".to_string(),
+        ));
+    }
+    if !state.config.billing_enabled {
+        return Ok(Json(json!({ "state": "Off" })));
+    }
     let project = state
         .store
         .get_project(&project_id)
         .await?
-        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+        .ok_or_else(|| DomainError::BadData("Project not found".to_string()))?;
     let normalized = match project.auto_recharge_state.as_str() {
         "Off" | "Ready" | "Failed" => project.auto_recharge_state,
         _ => "Off".to_string(),
