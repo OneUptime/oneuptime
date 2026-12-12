@@ -29,6 +29,8 @@ use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
+
 /// Native Rust Probe daemon instance.
 #[derive(Debug, Clone)]
 pub struct ProbeDaemon {
@@ -132,9 +134,8 @@ impl ProbeDaemon {
             let pid = probe_id.clone();
 
             tasks.spawn(async move {
-                let Ok(_permit) = sem.acquire_owned().await else {
-                    return;
-                };
+                // The semaphores are never closed, so this always holds a permit.
+                let _permit = sem.acquire_owned().await;
                 let results = exec.execute_monitor_json(&monitor, &pid).await;
                 for result in results {
                     let label = format!("monitor {}", result.monitor_id.as_str());
@@ -337,12 +338,8 @@ impl ProbeDaemon {
                     });
                 }
                 (udp_res, tcp_res) => {
-                    tracing::warn!(
-                        %bind_addr,
-                        udp_err = ?udp_res.err(),
-                        tcp_err = ?tcp_res.err(),
-                        "syslog receiver could not bind UDP/TCP port"
-                    );
+                    let (udp_err, tcp_err) = (udp_res.err(), tcp_res.err());
+                    tracing::warn!(%bind_addr, ?udp_err, ?tcp_err, "{SYSLOG_BIND_FAILED}");
                 }
             }
         }
@@ -383,6 +380,9 @@ pub async fn run_probe_daemon_with_shutdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{capture_logs, serve};
+    use axum::extract::Path;
+    use axum::http::StatusCode;
     use axum::{
         extract::State,
         routing::{get, post},
@@ -392,8 +392,48 @@ mod tests {
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tokio::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn daemon_config(
+        oneuptime_url: &str,
+        extra_env: &[(&str, &str)],
+    ) -> Result<ProbeConfig, Box<dyn std::error::Error>> {
+        let mut env = vec![
+            ("ONEUPTIME_URL", oneuptime_url),
+            ("PROBE_ID", "probe-daemon"),
+            ("PROBE_KEY", "a-strong-random-key-for-the-daemon"),
+            ("BIND_HOST", "127.0.0.1"),
+            ("PROBE_INGEST_FLUSH_INTERVAL_MS", "0"),
+            ("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "false"),
+            ("PROBE_SYSLOG_RECEIVER_ENABLED", "false"),
+            ("PROBE_NETFLOW_RECEIVER_ENABLED", "false"),
+        ];
+        env.extend_from_slice(extra_env);
+        let mut cfg = ProbeConfig::from_env(&EnvSource::from_pairs(env), None)?;
+        cfg.port = 0;
+        Ok(cfg)
+    }
+
+    /// A one-step monitor of a type the executor rejects without any I/O,
+    /// identified by `id` under `id_key`.
+    fn manual_monitor(id_key: &str, id: Value) -> Value {
+        let mut monitor = json!({
+            "projectId": "proj-1",
+            "monitorType": "Manual",
+            "monitorSteps": { "monitorStepsInstanceArray": [{ "id": "step-1" }] }
+        });
+        monitor[id_key] = id;
+        monitor
+    }
+
+    fn runtime_and_shutdown() -> (RuntimeState, ShutdownController) {
+        (
+            RuntimeState::new("probe", "OneUptime", "18.7.0", "dev"),
+            ShutdownController::new(),
+        )
+    }
 
     #[derive(Clone, Default)]
     struct DaemonMockState {
@@ -409,11 +449,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Target website being monitored
         let target_app = Router::new().route("/ok", get(|| async { "healthy" }));
-        let target_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let target_url = format!("http://{}/ok", target_listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(target_listener, target_app).await;
-        });
+        let target_url = format!("http://{}/ok", serve(target_app).await?);
 
         let st = DaemonMockState {
             target_url: target_url.clone(),
@@ -483,9 +519,8 @@ mod tests {
             .route(
                 "/probe-ingest/probe/response/ingest-batch",
                 post(|State(st): State<DaemonMockState>, Json(body): Json<Value>| async move {
-                    if let Some(arr) = body.get("probeMonitorResponses").and_then(Value::as_array) {
-                        st.ingested_monitors.lock().extend(arr.iter().cloned());
-                    }
+                    let responses = body["probeMonitorResponses"].as_array().cloned();
+                    st.ingested_monitors.lock().extend(responses.unwrap_or_default());
                     Json(json!({ "ok": true }))
                 }),
             )
@@ -498,11 +533,7 @@ mod tests {
             )
             .with_state(st.clone());
 
-        let cp_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let cp_base = format!("http://{}", cp_listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(cp_listener, cp_app).await;
-        });
+        let cp_base = format!("http://{}", serve(cp_app).await?);
 
         let env = EnvSource::from_pairs([
             ("ONEUPTIME_URL", cp_base.as_str()),
@@ -584,11 +615,7 @@ mod tests {
                 "/probe-ingest/probe/response/ingest-batch",
                 post(|| async { Json(json!({ "ok": true })) }),
             );
-        let cp_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let cp_base = format!("http://{}", cp_listener.local_addr()?);
-        tokio::spawn(async move {
-            let _ = axum::serve(cp_listener, cp_app).await;
-        });
+        let cp_base = format!("http://{}", serve(cp_app).await?);
 
         // Unregistered probe returns Config error on poll
         let unreg_env = EnvSource::from_pairs([
@@ -662,6 +689,230 @@ mod tests {
         shutdown.trigger(&gate);
         let msg = task.await??;
         assert!(msg.starts_with("stopped probe 127.0.0.1:"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_result_that_cannot_be_delivered_is_logged() -> TestResult {
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor/list",
+                post(|| async { Json(json!([manual_monitor("_id", json!("mon-1"))])) }),
+            )
+            .route(
+                "/probe-ingest/probe/response/ingest-batch",
+                post(|| async { StatusCode::BAD_REQUEST }),
+            );
+        let base = format!("http://{}", serve(app).await?);
+        let daemon = ProbeDaemon::new(daemon_config(&base, &[])?)?;
+        let (logs, _guard) = capture_logs();
+        let (claimed, _) = daemon.poll_and_execute_monitors_once().await?;
+        assert_eq!(claimed, 1);
+        assert_eq!(logs.count("failed to enqueue probe monitor response"), 1);
+        assert_eq!(daemon.batcher().dropped_count(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn monitor_test_ids_come_from_wrapped_or_plain_ids_and_failed_reports_are_logged(
+    ) -> TestResult {
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor-test/list",
+                post(|| async {
+                    Json(json!([
+                        manual_monitor("_id", json!({ "_type": "ObjectID", "value": "t-wrapped" })),
+                        manual_monitor("id", json!("t-plain")),
+                        manual_monitor("_id", json!(42)),
+                    ]))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/response/monitor-test-ingest/{test_id}",
+                post(
+                    |State(reported): State<Arc<Mutex<Vec<String>>>>,
+                     Path(test_id): Path<String>| async move {
+                        let refused = test_id == "unknown-test";
+                        reported.lock().push(test_id);
+                        if refused {
+                            StatusCode::INTERNAL_SERVER_ERROR
+                        } else {
+                            StatusCode::OK
+                        }
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&reported));
+        let base = format!("http://{}", serve(app).await?);
+        let daemon = ProbeDaemon::new(daemon_config(&base, &[])?)?;
+        let (logs, _guard) = capture_logs();
+        assert_eq!(daemon.poll_and_execute_monitor_tests_once().await?, 3);
+        assert_eq!(
+            *reported.lock(),
+            vec!["t-wrapped", "t-plain", "unknown-test"]
+        );
+        assert_eq!(logs.count("failed to report monitor test result"), 1);
+        assert_eq!(logs.count("test_id=\"unknown-test\""), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_warns_about_inverted_batching_before_failing_registration() -> TestResult {
+        let cfg = daemon_config(
+            "http://127.0.0.1:1",
+            &[
+                ("PROBE_MONITORING_WORKERS", "20"),
+                ("PROBE_MONITOR_FETCH_LIMIT", "5"),
+            ],
+        )?;
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let (logs, _guard) = capture_logs();
+        let res = ProbeDaemon::new(cfg)?
+            .run_with_shutdown(runtime, shutdown.subscribe())
+            .await;
+        let err = res.err().unwrap_or_default();
+        assert!(
+            err.starts_with("probe registration/validation failed: "),
+            "{err}"
+        );
+        assert_eq!(logs.count("Inverted monitor batching detected"), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_fails_when_the_control_port_is_taken() -> TestResult {
+        let app = Router::new().route("/probe-ingest/alive", post(|| async { Json(json!({})) }));
+        let base = format!("http://{}", serve(app).await?);
+        let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let mut cfg = daemon_config(&base, &[])?;
+        cfg.port = taken.local_addr()?.port();
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let res = ProbeDaemon::new(cfg)?
+            .run_with_shutdown(runtime, shutdown.subscribe())
+            .await;
+        let err = res.err().unwrap_or_default();
+        let expected = format!(
+            "failed to bind probe control server 127.0.0.1:{}: ",
+            taken.local_addr()?.port()
+        );
+        assert!(err.starts_with(&expected), "{err}");
+        Ok(())
+    }
+
+    #[derive(Clone, Default)]
+    struct FlakyControlPlane {
+        alive_calls: Arc<AtomicUsize>,
+        list_calls: Arc<AtomicUsize>,
+        test_list_calls: Arc<AtomicUsize>,
+    }
+
+    /// Accepts the startup check-in, then fails every later heartbeat.
+    async fn flaky_alive(State(cp): State<FlakyControlPlane>) -> StatusCode {
+        match cp.alive_calls.fetch_add(1, Ordering::SeqCst) {
+            0 => StatusCode::OK,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    async fn failing_list(State(cp): State<FlakyControlPlane>) -> StatusCode {
+        cp.list_calls.fetch_add(1, Ordering::SeqCst);
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+
+    async fn failing_test_list(State(cp): State<FlakyControlPlane>) -> StatusCode {
+        cp.test_list_calls.fetch_add(1, Ordering::SeqCst);
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+
+    #[tokio::test]
+    async fn run_survives_a_taken_ingress_port_and_logs_failing_control_plane_calls() -> TestResult
+    {
+        let cp = FlakyControlPlane::default();
+        let app = Router::new()
+            .route("/probe-ingest/alive", post(flaky_alive))
+            .route("/probe-ingest/monitor/list", post(failing_list))
+            .route("/probe-ingest/monitor-test/list", post(failing_test_list))
+            .with_state(cp.clone());
+        let base = format!("http://{}", serve(app).await?);
+        let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let mut cfg = daemon_config(&base, &[])?;
+        cfg.ingress_port = Some(taken.local_addr()?.port());
+        let daemon = ProbeDaemon::new(cfg)?
+            .with_intervals(Duration::from_millis(5), Duration::from_millis(5))
+            .with_passive_receivers(false);
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let gate = runtime.gate().clone();
+        let (logs, _guard) = capture_logs();
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+        while cp.alive_calls.load(Ordering::SeqCst) < 2
+            || cp.test_list_calls.load(Ordering::SeqCst) < 1
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        shutdown.trigger(&gate);
+        let stopped = run.await??;
+        assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
+        assert!(cp.list_calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(logs.count("failed to bind incoming-request ingress"), 1);
+        assert!(logs.count("probe /alive heartbeat failed") >= 1);
+        assert!(logs.count("monitor list poll failed") >= 1);
+        assert!(logs.count("monitor test poll failed") >= 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn passive_receivers_warn_about_ports_they_cannot_bind() -> TestResult {
+        // Holding one UDP port makes every receiver's bind fail.
+        let taken = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        let port = taken.local_addr()?.port();
+        let mut cfg = daemon_config("http://127.0.0.1:1", &[])?;
+        cfg.snmp_trap_receiver_enabled = true;
+        cfg.syslog_receiver_enabled = true;
+        cfg.netflow_receiver_enabled = true;
+        cfg.snmp_trap_receiver_port = port;
+        cfg.syslog_receiver_port = port;
+        cfg.netflow_receiver_port = port;
+        cfg.ipfix_receiver_port = 0;
+        cfg.sflow_receiver_port = 0;
+        let daemon = ProbeDaemon::new(cfg)?;
+        let (logs, _guard) = capture_logs();
+        let mut tasks = JoinSet::new();
+        daemon
+            .spawn_passive_receivers(&mut tasks, &ShutdownController::new().subscribe())
+            .await;
+        assert!(tasks.is_empty());
+        assert_eq!(logs.count("SNMP trap receiver could not bind UDP port"), 1);
+        assert_eq!(logs.count(SYSLOG_BIND_FAILED), 1);
+        assert_eq!(logs.count("tcp_err=None"), 1);
+        assert_eq!(logs.count("NetFlow collector could not bind UDP port"), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn passive_receivers_start_only_when_enabled() -> TestResult {
+        let daemon = ProbeDaemon::new(daemon_config("http://127.0.0.1:1", &[])?)?;
+        let mut tasks = JoinSet::new();
+        daemon
+            .spawn_passive_receivers(&mut tasks, &ShutdownController::new().subscribe())
+            .await;
+        assert!(tasks.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_placeholder_probe_key_stops_the_daemon_before_any_request() -> TestResult {
+        let mut cfg = daemon_config("http://127.0.0.1:1", &[])?;
+        cfg.probe_key = "secret".to_string();
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let err = run_probe_daemon_with_shutdown(cfg, runtime, shutdown.subscribe())
+            .await
+            .err()
+            .unwrap_or_default();
+        assert!(
+            err.contains("PROBE_KEY is still a shipped placeholder secret"),
+            "{err}"
+        );
         Ok(())
     }
 }
