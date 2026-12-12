@@ -2409,6 +2409,83 @@ mod tests {
         build_home_router(state, runtime)
     }
 
+    /// The text between `prefix` and the next `"` at each place `prefix` occurs in `html`.
+    fn attribute_values<'a>(html: &'a str, prefix: &str) -> Vec<&'a str> {
+        html.match_indices(prefix)
+            .filter_map(|(at, _)| {
+                let rest = &html[at + prefix.len()..];
+                rest.find('"').map(|end| &rest[..end])
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn oss_friends_lists_each_project_under_its_own_category_only(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let (status, _, html) = get_text(&open_app(state.clone()), "/oss-friends").await?;
+        assert_eq!(status, StatusCode::OK);
+        // oss-friends.ejs: `ossFriends.filter(friend => friend.category === category)`.
+        let friends = &state.catalog.oss_friends.friends;
+        let expected: Vec<String> = state
+            .catalog
+            .oss_friends
+            .categories
+            .iter()
+            .map(|category| {
+                let own = friends
+                    .iter()
+                    .filter(|friend| friend["category"].as_str() == Some(category))
+                    .count();
+                format!("{own} projects")
+            })
+            .collect();
+        let shown: Vec<String> = html
+            .match_indices(" projects</p>")
+            .map(|(at, _)| {
+                let count_starts = html[..at].rfind('>').map_or(0, |gt| gt + 1);
+                format!("{} projects", &html[count_starts..at])
+            })
+            .collect();
+        assert_eq!(shown, expected);
+        assert_eq!(
+            html.matches("hover:shadow-lg hover:ring-gray-300 transition-all duration-200")
+                .count(),
+            friends.len(),
+            "every project once"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn air_gapped_lists_each_connection_once_under_its_default(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let (status, _, html) =
+            get_text(&open_app(state.clone()), "/enterprise/air-gapped").await?;
+        assert_eq!(status, StatusCode::OK);
+        // air-gapped.ejs: the connections on by default, then the others, each list
+        // `connections.filter(connection => connection.onByDefault === group.onByDefault)`.
+        let connections = state.catalog.air_gapped.hub["connections"]
+            .as_array()
+            .ok_or("the hub has no connections")?;
+        let expected: Vec<&str> = [true, false]
+            .into_iter()
+            .flat_map(|on| {
+                connections
+                    .iter()
+                    .filter(move |c| c["onByDefault"].as_bool() == Some(on))
+                    .filter_map(|c| c["key"].as_str())
+            })
+            .collect();
+        let shown = attribute_values(
+            &html,
+            r#"data-testid="air-gapped-connection" id="connection-"#,
+        );
+        assert_eq!(shown, expected);
+        Ok(())
+    }
+
     #[test]
     fn host_names_lose_ports_and_trailing_dots_and_non_hosts_are_refused() {
         for (authority, expected) in [

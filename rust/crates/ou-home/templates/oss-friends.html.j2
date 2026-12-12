@@ -80,7 +80,7 @@
       {% for c in range(0, (categories | length)) %}
         {% set category = categories[c] %}
         {% set categoryId = js_replace((category | lower), "/[^a-z0-9]+/g", "-") %}
-        {% set categoryFriends = (ossFriends | select) %}
+        {% set categoryFriends = (ossFriends | selectattr("category", "equalto", category) | list) %}
 
         <div id="category-{{ categoryId }}" class="{{ (("mt-20") if ((c > 0)) else ("")) }} scroll-mt-20">
           <!-- Category Header -->

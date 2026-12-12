@@ -425,7 +425,7 @@
               <span class="md:col-span-5">Inside an air gap</span>
             </div>
             <ul role="list" aria-labelledby="connections-{{ group.key }}-title" class="divide-y divide-gray-100">
-              {% for connection in ((content.connections | select) or []) %}              <li class="px-6 py-5 transition-colors hover:bg-gray-50/60 md:grid md:grid-cols-12 md:gap-6" data-testid="air-gapped-connection" id="connection-{{ connection.key }}">
+              {% for connection in (content.connections | selectattr("onByDefault", "equalto", group.onByDefault)) %}              <li class="px-6 py-5 transition-colors hover:bg-gray-50/60 md:grid md:grid-cols-12 md:gap-6" data-testid="air-gapped-connection" id="connection-{{ connection.key }}">
                 <div class="md:col-span-3">
                   <h4 class="text-sm font-semibold text-gray-950">{{ connection.name }}</h4>
                   <p class="mt-1 text-xs leading-5 text-gray-500">{{ drawText(connection.destination, "ag-code whitespace-nowrap text-gray-600") }}</p>
