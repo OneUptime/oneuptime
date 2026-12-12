@@ -2112,20 +2112,34 @@ mod tests {
         Ok(())
     }
 
+    /// Writes an executable script from another process. Written from here, the file would be
+    /// open for writing in this process for a moment, and a child another test thread forked
+    /// then would hold it open until it execs, failing any run of it with "Text file busy".
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0""#])
+            .arg(path)
+            .arg(body)
+            .status()?;
+        assert!(written.success(), "could not write {}", path.display());
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn sync_still_notifies_indexnow_when_the_pulled_history_cannot_be_read(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt;
         let fixture = git_blog_fixture()?;
         let bin = tempdir()?;
         let wrapper = bin.path().join("git-without-log");
         // Every git command but `log` (`-C <repo> log ...`) goes to the real git.
-        std::fs::write(
+        write_script(
             &wrapper,
             "#!/bin/sh\n[ \"$3\" = log ] && exit 1\nexec git \"$@\"\n",
         )?;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
         let store = BlogStore::new(fixture.work.clone(), None, "https://oneuptime.com".into())
             .with_git_program(&wrapper);
         let (sender, urls) = counting_indexnow();
