@@ -699,6 +699,19 @@ async fn assert_project_ai_enabled(
     Ok(())
 }
 
+/// `ServerProductRoutes.refuseWhileOff`: a request while the product is off is refused before
+/// the route reads anything, whoever sends it.
+async fn refuse_while_off(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    product: &str,
+) -> Result<(), DomainError> {
+    let tenant_id = props.tenant_id.as_deref().map(str::to_lowercase);
+    state
+        .assert_product_enabled(tenant_id.as_deref(), product)
+        .await
+}
+
 /// `UserMiddleware.requireUserAuthentication`, then `ServerProductRoutes.refuseWhileOff`: a
 /// request with no credentials is refused, then one while the product is off, before the
 /// route reads anything.
@@ -708,10 +721,7 @@ async fn require_credentials_while_on(
     product: &str,
 ) -> Result<(), DomainError> {
     assert_credentials_present(props)?;
-    let tenant_id = props.tenant_id.as_deref().map(str::to_lowercase);
-    state
-        .assert_product_enabled(tenant_id.as_deref(), product)
-        .await
+    refuse_while_off(state, props, product).await
 }
 
 /// `IncidentEpisode` read permissions.
@@ -1941,10 +1951,7 @@ impl PublicNoteRoute {
         state: &IncidentsDomainState,
         props: &InteractionProps,
     ) -> Result<(), DomainError> {
-        let tenant_id = props.tenant_id.as_deref().map(str::to_lowercase);
-        state
-            .assert_product_enabled(tenant_id.as_deref(), self.product)
-            .await
+        refuse_while_off(state, props, self.product).await
     }
 }
 
@@ -2158,11 +2165,10 @@ async fn track_action_items_from_postmortem(
         Some(body_map.clone()),
     )
     .await?;
+    // `ServerProductRoutes.refuseWhileOff(Incidents)`, then `getSignedInProps`.
+    refuse_while_off(&state, &props, "Incidents").await?;
     let _user_id = assert_authenticated_user(&props, SIGNED_IN_USER_REQUIRED)?;
     let project_id = assert_tenant_scoped(&props)?;
-    state
-        .assert_product_enabled(Some(&project_id), "Incidents")
-        .await?;
 
     let raw_inc = body_map
         .get("incidentId")
@@ -2270,11 +2276,10 @@ async fn start_action_item_code_task(
         Some(body_map.clone()),
     )
     .await?;
+    // `ServerProductRoutes.refuseWhileOff(Incidents)`, then `getSignedInProps`.
+    refuse_while_off(&state, &props, "Incidents").await?;
     let _user_id = assert_authenticated_user(&props, SIGNED_IN_USER_REQUIRED)?;
     let project_id = assert_tenant_scoped(&props)?;
-    state
-        .assert_product_enabled(Some(&project_id), "Incidents")
-        .await?;
 
     let kind = body_map
         .get("kind")

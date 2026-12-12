@@ -3710,3 +3710,27 @@ async fn who_is_told_drafts_take_what_reading_or_creating_the_monitor_takes() ->
     assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY);
     Ok(())
 }
+
+/// `ServerProductRoutes.refuseWhileOff(Incidents)` comes before `getSignedInProps`: while
+/// Incidents is off, a key is told so rather than that only a person may ask.
+#[tokio::test]
+async fn action_item_routes_wait_while_incidents_is_off() -> TestResult {
+    let w = World::new().await?;
+    let key = w.api_key(KEY_1, &["ProjectOwner"], false)?;
+    w.state
+        .server_disabled_products
+        .write()
+        .insert("Incidents".to_string());
+    for uri in [
+        "/incident-postmortem-action-item/track-from-postmortem",
+        "/incident-postmortem-action-item/start-code-task",
+    ] {
+        let (status, body) = w.post(uri, &key, json!({ "incidentId": INC_1 })).await?;
+        assert!(
+            status.is_client_error() && status != StatusCode::UNPROCESSABLE_ENTITY,
+            "{uri}: {status} {body}"
+        );
+        assert_ne!(body["message"], SIGNED_IN_USER_REQUIRED);
+    }
+    Ok(())
+}
