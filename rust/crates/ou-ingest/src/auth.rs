@@ -318,6 +318,18 @@ impl InMemoryTelemetryKeyStore {
             .insert(cred.credential_id.to_ascii_lowercase(), cred);
     }
 
+    /// Removes the telemetry ingestion key with this id, as deleting it does.
+    pub fn remove_key(&self, id: &str) {
+        self.keys.write().retain(|k| k.id != id);
+    }
+
+    /// Removes an IoT device credential, as deleting it does.
+    pub fn remove_iot_device(&self, credential_id: &str) {
+        self.iot_devices
+            .write()
+            .remove(&credential_id.to_ascii_lowercase());
+    }
+
     /// Inserts or replaces a cloud stream connection.
     pub fn upsert_cloud_stream(&self, conn: CloudStreamConnection) {
         let mut guard = self.cloud_streams.write();

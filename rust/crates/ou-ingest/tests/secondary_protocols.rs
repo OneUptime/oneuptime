@@ -3134,3 +3134,163 @@ impl tokio::io::AsyncRead for BrokenStream {
         std::task::Poll::Ready(Err(std::io::Error::other("connection reset")))
     }
 }
+
+/// Opens an MQTT session over an in-memory stream and sends CONNECT;
+/// answers the client end, the session and the CONNACK return code.
+async fn mqtt_connect(
+    broker: &Arc<MqttBroker>,
+    username: Option<&str>,
+    password: &str,
+) -> Result<
+    (
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+        u8,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let (mut client, server) = tokio::io::duplex(1 << 20);
+    let session = tokio::spawn({
+        let broker = Arc::clone(broker);
+        async move { broker.handle_stream(server).await }
+    });
+    let connect = MqttPacket::Connect {
+        client_id: "edge".to_string(),
+        username: username.map(ToString::to_string),
+        password: Some(password.as_bytes().to_vec()),
+        will: None,
+        keep_alive: 30,
+    };
+    client.write_all(&connect.encode()).await?;
+    let mut ack = [0u8; 4];
+    client.read_exact(&mut ack).await?;
+    Ok((client, session, ack[3]))
+}
+
+fn mqtt_publish(topic: &str, packet_id: u16, payload: &[u8]) -> Vec<u8> {
+    MqttPacket::Publish {
+        topic: topic.to_string(),
+        qos: 1,
+        packet_id: Some(packet_id),
+        payload: payload.to_vec(),
+    }
+    .encode()
+}
+
+#[tokio::test]
+async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    let key_id = "aaaaaaaa-1111-4111-8111-111111111111";
+    let key_secret = "aaaaaaaa-2222-4222-8222-222222222222";
+    let dev_id = "aaaaaaaa-3333-4333-8333-333333333333";
+    let dev_secret = "aaaaaaaa-4444-4444-8444-444444444444";
+    store.upsert_key(TelemetryKeyPolicy::server(key_id, "proj-m", key_secret));
+    store.upsert_iot_device(IoTDeviceCredential::new(
+        dev_id, "proj-m", "fleet", "dev", dev_secret,
+    ));
+    let broker = Arc::new(MqttBroker::new(store.clone(), buffer.clone(), 8));
+
+    // A username that is a UUID but no device's falls back to the key in
+    // the password. A status that is not online or offline, and a value
+    // that is not a finite number, write nothing.
+    let (mut client, session, rc) = mqtt_connect(
+        &broker,
+        Some("aaaaaaaa-9999-4999-8999-999999999999"),
+        key_secret,
+    )
+    .await?;
+    assert_eq!(rc, MQTT_CONNACK_ACCEPTED);
+    let metrics_before = buffer.rows_for_table("MetricItemV3").len();
+    for (id, topic, payload) in [
+        (1, "oneuptime/fleet/dev/status", &b"maybe"[..]),
+        (2, "oneuptime/fleet/dev/temp", &b"NaN"[..]),
+    ] {
+        client.write_all(&mqtt_publish(topic, id, payload)).await?;
+        let mut ack = [0u8; 4];
+        client.read_exact(&mut ack).await?;
+        assert_eq!(
+            MqttPacket::decode(&ack)?.0,
+            MqttPacket::PubAck { packet_id: id }
+        );
+    }
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), metrics_before);
+    client.write_all(&MqttPacket::Disconnect.encode()).await?;
+    session.await??;
+
+    // A device or key deleted after CONNECT ends the session at its next
+    // PUBLISH, with no PUBACK.
+    for (username, password) in [(Some(dev_id), dev_secret), (None, key_secret)] {
+        let (mut client, session, rc) = mqtt_connect(&broker, username, password).await?;
+        assert_eq!(rc, MQTT_CONNACK_ACCEPTED);
+        if username.is_some() {
+            store.remove_iot_device(dev_id);
+        } else {
+            store.remove_key(key_id);
+        }
+        client
+            .write_all(&mqtt_publish("oneuptime/fleet/dev/temp", 3, b"21"))
+            .await?;
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await?;
+        assert!(rest.is_empty(), "{username:?}");
+        session.await??;
+    }
+
+    // A CONNECT whose client id is not UTF-8 ends the session unanswered.
+    let mut connect = MqttPacket::Connect {
+        client_id: "zz".to_string(),
+        username: None,
+        password: Some(b"x".to_vec()),
+        will: None,
+        keep_alive: 30,
+    }
+    .encode();
+    let at = connect
+        .windows(2)
+        .position(|w| w == b"zz")
+        .ok_or("client id")?;
+    connect[at..at + 2].copy_from_slice(&[0xff, 0xfe]);
+    // A packet still unread past the size limit ends the session too.
+    let mut oversized = vec![0x30, 0x80, 0xc0, 0x10];
+    oversized.resize(4 + secondary::MQTT_MAX_PACKET_BYTES, 0);
+    for bytes in [connect, oversized] {
+        let (mut client, server) = tokio::io::duplex(1 << 20);
+        let session = tokio::spawn({
+            let broker = Arc::clone(&broker);
+            async move { broker.handle_stream(server).await }
+        });
+        client.write_all(&bytes).await?;
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await?;
+        assert!(rest.is_empty());
+        session.await??;
+    }
+
+    // Over WebSocket, a message past the size limit ends the session, with
+    // no will to publish.
+    let ws_app = secondary::router_with_mqtt(state, Arc::clone(&broker));
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ws_addr = ws_listener.local_addr()?;
+    let ws_task = tokio::spawn(async move { axum::serve(ws_listener, ws_app).await });
+    let mut ws = TcpStream::connect(ws_addr).await?;
+    ws.write_all(
+        format!(
+            "GET /mqtt HTTP/1.1\r\nHost: {ws_addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await?;
+    let mut upgrade = [0u8; 512];
+    let n = ws.read(&mut upgrade).await?;
+    assert!(std::str::from_utf8(&upgrade[..n])?.contains("101 Switching Protocols"));
+    let payload = vec![0u8; secondary::MQTT_MAX_PACKET_BYTES + 1];
+    let mut frame = vec![0x82, 0x80 | 127];
+    frame.extend_from_slice(&u64::try_from(payload.len())?.to_be_bytes());
+    frame.extend_from_slice(&[0, 0, 0, 0]);
+    frame.extend_from_slice(&payload);
+    ws.write_all(&frame).await?;
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), ws.read_to_end(&mut rest)).await??;
+    ws_task.abort();
+    Ok(())
+}
