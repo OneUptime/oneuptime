@@ -3,6 +3,7 @@
 pub mod custom_code;
 pub(crate) mod database;
 pub mod dns_domain;
+pub(crate) mod dns_monitor;
 pub(crate) mod icmp_capability;
 pub mod network;
 pub(crate) mod online_check;
@@ -20,8 +21,10 @@ use crate::config::ProbeConfig;
 use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
 use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
 use crate::monitors::dns_domain::{
-    check_dns, check_dnssec, is_valid_domain, normalize_domain, query_rdap_url, system_dns_server,
-    DNS_PORT,
+    check_dnssec, is_valid_domain, normalize_domain, query_rdap_url, system_dns_servers, DNS_PORT,
+};
+use crate::monitors::dns_monitor::{
+    dnssec_server, query_dns, DnsCheck, DnsQuestion, DEFAULT_DNS_RETRIES, DNSSEC_FALLBACK_SERVER,
 };
 use crate::monitors::icmp_capability::IcmpCapability;
 use crate::monitors::network::{
@@ -78,6 +81,8 @@ pub struct MonitorExecutor {
     path_monitor: NetworkPathMonitor,
     rdap_base_url: String,
     resolv_conf_path: PathBuf,
+    /// Whom a DNS step without a server asks whether its answer is DNSSEC-validated.
+    dnssec_fallback_server: SocketAddr,
     host_resolver: Arc<dyn HostResolver>,
     /// Asked before a failed check is reported: a probe that is itself offline reports
     /// nothing.
@@ -116,6 +121,7 @@ impl MonitorExecutor {
             path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
             rdap_base_url: DEFAULT_RDAP_BASE_URL.to_string(),
             resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
+            dnssec_fallback_server: DNSSEC_FALLBACK_SERVER,
             host_resolver: Arc::new(SystemResolver),
             online_check,
             database_counters: CounterHistory::default(),
@@ -152,6 +158,14 @@ impl MonitorExecutor {
     #[cfg(test)]
     pub(crate) fn with_resolv_conf_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.resolv_conf_path = path.into();
+        self
+    }
+
+    /// Asks `server` whether a DNS step's answer is DNSSEC-validated when the step names no
+    /// server (a local fake in tests).
+    #[cfg(test)]
+    pub(crate) fn with_dnssec_fallback_server(mut self, server: SocketAddr) -> Self {
+        self.dnssec_fallback_server = server;
         self
     }
 
@@ -375,11 +389,20 @@ impl MonitorExecutor {
                 }
             }
             "DNS" => {
-                let cfg = step.get("dnsMonitor").unwrap_or(step);
+                // A step without a DNS configuration or a name to ask about is refused
+                // (Monitor.ts).
+                let Some(cfg) = step.get("dnsMonitor").filter(|cfg| js_truthy(Some(cfg))) else {
+                    resp.failure_cause = "DNS configuration not specified".to_string();
+                    return Some(resp);
+                };
                 let query_name = cfg
                     .get("queryName")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
+                if query_name.is_empty() {
+                    resp.failure_cause = "DNS query name (domain) not specified".to_string();
+                    return Some(resp);
+                }
                 let record_type = cfg
                     .get("recordType")
                     .and_then(Value::as_str)
@@ -395,6 +418,12 @@ impl MonitorExecutor {
                 let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(53) as u16;
                 let dns_timeout =
                     resolve_timeout(step, cfg.get("timeout"), SHORT_REQUEST_TIMEOUT_MS);
+                let dns_retries = resolve_retry_count(
+                    step,
+                    cfg.get("retries"),
+                    self.retry_limit,
+                    DEFAULT_DNS_RETRIES,
+                );
                 // Without a server the TS probe's `dns.Resolver` keeps the system's
                 // nameservers (and their ports): the dashboard saves a blank `hostname`.
                 // A server named by host name differs on purpose: the TS probe handed it to
@@ -402,14 +431,39 @@ impl MonitorExecutor {
                 // failed with "Invalid IP address: <name>", saying nothing of the server. The
                 // dashboard's field is free text, so the name is looked up and its first
                 // address asked instead.
-                let server = if resolver_str.is_empty() {
-                    Ok(system_dns_server(&self.resolv_conf_path).await)
+                // Without a server, the system's nameservers are asked, each in turn.
+                let servers = if resolver_str.is_empty() {
+                    Ok(system_dns_servers(&self.resolv_conf_path).await)
                 } else {
                     self.resolve_server_addr(resolver_str, port, dns_timeout)
                         .await
+                        .map(|addr| vec![addr])
                 };
-                let dns_res = match server {
-                    Ok(addr) => check_dns(addr, query_name, record_type, dns_timeout).await,
+                let question = DnsQuestion {
+                    name: query_name,
+                    record_type,
+                };
+                let dns_res = match servers {
+                    Ok(servers) => {
+                        let named = servers
+                            .first()
+                            .filter(|_| !resolver_str.is_empty())
+                            .map(|addr| (resolver_str, *addr));
+                        let check = DnsCheck {
+                            servers: &servers,
+                            timeout: dns_timeout,
+                            retries: dns_retries,
+                            monitor_id,
+                            online_check: &self.online_check,
+                            dnssec_server: dnssec_server(
+                                step,
+                                question,
+                                named,
+                                self.dnssec_fallback_server,
+                            ),
+                        };
+                        query_dns(question, check).await?
+                    }
                     Err(failure) => DnsMonitorResponse {
                         failure_cause: failure.cause("DNS server", resolver_str),
                         is_timeout: Some(failure.is_timeout()),
@@ -417,8 +471,11 @@ impl MonitorExecutor {
                     },
                 };
                 resp.is_online = Some(dns_res.is_online);
+                resp.is_timeout = dns_res.is_timeout;
                 resp.response_time_in_ms = Some(dns_res.response_time_in_ms);
                 resp.failure_cause = dns_res.failure_cause.clone();
+                resp.probe_attempts = dns_res.probe_attempts.clone();
+                resp.total_attempts = dns_res.total_attempts;
                 resp.dns_response = Some(dns_res);
             }
             "DNSSEC" => {
@@ -1019,8 +1076,8 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
 mod tests {
     use super::*;
     use crate::test_support::{
-        fake_ping, joined, loopback_ssrf_policy, serve, FakeResolver, PING_ANSWERED,
-        PING_UNANSWERED,
+        dns_reply, fake_ping, joined, loopback_ssrf_policy, serve, FakeDns, FakeResolver,
+        DNS_FLAG_AD, PING_ANSWERED, PING_UNANSWERED,
     };
     use crate::wire::PingFallbackCause;
     use axum::body::Bytes;
@@ -1642,9 +1699,20 @@ mod tests {
         Ok(())
     }
 
+    /// Answers every DNS query with one address, validated (AD) when it asks for DNSSEC (DO).
+    fn answer_with_an_address(query: &[u8]) -> Option<Vec<u8>> {
+        let flags = if query[11] == 1 { DNS_FLAG_AD } else { 0 };
+        Some(dns_reply(query, flags, &[(None, 1, 60, vec![10, 0, 0, 1])]))
+    }
+
+    /// Answers every DNS query that the name does not exist.
+    fn answer_nxdomain(query: &[u8]) -> Option<Vec<u8>> {
+        Some(dns_reply(query, 3, &[]))
+    }
+
     #[tokio::test]
     async fn dns_step_queries_the_configured_resolver() -> TestResult {
-        let resolver = start_dns(1).await?;
+        let server = FakeDns::start(answer_with_an_address).await?;
         let res = run_step(
             &executor()?,
             "DNS",
@@ -1652,45 +1720,170 @@ mod tests {
                 "queryName": "example.com",
                 "recordType": "A",
                 "hostname": "127.0.0.1",
-                "port": resolver.port()
+                "port": server.address.port()
             } }),
         )
         .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
-        assert!(res.dns_response.is_some_and(|dns| dns.is_online));
+        assert_eq!(res.is_timeout, None);
+        assert_eq!(res.total_attempts, Some(1));
+        assert!(res
+            .probe_attempts
+            .is_some_and(|attempts| attempts.len() == 1));
+        let dns = res.dns_response.ok_or("missing DNS response")?;
+        assert_eq!(
+            dns.records
+                .iter()
+                .map(|record| record.value.as_str())
+                .collect::<Vec<_>>(),
+            ["10.0.0.1"]
+        );
+        assert_eq!(dns.is_dnssec_valid, None);
         Ok(())
     }
 
     #[tokio::test]
-    async fn dns_step_without_a_server_asks_the_system_nameserver() -> TestResult {
-        let resolver = start_dns(3).await?;
+    async fn dns_step_without_a_server_asks_each_system_nameserver_in_turn() -> TestResult {
+        let silent = FakeDns::start(|_| None).await?;
+        let answering = FakeDns::start(answer_with_an_address).await?;
         let dir = tempfile::tempdir()?;
         let resolv_conf = dir.path().join("resolv.conf");
-        std::fs::write(&resolv_conf, format!("nameserver {resolver}\n"))?;
+        let nameservers = format!(
+            "nameserver {}\nnameserver {}\n",
+            silent.address, answering.address
+        );
+        std::fs::write(&resolv_conf, nameservers)?;
         let exec = executor()?.with_resolv_conf_path(&resolv_conf);
         // The dashboard saves a blank hostname; the step's port only applies to a named server.
         for step in [
-            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "" } }),
-            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": " ", "port": 9 } }),
-            json!({ "dnsMonitor": { "queryName": "example.com" } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "", "timeout": 250 } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": " ", "port": 9, "timeout": 250 } }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "timeout": 250 } }),
         ] {
             let res = run_step(&exec, "DNS", step.clone()).await?;
             assert_eq!(res.is_online, Some(true), "{step}: {}", res.failure_cause);
         }
+        // The first does not answer within a quarter second, so the second is asked.
+        assert_eq!((silent.queries().len(), answering.queries().len()), (3, 3));
         Ok(())
     }
 
     #[tokio::test]
     async fn dns_step_looks_up_a_named_server() -> TestResult {
-        let resolver = start_dns(1).await?;
-        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[resolver.ip()]));
+        let server = FakeDns::start(answer_with_an_address).await?;
+        let address = server.address;
+        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[address.ip()]));
         let res = run_step(
             &exec,
             "DNS",
-            json!({ "queryName": "example.com", "hostname": "dns.example", "port": resolver.port() }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example", "port": address.port() } }),
         )
         .await?;
         assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_without_a_configuration_or_a_name_are_refused() -> TestResult {
+        let exec = executor()?;
+        for (step, cause) in [
+            (json!({}), "DNS configuration not specified"),
+            (
+                json!({ "dnsMonitor": null }),
+                "DNS configuration not specified",
+            ),
+            (
+                json!({ "dnsMonitor": {} }),
+                "DNS query name (domain) not specified",
+            ),
+            (
+                json!({ "dnsMonitor": { "queryName": "" } }),
+                "DNS query name (domain) not specified",
+            ),
+        ] {
+            let res = run_step(&exec, "DNS", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, cause);
+            assert!(res.dns_response.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_retry_as_the_step_else_its_configuration_says() -> TestResult {
+        let server = FakeDns::start(answer_nxdomain).await?;
+        let exec = executor()?;
+        let config = json!({
+            "queryName": "nx.example",
+            "hostname": "127.0.0.1",
+            "port": server.address.port(),
+            "retries": 1,
+        });
+        let res = run_step(&exec, "DNS", json!({ "dnsMonitor": config })).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.failure_cause, "queryA ENOTFOUND nx.example");
+        assert_eq!(res.total_attempts, Some(2));
+        let res = run_step(
+            &exec,
+            "DNS",
+            json!({ "dnsMonitor": config, "retryCount": 0 }),
+        )
+        .await?;
+        assert_eq!(res.total_attempts, Some(1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dns_steps_ask_whether_answers_are_validated_when_they_want_to_know() -> TestResult {
+        let server = FakeDns::start(answer_with_an_address).await?;
+        let fallback = FakeDns::start(answer_with_an_address).await?;
+        let dir = tempfile::tempdir()?;
+        let resolv_conf = dir.path().join("resolv.conf");
+        std::fs::write(&resolv_conf, format!("nameserver {}\n", server.address))?;
+        let exec = executor()?
+            .with_resolv_conf_path(&resolv_conf)
+            .with_dnssec_fallback_server(fallback.address);
+        // Without a server of its own, the step asks the validating fallback.
+        let step = json!({ "checkDnssec": true, "dnsMonitor": { "queryName": "example.com" } });
+        let res = run_step(&exec, "DNS", step).await?;
+        assert_eq!(
+            res.dns_response.and_then(|dns| dns.is_dnssec_valid),
+            Some(true)
+        );
+        let step = json!({ "checkDnssec": true, "dnsMonitor": {
+            "queryName": "example.com",
+            "hostname": "127.0.0.1",
+            "port": server.address.port(),
+        } });
+        let res = run_step(&exec, "DNS", step).await?;
+        assert_eq!(
+            res.dns_response.and_then(|dns| dns.is_dnssec_valid),
+            Some(true)
+        );
+        assert_eq!((server.queries().len(), fallback.queries().len()), (3, 1));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_dns_result() -> TestResult {
+        let server = FakeDns::start(answer_nxdomain).await?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec =
+            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let monitor = json!({
+            "_id": "mon-dns",
+            "monitorType": "DNS",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": { "id": "step-dns", "dnsMonitor": {
+                    "queryName": "nx.example",
+                    "hostname": "127.0.0.1",
+                    "port": server.address.port(),
+                } } },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
         Ok(())
     }
 
@@ -1700,7 +1893,7 @@ mod tests {
         let dns = run_step(
             &exec,
             "DNS",
-            json!({ "queryName": "example.com", "hostname": "dns.example" }),
+            json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example" } }),
         )
         .await?;
         assert_eq!(dns.is_online, Some(false));
@@ -1728,7 +1921,7 @@ mod tests {
             run_step(
                 &exec,
                 "DNS",
-                json!({ "queryName": "example.com", "hostname": "dns.example" }),
+                json!({ "dnsMonitor": { "queryName": "example.com", "hostname": "dns.example" } }),
             ),
             run_step(&exec, "SNMP", json!({ "hostname": "snmp.example" })),
             run_step(

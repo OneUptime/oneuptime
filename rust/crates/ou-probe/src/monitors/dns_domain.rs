@@ -7,10 +7,10 @@
 //!   + live TCP WHOIS / HTTP RDAP client.
 
 use crate::monitors::network::wildcard_bind_addr;
+use crate::monitors::sql::is_js_space;
 use crate::wire::{
-    DnsMonitorResponse, DnsRecordResponse, DnsRecordType, DnssecDsRecord, DnssecKeyRecord,
-    DnssecMonitorResponse, DnssecNameserverCheck, DnssecResolverCheck, DnssecRrsigRecord,
-    DomainLookupMethod, DomainMonitorResponse,
+    DnsRecordType, DnssecDsRecord, DnssecKeyRecord, DnssecMonitorResponse, DnssecNameserverCheck,
+    DnssecResolverCheck, DnssecRrsigRecord, DomainLookupMethod, DomainMonitorResponse,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use rand::Rng;
@@ -367,9 +367,15 @@ fn format_rdata(
             if 2 + tag_len > len {
                 return Err(DnsWireError::MalformedPacket("truncated CAA tag".into()));
             }
-            let tag = String::from_utf8_lossy(&slice[2..2 + tag_len]);
+            // As the TS probe words it: the flags, then the value of an issue, issuewild or
+            // iodef property (`${critical} ${issue || issuewild || iodef || ""}`, trimmed).
+            let tag = &slice[2..2 + tag_len];
             let val = String::from_utf8_lossy(&slice[2 + tag_len..]);
-            Ok(format!("{flags} {tag} \"{val}\""))
+            let known = [&b"issue"[..], b"issuewild", b"iodef"].contains(&tag);
+            let shown = if known { val } else { Default::default() };
+            Ok(format!("{flags} {shown}")
+                .trim_matches(is_js_space)
+                .to_string())
         }
         _ => Ok(hex::encode_upper(slice)),
     }
@@ -536,94 +542,22 @@ pub async fn query_dns_tcp(
     decode_dns_response(&resp)
 }
 
-/// Executes a `DnsMonitor` check against `resolver` for `(domain, record_type)`.
-pub async fn check_dns(
-    resolver: SocketAddr,
-    domain: &str,
-    record_type: DnsRecordType,
-    timeout: Duration,
-) -> DnsMonitorResponse {
-    let start = Instant::now();
-    match query_dns_wire(
-        resolver,
-        domain,
-        record_type.wire_code(),
-        true,
-        false,
-        timeout,
-    )
-    .await
-    {
-        Ok(msg) => {
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            if msg.rcode != 0 {
-                return DnsMonitorResponse {
-                    is_online: false,
-                    response_time_in_ms: elapsed_ms,
-                    failure_cause: format!("DNS query returned RCODE {}", msg.rcode),
-                    records: Vec::new(),
-                    is_dnssec_valid: Some(msg.ad_flag),
-                    is_timeout: Some(false),
-                    probe_attempts: None,
-                    total_attempts: Some(1),
-                };
-            }
-            let records: Vec<DnsRecordResponse> = msg
-                .answers
-                .into_iter()
-                .filter_map(|rr| {
-                    DnsRecordType::from_wire_code(rr.rtype).map(|ty| DnsRecordResponse {
-                        record_type: ty,
-                        value: rr.display_value,
-                        ttl: Some(rr.ttl),
-                    })
-                })
-                .collect();
-            DnsMonitorResponse {
-                is_online: true,
-                response_time_in_ms: elapsed_ms,
-                failure_cause: String::new(),
-                records,
-                is_dnssec_valid: Some(msg.ad_flag),
-                is_timeout: Some(false),
-                probe_attempts: None,
-                total_attempts: Some(1),
-            }
-        }
-        Err(err) => {
-            let is_timeout = err.to_string().contains("timed out");
-            DnsMonitorResponse {
-                is_online: false,
-                response_time_in_ms: start.elapsed().as_secs_f64() * 1000.0,
-                failure_cause: err.to_string(),
-                records: Vec::new(),
-                is_dnssec_valid: None,
-                is_timeout: Some(is_timeout),
-                probe_attempts: None,
-                total_attempts: Some(1),
-            }
-        }
-    }
-}
-
 /// The port DNS servers listen on.
 pub(crate) const DNS_PORT: u16 = 53;
 
 /// Where Linux lists network interfaces (each directory holds the interface's `ifindex`).
 const SYSFS_NET_DIR: &str = "/sys/class/net";
 
-/// The DNS server Node's `dns.Resolver` asks when the TypeScript probe sets none: the
-/// first nameserver `resolv_conf` lists, or 127.0.0.1 (c-ares's fallback) when it lists
-/// none or cannot be read. c-ares moves on to the next nameserver when one times out;
-/// like a configured server, the probe asks only one.
-pub(crate) async fn system_dns_server(resolv_conf: &Path) -> SocketAddr {
+/// The DNS servers Node's `dns.Resolver` asks, each in turn, when the TypeScript probe sets
+/// none: the nameservers `resolv_conf` lists, or 127.0.0.1 (c-ares's fallback) when it lists
+/// none or cannot be read.
+pub(crate) async fn system_dns_servers(resolv_conf: &Path) -> Vec<SocketAddr> {
     let contents = tokio::fs::read_to_string(resolv_conf)
         .await
         .unwrap_or_default();
-    resolv_conf_nameservers(&contents)
-        .into_iter()
-        .next()
-        .unwrap_or(SocketAddr::from((Ipv4Addr::LOCALHOST, DNS_PORT)))
+    Some(resolv_conf_nameservers(&contents))
+        .filter(|servers| !servers.is_empty())
+        .unwrap_or_else(|| vec![SocketAddr::from((Ipv4Addr::LOCALHOST, DNS_PORT))])
 }
 
 /// The nameservers of a resolv.conf, read the way c-ares (Node's resolver) reads them:
@@ -1230,7 +1164,7 @@ pub async fn query_whois_server(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::joined;
+    use crate::test_support::{dns_reply, joined, FakeDns, DNS_FLAG_TC};
     use axum::{routing::get, Json, Router};
     use chrono::TimeZone;
     use serde_json::json;
@@ -1368,7 +1302,7 @@ mod tests {
             false,
             &caa_data,
         ))?;
-        assert_eq!(caa.answers[0].display_value, "0 issue \"letsencrypt.org\"");
+        assert_eq!(caa.answers[0].display_value, "0 letsencrypt.org");
 
         // Unknown RRTYPE: RDATA rendered as hex
         let unk = decode_dns_response(&build_mock_dns_response(
@@ -1637,7 +1571,6 @@ mod tests {
 
     const RESPONSE_FLAGS: u16 = 0x8180; // QR, RD, RA, NOERROR
     const FLAG_AD: u16 = 0x0020;
-    const FLAG_TC: u16 = 0x0200;
     const FLAG_CD: u8 = 0x10; // in the second flags byte
 
     /// Offset just past the single question of `query` (name, QTYPE, QCLASS).
@@ -1676,14 +1609,6 @@ mod tests {
 
     fn respond_a_with_ad(query: &[u8]) -> Vec<u8> {
         answer_query(query, RESPONSE_FLAGS | FLAG_AD, &[(1, vec![1, 2, 3, 4])])
-    }
-
-    fn respond_truncated(query: &[u8]) -> Vec<u8> {
-        answer_query(query, RESPONSE_FLAGS | FLAG_TC, &[])
-    }
-
-    fn respond_nxdomain(query: &[u8]) -> Vec<u8> {
-        answer_query(query, RESPONSE_FLAGS | 3, &[])
     }
 
     /// DNSKEY RDATA: KSK flags 257, protocol 3, ECDSAP256SHA256.
@@ -1772,17 +1697,6 @@ mod tests {
         Ok((addr, tokio::spawn(serve_udp_dns(socket, queries, respond))))
     }
 
-    /// Prefixes a DNS message with its 2-byte length (DNS over TCP framing).
-    fn tcp_frame(message: Vec<u8>) -> Vec<u8> {
-        let mut out = (message.len() as u16).to_be_bytes().to_vec();
-        out.extend(message);
-        out
-    }
-
-    fn respond_tcp_a_with_ad(query: &[u8]) -> Vec<u8> {
-        tcp_frame(respond_a_with_ad(query))
-    }
-
     fn no_reply(_query: &[u8]) -> Vec<u8> {
         Vec::new()
     }
@@ -1822,22 +1736,6 @@ mod tests {
         ))
     }
 
-    /// Binds a UDP socket and a TCP listener to the same loopback port, like a DNS server.
-    fn bind_udp_and_tcp_pair() -> std::io::Result<(UdpSocket, TcpListener)> {
-        let (udp, tcp) = (0..64)
-            .find_map(|_| {
-                let tcp = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
-                let udp = std::net::UdpSocket::bind(tcp.local_addr().ok()?).ok()?;
-                Some((udp, tcp))
-            })
-            .ok_or(std::io::Error::other(
-                "no loopback port free for UDP and TCP",
-            ))?;
-        udp.set_nonblocking(true)?;
-        tcp.set_nonblocking(true)?;
-        Ok((UdpSocket::from_std(udp)?, TcpListener::from_std(tcp)?))
-    }
-
     /// A listener whose accept queue (backlog 0) is already full: Linux drops further SYNs,
     /// so a new connection attempt hangs until the caller gives up. Keep both values alive.
     async fn saturated_listener() -> std::io::Result<(TcpListener, TcpStream)> {
@@ -1846,95 +1744,6 @@ mod tests {
         let listener = socket.listen(0)?;
         let queued = TcpStream::connect(listener.local_addr()?).await?;
         Ok((listener, queued))
-    }
-
-    // -- DnsMonitor ---------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn check_dns_returns_records_and_the_resolver_ad_flag() -> TestResult {
-        let (addr, server) = start_udp_dns(1, respond_a_with_ad).await?;
-        let res = check_dns(
-            addr,
-            "example.com",
-            DnsRecordType::A,
-            Duration::from_secs(5),
-        )
-        .await;
-        assert!(res.is_online, "{}", res.failure_cause);
-        assert_eq!(res.is_dnssec_valid, Some(true));
-        assert_eq!(
-            res.records,
-            vec![DnsRecordResponse {
-                record_type: DnsRecordType::A,
-                value: "1.2.3.4".to_string(),
-                ttl: Some(300),
-            }]
-        );
-        let queries = joined(server).await??;
-        // The EDNS0 OPT pseudo-RR with the DO bit asks the resolver for DNSSEC data.
-        assert!(queries[0].ends_with(&[0, 0, 41, 16, 0, 0, 0, 0x80, 0, 0, 0]));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn check_dns_retries_truncated_udp_answers_over_tcp() -> TestResult {
-        let (udp, tcp) = bind_udp_and_tcp_pair()?;
-        let addr = udp.local_addr()?;
-        let udp_server = tokio::spawn(serve_udp_dns(udp, 1, respond_truncated));
-        let tcp_server = tokio::spawn(serve_dns_tcp(tcp, respond_tcp_a_with_ad, false));
-
-        let res = check_dns(
-            addr,
-            "example.com",
-            DnsRecordType::A,
-            Duration::from_secs(5),
-        )
-        .await;
-
-        assert!(res.is_online, "{}", res.failure_cause);
-        assert_eq!(res.records.len(), 1);
-        assert_eq!(res.records[0].value, "1.2.3.4");
-        let udp_queries = joined(udp_server).await??;
-        // The same query is replayed over TCP.
-        assert_eq!(joined(tcp_server).await??, udp_queries[0]);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn check_dns_reports_error_rcodes() -> TestResult {
-        let (addr, server) = start_udp_dns(1, respond_nxdomain).await?;
-        let res = check_dns(
-            addr,
-            "nx.example.com",
-            DnsRecordType::A,
-            Duration::from_secs(5),
-        )
-        .await;
-        assert!(!res.is_online);
-        assert_eq!(res.failure_cause, "DNS query returned RCODE 3");
-        assert_eq!(res.is_timeout, Some(false));
-        assert!(res.records.is_empty());
-        joined(server).await??;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn check_dns_times_out_when_the_resolver_is_silent() -> TestResult {
-        let silent = UdpSocket::bind("127.0.0.1:0").await?;
-        let res = check_dns(
-            silent.local_addr()?,
-            "example.com",
-            DnsRecordType::A,
-            Duration::from_millis(40),
-        )
-        .await;
-        assert!(!res.is_online);
-        assert_eq!(res.is_timeout, Some(true));
-        assert_eq!(
-            res.failure_cause,
-            "DNS transport error: DNS UDP query timed out"
-        );
-        Ok(())
     }
 
     /// The link-local IPv6 server `ip`, reached through the loopback interface (index 1).
@@ -1994,7 +1803,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_system_dns_server_is_the_first_nameserver_or_localhost() -> TestResult {
+    async fn the_system_dns_servers_are_the_nameservers_or_localhost() -> TestResult {
         let dir = tempfile::tempdir()?;
         let resolv_conf = dir.path().join("resolv.conf");
         std::fs::write(
@@ -2002,18 +1811,21 @@ mod tests {
             "options edns0\nnameserver 192.0.2.53\nnameserver 192.0.2.54\n",
         )?;
         assert_eq!(
-            system_dns_server(&resolv_conf).await,
-            "192.0.2.53:53".parse::<SocketAddr>()?
+            system_dns_servers(&resolv_conf).await,
+            vec![
+                "192.0.2.53:53".parse::<SocketAddr>()?,
+                "192.0.2.54:53".parse::<SocketAddr>()?
+            ]
         );
 
-        let localhost = "127.0.0.1:53".parse::<SocketAddr>()?;
+        let localhost = vec!["127.0.0.1:53".parse::<SocketAddr>()?];
         std::fs::write(
             &resolv_conf,
             "# nameserver 192.0.2.53\nsearch example.com\n",
         )?;
-        assert_eq!(system_dns_server(&resolv_conf).await, localhost);
+        assert_eq!(system_dns_servers(&resolv_conf).await, localhost);
         let missing = dir.path().join("missing.conf");
-        assert_eq!(system_dns_server(&missing).await, localhost);
+        assert_eq!(system_dns_servers(&missing).await, localhost);
         Ok(())
     }
 
@@ -2052,6 +1864,26 @@ mod tests {
             .collect();
         assert_eq!(values, vec!["1.2.3.4"]);
         joined(server).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_dns_wire_asks_again_over_tcp_when_the_answer_is_truncated() -> TestResult {
+        let server = FakeDns::start_with_tcp(
+            |query| Some(dns_reply(query, DNS_FLAG_TC, &[])),
+            |query| dns_reply(query, 0, &[(None, 1, 300, vec![1, 2, 3, 4])]),
+        )
+        .await?;
+        let timeout = Duration::from_secs(5);
+        let res = query_dns_wire(server.address, "example.com", 1, false, false, timeout).await?;
+        let values: Vec<_> = res
+            .answers
+            .iter()
+            .map(|rr| rr.display_value.as_str())
+            .collect();
+        assert_eq!(values, ["1.2.3.4"]);
+        // The same query is replayed over TCP.
+        assert_eq!(server.tcp_queries(), server.queries());
         Ok(())
     }
 
