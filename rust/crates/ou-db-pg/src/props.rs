@@ -520,25 +520,30 @@ pub enum DbError {
     /// Invalid request data, malformed UUID, bad filter/sort/select, or SQLSTATE 23503/22P02 (`400`).
     #[error("{0}")]
     BadData(String),
-    /// Unique constraint violation on a `name` or `slug` column (`400`, `refusalCode: "name_taken"`).
+    /// A unique index holding a record's `name` refused a write (`400`, answered as
+    /// `NameTakenException`: `refusalCode: "name_taken"`).
     #[error("{message}")]
     NameTaken {
         /// Human-readable message (never echoing conflicting values).
         message: String,
-        /// Violated key column names.
+        /// The index's columns, for the server's own use: never sent (Node's `postgresKeyColumns`).
         key_columns: Vec<String>,
-        /// Postgres constraint/index name, if reported.
+        /// The index or constraint, for the server's own use: never sent (Node's `postgresConstraintName`).
         constraint: Option<String>,
     },
-    /// Unique constraint violation on a non-name column (`400`, `refusalCode: "value_taken"`).
+    /// A unique index refused any other value (`400`, answered as `ValueTakenException`:
+    /// `refusalCode: "value_taken"`, and `field` when the value is one field's).
     #[error("{message}")]
     ValueTaken {
         /// Human-readable message (never echoing conflicting values).
         message: String,
-        /// Violated key column names.
+        /// The index's columns, for the server's own use: never sent (Node's `postgresKeyColumns`).
         key_columns: Vec<String>,
-        /// Postgres constraint/index name, if reported.
+        /// The index or constraint, for the server's own use: never sent (Node's `postgresConstraintName`).
         constraint: Option<String>,
+        /// The field whose value is taken, as the API names it (`field` in the answer), when the
+        /// index holds one beside the project.
+        field: Option<String>,
     },
     /// Missing, expired, or invalid credentials (`401`).
     #[error("{0}")]
@@ -609,30 +614,15 @@ impl DbError {
     pub fn to_wire_error(&self, field: ErrorField, request_id: Option<&str>) -> WireErrorResponse {
         let mut details = Map::new();
         match self {
-            Self::NameTaken {
-                key_columns,
-                constraint,
-                ..
-            } => {
+            // NameTakenException / ValueTakenException: the code a program tells a taken
+            // name or value by; the index and its columns stay on the server.
+            Self::NameTaken { .. } => {
                 details.insert("refusalCode".to_string(), json!("name_taken"));
-                if !key_columns.is_empty() {
-                    details.insert("keyColumns".to_string(), json!(key_columns));
-                }
-                if let Some(c) = constraint {
-                    details.insert("constraint".to_string(), json!(c));
-                }
             }
-            Self::ValueTaken {
-                key_columns,
-                constraint,
-                ..
-            } => {
+            Self::ValueTaken { field, .. } => {
                 details.insert("refusalCode".to_string(), json!("value_taken"));
-                if !key_columns.is_empty() {
-                    details.insert("keyColumns".to_string(), json!(key_columns));
-                }
-                if let Some(c) = constraint {
-                    details.insert("constraint".to_string(), json!(c));
+                if let Some(field) = field {
+                    details.insert("field".to_string(), json!(field));
                 }
             }
             _ => {}
@@ -657,6 +647,7 @@ impl DbError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn props_plans_permissions_and_error_mappings_work() {
@@ -783,6 +774,7 @@ mod tests {
                     message: "Value taken".into(),
                     key_columns: vec!["email".into()],
                     constraint: Some("uq_email".into()),
+                    field: Some("email".into()),
                 },
                 400,
             ),
@@ -804,19 +796,39 @@ mod tests {
             let wire = err.to_wire_error(ErrorField::Message, Some("deadbeef-1234"));
             assert_eq!(wire.status, expected_status);
         }
+        // The answers Node sends (NameTakenException, ValueTakenException): the
+        // code, the field when there is one, and never the index or its columns.
         let nt_wire = DbError::NameTaken {
             message: "Name taken".into(),
-            key_columns: vec!["name".into()],
+            key_columns: vec!["projectId".into(), "name".into()],
             constraint: Some("uq_name".into()),
         }
         .to_wire_error(ErrorField::Message, None);
-        assert_eq!(nt_wire.body["refusalCode"], json!("name_taken"));
+        assert_eq!(
+            Value::Object(nt_wire.body),
+            json!({"refusalCode": "name_taken", "message": "Name taken"})
+        );
         let vt_wire = DbError::ValueTaken {
             message: "Value taken".into(),
-            key_columns: vec!["email".into()],
+            key_columns: vec!["projectId".into(), "email".into()],
             constraint: Some("uq_email".into()),
+            field: Some("email".into()),
+        }
+        .to_wire_error(ErrorField::Error, None);
+        assert_eq!(
+            Value::Object(vt_wire.body),
+            json!({"refusalCode": "value_taken", "field": "email", "error": "Value taken"})
+        );
+        let several_wire = DbError::ValueTaken {
+            message: "Values taken".into(),
+            key_columns: vec!["a".into(), "b".into()],
+            constraint: None,
+            field: None,
         }
         .to_wire_error(ErrorField::Message, None);
-        assert_eq!(vt_wire.body["refusalCode"], json!("value_taken"));
+        assert_eq!(
+            Value::Object(several_wire.body),
+            json!({"refusalCode": "value_taken", "message": "Values taken"})
+        );
     }
 }

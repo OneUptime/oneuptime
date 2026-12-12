@@ -207,6 +207,7 @@ impl PostgresErrorTranslator {
                 ),
                 key_columns,
                 constraint: info.constraint.clone(),
+                field: None,
             }
         }
     }
