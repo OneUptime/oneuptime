@@ -8,8 +8,8 @@ use ou_domain_core::monitors_probes::{
     MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE, MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
 };
 use ou_domain_core::{
-    CoreDomainConfig, CoreStore, DomainError, MonitorRecord, MonitorStatusTimelineRow,
-    MonitorTemplateChangeRecord, MonitorTemplateRecord,
+    CoreDomainConfig, CoreStore, DomainError, MonitorGroupRecord, MonitorRecord,
+    MonitorStatusTimelineRow, MonitorTemplateChangeRecord, MonitorTemplateRecord,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -33,6 +33,10 @@ const STOPPED_CHANGE: &str = "24000000-0000-4000-8000-000000000002";
 const OTHER_TEMPLATES_CHANGE: &str = "24000000-0000-4000-8000-000000000003";
 const FOREIGN_CHANGE: &str = "24000000-0000-4000-8000-000000000009";
 const RULE: &str = "25000000-0000-4000-8000-000000000001";
+
+const GROUP: &str = "22000000-0000-4000-8000-000000000001";
+const EMPTY_GROUP: &str = "22000000-0000-4000-8000-000000000002";
+const FOREIGN_GROUP: &str = "22000000-0000-4000-8000-000000000009";
 
 const OPERATIONAL: &str = "5a000000-0000-4000-8000-000000000001";
 const OFFLINE: &str = "5a000000-0000-4000-8000-000000000002";
@@ -278,6 +282,49 @@ fn ids_of(list: &Value) -> Res<Vec<String>> {
                 .ok_or_else(|| "an item without an id".into())
         })
         .collect()
+}
+
+fn group(id: &str, project: &str, monitor_ids: &[&str]) -> MonitorGroupRecord {
+    MonitorGroupRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: format!("Group {id}"),
+        monitor_ids: monitor_ids.iter().map(|m| m.to_string()).collect(),
+    }
+}
+
+/// [`seed_monitors`], and `GROUP`, which names `MONITOR`, `SECOND_MONITOR`,
+/// another project's monitor and one that does not exist; `EMPTY_GROUP`,
+/// which names none; `FOREIGN_GROUP` in `OTHER_PROJECT`.
+fn seed_groups(fx: &Fixture) {
+    seed_monitors(fx);
+    fx.store.insert_monitor_group(group(
+        GROUP,
+        PROJECT,
+        &[MONITOR, SECOND_MONITOR, FOREIGN_MONITOR, MISSING],
+    ));
+    fx.store
+        .insert_monitor_group(group(EMPTY_GROUP, PROJECT, &[]));
+    fx.store
+        .insert_monitor_group(group(FOREIGN_GROUP, OTHER_PROJECT, &[FOREIGN_MONITOR]));
+}
+
+/// The refusals of a route about one monitor group, besides its gates: an
+/// id that is not a UUID, and a group of another project or none.
+async fn assert_names_a_group_of_the_project(fx: &Fixture, verb: Verb, route: &str) -> TestResult {
+    request(fx, verb, &format!("/api/monitor-group/{route}/nope"))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorGroupId.");
+    for id in [FOREIGN_GROUP, MISSING] {
+        request(fx, verb, &format!("/api/monitor-group/{route}/{id}"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
+    }
+    Ok(())
 }
 
 async fn stored_monitor(fx: &Fixture, id: &str) -> Res<MonitorRecord> {
@@ -1474,4 +1521,235 @@ async fn a_template_change_is_stopped_and_retried() -> TestResult {
     }
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &stop).await?;
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &retry).await
+}
+
+// ============================================================================
+// MonitorGroupAPI
+// ============================================================================
+
+/// The status of the group's first monitor of the project ("operational"
+/// for a group with none); Node answers the worst status of them all, which
+/// is not ported yet.
+#[tokio::test]
+async fn a_groups_current_status_is_its_first_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    fx.store.insert_monitor(MonitorRecord {
+        current_monitor_status_id: DEGRADED.to_string(),
+        ..monitor(MONITOR, PROJECT, "API", "API")
+    });
+    let uri = format!("/api/monitor-group/current-status/{GROUP}");
+    let reply = fx.post(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": GROUP, "currentStatusId": DEGRADED, "monitorCount": 2 })
+    );
+    let reply = fx
+        .post(&format!("/api/monitor-group/current-status/{EMPTY_GROUP}"))
+        .as_api_key()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": EMPTY_GROUP, "currentStatusId": "operational", "monitorCount": 0 })
+    );
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "current-status").await?;
+    assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// Every status event of the group's monitors, oldest first.
+#[tokio::test]
+async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let t0 = fx.now_ms();
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("m1", OPERATIONAL, true, t0, Some(t0 + 2 * MINUTE)),
+                event("m2", OFFLINE, false, t0 + 2 * MINUTE, None),
+            ],
+        )
+        .await?;
+    fx.store
+        .save_monitor_timeline(
+            SECOND_MONITOR,
+            vec![MonitorStatusTimelineRow {
+                monitor_id: SECOND_MONITOR.to_string(),
+                ..event("s1", DEGRADED, false, t0 + MINUTE, None)
+            }],
+        )
+        .await?;
+    fx.store
+        .save_monitor_timeline(FOREIGN_MONITOR, vec![event("f1", OFFLINE, false, t0, None)])
+        .await?;
+    let uri = format!("/api/monitor-group/timeline/{GROUP}");
+    let reply = fx.post(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["monitorGroupId"], GROUP);
+    assert_eq!(ids_of(&reply.json["timeline"])?, ["m1", "s1", "m2"]);
+    assert_eq!(
+        reply.json["timeline"][1],
+        json!({
+            "id": "s1",
+            "projectId": PROJECT,
+            "monitorId": SECOND_MONITOR,
+            "monitorStatusId": DEGRADED,
+            "isOperational": false,
+            "isMonitoringOff": false,
+            "startsAtMs": t0 + MINUTE,
+            "endsAtMs": null,
+            "stateChangeLog": null,
+        })
+    );
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "timeline").await?;
+    assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// How many of the group's monitors are checked, and how many are not.
+#[tokio::test]
+async fn a_groups_monitoring_summary_counts_monitors_on_and_off() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let uri = format!("/api/monitor-group/monitoring-summary/{GROUP}");
+    let reply = fx.post(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": GROUP, "total": 2, "monitoringOn": 1, "monitoringOff": 1 })
+    );
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "monitoring-summary").await?;
+    assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// The group's uptime adds up its monitors' time over the thirty days to
+/// now, or over `startMs`..`endMs`; with nothing monitored it is 100%.
+#[tokio::test]
+async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let t = fx.now_ms();
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("m1", OPERATIONAL, true, t - 40 * DAY, Some(t - 15 * DAY)),
+                event("m2", OFFLINE, false, t - 15 * DAY, None),
+            ],
+        )
+        .await?;
+    fx.store
+        .save_monitor_timeline(
+            SECOND_MONITOR,
+            vec![MonitorStatusTimelineRow {
+                monitor_id: SECOND_MONITOR.to_string(),
+                is_monitoring_off: true,
+                ..event("s1", OFFLINE, false, t - 40 * DAY, None)
+            }],
+        )
+        .await?;
+    let uri = format!("/api/monitor-group/uptime-summary/{GROUP}");
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorGroupId": GROUP,
+            "monitoredMs": 30 * DAY,
+            "operationalMs": 15 * DAY,
+            "monitoringOffMs": 30 * DAY,
+            "uptimePercentage": 50.0,
+        })
+    );
+    let reply = fx
+        .get(&format!(
+            "{uri}?startMs={}&endMs={}",
+            t - 16 * DAY,
+            t - 12 * DAY
+        ))
+        .as_api_key()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorGroupId": GROUP,
+            "monitoredMs": 4 * DAY,
+            "operationalMs": DAY,
+            "monitoringOffMs": 4 * DAY,
+            "uptimePercentage": 25.0,
+        })
+    );
+    let reply = fx
+        .get(&format!(
+            "/api/monitor-group/uptime-summary/{EMPTY_GROUP}?startMs=x&endMs=y"
+        ))
+        .as_member()
+        .send()
+        .await?;
+    assert_eq!(
+        reply.json,
+        json!({
+            "monitorGroupId": EMPTY_GROUP,
+            "monitoredMs": 0,
+            "operationalMs": 0,
+            "monitoringOffMs": 0,
+            "uptimePercentage": 100.0,
+        })
+    );
+    assert_names_a_group_of_the_project(&fx, Verb::Get, "uptime-summary").await?;
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// Turning monitoring off marks it on the timeline of each of the group's
+/// monitors that was on, with the status it had; the others are left.
+#[tokio::test]
+async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let t0 = fx.now_ms();
+    MonitorStatusTimelineEngine::record_status_change(&fx.state, change(OPERATIONAL, true, t0))
+        .await?;
+    fx.advance_ms(MINUTE as u64);
+
+    let uri = format!("/api/monitor-group/turn-monitoring-off/{GROUP}");
+    let reply = fx.post(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorGroupId": GROUP, "isMonitoringOff": true, "switchedMonitors": 1 })
+    );
+    assert_eq!(
+        without_ids(timeline(&fx, MONITOR).await?)?,
+        json!([
+            {
+                "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
+                "isOperational": true, "isMonitoringOff": false,
+                "startsAtMs": t0, "endsAtMs": t0 + MINUTE, "stateChangeLog": null,
+            },
+            {
+                "projectId": PROJECT, "monitorId": MONITOR, "monitorStatusId": OPERATIONAL,
+                "isOperational": true, "isMonitoringOff": true,
+                "startsAtMs": t0 + MINUTE, "endsAtMs": null, "stateChangeLog": null,
+            },
+        ])
+    );
+    assert!(stored_monitor(&fx, MONITOR).await?.is_monitoring_off);
+    assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
+
+    let reply = fx.post(&uri).as_api_key().send().await?;
+    assert_eq!(reply.json["switchedMonitors"], 0);
+    assert_eq!(timeline(&fx, MONITOR).await?.len(), 2);
+
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "turn-monitoring-off").await?;
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await?;
+    assert_names_a_group_of_the_project(&fx, Verb::Post, "turn-monitoring-on").await?;
+    assert_needs_a_writing_project_principal(
+        &fx,
+        Verb::Post,
+        &format!("/api/monitor-group/turn-monitoring-on/{GROUP}"),
+    )
+    .await
 }
