@@ -31,12 +31,16 @@ fn character_wider_than_the_limit_still_moves_the_cut_on() {
 
 #[test]
 fn rows_whose_next_line_is_no_delimiter_row_are_not_a_table() {
-    assert_eq!(convert_markdown_tables_for_slack("a | b\nc | d"), "a | b\nc | d");
+    assert_eq!(
+        convert_markdown_tables_for_slack("a | b\nc | d"),
+        "a | b\nc | d"
+    );
 }
 
 #[test]
 fn cell_ending_in_a_backslash_keeps_it() {
-    let converted = convert_markdown_tables_for_slack("| Name | Path |\n| --- | --- |\n| api | C:\\|");
+    let converted =
+        convert_markdown_tables_for_slack("| Name | Path |\n| --- | --- |\n| api | C:\\|");
     assert_eq!(converted, "**Name:** api\n**Path:** C:\\");
 }
 

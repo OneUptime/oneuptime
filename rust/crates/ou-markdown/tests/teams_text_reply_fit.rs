@@ -7,7 +7,10 @@ use ou_markdown::MicrosoftTeamsMessageSize;
 
 #[test]
 fn text_reply_that_fits_is_returned_as_it_is() {
-    assert_eq!(MicrosoftTeamsMessageSize::fit_text_to_budget("fits", 20, None), "fits");
+    assert_eq!(
+        MicrosoftTeamsMessageSize::fit_text_to_budget("fits", 20, None),
+        "fits"
+    );
 }
 
 #[test]
@@ -24,7 +27,10 @@ fn text_reply_is_cut_at_a_line_break_in_the_first_half_too() {
     // Node keeps the lines that fit wherever the last line break is: not
     // cutToLength's second-half rule.
     let text = format!("a\n{}", "b".repeat(1_000));
-    assert_eq!(MicrosoftTeamsMessageSize::fit_text_to_budget(&text, 200, Some("!")), "a!");
+    assert_eq!(
+        MicrosoftTeamsMessageSize::fit_text_to_budget(&text, 200, Some("!")),
+        "a!"
+    );
 }
 
 #[test]

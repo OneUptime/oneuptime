@@ -52,7 +52,10 @@ fn markdown_text_still_over_the_budget_after_a_cut_is_cut_again() {
 #[test]
 fn card_that_fits_is_returned_as_it_is() {
     let card = json!({ "type": "AdaptiveCard", "body": [{ "type": "TextBlock", "text": "hi" }] });
-    assert_eq!(MicrosoftTeamsMessageSize::fit_adaptive_card(&card, 1_000), card);
+    assert_eq!(
+        MicrosoftTeamsMessageSize::fit_adaptive_card(&card, 1_000),
+        card
+    );
 }
 
 #[test]
@@ -61,7 +64,10 @@ fn card_with_no_text_block_is_returned_as_it_is() {
         "type": "AdaptiveCard",
         "body": [{ "type": "FactSet", "facts": [{ "title": "a", "value": "v".repeat(5_000) }] }]
     });
-    assert_eq!(MicrosoftTeamsMessageSize::fit_adaptive_card(&card, 1_000), card);
+    assert_eq!(
+        MicrosoftTeamsMessageSize::fit_adaptive_card(&card, 1_000),
+        card
+    );
 }
 
 #[test]

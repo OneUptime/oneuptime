@@ -34,9 +34,12 @@ fn text_still_over_the_budget_after_a_cut_is_cut_again() {
     // Quotes take two bytes each in JSON: cut in proportion to its length,
     // the text is still over the budget, and is cut shorter.
     let text = format!("{}{}", "\"".repeat(200), "a".repeat(800));
-    let fitted = fit_texts_to_budget(&[text], 600, |t, _| json_utf8_bytes(t), |_| {
-        TRUNCATED_NAME_NOTE
-    });
+    let fitted = fit_texts_to_budget(
+        &[text],
+        600,
+        |t, _| json_utf8_bytes(t),
+        |_| TRUNCATED_NAME_NOTE,
+    );
     assert_eq!(
         fitted,
         vec![format!("{}{}…", "\"".repeat(200), "a".repeat(170))]
@@ -60,7 +63,10 @@ fn push_body_ends_with_the_note_and_title_with_an_ellipsis() {
 fn push_title_is_cut_even_when_it_reads_as_an_address() {
     // Node never leaves the title or the body out of the texts it cuts: only
     // an address in the notification's data is kept whole.
-    let fitted = fit_push_texts(&[format!("/{}", "t".repeat(3_000)), "body".to_owned()], 1_000);
+    let fitted = fit_push_texts(
+        &[format!("/{}", "t".repeat(3_000)), "body".to_owned()],
+        1_000,
+    );
     assert_eq!(
         fitted,
         vec![format!("/{}…", "t".repeat(891)), "body".to_owned()]
