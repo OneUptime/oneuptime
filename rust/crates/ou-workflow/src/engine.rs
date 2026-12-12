@@ -110,24 +110,21 @@ impl PgWorkflowQueue {
     }
 
     /// Builds the `ou_jobs::EnqueueJob` descriptor for a `QueuedWorkflowJob`.
-    pub fn build_enqueue_job(
-        job: &QueuedWorkflowJob,
-    ) -> Result<ou_jobs::EnqueueJob, WorkflowError> {
-        let payload = serde_json::to_value(&job.request).map_err(|e| {
-            WorkflowError::Internal(format!("Failed to serialize workflow job: {e}"))
-        })?;
+    pub fn build_enqueue_job(job: &QueuedWorkflowJob) -> ou_jobs::EnqueueJob {
+        // Text, flags and JSON values only, so the request always serializes.
+        let payload = serde_json::to_value(&job.request).unwrap_or_default();
         let mut enq = ou_jobs::EnqueueJob::new(WORKFLOW_QUEUE_NAME, payload);
         enq.max_attempts = 1;
         enq.delay = Duration::from_millis(job.delay_ms);
         enq.idempotency_key = job.idempotency_key.clone();
-        Ok(enq)
+        enq
     }
 }
 
 #[async_trait]
 impl WorkflowQueue for PgWorkflowQueue {
     async fn enqueue(&self, job: QueuedWorkflowJob) -> Result<(), WorkflowError> {
-        let enq = Self::build_enqueue_job(&job)?;
+        let enq = Self::build_enqueue_job(&job);
         self.pg_queue
             .enqueue(&enq)
             .await

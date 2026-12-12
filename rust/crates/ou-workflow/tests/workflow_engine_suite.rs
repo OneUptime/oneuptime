@@ -15,6 +15,7 @@ use ou_workflow::{
     WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStore,
     WorkflowVariable,
 };
+use ou_workflow::{PgWorkflowQueue, QueuedWorkflowJob, WorkflowQueue, WORKFLOW_QUEUE_NAME};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -541,5 +542,46 @@ async fn a_step_two_branches_lead_to_runs_once() -> TestResult {
         (log.workflow_status, steps(&log)),
         (WorkflowStatus::Success, vec!["t", "a", "s", "c"])
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> TestResult {
+    let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+    let jobs = ou_jobs::PgJobQueue::new(db.connect().await?);
+    let queue = PgWorkflowQueue::new(jobs.clone());
+    let mut run = request("queued");
+    run.data = json!({ "from": "webhook" });
+    let job = QueuedWorkflowJob {
+        request: run,
+        delay_ms: 0,
+        idempotency_key: Some("run-1".to_string()),
+    };
+
+    // Without the queue's table the job cannot be written, and says so.
+    let refused = queue
+        .enqueue(job.clone())
+        .await
+        .map_err(|err| err.to_string());
+    let reason = refused.err().unwrap_or_default();
+    assert!(
+        reason.starts_with("Failed to enqueue workflow job: "),
+        "{reason}"
+    );
+
+    jobs.ensure_schema().await?;
+    queue.enqueue(job.clone()).await?;
+    // The same key again while the first waits: still one job.
+    queue.enqueue(job.clone()).await?;
+    let lease = Duration::from_secs(30);
+    let claimed = jobs
+        .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
+        .await?;
+    let claimed = claimed.map(|claimed| (claimed.payload, claimed.max_attempts));
+    assert_eq!(claimed, Some((serde_json::to_value(&job.request)?, 1)));
+    let next = jobs
+        .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
+        .await?;
+    assert!(next.is_none());
     Ok(())
 }

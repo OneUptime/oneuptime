@@ -661,7 +661,7 @@ async fn durable_sleep_and_request_approval_suspend_resume_without_persisting_se
     let delayed_job = queue.pop_front().ok_or("missing delayed sleep job")?;
     assert_eq!(delayed_job.delay_ms, 10_000);
     // Also verify PgWorkflowQueue job builder uses "Workflow" queue and max_attempts = 1
-    let pg_enq = PgWorkflowQueue::build_enqueue_job(&delayed_job)?;
+    let pg_enq = PgWorkflowQueue::build_enqueue_job(&delayed_job);
     assert_eq!(pg_enq.queue, WORKFLOW_QUEUE_NAME);
     assert_eq!(pg_enq.max_attempts, 1);
 
