@@ -1156,8 +1156,9 @@ pub async fn poll_snmp_get(
 }
 
 /// Sends `packet` to `target` and waits up to `timeout` for the reply to `request_id`.
-/// Datagrams from other sources and replies to other requests are ignored. `Err` carries
-/// the failure cause and whether it was a timeout.
+/// Replies to other requests are ignored. As in net-snmp, the reply may come from any
+/// address: an agent polled on a virtual or multi-homed address can answer from another.
+/// `Err` carries the failure cause and whether it was a timeout.
 async fn exchange_snmp_request(
     target: SocketAddr,
     packet: &[u8],
@@ -1174,13 +1175,10 @@ async fn exchange_snmp_request(
     let deadline = tokio::time::Instant::now() + timeout;
     let mut buf = vec![0u8; 65535];
     loop {
-        let (len, from) = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf))
+        let len = tokio::time::timeout_at(deadline, sock.recv(&mut buf))
             .await
             .map_err(|_| (format!("SNMP poll to {target} timed out"), true))?
             .map_err(udp_failure("recv"))?;
-        if from != target {
-            continue;
-        }
         let msg = decode_snmp_message(&buf[..len]).map_err(|e| (e.to_string(), false))?;
         if msg.request_id == request_id {
             return Ok(msg);
@@ -2031,9 +2029,13 @@ mod tests {
         )
     }
 
+    fn sys_descr_response(request_id: i64, text: &[u8]) -> Result<Vec<u8>, SnmpError> {
+        let descr = SnmpValue::OctetString(text.to_vec());
+        get_response(request_id, 0, 0, &[vb(SYS_DESCR, descr)])
+    }
+
     fn sys_descr_reply(request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
-        let descr = SnmpValue::OctetString(b"OneUptime Mock Agent".to_vec());
-        get_response(request.request_id, 0, 0, &[vb(SYS_DESCR, descr)])
+        sys_descr_response(request.request_id, b"OneUptime Mock Agent")
     }
 
     fn if_number_reply(request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
@@ -2121,36 +2123,60 @@ mod tests {
         Ok(())
     }
 
-    /// Answers one request after a forged reply from another socket and a reply to another
-    /// request.
-    async fn serve_snmp_after_noise(agent: UdpSocket) -> TestResult {
+    /// Answers one request with a reply to another request, then with the real reply.
+    async fn serve_snmp_after_a_stale_reply(agent: UdpSocket) -> TestResult {
         let mut buf = [0u8; 2048];
         let (len, peer) = agent.recv_from(&mut buf).await?;
         let id = decode_snmp_message(&buf[..len])?.request_id;
-        let descr = |text: &[u8]| [vb(SYS_DESCR, SnmpValue::OctetString(text.to_vec()))];
-        let stranger = UdpSocket::bind("127.0.0.1:0").await?;
-        stranger
-            .send_to(&get_response(id, 0, 0, &descr(b"forged"))?, peer)
+        agent
+            .send_to(&sys_descr_response(id + 1, b"stale")?, peer)
             .await?;
         agent
-            .send_to(&get_response(id + 1, 0, 0, &descr(b"stale"))?, peer)
-            .await?;
-        agent
-            .send_to(&get_response(id, 0, 0, &descr(b"real"))?, peer)
+            .send_to(&sys_descr_response(id, b"real")?, peer)
             .await?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn poll_ignores_forged_and_stale_datagrams() -> TestResult {
+    async fn poll_ignores_replies_to_other_requests() -> TestResult {
         let agent = UdpSocket::bind("127.0.0.1:0").await?;
         let addr = agent.local_addr()?;
-        let server = tokio::spawn(serve_snmp_after_noise(agent));
+        let server = tokio::spawn(serve_snmp_after_a_stale_reply(agent));
 
         let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
 
         server.await??;
-        // Regression: the first datagram from anywhere used to be taken as the answer.
+        // Regression: the first datagram used to be taken as the answer.
+        assert_eq!(
+            res.system_info.and_then(|s| s.sys_descr).as_deref(),
+            Some("real")
+        );
+        Ok(())
+    }
+
+    /// Receives one request and answers it from another address, as a firewall cluster
+    /// polled on its virtual IP or a multi-homed agent does.
+    async fn serve_snmp_from_another_address(agent: UdpSocket) -> TestResult {
+        let mut buf = [0u8; 2048];
+        let (len, peer) = agent.recv_from(&mut buf).await?;
+        let id = decode_snmp_message(&buf[..len])?.request_id;
+        let other_interface = UdpSocket::bind("127.0.0.2:0").await?;
+        other_interface
+            .send_to(&sys_descr_response(id, b"real")?, peer)
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poll_accepts_the_reply_from_another_address() -> TestResult {
+        let agent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = agent.local_addr()?;
+        let server = tokio::spawn(serve_snmp_from_another_address(agent));
+
+        let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+
+        server.await??;
+        assert!(res.is_online, "{}", res.failure_cause);
         assert_eq!(
             res.system_info.and_then(|s| s.sys_descr).as_deref(),
             Some("real")
