@@ -68,8 +68,8 @@ pub enum Stmt {
     },
     /// `for (const x of iterable) body` or `for (const k in obj) body`.
     ForIter {
-        /// Loop binding name.
-        binding: String,
+        /// What each item is bound to: a name, or a pattern taking it apart.
+        binding: BindingPattern,
         /// `true` for `for..of`, `false` for `for..in`.
         is_of: bool,
         /// Target expression.

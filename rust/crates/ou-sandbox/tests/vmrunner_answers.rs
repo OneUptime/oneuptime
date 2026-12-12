@@ -1488,6 +1488,60 @@ async fn operators_and_urls_answer_as_in_vmrunner() -> Result<(), serde_json::Er
     .await
 }
 
+/// Loops whose heads take their items apart, and what V8 calls an item it
+/// cannot take apart.
+#[tokio::test]
+async fn loops_take_their_items_apart_as_in_vmrunner() -> Result<(), serde_json::Error> {
+    check(&[
+        (
+            r#"const out = []; for (const [a, b] of [[1, 2], [3, 4]]) out.push(a + b); return out;"#,
+            r#"{"returned":true,"ret":[3,7],"logs":[]}"#,
+        ),
+        (
+            r#"const out = []; for (const { a, b } of [{ a: 1, b: 2 }]) out.push(a + b); return out;"#,
+            r#"{"returned":true,"ret":[3],"logs":[]}"#,
+        ),
+        (
+            r#"const out = []; for (let [a, b] of [[1, 2]]) out.push(a * b); return out;"#,
+            r#"{"returned":true,"ret":[2],"logs":[]}"#,
+        ),
+        (
+            r#"const out = []; for (const [k, v] of Object.entries({ x: 1, y: 2 })) out.push(k + v); return out;"#,
+            r#"{"returned":true,"ret":["x1","y2"],"logs":[]}"#,
+        ),
+        (
+            r#"const out = []; for (const x of [1, 2]) out.push(x); return out;"#,
+            r#"{"returned":true,"ret":[1,2],"logs":[]}"#,
+        ),
+        (
+            r#"const out = []; for (const [a, b] in { p: 1 }) out.push(a); return out;"#,
+            r#"{"returned":true,"ret":["p"],"logs":[]}"#,
+        ),
+        (
+            r#"const t = [() => { for (const { a } of [null]) {} }, () => { for (const { a } of [undefined]) {} }, () => { for (const [a] of [null]) {} }, () => { for (const [a] of [5]) {} }, () => { for (const {} of [null]) {} }, () => { const x = [null]; for (const { a } of x) {} }, () => { for (const { a } in { p: 1 }) { return a; } }, () => { for (const [a, b] in { pq: 1 }) { return [a, b]; } }];
+return t.map((f) => { try { return f() ?? 'ok'; } catch (e) { return e.name + ': ' + e.message; } });"#,
+            r#"{"returned":true,"ret":["TypeError: Cannot destructure property 'a' of '.for' as it is null.","TypeError: Cannot destructure property 'a' of '.for' as it is undefined.","TypeError: .for is not iterable","TypeError: .for is not iterable","TypeError: Cannot destructure '.for' as it is null.","TypeError: Cannot destructure property 'a' of '.for' as it is null.","ok",["p","q"]],"logs":[]}"#,
+        ),
+        (
+            r#"const out = []; for (const { a, b: c } of [{ a: 1, b: 2 }, { a: 3 }]) out.push([a, c]); return out;"#,
+            r#"{"returned":true,"ret":[[1,2],[3,null]],"logs":[]}"#,
+        ),
+        (
+            r#"const out = []; for (const [a, b] of ['xy', 'z']) out.push([a, b]); return out;"#,
+            r#"{"returned":true,"ret":[["x","y"],["z",null]],"logs":[]}"#,
+        ),
+        (
+            r#"const out = []; for (const [a] of [[1], [2]]) { if (a === 2) break; out.push(a); } return out;"#,
+            r#"{"returned":true,"ret":[1],"logs":[]}"#,
+        ),
+        (
+            r#"const fs = []; for (const [a] of [[1], [2]]) fs.push(() => a); return fs.map((f) => f());"#,
+            r#"{"returned":true,"ret":[1,2],"logs":[]}"#,
+        ),
+    ])
+    .await
+}
+
 /// A function the script wrote, or one of VMRunner's shim, prints in
 /// VMRunner as its source (`() => 1`, `async function sandboxSleep(ms...`),
 /// which the interpreter does not keep: here it prints as `[Function]`. The

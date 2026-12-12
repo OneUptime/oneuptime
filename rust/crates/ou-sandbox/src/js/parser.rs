@@ -424,33 +424,43 @@ impl Parser {
         Ok(Stmt::While { cond, body })
     }
 
+    /// The rest of `for (const <binding> of/in target) body`, from `of` or
+    /// `in` on.
+    fn parse_for_iteration(&mut self, binding: BindingPattern) -> Result<Stmt, SandboxError> {
+        let is_of = matches!(self.bump(), TokenKind::Of);
+        let target = if is_of {
+            self.parse_assignment()?
+        } else {
+            self.parse_expr()?
+        };
+        self.expect(&TokenKind::RParen)?;
+        let body = Box::new(self.parse_loop_body()?);
+        Ok(Stmt::ForIter {
+            binding,
+            is_of,
+            target,
+            body,
+        })
+    }
+
     fn parse_for(&mut self) -> Result<Stmt, SandboxError> {
         self.expect(&TokenKind::For)?;
         self.expect(&TokenKind::LParen)?;
 
-        // Detect `for (const/let/var x of/in target)`
+        // `for (const/let/var <name or pattern> of/in target)`; anything else
+        // is read again as the start of a three-part loop.
         if matches!(
             self.peek(),
             TokenKind::Const | TokenKind::Let | TokenKind::Var
-        ) && matches!(self.peek_at(1), TokenKind::Ident(_))
-            && matches!(self.peek_at(2), TokenKind::Of | TokenKind::In)
-        {
+        ) {
+            let start = self.pos;
             self.bump();
-            let binding = self.expect_ident()?;
-            let is_of = matches!(self.bump(), TokenKind::Of);
-            let target = if is_of {
-                self.parse_assignment()?
-            } else {
-                self.parse_expr()?
-            };
-            self.expect(&TokenKind::RParen)?;
-            let body = Box::new(self.parse_loop_body()?);
-            return Ok(Stmt::ForIter {
-                binding,
-                is_of,
-                target,
-                body,
-            });
+            let binding = self.parse_binding_pattern().ok();
+            let iterates = matches!(self.peek(), TokenKind::Of | TokenKind::In);
+            if let (Some(binding), true) = (binding, iterates) {
+                return self.parse_for_iteration(binding);
+            }
+            self.pos = start;
         }
 
         let init = if self.eat(&TokenKind::Semi) {

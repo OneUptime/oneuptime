@@ -489,10 +489,12 @@ impl Evaluator {
                             }
                         }
                     };
+                    // V8 names the item it takes apart `.for`.
+                    let item_name = Expr::Ident(".for".to_string());
                     for item in items {
                         self.host.check_budget(1)?;
                         let iter_env = EnvFrame::child(Arc::clone(&env));
-                        EnvFrame::define(&iter_env, binding.clone(), item)?;
+                        self.bind_pattern(binding, item, Some(&item_name), &iter_env)?;
                         match self.exec_stmt(body, iter_env, depth + 1).await? {
                             ControlFlow::None | ControlFlow::Continue => {}
                             ControlFlow::Break => break,
