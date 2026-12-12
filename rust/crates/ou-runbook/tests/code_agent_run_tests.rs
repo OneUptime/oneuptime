@@ -4,11 +4,11 @@
 use async_trait::async_trait;
 use ou_runbook::{
     CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
-    LlmCompletionResponse, LlmMessage, LlmToolDefinition, OpenPullRequestRequest,
+    LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition, OpenPullRequestRequest,
     RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
 };
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -112,5 +112,57 @@ async fn build_verification_runs_with_the_runners_environment() -> TestResult {
         .build_verification
         .ok_or("no build verification ran")?;
     assert!(report.passed, "{}", report.output);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_telemetry_tool_answers_through_the_server() -> TestResult {
+    let server = ScriptedServer::replying([LlmCompletionResponse {
+        content: "Looking at production.".to_string(),
+        tool_calls: vec![
+            LlmToolCall {
+                id: "t1".to_string(),
+                name: "get_recent_logs".to_string(),
+                arguments: json!({ "service": "api" }),
+            },
+            LlmToolCall {
+                id: "t2".to_string(),
+                name: "get_broken_metric".to_string(),
+                arguments: json!({}),
+            },
+        ],
+    }]);
+    let workspace = TempDir::new()?;
+    // A blank setup command is no step to run.
+    let ctx = CodeFixTaskContext {
+        setup_command: Some("  ".to_string()),
+        ..context(CodeFixTaskType::FixException)
+    };
+    let outcome = agent(server.clone())
+        .run(&ctx, workspace.path(), "oneuptime/fix", false)
+        .await?;
+    let answers: Vec<String> = server
+        .sent
+        .lock()
+        .get(1)
+        .map(|turn| {
+            turn.iter()
+                .filter(|message| message.role == "tool")
+                .map(|message| message.content.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        answers,
+        [
+            "get_recent_logs {\"service\":\"api\"}",
+            "backend API error: metrics are down"
+        ]
+    );
+    let report = outcome
+        .build_verification
+        .ok_or("no build verification ran")?;
+    assert!(report.passed);
+    assert_eq!(report.output, "");
     Ok(())
 }

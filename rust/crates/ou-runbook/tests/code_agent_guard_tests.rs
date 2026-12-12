@@ -45,3 +45,67 @@ fn a_refusal_tells_the_model_what_to_do_instead() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn only_a_git_command_that_changes_the_repository_is_refused() {
+    for allowed in [
+        "git status",
+        "; git log",
+        "echo hi;",
+        "echo hi; ; ls",
+        "GIT_DIR=x",
+        "git --version",
+        "git --no-pager log -p",
+        "git -C sub status",
+        "FOO=1 BAR=2 git diff",
+    ] {
+        assert!(!refused(allowed), "{allowed}");
+    }
+    for blocked in [
+        "FOO=1 git push",
+        "git -C sub -c user.name=x --no-pager commit -m wip",
+    ] {
+        assert!(refused(blocked), "{blocked}");
+    }
+}
+
+#[test]
+fn a_workspace_that_is_not_there_is_refused() {
+    let refusal = CodeAgentWorkspaceGuard::new("/nonexistent/workspace").err();
+    assert!(
+        matches!(&refusal, Some(CodeAgentError::WorkspaceRefused(message)) if message.starts_with("invalid workspace root: ")),
+        "{refusal:?}"
+    );
+}
+
+#[test]
+fn an_entry_to_delete_or_move_is_found_where_it_lies() -> TestResult {
+    let dir = tempfile::TempDir::new()?;
+    std::fs::write(dir.path().join("top.txt"), "x")?;
+    std::fs::create_dir(dir.path().join("src"))?;
+    let guard = CodeAgentWorkspaceGuard::new(dir.path())?;
+    let top = guard.resolve_entry("top.txt")?;
+    assert_eq!(top.relative_path, std::path::Path::new("top.txt"));
+    assert_eq!(top.absolute_path, guard.root().join("top.txt"));
+    let nested = guard.resolve_entry("src/../src/new.txt")?;
+    assert_eq!(nested.relative_path, std::path::Path::new("src/new.txt"));
+    assert_eq!(
+        guard.resolve_entry(".").err(),
+        Some(CodeAgentError::WorkspaceRefused(
+            "Cannot delete or move the workspace root itself: .".to_string()
+        ))
+    );
+    assert_eq!(
+        guard.resolve_entry(".git/config").err(),
+        Some(CodeAgentError::WorkspaceRefused(
+            "Refused: .git/config is inside repository git metadata (.git)".to_string()
+        ))
+    );
+    // A path through a file is no path.
+    let through_a_file = guard.resolve_for_read("top.txt/inner.txt").err();
+    assert!(
+        matches!(&through_a_file, Some(CodeAgentError::Io(message)) if message.starts_with("Not a directory")),
+        "{through_a_file:?}"
+    );
+    Ok(())
+}

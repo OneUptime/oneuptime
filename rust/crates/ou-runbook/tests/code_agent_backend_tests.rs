@@ -361,3 +361,19 @@ async fn a_redirect_off_the_server_fails_the_call_and_says_where_it_pointed() ->
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_server_that_cannot_be_reached_fails_the_call() -> TestResult {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    drop(listener);
+    let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
+    let error = error_of(client.alive()).await?;
+    assert!(
+        error.starts_with(
+            "backend API error: POST /api/ai-agent/alive failed: error sending request"
+        ),
+        "{error}"
+    );
+    Ok(())
+}

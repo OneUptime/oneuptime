@@ -3,7 +3,7 @@
 
 use ou_runbook::{
     CodeAgentError, RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult,
-    SandboxRuntimeMode, SecretRedactor,
+    SandboxRuntimeMode, SecretRedactor, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -217,4 +217,148 @@ async fn the_container_engine_runs_without_the_runners_own_settings() -> TestRes
         "--version key= probe=visible\nrun key= probe=visible\nrm key= probe=visible\n"
     );
     Ok(())
+}
+
+/// A container engine at `dir/name` running `script` (a POSIX shell script body).
+fn fake_engine(dir: &Path, name: &str, script: &str) -> Result<String, std::io::Error> {
+    let engine = dir.join(name);
+    fs::write(&engine, format!("#!/bin/sh\n{script}\n"))?;
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755))?;
+    Ok(engine.display().to_string())
+}
+
+fn container(mode: SandboxRuntimeMode, engine: String) -> RunnerSandboxDriver {
+    RunnerSandboxDriver::new(RunnerSandboxConfig {
+        mode,
+        engine_binary: Some(engine),
+        ..RunnerSandboxConfig::default()
+    })
+}
+
+#[tokio::test]
+async fn the_sandbox_is_checked_before_a_runner_starts() -> TestResult {
+    let dir = TempDir::new()?;
+    let refused = Some(CodeAgentError::SandboxRefused(
+        UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
+    ));
+    assert_eq!(
+        RunnerSandboxDriver::new(RunnerSandboxConfig::default())
+            .verify()
+            .await?,
+        "host (self-hosted project runner)"
+    );
+    let global_host = RunnerSandboxDriver::new(RunnerSandboxConfig {
+        require_isolated_sandbox: true,
+        ..RunnerSandboxConfig::default()
+    });
+    assert_eq!(global_host.verify().await.err(), refused);
+    // A container run as root is refused before the engine is asked anything.
+    let as_root = RunnerSandboxDriver::new(RunnerSandboxConfig {
+        mode: SandboxRuntimeMode::Docker,
+        user: "root".to_string(),
+        ..RunnerSandboxConfig::default()
+    });
+    assert!(matches!(
+        as_root.verify().await,
+        Err(CodeAgentError::SandboxRefused(_))
+    ));
+    let missing = "/nonexistent/engine".to_string();
+    assert_eq!(
+        container(SandboxRuntimeMode::Docker, missing.clone())
+            .verify()
+            .await
+            .err(),
+        Some(CodeAgentError::SandboxRefused(format!(
+            "sandbox runtime `{missing}` is unavailable: No such file or directory (os error 2)"
+        )))
+    );
+    let broken = fake_engine(dir.path(), "broken", "exit 3")?;
+    assert_eq!(
+        container(SandboxRuntimeMode::Docker, broken.clone())
+            .verify()
+            .await
+            .err(),
+        Some(CodeAgentError::SandboxRefused(format!(
+            "sandbox runtime `{broken} --version` failed with status exit status: 3"
+        )))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_the_sandbox_cannot_run_is_an_error() -> TestResult {
+    let dir = TempDir::new()?;
+    let global_host = RunnerSandboxDriver::new(RunnerSandboxConfig {
+        require_isolated_sandbox: true,
+        ..RunnerSandboxConfig::default()
+    });
+    assert_eq!(
+        run(&global_host, dir.path(), "npm test", Duration::from_secs(5))
+            .await
+            .err(),
+        Some(CodeAgentError::SandboxRefused(
+            UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string()
+        ))
+    );
+    let engine = fake_engine(dir.path(), "engine", "exit 0")?;
+    // The host's root is no workspace to mount.
+    assert!(matches!(
+        run(
+            &container(SandboxRuntimeMode::Docker, engine),
+            Path::new("/"),
+            "npm test",
+            Duration::from_secs(5)
+        )
+        .await,
+        Err(CodeAgentError::SandboxRefused(_))
+    ));
+    assert_eq!(
+        run(
+            &container(
+                SandboxRuntimeMode::Docker,
+                "/nonexistent/engine".to_string()
+            ),
+            dir.path(),
+            "npm test",
+            Duration::from_secs(5)
+        )
+        .await
+        .err(),
+        Some(CodeAgentError::Io(
+            "failed to spawn command: No such file or directory (os error 2)".to_string()
+        ))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn output_printed_just_after_the_command_exits_is_kept() -> TestResult {
+    let dir = TempDir::new()?;
+    let result = run_on_host(
+        dir.path(),
+        "(sleep 0.3; echo late) & echo early",
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.output, "early\nlate\n");
+    Ok(())
+}
+
+#[test]
+fn a_container_gets_only_the_settings_it_is_allowed() {
+    assert_eq!(SandboxRuntimeMode::Host.default_engine_binary(), None);
+    let driver = RunnerSandboxDriver::new(RunnerSandboxConfig::default());
+    let caller: BTreeMap<String, String> = [("EDITOR", "vim"), ("LANG", "C"), ("AWS_SECRET", "x")]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    let allowed: Vec<(String, String)> = driver.filter_container_env(&caller).into_iter().collect();
+    assert_eq!(
+        allowed,
+        [
+            ("CI".to_string(), "true".to_string()),
+            ("LANG".to_string(), "C".to_string())
+        ]
+    );
 }
