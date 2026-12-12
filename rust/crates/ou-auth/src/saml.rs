@@ -1994,17 +1994,22 @@ impl SamlSingleLogout {
             ));
         }
 
-        let issuer = root
-            .direct_children_ns(SAML2_ASSERTION_NS, "Issuer")
-            .into_iter()
-            .next()
-            .ok_or_else(|| AuthError::BadData("SAML SLO message missing <Issuer>.".to_string()))?
-            .strict_plain_text()?
-            .trim()
-            .to_string();
+        // As `SamlSingleLogout.getIssuer` and `assertFromProviderToUs`: the
+        // message's one Issuer, which must be the provider's.
+        let issuers = root.direct_children_ns(SAML2_ASSERTION_NS, "Issuer");
+        if issuers.len() > 1 {
+            return Err(AuthError::BadData(
+                "The SAML sign-out message names more than one Issuer.".to_string(),
+            ));
+        }
+        let issuer = match issuers.first() {
+            Some(element) => element.strict_plain_text()?.trim().to_string(),
+            None => String::new(),
+        };
         if !is_matching_idp_issuer(&issuer, expected_issuer) {
             return Err(AuthError::BadData(
-                "SAML SLO Issuer does not match configured identity provider.".to_string(),
+                "The SAML sign-out message is not from this provider's identity provider: its Issuer does not match."
+                    .to_string(),
             ));
         }
 
@@ -2168,38 +2173,46 @@ fn describe_status_code(status_code: Option<&str>) -> &str {
         .unwrap_or("no status")
 }
 
-/// Checks exact issuer match, OR Microsoft Entra ID multi-cloud tenant GUID equivalence
-/// (`sts.windows.net/<tid>` == `login.microsoftonline.com/<tid>`).
+/// Whether `actual` is the identity provider's Issuer: `expected` exactly
+/// (whitespace around either aside, and neither blank), or, for Microsoft
+/// Entra ID, the same tenant under any of its hosts - Entra signs
+/// assertions as `https://sts.windows.net/<tenant>/` and sign-out messages
+/// as `https://login.microsoftonline.com/<tenant>/`
+/// (`SamlSingleLogout.isIdentityProviderIssuer`). Case and trailing slashes
+/// are part of an Issuer: Keycloak's realms `Acme` and `acme` are two
+/// identity providers.
 pub fn is_matching_idp_issuer(actual: &str, expected: &str) -> bool {
-    let a = actual.trim().trim_end_matches('/').to_ascii_lowercase();
-    let e = expected.trim().trim_end_matches('/').to_ascii_lowercase();
-    if a == e {
+    let issuer = actual.trim();
+    let expected = expected.trim();
+    if issuer.is_empty() || expected.is_empty() {
+        return false;
+    }
+    if issuer == expected {
         return true;
     }
-    match (extract_entra_tenant(&a), extract_entra_tenant(&e)) {
-        (Some(ta), Some(te)) => ta == te,
-        _ => false,
-    }
+    entra_tenant_of(issuer).is_some_and(|tenant| entra_tenant_of(expected) == Some(tenant))
 }
 
-fn extract_entra_tenant(issuer_lower: &str) -> Option<&str> {
-    const PREFIXES: &[&str] = &[
-        "https://sts.windows.net/",
-        "https://login.microsoftonline.com/",
-        "https://login.microsoftonline.us/",
-        "https://sts.chinacloudapi.cn/",
-        "https://login.partner.microsoftonline.cn/",
-        "https://login.chinacloudapi.cn/",
+/// The tenant an Entra ID issuer names, in lower case: Node's
+/// `ENTRA_ISSUER_PATTERN`, `^https://<host>/<guid>/?$` case-insensitively.
+fn entra_tenant_of(issuer: &str) -> Option<String> {
+    const HOSTS: &[&str] = &[
+        "sts.windows.net",
+        "login.microsoftonline.com",
+        "login.microsoftonline.us",
+        "sts.chinacloudapi.cn",
+        "login.partner.microsoftonline.cn",
+        "login.chinacloudapi.cn",
     ];
-    for p in PREFIXES {
-        if let Some(rest) = issuer_lower.strip_prefix(p) {
-            let tid = rest.trim_end_matches('/');
-            if uuid::Uuid::parse_str(tid).is_ok() {
-                return Some(tid);
-            }
-        }
-    }
-    None
+    let lower = issuer.to_ascii_lowercase();
+    let (host, path) = lower.strip_prefix("https://")?.split_once('/')?;
+    let tenant = path.strip_suffix('/').unwrap_or(path);
+    let is_guid = tenant.len() == 36
+        && tenant.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    (HOSTS.contains(&host) && is_guid).then(|| tenant.to_string())
 }
 
 fn inflate_bounded(deflated: &[u8], max_bytes: usize) -> Result<String, AuthError> {

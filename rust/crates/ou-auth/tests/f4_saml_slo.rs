@@ -307,3 +307,81 @@ fn a_logout_response_must_answer_our_own_request_with_success() -> TestResult {
     assert_eq!(response.status_code, ou_auth::saml::SAML_STATUS_SUCCESS);
     Ok(())
 }
+
+const NOT_FROM_PROVIDER: &str = "The SAML sign-out message is not from this provider's identity provider: its Issuer does not match.";
+
+/// SamlSingleLogout.isIdentityProviderIssuer: the configured Issuer
+/// exactly (whitespace aside), or for Microsoft Entra ID the same tenant
+/// under any of its hosts. Case and trailing slashes are part of an
+/// Issuer: Keycloak's realms "Acme" and "acme" are two identity providers.
+#[test]
+fn the_sign_out_issuer_is_the_configured_issuer_exactly() -> TestResult {
+    use ou_auth::saml::is_matching_idp_issuer as matches;
+    let tenant = "11111111-2222-4333-8444-555555555555";
+    let tenant_upper = tenant.to_uppercase();
+
+    assert!(matches(ISSUER, ISSUER));
+    assert!(matches(&format!(" {ISSUER}\n"), ISSUER));
+    assert!(!matches("https://IDP.example.com/saml", ISSUER));
+    assert!(!matches(&format!("{ISSUER}/"), ISSUER));
+    assert!(!matches(
+        "https://kc.example.com/realms/acme",
+        "https://kc.example.com/realms/Acme"
+    ));
+    assert!(!matches("", ""));
+    assert!(!matches(" ", " "));
+
+    assert!(matches(
+        &format!("https://sts.windows.net/{tenant_upper}/"),
+        &format!("https://login.microsoftonline.com/{tenant}")
+    ));
+    assert!(matches(
+        &format!("HTTPS://LOGIN.PARTNER.MICROSOFTONLINE.CN/{tenant}"),
+        &format!("https://sts.chinacloudapi.cn/{tenant}/")
+    ));
+    assert!(!matches(
+        &format!("https://sts.windows.net/{tenant}//"),
+        &format!("https://login.microsoftonline.com/{tenant}")
+    ));
+    let simple = tenant.replace('-', "");
+    assert!(!matches(
+        &format!("https://sts.windows.net/{simple}"),
+        &format!("https://login.microsoftonline.com/{simple}")
+    ));
+    assert!(!matches(
+        &format!("https://sts.windows.net/{tenant}"),
+        "https://login.microsoftonline.com/11111111-2222-4333-8444-666666666666"
+    ));
+    assert!(!matches(
+        &format!("https://sts.example.net/{tenant}"),
+        &format!("https://login.microsoftonline.com/{tenant}")
+    ));
+
+    // The signed request of an Issuer that differs only in case is refused.
+    let p = parties()?;
+    let to_us = format!(
+        r#" IssueInstant="{}" Destination="{SLO_URL}""#,
+        p.now.to_rfc3339()
+    );
+    let other_realm = logout_request(&to_us, ADA).replace(ISSUER, "https://IDP.example.com/saml");
+    let other_realm = sign(&p, &other_realm, "_lr1")?;
+    assert_eq!(refusal(post_request(&p, &other_realm))?, NOT_FROM_PROVIDER);
+
+    let blank = logout_request(&to_us, ADA).replace(ISSUER, " ");
+    let blank = sign(&p, &blank, "_lr1")?;
+    assert_eq!(refusal(post_request(&p, &blank))?, NOT_FROM_PROVIDER);
+
+    let missing =
+        logout_request(&to_us, ADA).replace(&format!("<saml:Issuer>{ISSUER}</saml:Issuer>"), "");
+    let signature = build_enveloped_rsa_sha256_signature_xml(&missing, "_lr1", &p.idp_kp, None)?;
+    let missing = missing.replacen(ADA, &format!("{signature}{ADA}"), 1);
+    assert_eq!(refusal(post_request(&p, &missing))?, NOT_FROM_PROVIDER);
+
+    let twice = logout_request(&to_us, &format!("<saml:Issuer>{ISSUER}</saml:Issuer>{ADA}"));
+    let twice = sign(&p, &twice, "_lr1")?;
+    assert_eq!(
+        refusal(post_request(&p, &twice))?,
+        "The SAML sign-out message names more than one Issuer."
+    );
+    Ok(())
+}
