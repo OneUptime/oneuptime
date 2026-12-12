@@ -4,64 +4,104 @@
 
 use ou_markdown::*;
 
+/// What `hold_back_over_long_text` returns, each held text's token `<H{index}>` in its place,
+/// and what it held back.
+fn hold_back(text: &str) -> (String, Vec<String>) {
+    let mut held = Vec::new();
+    let text = hold_back_over_long_text(text, |middle: &str| {
+        held.push(middle.to_owned());
+        format!("<H{}>", held.len() - 1)
+    });
+    (text, held)
+}
+
+// Each line below is longer than OVER_LONG_LINE_LENGTH, so its middle is held back; each
+// expected text is what Node's holdBackOverLongText (Utils/Markdown/OverLongText.ts) returns.
+
 #[test]
-fn guards_link_and_unit_boundary_saturation() {
-    let hold = |s: &str| format!("[HELD:{}]", s.len());
-
-    // 1. Line where start_cut lands inside an inline link destination `](url)` with delimiter before end_cut.
-    let prefix = "a".repeat(2900);
-    let url = "x".repeat(400);
-    let tail = "z".repeat(4000);
-    let link_at_start_cut = format!("{prefix}[click here](https://example.com/{url}) {tail}\r");
-    let guarded = hold_back_over_long_text(&link_at_start_cut, hold);
-    assert!(guarded.contains("example.com"));
-    assert!(guarded.ends_with('\r'));
-
-    // 2. Line where start_cut lands inside a short reference label `[short label]`.
-    let ref_prefix = "b".repeat(2990);
-    let ref_line = format!("{ref_prefix}[short-ref-label] {}\r", "m".repeat(5000));
-    let guarded_ref = hold_back_over_long_text(&ref_line, hold);
-    assert!(guarded_ref.contains("[short-ref-label]"));
-
-    // 3. Line where end_cut lands inside an image/inline link `![alt](url)` near the tail.
-    let mid = "c".repeat(5000);
-    let end_link_line = format!(
-        "{mid}![img](https://example.com/{}) {}",
-        "p".repeat(1500),
-        "q".repeat(1500)
+fn a_link_address_across_the_start_cut_is_held_back_to_its_closing_parenthesis() {
+    let kept = format!(
+        "{}[click here](https://example.com/{}",
+        "a".repeat(950),
+        "x".repeat(41)
     );
-    let guarded_end = hold_back_over_long_text(&end_link_line, hold);
-    assert!(!guarded_end.is_empty());
+    let text = format!("{kept}{}){}\r", "x".repeat(359), "z".repeat(70_000));
+    let (out, held) = hold_back(&text);
+    assert_eq!(out, format!("{kept}<H0>)<H1>{}\r", "z".repeat(1023)));
+    assert_eq!(held, vec!["x".repeat(359), "z".repeat(68_977)]);
+}
 
-    // 4. Multi-unit list / blockquote run triggering `flush_unit` between consecutive units.
-    let mut multi_unit = String::new();
+#[test]
+fn a_short_reference_label_across_the_start_cut_stays_in_view() {
+    let kept = format!("{}[short-ref-label]", "b".repeat(1015));
+    let (out, held) = hold_back(&format!("{kept} {}\r", "m".repeat(70_000)));
+    assert_eq!(out, format!("{kept}<H0>{}\r", "m".repeat(1023)));
+    assert_eq!(held, vec![format!(" {}", "m".repeat(68_977))]);
+}
+
+#[test]
+fn an_image_address_across_the_end_cut_keeps_the_image_in_view() {
+    let text = format!(
+        "{}![img](https://example.com/{}){}",
+        "c".repeat(70_000),
+        "p".repeat(900),
+        "q".repeat(200)
+    );
+    let (out, held) = hold_back(&text);
+    // Node also holds back the address up to the end cut, as a piece of its own; both keep
+    // the image's "![img](" and the rest of its address in view.
+    assert!(out.starts_with(&format!("{}<H0>![img](", "c".repeat(1024))));
+    assert!(out.ends_with(&format!("{}){}", "p".repeat(823), "q".repeat(200))));
+    assert_eq!(held[0], "c".repeat(68_976));
+}
+
+#[test]
+fn a_link_address_across_the_start_cut_ends_at_white_space() {
+    let kept = format!(
+        "{}[lbl](https://example.com/{}",
+        "d".repeat(990),
+        "a".repeat(8)
+    );
+    let text = format!("{kept}{} b) {}", "a".repeat(92), "e".repeat(70_000));
+    let (out, held) = hold_back(&text);
+    assert_eq!(out, format!("{kept}<H0> <H1>{}", "e".repeat(1024)));
+    assert_eq!(
+        held,
+        vec!["a".repeat(92), format!("b) {}", "e".repeat(68_976))]
+    );
+}
+
+// What Node's holdBackSlowMarkdown (Utils/Markdown/SlowMarkdown.ts) returns for the same text.
+
+#[test]
+fn a_list_of_short_items_is_left_for_the_viewer() {
+    let mut list = String::new();
     for i in 0..80 {
-        multi_unit.push_str(&format!(
+        list.push_str(&format!(
             "- list item {i} with **bold** and _italic_ and `code`\n"
         ));
-        multi_unit.push_str(&format!("  continuation line {i} | col1 | col2 | col3\n"));
+        list.push_str(&format!("  continuation line {i} | col1 | col2 | col3\n"));
     }
-    let out = hold_back_slow_markdown(&multi_unit, VIEWER_SLOW_MARKDOWN_LIMITS, hold, hold);
-    assert!(out.contains("list item 0"));
-
-    // 5. Line ending with link destination terminated by whitespace inside the cut window.
-    let space_dest = format!(
-        "{}[lbl](https://example.com/a b) {}",
-        "d".repeat(2995),
-        "e".repeat(5000)
+    let hold = |s: &str| format!("[HELD:{}]", s.len());
+    assert_eq!(
+        hold_back_slow_markdown(&list, VIEWER_SLOW_MARKDOWN_LIMITS, hold, hold),
+        list
     );
-    let out_space = hold_back_over_long_text(&space_dest, hold);
-    assert!(!out_space.is_empty());
+}
 
-    // 6. Very large single line with many punctuation & URL literals.
+#[test]
+fn a_line_of_runs_of_emphasis_markers_is_held_back_from_an_email_whole() {
     let noisy = format!(
         "{} https://example.com/{} {}",
         "word_with_underscores ".repeat(400),
         "path/".repeat(400),
         "***___~~~```".repeat(400)
     );
-    let out_noisy = hold_back_slow_markdown(&noisy, EMAIL_SLOW_MARKDOWN_LIMITS, hold, hold);
-    assert!(!out_noisy.is_empty());
+    let hold = |s: &str| format!("[HELD:{}]", s.len());
+    assert_eq!(
+        hold_back_slow_markdown(&noisy, EMAIL_SLOW_MARKDOWN_LIMITS, hold, hold),
+        format!("[HELD:{}]", noisy.len())
+    );
 }
 
 #[test]
