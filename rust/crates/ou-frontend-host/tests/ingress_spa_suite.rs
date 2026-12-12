@@ -112,3 +112,49 @@ async fn the_unavailable_answers_are_the_ones_nginx_gives() -> TestResult {
     assert_eq!(body_text(other).await?, JSON);
     Ok(())
 }
+
+/// What the App answers a micro-cached request: its status, headers and body, or why it could
+/// not be reached.
+type AppAnswer = Result<(axum::http::StatusCode, axum::http::HeaderMap, bytes::Bytes), String>;
+
+/// `get_or_fetch`'s `fetch`, one type for every answer: every call through it runs one copy of
+/// the generic wrapper.
+fn app_answers(answer: AppAnswer) -> impl FnOnce() -> std::future::Ready<AppAnswer> {
+    move || std::future::ready(answer)
+}
+
+/// The micro-cache's key for a request at `request_uri` on a status page's own domain.
+fn micro_key(request_uri: &str) -> ou_frontend_host::ingress::MicroCacheKey {
+    ou_frontend_host::ingress::MicroCacheKey {
+        scheme: "https".to_string(),
+        host: "status.acme.test".to_string(),
+        request_uri: request_uri.to_string(),
+    }
+}
+
+/// The App is stopped and nginx never kept the page: the 502 nginx answers when it cannot
+/// reach the App (packages/Nginx/Tests/StatusPageMicroCache.test.js: "a page nginx never kept
+/// is the 502 it was").
+#[tokio::test]
+async fn a_page_never_kept_is_a_502_while_the_app_is_unreachable() -> TestResult {
+    use axum::http::StatusCode;
+    use ou_frontend_host::ingress::StatusPageMicroCache;
+    use std::time::Instant;
+
+    let cache = StatusPageMicroCache::default();
+    let never_kept = cache
+        .get_or_fetch(
+            micro_key("/status-page-api/summary/never-kept"),
+            false,
+            "0000000a-never-kept",
+            Instant::now(),
+            app_answers(Err("connection refused".to_string())),
+        )
+        .await;
+    assert_eq!(never_kept.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        header_of(&never_kept, "retry-after").as_deref(),
+        Some("10")
+    );
+    Ok(())
+}

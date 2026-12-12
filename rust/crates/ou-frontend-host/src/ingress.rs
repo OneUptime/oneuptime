@@ -926,7 +926,8 @@ impl StatusPageMicroCache {
     }
 
     /// Executes a cache-aware upstream fetch.
-    /// `fetch` returns `Ok((status, headers, body))` or `Err(reason)` for transport error/timeout.
+    /// `fetch` returns `Ok((status, headers, body))`, or `Err(reason)` when the App could not be
+    /// reached: a kept copy is served then, or nginx's `502` where there is none.
     pub async fn get_or_fetch<F, Fut>(
         &self,
         key: MicroCacheKey,
@@ -1020,7 +1021,6 @@ impl StatusPageMicroCache {
             (Ok((status, headers, body)), _) if bypass => {
                 build_cached_response(status, headers, body, request_id, CacheStatus::Bypass)
             }
-            (Err(_), _) if bypass => upstream_unavailable_response(StatusCode::BAD_GATEWAY, None),
             (answer, Some(stale)) if app_failed(&answer) => build_cached_response(
                 stale.status,
                 stale.headers,
@@ -1028,7 +1028,8 @@ impl StatusPageMicroCache {
                 request_id,
                 CacheStatus::Stale,
             ),
-            (Err(_), _) => upstream_unavailable_response(StatusCode::GATEWAY_TIMEOUT, None),
+            // Nothing kept to serve: the 502 nginx answers when it cannot reach the App.
+            (Err(_), _) => upstream_unavailable_response(StatusCode::BAD_GATEWAY, None),
             (Ok((status, headers, body)), existing) => {
                 let cache_status = if existing.is_some() {
                     CacheStatus::Expired
