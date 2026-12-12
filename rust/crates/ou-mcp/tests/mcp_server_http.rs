@@ -4,6 +4,7 @@ use chrono::Utc;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt as _;
+use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_mcp::*;
 use serde_json::{json, Value};
@@ -66,6 +67,8 @@ async fn mint_oauth_token(
     Ok(tokens)
 }
 
+const CONSENT_SESSION_SECRET: &str = "consent-session-secret";
+
 fn build_test_mcp_state(
     policy: WritePolicy,
 ) -> (
@@ -119,13 +122,16 @@ fn build_test_mcp_state(
             is_master_admin: false,
         },
     );
-    let state = Arc::new(McpState::with_components(
-        Arc::new(McpCatalog::build_from_schema_ir()),
-        oauth,
-        policy,
-        backend.clone(),
-        api_keys.clone(),
-    ));
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::new(McpCatalog::build_from_schema_ir()),
+            oauth,
+            policy,
+            backend.clone(),
+            api_keys.clone(),
+        )
+        .with_consent_auth(Arc::new(InMemoryAuthResolver::new(CONSENT_SESSION_SECRET))),
+    );
     (state, backend, api_keys)
 }
 
@@ -726,6 +732,14 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         .ok_or("req_id")?
         .to_string();
 
+    // The consent screen's calls ride on the member's session (ConsentEndpoint.ts).
+    let session =
+        InMemoryAuthResolver::new(CONSENT_SESSION_SECRET).sign_user_jwt(&UserSessionClaims {
+            user_id: "user-1".to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
     assert_eq!(
         app.clone()
             .oneshot(
@@ -733,13 +747,13 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                     .method(Method::POST)
                     .uri("/mcp/oauth/consent/details")
                     .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, format!("user-token={session}"))
                     .body(Body::from(json!({"requestId": req_id}).to_string()))?,
             )
             .await?
             .status(),
         StatusCode::OK
     );
-
     let approve_http = app
         .clone()
         .oneshot(
@@ -747,9 +761,9 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 .method(Method::POST)
                 .uri("/mcp/oauth/consent/approve")
                 .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, format!("user-token={session}"))
                 .body(Body::from(
-                    json!({"requestId": req_id, "userId": "user-1", "projectId": "proj-1"})
-                        .to_string(),
+                    json!({"requestId": req_id, "projectId": "proj-1"}).to_string(),
                 ))?,
         )
         .await?;

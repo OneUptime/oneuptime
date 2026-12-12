@@ -24,6 +24,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use flate2::read::GzDecoder;
 use futures::stream;
+use ou_base_api::{extract_user_access_token, AuthResolver};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy};
 use parking_lot::RwLock;
@@ -434,6 +435,10 @@ pub struct McpState {
     events: RwLock<(u64, VecDeque<McpClosedLoopEvent>)>,
     /// Registered project-scoped outbound agent webhooks.
     webhooks: RwLock<HashMap<String, McpWebhookSubscription>>,
+    /// Verifies the browser session of the member on the consent screen (`UserMiddleware` in
+    /// `ConsentEndpoint.ts`). `None` refuses every consent call: a grant can only ever come from
+    /// a signed-in member, so a server without a way to check sessions grants nothing.
+    consent_auth: Option<Arc<dyn AuthResolver>>,
 }
 
 impl std::fmt::Debug for McpState {
@@ -485,7 +490,15 @@ impl McpState {
             audit_log: RwLock::new(Vec::new()),
             events: RwLock::new((0, VecDeque::new())),
             webhooks: RwLock::new(HashMap::new()),
+            consent_auth: None,
         }
+    }
+
+    /// Verifies consent-screen sessions with `resolver` (the `user-token` cookie, or an
+    /// `Authorization: Bearer` session token, exactly as `UserMiddleware` reads them).
+    pub fn with_consent_auth(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
+        self.consent_auth = Some(resolver);
+        self
     }
 
     /// Appends an audit entry.
@@ -742,6 +755,42 @@ fn oauth_err_to_response(err: OAuthError) -> Response {
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
+}
+
+/// What a consent call without a signed-in member is answered with.
+const CONSENT_SIGN_IN_REQUIRED: &str = "Sign in to OneUptime to approve or deny MCP clients.";
+
+/// The member signed in to the browser session making a consent call, or the refusal to send.
+///
+/// Node mounts the consent endpoints behind `UserMiddleware` and takes the member from the
+/// session (`ConsentEndpoint.requireSession`), never from the request: anything else would let
+/// anybody approve a client on any member's behalf. A blocked member is nobody.
+async fn signed_in_member(state: &McpState, headers: &HeaderMap) -> Result<String, Response> {
+    let Some(resolver) = state.consent_auth.as_ref() else {
+        return Err(consent_sign_in_required());
+    };
+    let Some(token) = extract_user_access_token(headers) else {
+        return Err(consent_sign_in_required());
+    };
+    let Ok(session) = resolver.resolve_user_session(&token).await else {
+        return Err(consent_sign_in_required());
+    };
+    if resolver
+        .is_user_blocked(&session.user_id)
+        .await
+        .unwrap_or(true)
+    {
+        return Err(consent_sign_in_required());
+    }
+    Ok(session.user_id)
+}
+
+fn consent_sign_in_required() -> Response {
+    oauth_err_to_response(OAuthError::new(
+        StatusCode::UNAUTHORIZED,
+        "access_denied",
+        CONSENT_SIGN_IN_REQUIRED,
+    ))
 }
 
 fn extract_client_ip(headers: &HeaderMap) -> IpAddr {
@@ -1628,6 +1677,9 @@ async fn oauth_consent_details_post(
     {
         return oauth_err_to_response(err);
     }
+    if let Err(refusal) = signed_in_member(&state, &headers).await {
+        return refusal;
+    }
     match state.oauth.consent_details(&body.request_id, now) {
         Ok(details) => {
             let mut resp = Json(json!({ "authorizationRequest": details })).into_response();
@@ -1643,7 +1695,6 @@ async fn oauth_consent_details_post(
 #[serde(rename_all = "camelCase")]
 struct ConsentApproveBody {
     request_id: String,
-    user_id: String,
     project_id: String,
     #[serde(default)]
     scopes: Option<Vec<McpOAuthScope>>,
@@ -1664,11 +1715,15 @@ async fn oauth_consent_approve_post(
     {
         return oauth_err_to_response(err);
     }
+    let user_id = match signed_in_member(&state, &headers).await {
+        Ok(user_id) => user_id,
+        Err(refusal) => return refusal,
+    };
     match state
         .oauth
         .approve_consent(
             &body.request_id,
-            &body.user_id,
+            &user_id,
             &body.project_id,
             body.scopes,
             now,
@@ -1700,6 +1755,9 @@ async fn oauth_consent_deny_post(
         .await
     {
         return oauth_err_to_response(err);
+    }
+    if let Err(refusal) = signed_in_member(&state, &headers).await {
+        return refusal;
     }
     match state.oauth.deny_consent(&body.request_id, now) {
         Ok(redirect_uri) => {
