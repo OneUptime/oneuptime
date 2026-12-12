@@ -358,7 +358,9 @@ pub fn fit_whatsapp_template_variables(
             *occurrences.entry(inner.to_owned()).or_insert(0) += 1;
             pos = close + 2;
         } else {
-            pos = open + 2;
+            // Node's pattern is tried again from the next character: "{{{a}}"
+            // holds "{{a}}".
+            pos = open + 1;
         }
     }
 
