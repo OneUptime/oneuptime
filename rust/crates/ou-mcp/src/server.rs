@@ -1238,7 +1238,9 @@ async fn mcp_post_handler(
         Err(refusal) => return refusal.into_response(),
     };
 
-    // 2. Toolsets query validation
+    // 2. Toolsets query validation. Node answers a JSON-RPC -32602 naming each unknown toolset,
+    //    with the valid ones as data; the words come from the catalog, which is being rewritten
+    //    elsewhere, so the port's own stand until then (follow-up).
     let explicit_toolsets = match parse_toolsets_param(query.toolsets.as_deref()) {
         Ok(ts) => ts,
         Err(msg) => {
@@ -1761,6 +1763,12 @@ async fn mcp_health_handler(State(state): State<Arc<McpState>>) -> Json<Value> {
 // ============================================================================
 // 6. Live Closed-Loop SSE Events (`/mcp/events`) & Outbound Webhooks (`/mcp/webhooks`)
 // ============================================================================
+//
+// An in-memory stand-in for Node's `McpEventsRouteHandler`, not a port of it: Node keeps the
+// subscriptions in the database, filters events by type and resource, validates each field of a
+// subscription, and fans events out through its broadcaster, none of which is ported (follow-up).
+// What the two share - who may stream, create, list or delete, and with what credential and
+// scope - follows Node; the request and response shapes are this port's own.
 
 async fn mcp_events_sse_handler(
     State(state): State<Arc<McpState>>,
@@ -2217,8 +2225,11 @@ async fn oauth_revoke_post(
 }
 
 /// An OAuth endpoint's parameters, from a form or - as Node's StartServer parses JSON before
-/// any route - a JSON body. A body that is no JSON is refused as any route refuses it; JSON that
-/// does not fit the parameters is the endpoint's own `invalid_request`.
+/// any route - a JSON body. A body that is no JSON is refused as any route refuses it. JSON whose
+/// values do not fit the parameters is an `invalid_request` in serde's words, where Node reads
+/// each value as it is typed (one that is no string is missing for most parameters, and refused
+/// in words of their own for `state` and `scope`); a repeated form key is read here as its last
+/// value, where Node's form parser makes it an array (follow-up: read the parameters untyped).
 fn parse_json_or_form<T: for<'de> Deserialize<'de>>(
     headers: &HeaderMap,
     raw: &[u8],

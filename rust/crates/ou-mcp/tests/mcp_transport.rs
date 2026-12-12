@@ -379,6 +379,23 @@ async fn answers_go_out_as_the_stateless_sdk_transport_sends_them() -> TestResul
         assert_eq!(reply.header(HEADER_MCP_SESSION_ID), None);
     }
 
+    // ...in a batch of its own too.
+    let initialize = json!([{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "c", "version": "1"}
+    }}]);
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &with_version("latest"),
+        initialize.to_string(),
+    )
+    .await?;
+    assert_eq!(
+        reply.json()["result"]["protocolVersion"],
+        json!("2025-06-18")
+    );
+
     // A lone answer is itself, even from a batch; several are an array.
     let notification = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
     let reply = post_rpc(&app, json!([notification, ping(1)]).to_string()).await?;

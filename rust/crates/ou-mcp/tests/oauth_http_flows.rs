@@ -3163,6 +3163,27 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
     )
     .await?;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    // Values that are no strings are refused as an invalid request (Node reads most of them as
+    // missing, which it refuses as invalid_request too; the description is the port's own).
+    for (path, body) in [
+        ("/mcp/oauth/authorize", json!({"client_id": 5})),
+        ("/mcp/oauth/token", json!({"grant_type": 5})),
+        ("/mcp/oauth/revoke", json!({"token": ["a", "b"]})),
+    ] {
+        let (status, _, reply) = send(
+            &h.app,
+            Method::POST,
+            path,
+            &json_headers(),
+            Some(body.to_string()),
+        )
+        .await?;
+        assert_eq!(
+            (status, reply["error"].clone()),
+            (StatusCode::BAD_REQUEST, json!("invalid_request")),
+            "{path}"
+        );
+    }
     // An empty body is no parameters at all, as body-parser reads it.
     let (status, _, body) = send(
         &h.app,
