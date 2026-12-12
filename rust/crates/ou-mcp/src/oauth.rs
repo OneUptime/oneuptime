@@ -587,41 +587,340 @@ pub enum ClientAuthMethod {
     ClientSecretBasic,
 }
 
-/// Validates an OAuth redirect URI (`https://` or loopback `http://127.0.0.1` / `[::1]` / `localhost`, no fragment).
-pub fn validate_redirect_uri(uri: &str) -> Result<String, OAuthError> {
-    if uri.is_empty() || uri.len() > 2_048 || uri.contains('#') {
-        return Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_uri",
-            "redirect_uri must be a non-empty URI without a fragment",
+/// The longest redirect URI a client may register (`MAX_REDIRECT_URI_LENGTH`).
+pub const MAX_REDIRECT_URI_LENGTH: usize = 1024;
+/// More redirect URIs than any real client registers, few enough that an anonymous
+/// registration cannot park a large document (`MAX_REDIRECT_URIS`).
+pub const MAX_REDIRECT_URIS: usize = 10;
+/// A client name is cut to this many characters (`MAX_CLIENT_NAME_LENGTH`).
+pub const MAX_CLIENT_NAME_LENGTH: usize = 100;
+/// A `client_uri` longer than this is dropped (`MAX_CLIENT_URI_LENGTH`).
+pub const MAX_CLIENT_URI_LENGTH: usize = 500;
+/// The name of a client that gave none usable (`DEFAULT_CLIENT_NAME`).
+pub const DEFAULT_CLIENT_NAME: &str = "MCP Client";
+
+/// The three spellings of "this machine" a native client may use (RFC 8252 section 7.3, plus
+/// `localhost`, which real clients declare).
+const LOOPBACK_HOSTNAMES: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+/// Schemes that are never a place to send a browser carrying a code (`FORBIDDEN_SCHEMES` in
+/// `RedirectUri.ts`): they run or render something in the page that navigates to them, or name
+/// a local resource or a non-web transport.
+const FORBIDDEN_REDIRECT_SCHEMES: [&str; 17] = [
+    "javascript",
+    "data",
+    "vbscript",
+    "blob",
+    "about",
+    "view-source",
+    "file",
+    "filesystem",
+    "jar",
+    "resource",
+    "chrome",
+    "ftp",
+    "ws",
+    "wss",
+    "mailto",
+    "tel",
+    "sms",
+];
+
+/// Printable ASCII and no spaces: the URL parser forgives whitespace that would let two
+/// different strings name one URI.
+fn is_printable_ascii(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+/// The length JavaScript gives a string (UTF-16 code units).
+fn js_length(value: &str) -> usize {
+    value.chars().map(char::len_utf16).sum()
+}
+
+/// Why `value` may not be registered as a redirect URI, or `None` when it may
+/// (`RedirectUri.getRegistrationProblem`).
+///
+/// `https` anywhere; `http` to this machine only (plain http elsewhere would put the code on
+/// the wire in the clear); or a private scheme (`cursor://...`, `com.example.app:/callback`), how
+/// a desktop or mobile app has the browser hand back to it (RFC 8252 section 7.1). Never a
+/// fragment, never credentials, never a scheme that runs something in the page. The URL parser
+/// refuses an http(s) URL without a host, so there is no hostless one left to refuse.
+pub fn redirect_uri_problem(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return Some("A redirect URI must be a non-empty string.".to_string());
+    }
+    if js_length(value) > MAX_REDIRECT_URI_LENGTH {
+        return Some(format!(
+            "A redirect URI cannot be longer than {MAX_REDIRECT_URI_LENGTH} characters."
         ));
     }
-    if !uri.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
-        return Err(OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_uri",
-            "redirect_uri contains disallowed characters",
-        ));
+    if !is_printable_ascii(value) {
+        return Some(
+            "A redirect URI must contain only printable ASCII characters and no spaces."
+                .to_string(),
+        );
     }
-    let parsed = Url::parse(uri).map_err(|_| {
-        OAuthError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_uri",
-            "redirect_uri is not a valid URL",
-        )
-    })?;
+    if value.contains('#') {
+        return Some("A redirect URI must not contain a fragment.".to_string());
+    }
+    let Ok(parsed) = Url::parse(value) else {
+        return Some("A redirect URI must be an absolute URI.".to_string());
+    };
     let scheme = parsed.scheme();
-    let host = parsed.host_str().unwrap_or("");
-    let is_loopback = matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost");
-    match scheme {
-        "https" if !host.is_empty() => Ok(uri.to_string()),
-        "http" if is_loopback => Ok(uri.to_string()),
-        _ => Err(OAuthError::new(
+    if FORBIDDEN_REDIRECT_SCHEMES.contains(&scheme) {
+        return Some(format!("A redirect URI cannot use the {scheme}: scheme."));
+    }
+    if scheme == "https" || scheme == "http" {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Some("A redirect URI must not contain credentials.".to_string());
+        }
+        if scheme == "http" && !is_loopback_host(&parsed) {
+            return Some("A redirect URI must use https, unless it points at this machine (localhost, 127.0.0.1 or [::1]).".to_string());
+        }
+    }
+    None
+}
+
+fn is_loopback_host(url: &Url) -> bool {
+    LOOPBACK_HOSTNAMES.contains(&url.host_str().unwrap_or_default())
+}
+
+/// Validates a redirect URI for registration: the URI itself, or `invalid_redirect_uri`
+/// saying why not.
+pub fn validate_redirect_uri(uri: &str) -> Result<String, OAuthError> {
+    match redirect_uri_problem(uri) {
+        None => Ok(uri.to_string()),
+        Some(problem) => Err(OAuthError::new(
             StatusCode::BAD_REQUEST,
             "invalid_redirect_uri",
-            "redirect_uri must use https:// (or http:// only for loopback hosts)",
+            problem,
         )),
     }
+}
+
+/// What a client says about itself, and what of that is believed (`ClientMetadata.ts`). The
+/// same few fields arrive in a registration request (RFC 7591) or a Client ID Metadata Document,
+/// and everything else is dropped rather than kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientMetadata {
+    /// Display name, cleaned for showing to a person.
+    pub client_name: String,
+    /// The client's home page: an https address, or nothing.
+    pub client_uri: Option<String>,
+    /// Checked, de-duplicated redirect URIs.
+    pub redirect_uris: Vec<String>,
+    /// How the client authenticates at the token endpoint.
+    pub token_endpoint_auth_method: ClientAuthMethod,
+}
+
+impl ClientMetadata {
+    /// A registration request body (RFC 7591 section 2). An omitted
+    /// `token_endpoint_auth_method` means `client_secret_basic`, as the RFC says, so such a
+    /// client is issued a secret; clients that cannot keep one say `none`.
+    pub fn parse_registration_request(body: &Value) -> Result<Self, OAuthError> {
+        let metadata = as_metadata_object(body)?;
+        let (client_name, client_uri) = parse_descriptive_fields(metadata)?;
+        Ok(Self {
+            client_name,
+            client_uri,
+            redirect_uris: parse_redirect_uris(metadata)?,
+            token_endpoint_auth_method: parse_auth_method(
+                metadata.get("token_endpoint_auth_method"),
+                ClientAuthMethod::ClientSecretBasic,
+            )?,
+        })
+    }
+
+    /// A Client ID Metadata Document fetched from `client_id`. It must name that URL as its own
+    /// client id (so one site cannot serve another's document and borrow its name), and the
+    /// client is public by construction: a document that does not let it authenticate with
+    /// `none`, or that holds a secret, is refused.
+    pub fn parse_metadata_document(client_id: &str, document: &Value) -> Result<Self, OAuthError> {
+        let metadata = as_metadata_object(document)?;
+        if metadata.get("client_id").and_then(Value::as_str) != Some(client_id) {
+            return Err(invalid_client_metadata(
+                "The client metadata document's client_id does not match the URL it was fetched from.",
+            ));
+        }
+        if metadata.contains_key("client_secret")
+            || metadata.contains_key("client_secret_expires_at")
+        {
+            return Err(invalid_client_metadata(
+                "A client metadata document must not contain a client secret.",
+            ));
+        }
+        let token_endpoint_auth_method = parse_metadata_document_auth_method(metadata)?;
+        let (client_name, client_uri) = parse_descriptive_fields(metadata)?;
+        Ok(Self {
+            client_name,
+            client_uri,
+            redirect_uris: parse_redirect_uris(metadata)?,
+            token_endpoint_auth_method,
+        })
+    }
+}
+
+fn invalid_client_metadata(description: impl Into<String>) -> OAuthError {
+    OAuthError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_client_metadata",
+        description,
+    )
+}
+
+fn as_metadata_object(value: &Value) -> Result<&Map<String, Value>, OAuthError> {
+    value
+        .as_object()
+        .ok_or_else(|| invalid_client_metadata("Client metadata must be a JSON object."))
+}
+
+/// A document may list every method the client can use in
+/// `token_endpoint_auth_methods_supported`; one with `none` in it is enough whatever the single
+/// field prefers (ChatGPT's document prefers `private_key_jwt` and lists both).
+fn parse_metadata_document_auth_method(
+    metadata: &Map<String, Value>,
+) -> Result<ClientAuthMethod, OAuthError> {
+    let supports_none = metadata
+        .get("token_endpoint_auth_methods_supported")
+        .and_then(Value::as_array)
+        .is_some_and(|methods| methods.iter().any(|m| m.as_str() == Some("none")));
+    if supports_none {
+        return Ok(ClientAuthMethod::None);
+    }
+    match parse_auth_method(
+        metadata.get("token_endpoint_auth_method"),
+        ClientAuthMethod::None,
+    )? {
+        ClientAuthMethod::None => Ok(ClientAuthMethod::None),
+        _ => Err(invalid_client_metadata(
+            "A client identified by a metadata document must use token_endpoint_auth_method \"none\".",
+        )),
+    }
+}
+
+fn parse_auth_method(
+    value: Option<&Value>,
+    default: ClientAuthMethod,
+) -> Result<ClientAuthMethod, OAuthError> {
+    match value {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| {
+            invalid_client_metadata(
+                "token_endpoint_auth_method must be one of: none, client_secret_post, client_secret_basic.",
+            )
+        }),
+    }
+}
+
+fn parse_redirect_uris(metadata: &Map<String, Value>) -> Result<Vec<String>, OAuthError> {
+    let invalid = |description: String| {
+        OAuthError::new(StatusCode::BAD_REQUEST, "invalid_redirect_uri", description)
+    };
+    let listed = metadata
+        .get("redirect_uris")
+        .and_then(Value::as_array)
+        .filter(|uris| !uris.is_empty())
+        .ok_or_else(|| {
+            invalid(
+                "redirect_uris is required and must list at least one redirect URI.".to_string(),
+            )
+        })?;
+    if listed.len() > MAX_REDIRECT_URIS {
+        return Err(invalid(format!(
+            "A client can register at most {MAX_REDIRECT_URIS} redirect URIs."
+        )));
+    }
+    let mut parsed: Vec<String> = Vec::with_capacity(listed.len());
+    for uri in listed {
+        let uri = uri.as_str().unwrap_or_default();
+        if let Some(problem) = redirect_uri_problem(uri) {
+            return Err(invalid(problem));
+        }
+        if !parsed.iter().any(|known| known == uri) {
+            parsed.push(uri.to_string());
+        }
+    }
+    Ok(parsed)
+}
+
+/// The fields that only describe the client, after the two that say which flow it wants: this
+/// server offers the authorization code flow and nothing else.
+fn parse_descriptive_fields(
+    metadata: &Map<String, Value>,
+) -> Result<(String, Option<String>), OAuthError> {
+    if !lists_if_present(metadata.get("grant_types"), "authorization_code") {
+        return Err(invalid_client_metadata(
+            "grant_types must include \"authorization_code\"; it is the only flow this server offers.",
+        ));
+    }
+    if !lists_if_present(metadata.get("response_types"), "code") {
+        return Err(invalid_client_metadata(
+            "response_types must include \"code\"; it is the only response type this server offers.",
+        ));
+    }
+    Ok((
+        parse_client_name(metadata.get("client_name")),
+        metadata
+            .get("client_uri")
+            .and_then(Value::as_str)
+            .and_then(parse_client_uri),
+    ))
+}
+
+/// Absent, or an array holding `wanted` (a `null` is not absent: Node refuses it too).
+fn lists_if_present(value: Option<&Value>, wanted: &str) -> bool {
+    value.is_none_or(|value| {
+        value
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(wanted)))
+    })
+}
+
+/// The name is shown to a person deciding whether to trust the client, so it is cleaned for
+/// display: control and formatting characters (which can reorder or hide text) become spaces,
+/// runs of whitespace collapse, and it is cut to 100 characters. An unusable name becomes a
+/// generic one rather than an error.
+fn parse_client_name(value: Option<&Value>) -> String {
+    let Some(name) = value.and_then(Value::as_str) else {
+        return DEFAULT_CLIENT_NAME.to_string();
+    };
+    let cleaned = name
+        .chars()
+        .map(|c| if is_displayable(c) { c } else { ' ' })
+        .collect::<String>();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated = collapsed
+        .chars()
+        .take(MAX_CLIENT_NAME_LENGTH)
+        .collect::<String>();
+    match truncated.trim() {
+        "" => DEFAULT_CLIENT_NAME.to_string(),
+        name => name.to_string(),
+    }
+}
+
+/// Whether a character may appear in a name shown to a person: no C0 or C1 controls, and none
+/// of the zero-width or bidirectional formatting characters.
+fn is_displayable(c: char) -> bool {
+    !matches!(
+        u32::from(c),
+        0x00..=0x1F | 0x7F..=0x9F | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFEFF
+    )
+}
+
+/// Kept only when it is an https address of reasonable length, without credentials; anything
+/// else is dropped silently - it is a courtesy link, not worth refusing a registration over.
+fn parse_client_uri(value: &str) -> Option<String> {
+    if js_length(value) > MAX_CLIENT_URI_LENGTH {
+        return None;
+    }
+    let parsed = Url::parse(value).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    // Normalising can lengthen it (punycode), so the cap is applied again.
+    let normalized = parsed.to_string();
+    (js_length(&normalized) <= MAX_CLIENT_URI_LENGTH).then_some(normalized)
 }
 
 // ============================================================================
@@ -659,6 +958,8 @@ pub struct RegisteredOAuthClient {
     pub client_id: String,
     /// Human-readable client display name.
     pub client_name: String,
+    /// The client's home page, when it gave a usable one.
+    pub client_uri: Option<String>,
     /// Allowed redirect URIs.
     pub redirect_uris: Vec<String>,
     /// Token endpoint auth method.
@@ -799,23 +1100,50 @@ impl CimdResolver {
         &self,
         client_id: &str,
     ) -> (Result<RegisteredOAuthClient, OAuthError>, u64) {
-        let Ok(parsed) = Url::parse(client_id) else {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    "malformed client_id URL",
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
+        let fetched = self.fetch_document(client_id).await;
+        let parsed = fetched.and_then(|(document, ttl)| {
+            Ok((
+                ClientMetadata::parse_metadata_document(client_id, &document)?,
+                ttl,
+            ))
+        });
+        match parsed {
+            Ok((metadata, ttl)) => (
+                Ok(RegisteredOAuthClient {
+                    client_id: client_id.to_string(),
+                    client_name: metadata.client_name,
+                    client_uri: metadata.client_uri,
+                    redirect_uris: metadata.redirect_uris,
+                    token_endpoint_auth_method: metadata.token_endpoint_auth_method,
+                    client_secret_hash: None,
+                    is_cimd: true,
+                }),
+                ttl,
+            ),
+            Err(err) => (Err(err), CIMD_FAILURE_CACHE_TTL_SECS),
+        }
+    }
+
+    /// The document served at `client_id` and how long to trust it
+    /// (`ClientIdMetadataDocument.fetch`). Anything but a `200` - a host that does not resolve,
+    /// or resolves somewhere it must not be reached, a refused or failed request, another
+    /// status - is `temporarily_unavailable`, naming nothing about the host's network to an
+    /// anonymous caller. A body that is not JSON is no object, which the document parse refuses.
+    async fn fetch_document(&self, client_id: &str) -> Result<(Value, u64), OAuthError> {
+        let unavailable = |detail: String| {
+            OAuthError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                format!("The client metadata document could not be retrieved{detail}."),
+            )
         };
+        let parsed = Url::parse(client_id).map_err(|_| unavailable(String::new()))?;
         let host = parsed
             .host_str()
-            .unwrap_or("")
+            .unwrap_or_default()
             .trim_start_matches('[')
             .trim_end_matches(']');
         let port = parsed.port_or_known_default().unwrap_or(443);
-
         let policy = SsrfPolicy {
             allowed_protocols: if self.allow_http_for_tests {
                 vec!["https".to_string(), "http".to_string()]
@@ -826,21 +1154,11 @@ impl CimdResolver {
             allowlist: self.test_allowlist.clone(),
             opaque_errors: true,
         };
-
-        let ips = match self.dns.resolve(host, port).await {
-            Ok(ips) => ips,
-            Err(_) => {
-                return (
-                    Err(OAuthError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_client_metadata",
-                        "Could not resolve Client ID Metadata Document host.",
-                    )),
-                    CIMD_FAILURE_CACHE_TTL_SECS,
-                );
-            }
-        };
-
+        let ips = self
+            .dns
+            .resolve(host, port)
+            .await
+            .map_err(|_| unavailable(String::new()))?;
         let retry = RetryConfig {
             max_attempts: 1,
             base_delay: Duration::from_millis(50),
@@ -848,149 +1166,46 @@ impl CimdResolver {
             request_timeout: Duration::from_secs(CIMD_FETCH_TIMEOUT_SECS),
             max_response_bytes: CIMD_MAX_DOCUMENT_BYTES,
         };
-
-        let resp = match send_pinned_request(
-            &policy,
-            &retry,
-            Method::GET,
-            client_id,
-            ips,
-            HeaderMap::new(),
-            None,
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                return (
-                    Err(OAuthError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_client_metadata",
-                        format!("Failed to fetch Client ID Metadata Document: {e}"),
-                    )),
-                    CIMD_FAILURE_CACHE_TTL_SECS,
-                );
-            }
-        };
-
-        if !resp.status.is_success() {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    format!(
-                        "Client ID Metadata Document endpoint returned HTTP {}",
-                        resp.status.as_u16()
-                    ),
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::ACCEPT,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let resp = send_pinned_request(&policy, &retry, Method::GET, client_id, ips, headers, None)
+            .await
+            .map_err(|_| unavailable(String::new()))?;
+        if resp.status != StatusCode::OK {
+            return Err(unavailable(format!(" (HTTP {})", resp.status.as_u16())));
         }
-
-        let doc: Value = match serde_json::from_slice(&resp.body) {
-            Ok(v) => v,
-            Err(_) => {
-                return (
-                    Err(OAuthError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_client_metadata",
-                        "Client ID Metadata Document is not valid JSON",
-                    )),
-                    CIMD_FAILURE_CACHE_TTL_SECS,
-                );
-            }
-        };
-
-        let doc_client_id = doc.get("client_id").and_then(Value::as_str).unwrap_or("");
-        if doc_client_id != client_id {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    "Document client_id does not match fetched URL",
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
-        }
-
-        let auth_method = doc
-            .get("token_endpoint_auth_method")
-            .and_then(Value::as_str)
-            .unwrap_or("none");
-        if auth_method != "none" {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    "CIMD clients must use token_endpoint_auth_method='none'",
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
-        }
-
-        let raw_redirects = doc
-            .get("redirect_uris")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut redirect_uris = Vec::new();
-        for item in raw_redirects {
-            let Some(u) = item.as_str() else {
-                continue;
-            };
-            match validate_redirect_uri(u) {
-                Ok(valid) => redirect_uris.push(valid),
-                Err(e) => return (Err(e), CIMD_FAILURE_CACHE_TTL_SECS),
-            }
-        }
-        if redirect_uris.is_empty() {
-            return (
-                Err(OAuthError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_client_metadata",
-                    "Client ID Metadata Document must include at least one valid redirect_uri",
-                )),
-                CIMD_FAILURE_CACHE_TTL_SECS,
-            );
-        }
-
-        let client_name = doc
-            .get("client_name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(host)
-            .to_string();
-
-        let ttl = parse_cache_control_max_age(&resp.headers)
-            .unwrap_or(CIMD_DEFAULT_CACHE_TTL_SECS)
-            .clamp(CIMD_MIN_CACHE_TTL_SECS, CIMD_MAX_CACHE_TTL_SECS);
-
-        (
-            Ok(RegisteredOAuthClient {
-                client_id: client_id.to_string(),
-                client_name,
-                redirect_uris,
-                token_endpoint_auth_method: ClientAuthMethod::None,
-                client_secret_hash: None,
-                is_cimd: true,
-            }),
-            ttl,
-        )
+        let document = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+        Ok((document, cache_ttl_secs(&resp.headers)))
     }
 }
 
-fn parse_cache_control_max_age(headers: &HeaderMap) -> Option<u64> {
-    let raw = headers.get(http::header::CACHE_CONTROL)?.to_str().ok()?;
-    for part in raw.split(',') {
-        let trimmed = part.trim().to_ascii_lowercase();
-        if let Some(secs) = trimmed.strip_prefix("max-age=") {
-            if let Ok(n) = secs.trim().parse::<u64>() {
-                return Some(n);
-            }
-        }
-    }
-    None
+/// How long a document is trusted (`getCacheTtlInMs`): fifteen minutes, or what a
+/// `max-age` of at most nine digits says, held between five minutes and a day - a client must
+/// neither pin a stale document for weeks nor make every authorization a fresh fetch.
+fn cache_ttl_secs(headers: &HeaderMap) -> u64 {
+    headers
+        .get(http::header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .and_then(max_age_directive)
+        .map_or(CIMD_DEFAULT_CACHE_TTL_SECS, |secs| {
+            secs.clamp(CIMD_MIN_CACHE_TTL_SECS, CIMD_MAX_CACHE_TTL_SECS)
+        })
+}
+
+/// The first `max-age = <1-9 digits>` directive, spaces allowed around each part, as
+/// `/(?:^|,)\s*max-age\s*=\s*(\d{1,9})\s*(?:,|$)/i` finds it.
+fn max_age_directive(cache_control: &str) -> Option<u64> {
+    cache_control.split(',').find_map(|directive| {
+        let (name, value) = directive.split_once('=')?;
+        let value = value.trim();
+        let is_max_age = name.trim().eq_ignore_ascii_case("max-age")
+            && (1..=9).contains(&value.len())
+            && value.bytes().all(|b| b.is_ascii_digit());
+        is_max_age.then(|| value.parse().ok()).flatten()
+    })
 }
 
 // ============================================================================
@@ -1355,32 +1570,33 @@ struct StoredToken {
     revoked: bool,
 }
 
-/// Request payload for `POST /mcp/oauth/register` (DCR).
-#[derive(Debug, Clone, Deserialize)]
-pub struct RegisterClientRequest {
-    /// Client display name.
-    pub client_name: String,
-    /// Allowed redirect URIs.
-    pub redirect_uris: Vec<String>,
-    /// Token endpoint authentication method (default `"none"`).
-    #[serde(default)]
-    pub token_endpoint_auth_method: Option<ClientAuthMethod>,
-}
-
-/// Response returned by `POST /mcp/oauth/register`.
+/// Response returned by `POST /mcp/oauth/register` (`RegistrationEndpoint.ts`): what was
+/// registered, which is not always what was asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterClientResponse {
-    /// Issued client ID.
+    /// Issued client ID (a UUID).
     pub client_id: String,
+    /// When the client ID was issued, in Unix seconds.
+    pub client_id_issued_at: i64,
     /// Client display name.
     pub client_name: String,
     /// Registered redirect URIs.
     pub redirect_uris: Vec<String>,
     /// Client auth method.
     pub token_endpoint_auth_method: ClientAuthMethod,
+    /// The one flow this server offers: `authorization_code` and `refresh_token`.
+    pub grant_types: Vec<String>,
+    /// Always `["code"]`.
+    pub response_types: Vec<String>,
+    /// The client's home page, when it gave a usable one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_uri: Option<String>,
     /// Plaintext `oumcp_cs_*` client secret (returned ONCE for confidential clients).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+    /// `0` (the secret does not expire), sent alongside a secret as RFC 7591 requires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_expires_at: Option<i64>,
 }
 
 /// Parameters for `GET|POST /mcp/oauth/authorize`.
@@ -1532,57 +1748,39 @@ impl McpOAuthServer {
     /// Dynamic Client Registration (`POST /mcp/oauth/register`).
     pub fn register_client(
         &self,
-        req: RegisterClientRequest,
+        metadata: ClientMetadata,
+        now: DateTime<Utc>,
     ) -> Result<RegisterClientResponse, OAuthError> {
         self.ensure_enabled()?;
-        let name = req.client_name.trim();
-        if name.is_empty() || name.len() > 200 {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_client_metadata",
-                "client_name must be 1..=200 characters",
-            ));
-        }
-        if req.redirect_uris.is_empty() || req.redirect_uris.len() > 20 {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_redirect_uri",
-                "1..=20 redirect_uris are required",
-            ));
-        }
-        let mut validated = Vec::with_capacity(req.redirect_uris.len());
-        for uri in &req.redirect_uris {
-            validated.push(validate_redirect_uri(uri)?);
-        }
-        let auth_method = req
-            .token_endpoint_auth_method
-            .unwrap_or(ClientAuthMethod::None);
-        let client_id = format!("ou_client_{}", Uuid::new_v4().simple());
-        let (plain_secret, secret_hash) = match auth_method {
-            ClientAuthMethod::None => (None, None),
-            ClientAuthMethod::ClientSecretPost | ClientAuthMethod::ClientSecretBasic => {
-                let s = McpOAuthSecret::mint_client_secret();
-                let h = McpOAuthSecret::hash(&s);
-                (Some(s), Some(h))
-            }
-        };
-
+        let client_id = Uuid::new_v4().to_string();
+        let auth_method = metadata.token_endpoint_auth_method;
+        let client_secret =
+            (auth_method != ClientAuthMethod::None).then(McpOAuthSecret::mint_client_secret);
         let record = RegisteredOAuthClient {
             client_id: client_id.clone(),
-            client_name: name.to_string(),
-            redirect_uris: validated.clone(),
+            client_name: metadata.client_name.clone(),
+            client_uri: metadata.client_uri.clone(),
+            redirect_uris: metadata.redirect_uris.clone(),
             token_endpoint_auth_method: auth_method,
-            client_secret_hash: secret_hash,
+            client_secret_hash: client_secret.as_deref().map(McpOAuthSecret::hash),
             is_cimd: false,
         };
         self.store.write().clients.insert(client_id.clone(), record);
 
         Ok(RegisterClientResponse {
             client_id,
-            client_name: name.to_string(),
-            redirect_uris: validated,
+            client_id_issued_at: now.timestamp(),
+            client_name: metadata.client_name,
+            redirect_uris: metadata.redirect_uris,
             token_endpoint_auth_method: auth_method,
-            client_secret: plain_secret,
+            grant_types: vec![
+                "authorization_code".to_string(),
+                "refresh_token".to_string(),
+            ],
+            response_types: vec!["code".to_string()],
+            client_uri: metadata.client_uri,
+            client_secret_expires_at: client_secret.as_ref().map(|_| 0),
+            client_secret,
         })
     }
 
@@ -1667,6 +1865,9 @@ impl McpOAuthServer {
                     used_basic,
                 ))
             }
+            // A document that cannot be read right now keeps its temporarily_unavailable:
+            // invalid_client is a verdict clients act on by forgetting their registration.
+            Err(err) if err.code == "temporarily_unavailable" => return Err(err),
             Err(err) => return Err(invalid_client(err.description, used_basic)),
         };
         if client.token_endpoint_auth_method == ClientAuthMethod::None {

@@ -59,11 +59,19 @@ fn harness_with(
     live: Arc<InMemoryLiveAccessChecker>,
     checker: Arc<dyn LiveAccessChecker>,
 ) -> Harness {
+    build_harness(live, checker, CimdResolver::new())
+}
+
+fn build_harness(
+    live: Arc<InMemoryLiveAccessChecker>,
+    checker: Arc<dyn LiveAccessChecker>,
+    cimd: CimdResolver,
+) -> Harness {
     let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
         cfg,
-        Arc::new(CimdResolver::new()),
+        Arc::new(cimd),
         checker,
         Arc::new(McpRateLimiter::new(cache)),
     ));
@@ -149,11 +157,7 @@ async fn open_request(
     h: &Harness,
     scope: &str,
 ) -> Result<(String, String, String), Box<dyn std::error::Error>> {
-    let reg = h.state.oauth.register_client(RegisterClientRequest {
-        client_name: "Flow Client".to_string(),
-        redirect_uris: vec![REDIRECT_URI.to_string()],
-        token_endpoint_auth_method: Some(ClientAuthMethod::None),
-    })?;
+    let client_id = register_public(&h.app).await?;
     let verifier = "v".repeat(50);
     let pending = h
         .state
@@ -161,7 +165,7 @@ async fn open_request(
         .start_authorization(
             AuthorizeParams {
                 response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
+                client_id: client_id.clone(),
                 redirect_uri: REDIRECT_URI.to_string(),
                 code_challenge: Pkce::compute_challenge(&verifier),
                 code_challenge_method: "S256".to_string(),
@@ -172,7 +176,7 @@ async fn open_request(
             Utc::now(),
         )
         .await?;
-    Ok((reg.client_id, verifier, pending.request_id))
+    Ok((client_id, verifier, pending.request_id))
 }
 
 #[tokio::test]
@@ -241,7 +245,7 @@ async fn consent_is_given_only_by_the_signed_in_member_never_by_the_request_body
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         details["authorizationRequest"]["clientName"],
-        json!("Flow Client")
+        json!("Public")
     );
 
     let (status, _, approved) = send(
@@ -1611,5 +1615,379 @@ async fn a_client_revokes_only_what_was_issued_to_it_and_is_told_nothing_more() 
     )
     .await?;
     assert_eq!((status, body), (StatusCode::OK, json!({})));
+    Ok(())
+}
+
+async fn register(
+    app: &Router,
+    body: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, headers, body) = send(
+        app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        Some(body.to_string()),
+    )
+    .await?;
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    Ok((status, body))
+}
+
+#[tokio::test]
+async fn a_registration_is_read_as_rfc_7591_and_node_read_it() -> TestResult {
+    let h = harness();
+    let before = Utc::now().timestamp();
+
+    // An omitted token_endpoint_auth_method means client_secret_basic (RFC 7591 section 2), so
+    // the client is issued a secret that does not expire; the name defaults; the response says
+    // what was registered, including the one flow this server offers.
+    let (status, body) = register(
+        &h.app,
+        &json!({"redirect_uris": [REDIRECT_URI]}).to_string(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(uuid::Uuid::parse_str(body["client_id"].as_str().unwrap_or_default()).is_ok());
+    assert!(body["client_id_issued_at"]
+        .as_i64()
+        .is_some_and(|t| t >= before));
+    assert_eq!(body["client_name"], json!("MCP Client"));
+    assert_eq!(
+        body["token_endpoint_auth_method"],
+        json!("client_secret_basic")
+    );
+    assert!(body["client_secret"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("oumcp_cs_")));
+    assert_eq!(body["client_secret_expires_at"], json!(0));
+    assert_eq!(
+        body["grant_types"],
+        json!(["authorization_code", "refresh_token"])
+    );
+    assert_eq!(body["response_types"], json!(["code"]));
+    assert!(body.get("client_uri").is_none());
+
+    // A public client gets no secret. Its name is cleaned for a person to read; its home page
+    // is kept only as a normalised https address; repeated redirect URIs collapse; private
+    // schemes and loopback http are fine.
+    let messy = format!(
+        "  Cursor\u{202e}\u{0007}\t IDE \u{200b} {}  ",
+        "x".repeat(150)
+    );
+    let (status, body) = register(
+        &h.app,
+        &json!({
+            "client_name": messy,
+            "client_uri": "https://Cursor.example/about",
+            "redirect_uris": [
+                "cursor://anysphere.cursor-retrieval/oauth/callback",
+                "com.example.app:/oauth2redirect",
+                "http://[::1]:33418/callback",
+                "http://localhost/cb",
+                "http://localhost/cb",
+            ],
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        })
+        .to_string(),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let name = body["client_name"].as_str().unwrap_or_default();
+    assert!(name.starts_with("Cursor IDE xxxx"), "{name}");
+    assert_eq!(name.chars().count(), 100, "MAX_CLIENT_NAME_LENGTH");
+    assert_eq!(body["client_uri"], json!("https://cursor.example/about"));
+    assert_eq!(body["redirect_uris"].as_array().map(Vec::len), Some(4));
+    assert!(body.get("client_secret").is_none() && body.get("client_secret_expires_at").is_none());
+    for (client_name, expected) in [
+        (json!(42), "MCP Client"),
+        (json!(" \u{200b}\u{feff} "), "MCP Client"),
+        (json!("Claude"), "Claude"),
+    ] {
+        let (_, body) = register(
+            &h.app,
+            &json!({"client_name": client_name, "redirect_uris": [REDIRECT_URI]}).to_string(),
+        )
+        .await?;
+        assert_eq!(body["client_name"], json!(expected));
+    }
+    for client_uri in [
+        json!("http://cursor.example"),
+        json!("https://user:pw@cursor.example"),
+        json!(format!("https://cursor.example/{}", "a".repeat(500))),
+        json!("not a url"),
+        json!(7),
+    ] {
+        let (_, body) = register(
+            &h.app,
+            &json!({"client_uri": client_uri, "redirect_uris": [REDIRECT_URI]}).to_string(),
+        )
+        .await?;
+        assert!(body.get("client_uri").is_none(), "{client_uri}");
+    }
+
+    // What is refused, and in what words (ClientMetadata.ts, RedirectUri.ts).
+    let refused =
+        |error: &'static str, description: String| (StatusCode::BAD_REQUEST, error, description);
+    let long_uri = format!("https://example.com/{}", "a".repeat(1010));
+    let eleven: Vec<String> = (0..11)
+        .map(|i| format!("https://example.com/{i}"))
+        .collect();
+    for (body, expected) in [
+        (json!([1, 2]), refused("invalid_client_metadata", "Client metadata must be a JSON object.".into())),
+        (json!({}), refused("invalid_redirect_uri", "redirect_uris is required and must list at least one redirect URI.".into())),
+        (json!({"redirect_uris": []}), refused("invalid_redirect_uri", "redirect_uris is required and must list at least one redirect URI.".into())),
+        (json!({"redirect_uris": eleven}), refused("invalid_redirect_uri", "A client can register at most 10 redirect URIs.".into())),
+        (json!({"redirect_uris": [7]}), refused("invalid_redirect_uri", "A redirect URI must be a non-empty string.".into())),
+        (json!({"redirect_uris": [long_uri]}), refused("invalid_redirect_uri", "A redirect URI cannot be longer than 1024 characters.".into())),
+        (json!({"redirect_uris": ["https://exa mple.com/cb"]}), refused("invalid_redirect_uri", "A redirect URI must contain only printable ASCII characters and no spaces.".into())),
+        (json!({"redirect_uris": ["https://example.com/cb#frag"]}), refused("invalid_redirect_uri", "A redirect URI must not contain a fragment.".into())),
+        (json!({"redirect_uris": ["/relative/cb"]}), refused("invalid_redirect_uri", "A redirect URI must be an absolute URI.".into())),
+        (json!({"redirect_uris": ["javascript:alert(1)"]}), refused("invalid_redirect_uri", "A redirect URI cannot use the javascript: scheme.".into())),
+        (json!({"redirect_uris": ["wss://example.com/cb"]}), refused("invalid_redirect_uri", "A redirect URI cannot use the wss: scheme.".into())),
+        (json!({"redirect_uris": ["https://user:pw@example.com/cb"]}), refused("invalid_redirect_uri", "A redirect URI must not contain credentials.".into())),
+        (json!({"redirect_uris": ["http://example.com/cb"]}), refused("invalid_redirect_uri", "A redirect URI must use https, unless it points at this machine (localhost, 127.0.0.1 or [::1]).".into())),
+        (json!({"redirect_uris": [REDIRECT_URI], "grant_types": ["client_credentials"]}), refused("invalid_client_metadata", "grant_types must include \"authorization_code\"; it is the only flow this server offers.".into())),
+        (json!({"redirect_uris": [REDIRECT_URI], "grant_types": "authorization_code"}), refused("invalid_client_metadata", "grant_types must include \"authorization_code\"; it is the only flow this server offers.".into())),
+        (json!({"redirect_uris": [REDIRECT_URI], "response_types": ["token"]}), refused("invalid_client_metadata", "response_types must include \"code\"; it is the only response type this server offers.".into())),
+        (json!({"redirect_uris": [REDIRECT_URI], "token_endpoint_auth_method": "private_key_jwt"}), refused("invalid_client_metadata", "token_endpoint_auth_method must be one of: none, client_secret_post, client_secret_basic.".into())),
+    ] {
+        let (status, response) = register(&h.app, &body.to_string()).await?;
+        assert_eq!(
+            (status, response["error"].as_str().unwrap_or_default(), response["error_description"].as_str().unwrap_or_default().to_string()),
+            (expected.0, expected.1, expected.2.clone()),
+            "{body}"
+        );
+    }
+    let (status, response) = register(&h.app, "{not json").await?;
+    assert_eq!(
+        (status, response["error"].clone()),
+        (StatusCode::BAD_REQUEST, json!("invalid_client_metadata"))
+    );
+    // A null method is an omitted one.
+    let (_, body) = register(
+        &h.app,
+        &json!({"redirect_uris": [REDIRECT_URI], "token_endpoint_auth_method": null}).to_string(),
+    )
+    .await?;
+    assert_eq!(
+        body["token_endpoint_auth_method"],
+        json!("client_secret_basic")
+    );
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FakeDns;
+
+#[async_trait::async_trait]
+impl CimdDnsLookup for FakeDns {
+    async fn resolve(&self, host: &str, _port: u16) -> Result<Vec<std::net::IpAddr>, String> {
+        match host {
+            "cimd.test" | "evil.test" => Ok(vec![std::net::Ipv4Addr::LOCALHOST.into()]),
+            _ => Err(format!("{host} does not resolve")),
+        }
+    }
+}
+
+/// A client's web server, serving metadata documents (each naming the URL it is served at).
+async fn fake_cimd_server(
+) -> Result<(String, Arc<std::sync::atomic::AtomicU32>), Box<dyn std::error::Error>> {
+    use axum::response::IntoResponse as _;
+    use std::future::IntoFuture as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://cimd.test:{}", listener.local_addr()?.port());
+    let hits = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (served_base, served_hits) = (base.clone(), Arc::clone(&hits));
+    let app = Router::new().route(
+        "/{name}",
+        axum::routing::get(
+            move |axum::extract::Path(name): axum::extract::Path<String>| {
+                served_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let me = format!("{served_base}/{name}");
+                let document = |extra: Value| {
+                    let mut doc =
+                        json!({"client_id": me, "redirect_uris": ["https://client.example/cb"]});
+                    if let (Some(doc), Some(extra)) = (doc.as_object_mut(), extra.as_object()) {
+                        doc.extend(extra.clone());
+                    }
+                    axum::Json(doc)
+                };
+                let response = match name.as_str() {
+                    // ChatGPT's own document: prefers a method this server does not offer.
+                    "chatgpt.json" => document(json!({
+                        "client_name": "ChatGPT",
+                        "token_endpoint_auth_method": "private_key_jwt",
+                        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+                    }))
+                    .into_response(),
+                    "nameless.json" => (
+                        [(header::CACHE_CONTROL, "public, max-age = 600")],
+                        document(json!({})),
+                    )
+                        .into_response(),
+                    "secret.json" => document(json!({"client_secret": "s3cret"})).into_response(),
+                    "basic.json" => {
+                        document(json!({"token_endpoint_auth_method": "client_secret_basic"}))
+                            .into_response()
+                    }
+                    "created.json" => (StatusCode::CREATED, document(json!({}))).into_response(),
+                    "text.json" => "this is not json".into_response(),
+                    "elsewhere.json" => axum::Json(json!({
+                        "client_id": "https://elsewhere.example/client.json",
+                        "redirect_uris": ["https://client.example/cb"],
+                    }))
+                    .into_response(),
+                    _ => StatusCode::NOT_FOUND.into_response(),
+                };
+                async move { response }
+            },
+        ),
+    );
+    tokio::spawn(axum::serve(listener, app).into_future());
+    Ok((base, hits))
+}
+
+fn test_cimd() -> CimdResolver {
+    CimdResolver::new().with_test_transport(
+        Arc::new(FakeDns),
+        vec![ou_http_kit::AllowlistEntry::ExactHost(
+            "cimd.test".to_string(),
+        )],
+        true,
+    )
+}
+
+#[tokio::test]
+async fn a_metadata_document_is_read_as_node_reads_it() -> TestResult {
+    let (base, hits) = fake_cimd_server().await?;
+    let cimd = test_cimd();
+    let hits_now = || hits.load(std::sync::atomic::Ordering::SeqCst);
+
+    // A list of supported methods with "none" in it is enough (ChatGPT); a document without a
+    // name gets the generic one, and is trusted for a while.
+    let chatgpt = cimd.resolve(&format!("{base}/chatgpt.json")).await?;
+    assert_eq!(
+        (
+            chatgpt.client_name.as_str(),
+            chatgpt.token_endpoint_auth_method,
+            chatgpt.is_cimd
+        ),
+        ("ChatGPT", ClientAuthMethod::None, true)
+    );
+    let nameless = cimd.resolve(&format!("{base}/nameless.json")).await?;
+    assert_eq!(nameless.client_name, "MCP Client");
+    let fetched = hits_now();
+    cimd.resolve(&format!("{base}/nameless.json")).await?;
+    assert_eq!(hits_now(), fetched);
+
+    // Documents that are there but unusable: invalid_client_metadata.
+    for (name, description) in [
+        ("secret.json", "A client metadata document must not contain a client secret."),
+        ("basic.json", "A client identified by a metadata document must use token_endpoint_auth_method \"none\"."),
+        ("text.json", "Client metadata must be a JSON object."),
+        ("elsewhere.json", "The client metadata document's client_id does not match the URL it was fetched from."),
+    ] {
+        let err = cimd.resolve(&format!("{base}/{name}")).await.err().ok_or(name)?;
+        assert_eq!(
+            (err.status, err.code, err.description.as_str()),
+            (StatusCode::BAD_REQUEST, "invalid_client_metadata", description),
+            "{name}"
+        );
+    }
+
+    // Documents that could not be read: temporarily_unavailable, saying nothing about why
+    // beyond the status - and asked again only after a minute.
+    for (url, description) in [
+        (
+            format!("{base}/missing.json"),
+            "The client metadata document could not be retrieved (HTTP 404).",
+        ),
+        (
+            format!("{base}/created.json"),
+            "The client metadata document could not be retrieved (HTTP 201).",
+        ),
+        (
+            "http://nowhere.test/client.json".to_string(),
+            "The client metadata document could not be retrieved.",
+        ),
+        (
+            base.replace("cimd.test", "evil.test") + "/chatgpt.json",
+            "The client metadata document could not be retrieved.",
+        ),
+        (
+            "http://[::1/client.json".to_string(),
+            "The client metadata document could not be retrieved.",
+        ),
+    ] {
+        let err = cimd.resolve(&url).await.err().ok_or("refused")?;
+        assert_eq!(
+            (err.status, err.code, err.description.as_str()),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                description
+            ),
+            "{url}"
+        );
+    }
+    let fetched = hits_now();
+    assert!(cimd.resolve(&format!("{base}/missing.json")).await.is_err());
+    assert_eq!(hits_now(), fetched);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_token_endpoint_keeps_a_documents_own_failure() -> TestResult {
+    let (base, _) = fake_cimd_server().await?;
+    let live = Arc::new(InMemoryLiveAccessChecker::new());
+    let h = build_harness(live.clone(), live, test_cimd());
+    let request = |client_id: String| {
+        let app = h.app.clone();
+        async move {
+            token(
+                &app,
+                &[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", "oumcp_rt_x"),
+                    ("client_id", &client_id),
+                ],
+            )
+            .await
+        }
+    };
+    // A document that cannot be read right now is the server's trouble, not a verdict on the
+    // client: clients forget their registration on invalid_client, so it is not said.
+    let (status, body) = request(format!("{base}/missing.json")).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!("temporarily_unavailable")
+        )
+    );
+    // A document that is there but wrong is the client's.
+    let (status, body) = request(format!("{base}/secret.json")).await?;
+    assert_oauth_error(
+        &(status, body),
+        StatusCode::UNAUTHORIZED,
+        "invalid_client",
+        "A client metadata document must not contain a client secret.",
+    );
+    // A good one authenticates (and the refresh token is then simply no good).
+    let (status, body) = request(format!("{base}/chatgpt.json")).await?;
+    assert_oauth_error(
+        &(status, body),
+        StatusCode::BAD_REQUEST,
+        "invalid_grant",
+        INVALID_REFRESH_TOKEN_DESCRIPTION,
+    );
     Ok(())
 }

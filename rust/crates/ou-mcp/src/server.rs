@@ -8,8 +8,8 @@ use crate::catalog::{
 };
 use crate::oauth::{
     ip_rate_limit_key, AuthenticatedOAuthPrincipal, AuthorizeParams, BearerChallenge, CimdResolver,
-    InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpOAuthScope, McpOAuthSecret,
-    McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError, RegisterClientRequest,
+    ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpOAuthScope,
+    McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError,
     RevocationParams, TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX,
     OAUTH_MAX_BODY_BYTES, PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX,
 };
@@ -1678,17 +1678,10 @@ async fn oauth_register_post(
     {
         return oauth_err_to_response(err);
     }
-    let req: RegisterClientRequest = match serde_json::from_slice(&raw) {
-        Ok(r) => r,
-        Err(e) => {
-            return oauth_err_to_response(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_client_metadata",
-                format!("Invalid registration JSON: {e}"),
-            ));
-        }
-    };
-    match state.oauth.register_client(req) {
+    let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    let registered = ClientMetadata::parse_registration_request(&body)
+        .and_then(|metadata| state.oauth.register_client(metadata, Utc::now()));
+    match registered {
         Ok(created) => {
             let mut resp = (StatusCode::CREATED, Json(created)).into_response();
             resp.headers_mut()

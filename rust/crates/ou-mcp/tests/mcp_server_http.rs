@@ -20,11 +20,14 @@ async fn mint_oauth_token(
     scope: &str,
 ) -> Result<TokenEndpointResponse, Box<dyn std::error::Error>> {
     let now = Utc::now();
-    let reg = state.oauth.register_client(RegisterClientRequest {
-        client_name: "Test MCP Client".to_string(),
-        redirect_uris: vec!["http://127.0.0.1:9000/cb".to_string()],
-        token_endpoint_auth_method: Some(ClientAuthMethod::None),
-    })?;
+    let reg = state.oauth.register_client(
+        ClientMetadata::parse_registration_request(&json!({
+            "client_name": "Test MCP Client",
+            "redirect_uris": ["http://127.0.0.1:9000/cb"],
+            "token_endpoint_auth_method": "none",
+        }))?,
+        now,
+    )?;
     let verifier = "v".repeat(50);
     let challenge = Pkce::compute_challenge(&verifier);
     let req = state
@@ -695,7 +698,7 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 .uri("/mcp/oauth/register")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"client_name":"HTTP Client","redirect_uris":["https://app.example.com/cb"]}"#,
+                    r#"{"client_name":"HTTP Client","redirect_uris":["https://app.example.com/cb"],"token_endpoint_auth_method":"none"}"#,
                 ))?,
         )
         .await?;

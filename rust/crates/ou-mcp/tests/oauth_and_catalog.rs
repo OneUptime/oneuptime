@@ -214,11 +214,14 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .ok_or("t0")?;
 
     // DCR confidential client (client_secret_basic)
-    let reg = oauth.register_client(RegisterClientRequest {
-        client_name: "Cursor IDE".to_string(),
-        redirect_uris: vec!["http://127.0.0.1:4567/callback".to_string()],
-        token_endpoint_auth_method: Some(ClientAuthMethod::ClientSecretBasic),
-    })?;
+    let reg = oauth.register_client(
+        ClientMetadata::parse_registration_request(&json!({
+            "client_name": "Cursor IDE",
+            "redirect_uris": ["http://127.0.0.1:4567/callback"],
+            "token_endpoint_auth_method": "client_secret_basic",
+        }))?,
+        t0,
+    )?;
     let client_secret = reg.client_secret.clone().ok_or("expected client_secret")?;
 
     // PKCE `plain` MUST be rejected!
