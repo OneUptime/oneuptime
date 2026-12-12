@@ -50,6 +50,8 @@ struct MockAuthProvider {
     read_delay_ms: AtomicUsize,
     /// How long a join or a recheck waits for its answer, in milliseconds.
     auth_delay_ms: AtomicUsize,
+    /// How many joins and rechecks have asked.
+    auth_calls: AtomicUsize,
 }
 
 impl MockAuthProvider {
@@ -86,6 +88,7 @@ impl MockAuthProvider {
             peak_running_reads: AtomicUsize::new(0),
             read_delay_ms: AtomicUsize::new(0),
             auth_delay_ms: AtomicUsize::new(0),
+            auth_calls: AtomicUsize::new(0),
         })
     }
 }
@@ -98,6 +101,7 @@ impl RealtimeAuthProvider for MockAuthProvider {
         tenant_id: &str,
         model_name: Option<&str>,
     ) -> Result<HandshakeAuthResult, AuthProviderError> {
+        self.auth_calls.fetch_add(1, Ordering::SeqCst);
         let delay = self.auth_delay_ms.load(Ordering::SeqCst);
         if delay > 0 {
             tokio::time::sleep(Duration::from_millis(delay as u64)).await;
@@ -3766,6 +3770,17 @@ async fn usage_listener(
     Ok((ws, sid))
 }
 
+/// Waits until `done` holds, for at most three seconds.
+async fn until(done: impl Fn() -> bool) -> Result<(), Box<dyn std::error::Error>> {
+    for _ in 0..600 {
+        if done() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Err("waited too long".into())
+}
+
 /// What a WebSocket hears until it has been quiet for `quiet_ms`.
 async fn heard_until_quiet(
     ws: &mut tokio_tungstenite::WebSocketStream<
@@ -3795,7 +3810,8 @@ async fn a_page_refused_a_project_is_told_so_though_it_left_the_rooms_meanwhile(
         .blocked_projects
         .lock()
         .insert(TENANT_1.to_string());
-    provider.auth_delay_ms.store(300, Ordering::SeqCst);
+    provider.auth_delay_ms.store(1_000, Ordering::SeqCst);
+    let asked = provider.auth_calls.load(Ordering::SeqCst);
     let recheck = tokio::spawn({
         let srv = srv.clone();
         async move {
@@ -3805,17 +3821,17 @@ async fn a_page_refused_a_project_is_told_so_though_it_left_the_rooms_meanwhile(
             .await;
         }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    until(|| provider.auth_calls.load(Ordering::SeqCst) > asked).await?;
     let stop = SocketPacket::event(
         client_events::STOP_LISTEN_TO_PROJECT_USAGE,
         json!({ "tenantId": TENANT_1 }),
     );
     ws.send(ClientWsMessage::Text(stop.encode_engine_frame().into()))
         .await?;
+    let room = project_usage_room_id(TENANT_1);
+    until(|| !srv.rooms().is_in_room(&sid, &room)).await?;
+    assert!(!recheck.is_finished());
     recheck.await?;
-    assert!(!srv
-        .rooms()
-        .is_in_room(&sid, &project_usage_room_id(TENANT_1)));
 
     // recheckSocketInProject tells the page which project's rooms it is no longer in, whatever
     // it still held of them (#12589).
@@ -3850,7 +3866,8 @@ async fn a_recheck_asks_no_further_once_the_socket_s_session_ended(
         .blocked_projects
         .lock()
         .insert(TENANT_3.to_string());
-    provider.auth_delay_ms.store(300, Ordering::SeqCst);
+    provider.auth_delay_ms.store(1_000, Ordering::SeqCst);
+    let asked = provider.auth_calls.load(Ordering::SeqCst);
     let recheck = tokio::spawn({
         let srv = srv.clone();
         async move {
@@ -3858,12 +3875,13 @@ async fn a_recheck_asks_no_further_once_the_socket_s_session_ended(
                 .await;
         }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    until(|| provider.auth_calls.load(Ordering::SeqCst) > asked).await?;
     srv.apply_access_change(AccessChange::SessionsEnded {
         user_id: Some(USER_1.to_string()),
         session_ids: None,
     })
     .await;
+    assert!(!recheck.is_finished());
     recheck.await?;
 
     // recheckSocket: "Ended while it was asked: it holds no rooms to ask about any more."
