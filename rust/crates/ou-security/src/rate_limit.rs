@@ -2338,7 +2338,7 @@ impl PublicDashboardRateLimit {
                 if bucket.fails_closed() {
                     Some(build_rate_limit_response(
                         StatusCode::SERVICE_UNAVAILABLE,
-                        "Password verification is temporarily unavailable. Please try again shortly.",
+                        "Unable to verify the password right now. Please try again shortly.",
                         None,
                     ))
                 } else {

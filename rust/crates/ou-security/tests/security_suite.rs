@@ -2981,3 +2981,33 @@ async fn an_expose_headers_list_that_is_no_header_value_is_left_out() -> TestRes
         .contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
     Ok(())
 }
+
+/// `PublicDashboardRateLimit` refuses a master password it cannot count with
+/// `ServiceUnavailableException("Unable to verify the password right now. Please
+/// try again shortly.")`, sent by `sendErrorResponse`.
+#[tokio::test]
+async fn an_uncounted_master_password_is_refused_in_nodes_words() -> TestResult {
+    let limiter = PublicDashboardRateLimit::new(
+        Arc::new(FailingRateLimitStore),
+        PublicDashboardRateLimitConfig::default(),
+    );
+    for bucket in [
+        PublicDashboardRateLimitBucket::MasterPassword,
+        PublicDashboardRateLimitBucket::StatusPageMasterPassword,
+    ] {
+        let refused = limiter
+            .enforce(bucket, "id:x", "203.0.113.6")
+            .await
+            .ok_or("an uncounted master password was let through")?;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(refused.into_body(), 1024).await?)?;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "message": "Unable to verify the password right now. Please try again shortly."
+            })
+        );
+    }
+    Ok(())
+}
