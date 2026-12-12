@@ -10,9 +10,10 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::state::{
-    AlertRecord, EpisodeKind, EpisodeMemberRecord, EpisodeRecord, FileRecord,
-    InMemoryIncidentsStore, IncidentRecord, IncidentsDomainState, IncidentsStore, MonitorSummary,
-    NoteKind, NoteRecord, PrivacyScope, ProjectRecord, StatusPageSummary,
+    AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeMemberRecord, EpisodeRecord, FileRecord,
+    InMemoryIncidentsStore, IncidentRecord, IncidentVideoCallRecord, IncidentsDomainState,
+    IncidentsStore, MonitorSummary, NoteKind, NoteRecord, PrivacyScope, ProjectRecord,
+    RootCauseSuggestionStatus, StatusPageSummary,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -36,6 +37,7 @@ const INC_2: &str = "d2222222-2222-4222-8222-222222222222";
 const ALERT_1: &str = "e1111111-1111-4111-8111-111111111111";
 const EP_1: &str = "f1111111-1111-4111-8111-111111111111";
 const EP_2: &str = "f2222222-2222-4222-8222-222222222222";
+const CALL_1: &str = "c1111111-1111-4111-8111-111111111111";
 const KEY_1: &str = "91111111-aaaa-4aaa-8aaa-111111111111";
 const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
 const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
@@ -193,6 +195,38 @@ fn status_page(
         sms_subscriber_count: subscribers.1,
         webhook_subscriber_count: subscribers.2,
         enable_notifications: true,
+    }
+}
+
+fn video_call(id: &str, incident_id: &str) -> IncidentVideoCallRecord {
+    IncidentVideoCallRecord {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        incident_id: incident_id.to_string(),
+        provider: "Zoom".to_string(),
+        title: "War room".to_string(),
+        transcript: None,
+        transcript_source: None,
+        call_summary_status: CallSummaryStatus::NotStarted,
+        call_summary_text: None,
+        suggested_root_cause: None,
+        root_cause_suggestion_status: None,
+        root_cause_suggestion_reviewed_at: None,
+        root_cause_suggestion_reviewed_by_user_id: None,
+        posted_channel_names: Vec::new(),
+        undeletable_channel_names: Vec::new(),
+    }
+}
+
+/// A call whose summary suggested a root cause nobody reviewed yet.
+fn suggesting_call(id: &str, incident_id: &str) -> IncidentVideoCallRecord {
+    IncidentVideoCallRecord {
+        transcript: Some("Root cause: the database pool ran out.".to_string()),
+        call_summary_status: CallSummaryStatus::Ready,
+        call_summary_text: Some("We found it.".to_string()),
+        suggested_root_cause: Some("Database pool exhaustion".to_string()),
+        root_cause_suggestion_status: Some(RootCauseSuggestionStatus::Suggested),
+        ..video_call(id, incident_id)
     }
 }
 
@@ -1122,5 +1156,187 @@ async fn episode_member_adds_need_create_permission_and_say_why_a_record_is_not_
             ],
         })
     );
+    Ok(())
+}
+
+// ============================================================================
+// `IncidentVideoCallAPI`
+// ============================================================================
+
+const WORK_ON_CALLS_REFUSAL: &str = "You do not have permission to work on this incident's calls. Ask for the Incident Member role, or the Create Incident Video Call permission.";
+
+/// Adding, reading from the provider, removing, reading again and dismissing are work on
+/// the incident's calls (`IncidentVideoCallAPI.assertCanWorkOnCalls`): a read-only
+/// credential and a caller who may not start the incident's calls are refused before
+/// the call is read, and the call is read before the transcript text is.
+#[tokio::test]
+async fn video_call_work_takes_the_permission_to_start_calls() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_video_call(suggesting_call(CALL_1, INC_1))
+        .await?;
+    let viewer = w.sign_in(LIMITED, &["IncidentViewer"])?;
+    let read_only = w.api_key(KEY_1, &["ProjectOwner"], true)?;
+    let work = [
+        (
+            Method::POST,
+            format!("/incident-video-call/{CALL_1}/transcript"),
+            json!({ "text": "Alice: it is the pool." }),
+        ),
+        (
+            Method::POST,
+            format!("/incident-video-call/{CALL_1}/transcript/from-provider"),
+            json!({}),
+        ),
+        (
+            Method::DELETE,
+            format!("/incident-video-call/{CALL_1}/transcript"),
+            json!({}),
+        ),
+        (
+            Method::POST,
+            format!("/incident-video-call/{CALL_1}/call-summary"),
+            json!({}),
+        ),
+        (
+            Method::POST,
+            format!("/incident-video-call/{CALL_1}/root-cause-suggestion"),
+            json!({ "decision": "Dismissed" }),
+        ),
+        (
+            Method::POST,
+            format!("/incident-video-call/{CALL_1}/root-cause-suggestion"),
+            json!({ "decision": "Suggested" }),
+        ),
+    ];
+    for (method, uri, body) in &work {
+        let answer = w
+            .call(method.clone(), uri, &viewer, Some(body.clone()))
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            WORK_ON_CALLS_REFUSAL,
+        );
+        let answer = w
+            .call(method.clone(), uri, &read_only, Some(body.clone()))
+            .await?;
+        assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+    }
+
+    let caller = w.sign_in(MEMBER, &["CreateIncidentVideoCall"])?;
+    let answer = w
+        .post(
+            "/incident-video-call/not-a-call/transcript",
+            &caller,
+            json!({}),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "A valid video call ID is required.",
+    );
+    let (status, body) = w
+        .post(
+            &format!("/incident-video-call/{CALL_1}/root-cause-suggestion"),
+            &caller,
+            json!({ "decision": "Dismissed" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "rootCauseSuggestionStatus": "Dismissed" }));
+    Ok(())
+}
+
+/// Accepting a call's root cause edits the incident (`reviewRootCauseSuggestion`): the
+/// text is checked first ("Write the root cause to save.", at most 50,000 JavaScript
+/// characters as sent), then `IncidentService.updateOneById` refuses a caller who may not
+/// update incidents; anyone who may (an Incident Member included) saves it.
+#[tokio::test]
+async fn accepting_a_call_root_cause_takes_the_permission_to_update_incidents() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_video_call(suggesting_call(CALL_1, INC_1))
+        .await?;
+    let uri = format!("/incident-video-call/{CALL_1}/root-cause-suggestion");
+    let call_starter = w.sign_in(LIMITED, &["CreateIncidentVideoCall"])?;
+
+    let answer = w
+        .post(
+            &uri,
+            &call_starter,
+            json!({ "decision": "Accepted", "rootCause": "   " }),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::BAD_REQUEST,
+        "Write the root cause to save.",
+    );
+    let too_long = "The root cause is too long: it can be up to 50,000 characters.";
+    let padded = format!("{}  ", "a".repeat(49_999));
+    let answer = w
+        .post(
+            &uri,
+            &call_starter,
+            json!({ "decision": "Accepted", "rootCause": padded }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, too_long);
+    let emoji = "\u{1F600}".repeat(25_001);
+    let answer = w
+        .post(
+            &uri,
+            &call_starter,
+            json!({ "decision": "Accepted", "rootCause": emoji }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::BAD_REQUEST, too_long);
+    let answer = w
+        .post(
+            &uri,
+            &call_starter,
+            json!({ "decision": "Accepted", "rootCause": "Pool" }),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, &refusal("update", "incidents", "Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Edit Incident"));
+    let read_only = w.api_key(KEY_1, &["ProjectOwner"], true)?;
+    let answer = w
+        .post(
+            &uri,
+            &read_only,
+            json!({ "decision": "Accepted", "rootCause": "Pool" }),
+        )
+        .await?;
+    assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let incident_member = w.sign_in(MEMBER, &["IncidentMember"])?;
+    let (status, body) = w
+        .post(
+            &uri,
+            &incident_member,
+            json!({ "decision": "Accepted", "rootCause": "  Database pool exhaustion  " }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "rootCauseSuggestionStatus": "Accepted" }));
+    let saved = w.store.get_incident(INC_1).await?.ok_or("incident")?;
+    assert_eq!(
+        saved.root_cause.as_deref(),
+        Some("Database pool exhaustion")
+    );
+    let call = w.store.get_video_call(CALL_1).await?.ok_or("call")?;
+    assert_eq!(
+        call.root_cause_suggestion_status,
+        Some(RootCauseSuggestionStatus::Accepted)
+    );
+    assert_eq!(
+        call.root_cause_suggestion_reviewed_by_user_id.as_deref(),
+        Some(MEMBER)
+    );
+    assert_eq!(call.root_cause_suggestion_reviewed_at, Some(t0()));
     Ok(())
 }

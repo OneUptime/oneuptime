@@ -1886,6 +1886,45 @@ async fn start_action_item_code_task(
 // IncidentVideoCallAPI
 // ============================================================================
 
+/// Who may start an incident's calls (`IncidentVideoCall` create permissions).
+const INCIDENT_VIDEO_CALL_CREATE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "IncidentAdmin",
+    "IncidentMember",
+    "CreateIncidentVideoCall",
+];
+
+/// `Incident` update permissions: accepting a call's root cause edits the incident.
+const INCIDENT_UPDATE: TableAccess = TableAccess {
+    records: "incidents",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("EditProjectIncident", "Edit Incident"),
+    ],
+};
+
+/// `MAX_ACCEPTED_ROOT_CAUSE_LENGTH` as `TranscriptText.formatCount` writes it.
+const MAX_ACCEPTED_ROOT_CAUSE_LENGTH_TEXT: &str = "50,000";
+
+/// `IncidentVideoCallAPI.assertCanWorkOnCalls` (`CommonAPI.assertCanCreateTable` on
+/// `IncidentVideoCall`): who may add, read again, remove and dismiss is whoever may start
+/// the incident's calls, never with a read-only credential.
+fn assert_may_work_on_calls(props: &InteractionProps, project_id: &str) -> Result<(), DomainError> {
+    assert_credential_can_write(props)?;
+    if holds_any_permission(props, project_id, INCIDENT_VIDEO_CALL_CREATE_PERMISSIONS) {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(
+        "You do not have permission to work on this incident's calls. Ask for the Incident Member role, or the Create Incident Video Call permission.".to_string(),
+    ))
+}
+
 async fn load_authorized_call(
     state: &IncidentsDomainState,
     props: &InteractionProps,
@@ -1932,6 +1971,8 @@ async fn add_video_call_transcript(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
+    assert_may_work_on_calls(&props, &project_id)?;
+    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
 
     let text = body_map
         .get("text")
@@ -1944,8 +1985,6 @@ async fn add_video_call_transcript(
                     .to_string(),
             )
         })?;
-
-    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
     let (summary, suggested_rc) = state
         .ai_provider
         .summarize_call_transcript(&project_id, &call.id, text)
@@ -1989,6 +2028,7 @@ async fn read_video_call_transcript_from_provider(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
+    assert_may_work_on_calls(&props, &project_id)?;
 
     let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
     match state
@@ -2048,6 +2088,7 @@ async fn remove_video_call_transcript(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
+    assert_may_work_on_calls(&props, &project_id)?;
 
     let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
     let had_transcript = call.transcript.is_some();
@@ -2085,6 +2126,7 @@ async fn regenerate_video_call_summary(
     state
         .assert_product_enabled(Some(&project_id), "Incidents")
         .await?;
+    assert_may_work_on_calls(&props, &project_id)?;
 
     let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
     let transcript = call
@@ -2144,6 +2186,11 @@ async fn review_root_cause_suggestion(
         }
     };
 
+    // Dismissing (and undoing it) is work on the call; accepting is an edit of the incident.
+    if decision != RootCauseSuggestionStatus::Accepted {
+        assert_may_work_on_calls(&props, &project_id)?;
+    }
+
     let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
     if call.call_summary_status != CallSummaryStatus::Ready
         || call.suggested_root_cause.is_none()
@@ -2155,26 +2202,21 @@ async fn review_root_cause_suggestion(
     }
 
     if decision == RootCauseSuggestionStatus::Accepted {
-        if !holds_any_permission(
-            &props,
-            &project_id,
-            &["ProjectOwner", "ProjectAdmin", "EditProjectIncident"],
-        ) {
-            return Err(DomainError::NotAuthorized(
-                "You do not have permission to edit this incident's root cause.".to_string(),
-            ));
-        }
-        let root_cause = body_map
+        let raw_root_cause = body_map
             .get("rootCause")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| DomainError::BadData("Write the root cause to save.".to_string()))?;
-        if root_cause.chars().count() > MAX_ACCEPTED_ROOT_CAUSE_LENGTH {
+        // JavaScript's `length`: UTF-16 code units of the text as sent.
+        if raw_root_cause.encode_utf16().count() > MAX_ACCEPTED_ROOT_CAUSE_LENGTH {
             return Err(DomainError::BadData(format!(
-                "The root cause is too long: it can be up to {MAX_ACCEPTED_ROOT_CAUSE_LENGTH} characters."
+                "The root cause is too long: it can be up to {MAX_ACCEPTED_ROOT_CAUSE_LENGTH_TEXT} characters."
             )));
         }
+        let root_cause = raw_root_cause.trim();
+        // `IncidentService.updateOneById` with the caller's props.
+        assert_credential_can_write(&props)?;
+        INCIDENT_UPDATE.assert_held(&props, &project_id, "update")?;
         let mut inc = state
             .incidents_store
             .get_incident(&call.incident_id)
