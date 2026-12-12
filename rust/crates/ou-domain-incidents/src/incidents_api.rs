@@ -1,0 +1,2386 @@
+//! Wave 3 HTTP API routes (`#13741`):
+//! `IncidentAPI`, `IncidentEpisodeAPI`, `IncidentEpisodeMemberAPI`, `AlertAPI`,
+//! `AlertEpisodeMemberAPI`, note attachment routes, `PublicNoteApprovalRoutes`,
+//! `IncidentPostmortemActionItemAPI`, `IncidentVideoCallAPI`, `AffectedResourceSearchAPI`,
+//! `WhoIsToldAPI`, `WhoWasToldAPI`, and `IncidentAlertAiActivityAPI`.
+
+use crate::postmortem::{
+    find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT,
+    PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH,
+};
+use crate::state::{
+    apply_no_cache_headers, assert_authenticated_project_member,
+    assert_authenticated_project_principal, assert_authenticated_user, assert_tenant_scoped,
+    authenticate_http, get_openable_project_ids, holds_any_permission, json_no_cache, parse_uuid,
+    CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState,
+    NoteKind, PostmortemActionItemRecord, ProviderTranscriptResult, RootCauseSuggestionStatus,
+    StateTimelineRecordKind,
+};
+use crate::state_timeline::can_access_related_record;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::InteractionProps;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Maximum IDs per batch episode member add (`MAX_EPISODE_MEMBERS_PER_ADD`).
+pub const MAX_EPISODE_MEMBERS_PER_ADD: usize = 100;
+/// Maximum IDs accepted on `POST /incident/subscriber-audience`.
+pub const MAX_SUBSCRIBER_AUDIENCE_IDS: usize = 100;
+/// Maximum accepted root cause length from a video call suggestion (`50,000`).
+pub const MAX_ACCEPTED_ROOT_CAUSE_LENGTH: usize = 50_000;
+/// Valid AI log kinds (`INCIDENT_ALERT_AI_LOG_KINDS`).
+pub const AI_LOG_KINDS: &[&str] = &["investigation", "fix", "pullRequest", "command"];
+/// Valid AI outcomes parts (`AI_OUTCOMES_PARTS`).
+pub const AI_OUTCOMES_PARTS: &[&str] = &["heldPages", "fixes", "pullRequests", "investigations"];
+/// Maximum `skip` value accepted by `POST /ai-activity/outcomes/records`.
+pub const AI_OUTCOMES_SCAN_LIMIT: u64 = 10_000;
+
+/// Mounts all Wave 3 custom HTTP routes (paths relative to `/api`).
+pub fn router(state: Arc<IncidentsDomainState>) -> Router {
+    let mut r = Router::new()
+        // IncidentAPI
+        .route(
+            "/incident/postmortem/attachment/{projectId}/{incidentId}/{fileId}",
+            get(get_incident_postmortem_attachment),
+        )
+        .route(
+            "/incident/generate-postmortem-from-ai/{incidentId}",
+            post(generate_incident_postmortem_from_ai),
+        )
+        .route(
+            "/incident/generate-note-from-ai/{incidentId}",
+            post(generate_incident_note_from_ai),
+        )
+        .route(
+            "/incident/subscriber-audience",
+            post(get_subscriber_audience),
+        )
+        .route(
+            "/incident/public-note-reach",
+            post(get_incident_public_note_reach),
+        )
+        .route("/incident/active/get-list", post(list_active_incidents))
+        .route("/incident/active/count", post(count_active_incidents))
+        // IncidentEpisodeAPI & IncidentEpisodeMemberAPI
+        .route(
+            "/incident-episode/generate-postmortem-from-ai/{episodeId}",
+            post(generate_episode_postmortem_from_ai),
+        )
+        .route(
+            "/incident-episode/public-note-reach",
+            post(get_episode_public_note_reach),
+        )
+        .route(
+            "/incident-episode-member/add-incidents",
+            post(add_incidents_to_episode),
+        )
+        // AlertAPI & AlertEpisodeMemberAPI
+        .route(
+            "/alert/generate-note-from-ai/{alertId}",
+            post(generate_alert_note_from_ai),
+        )
+        .route(
+            "/alert-episode-member/add-alerts",
+            post(add_alerts_to_episode),
+        )
+        // Note attachments
+        .route(
+            "/incident-public-note/attachment/{projectId}/{noteId}/{fileId}",
+            get(get_incident_public_note_attachment),
+        )
+        .route(
+            "/incident-internal-note/attachment/{projectId}/{noteId}/{fileId}",
+            get(get_incident_internal_note_attachment),
+        )
+        .route(
+            "/incident-episode-public-note/attachment/{projectId}/{noteId}/{fileId}",
+            get(get_incident_episode_public_note_attachment),
+        )
+        .route(
+            "/alert-internal-note/attachment/{projectId}/{noteId}/{fileId}",
+            get(get_alert_internal_note_attachment),
+        )
+        // IncidentPostmortemActionItemAPI
+        .route(
+            "/incident-postmortem-action-item/track-from-postmortem",
+            post(track_action_items_from_postmortem),
+        )
+        .route(
+            "/incident-postmortem-action-item/start-code-task",
+            post(start_action_item_code_task),
+        )
+        // IncidentVideoCallAPI
+        .route(
+            "/incident-video-call/{callId}/transcript",
+            post(add_video_call_transcript).delete(remove_video_call_transcript),
+        )
+        .route(
+            "/incident-video-call/{callId}/transcript/from-provider",
+            post(read_video_call_transcript_from_provider),
+        )
+        .route(
+            "/incident-video-call/{callId}/call-summary",
+            post(regenerate_video_call_summary),
+        )
+        .route(
+            "/incident-video-call/{callId}/root-cause-suggestion",
+            post(review_root_cause_suggestion),
+        )
+        // AffectedResourceSearchAPI
+        .route(
+            "/affected-resources/search",
+            post(search_affected_resources),
+        )
+        // WhoIsToldAPI
+        .route("/who-is-told/draft", post(who_is_told_draft))
+        .route("/who-is-told/monitor/{monitorId}", get(who_is_told_monitor))
+        .route(
+            "/who-is-told/monitor-group/{monitorGroupId}",
+            get(who_is_told_monitor_group),
+        )
+        // WhoWasToldAPI
+        .route(
+            "/who-was-told/incident/{incidentId}",
+            get(who_was_told_incident),
+        )
+        .route("/who-was-told/alert/{alertId}", get(who_was_told_alert))
+        // IncidentAlertAiActivityAPI
+        .route(
+            "/ai-activity/incident/logs",
+            post(ai_activity_incident_logs),
+        )
+        .route("/ai-activity/alert/logs", post(ai_activity_alert_logs))
+        .route(
+            "/ai-activity/incident/insights",
+            post(ai_activity_incident_insights),
+        )
+        .route(
+            "/ai-activity/alert/insights",
+            post(ai_activity_alert_insights),
+        )
+        .route("/ai-activity/outcomes", post(ai_activity_outcomes))
+        .route(
+            "/ai-activity/outcomes/records",
+            post(ai_activity_outcomes_records),
+        );
+
+    r = mount_public_note_approval_routes(r, "/incident-public-note", NoteKind::IncidentPublicNote);
+    r = mount_public_note_approval_routes(
+        r,
+        "/incident-episode-public-note",
+        NoteKind::IncidentEpisodePublicNote,
+    );
+    r = mount_public_note_approval_routes(
+        r,
+        "/scheduled-maintenance-public-note",
+        NoteKind::ScheduledMaintenancePublicNote,
+    );
+
+    r.with_state(state)
+}
+
+fn mount_public_note_approval_routes(
+    router: Router<Arc<IncidentsDomainState>>,
+    base_path: &str,
+    note_kind: NoteKind,
+) -> Router<Arc<IncidentsDomainState>> {
+    router
+        .route(
+            &format!("{base_path}/{{noteId}}/approve"),
+            post(move |state, headers, path, body| {
+                handle_public_note_decide(state, headers, path, body, note_kind, true)
+            }),
+        )
+        .route(
+            &format!("{base_path}/{{noteId}}/reject"),
+            post(move |state, headers, path, body| {
+                handle_public_note_decide(state, headers, path, body, note_kind, false)
+            }),
+        )
+        .route(
+            &format!("{base_path}/{{noteId}}/resubmit"),
+            post(move |state, headers, path| {
+                handle_public_note_resubmit(state, headers, path, note_kind)
+            }),
+        )
+        .route(
+            &format!("{base_path}/{{noteId}}/discard-edit"),
+            post(move |state, headers, path| {
+                handle_public_note_discard_edit(state, headers, path, note_kind)
+            }),
+        )
+        .route(
+            &format!("{base_path}/approval/notes"),
+            post(move |state, headers, body| {
+                handle_public_note_approval_notes(state, headers, body, note_kind)
+            }),
+        )
+        .route(
+            &format!("{base_path}/approval/policy"),
+            post(move |state, headers| {
+                handle_public_note_approval_policy(state, headers, note_kind)
+            }),
+        )
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+async fn caller_teams(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Vec<String> {
+    let Some(uid) = props.user_id.as_deref() else {
+        return Vec::new();
+    };
+    state
+        .auth_resolver
+        .get_user_team_ids(uid, project_id)
+        .await
+        .unwrap_or_default()
+}
+
+fn parse_body_obj(body: Option<Json<Value>>) -> Map<String, Value> {
+    match body {
+        Some(Json(Value::Object(map))) => map,
+        _ => Map::new(),
+    }
+}
+
+fn parse_uuid_list(
+    val: Option<&Value>,
+    field_name: &str,
+    max: usize,
+) -> Result<Vec<String>, DomainError> {
+    let Some(v) = val else {
+        return Ok(Vec::new());
+    };
+    if v.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = v
+        .as_array()
+        .ok_or_else(|| DomainError::BadData(format!("{field_name} must be a list of IDs.")))?;
+    if arr.len() > max {
+        return Err(DomainError::BadData(format!(
+            "{field_name} can list at most {max} IDs."
+        )));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let raw = item
+            .as_str()
+            .or_else(|| item.get("value").and_then(Value::as_str))
+            .ok_or_else(|| DomainError::BadData(format!("{field_name} must be a valid ID.")))?;
+        out.push(parse_uuid(
+            raw,
+            &format!("{field_name} must be a valid ID."),
+        )?);
+    }
+    Ok(out)
+}
+
+fn file_response(file: crate::state::FileRecord) -> Response {
+    let mut resp = (StatusCode::OK, file.bytes).into_response();
+    if let Ok(ct) = HeaderValue::from_str(&file.file_type) {
+        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    }
+    apply_no_cache_headers(&mut resp);
+    resp
+}
+
+async fn assert_project_ai_enabled(
+    state: &IncidentsDomainState,
+    project_id: &str,
+) -> Result<(), DomainError> {
+    let proj = state
+        .incidents_store
+        .get_project(project_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+    if !proj.enable_ai {
+        return Err(DomainError::BadData(
+            "AI features are disabled for this project.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+// ============================================================================
+// IncidentAPI Handlers
+// ============================================================================
+
+async fn get_incident_postmortem_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((project_id_raw, incident_id_raw, file_id_raw)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    let project_id = parse_uuid(&project_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+    let incident_id = parse_uuid(&incident_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+    let file_id = parse_uuid(&file_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+
+    let mut path_params = HashMap::new();
+    path_params.insert("projectId".to_string(), project_id.clone());
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        path_params,
+        HashMap::new(),
+        None,
+    )
+    .await?;
+
+    let incident = state
+        .incidents_store
+        .get_incident(&incident_id)
+        .await?
+        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Attachment not found".to_string()))?;
+
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Attachment not found".to_string()));
+    }
+
+    let file = find_project_attachment(
+        state.incidents_store.as_ref(),
+        &incident.postmortem_attachment_ids,
+        &file_id,
+        &incident.project_id,
+    )
+    .await?;
+    Ok(file_response(file))
+}
+
+async fn generate_incident_postmortem_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(incident_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let incident_id = parse_uuid(&incident_id_raw, "Invalid Incident ID")?;
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin", "EditProjectIncident"],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate postmortem for this incident. You need to have one of these permissions: Project Owner, Project Admin, Edit Project Incident."
+                .to_string(),
+        ));
+    }
+
+    let incident = state
+        .incidents_store
+        .get_incident(&incident_id)
+        .await?
+        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Incident not found".to_string()));
+    }
+
+    assert_project_ai_enabled(&state, &project_id).await?;
+    let template = body_map.get("template").and_then(Value::as_str);
+    let draft = state
+        .ai_provider
+        .generate_postmortem(&project_id, &incident.title, template)
+        .await?;
+
+    Ok(json_no_cache(&json!({ "postmortemNote": draft })))
+}
+
+async fn generate_incident_note_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(incident_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let incident_id = parse_uuid(&incident_id_raw, "Invalid Incident ID")?;
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "EditProjectIncident",
+            "CreateIncidentInternalNote",
+            "CreateIncidentPublicNote",
+        ],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate notes for this incident.".to_string(),
+        ));
+    }
+
+    let note_type = body_map
+        .get("noteType")
+        .and_then(Value::as_str)
+        .unwrap_or("internal");
+    if note_type != "public" && note_type != "internal" {
+        return Err(DomainError::BadData(
+            "Note type must be 'public' or 'internal'".to_string(),
+        ));
+    }
+
+    let incident = state
+        .incidents_store
+        .get_incident(&incident_id)
+        .await?
+        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&incident.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Incident not found".to_string()));
+    }
+
+    assert_project_ai_enabled(&state, &project_id).await?;
+    let template = body_map.get("template").and_then(Value::as_str);
+    let note = state
+        .ai_provider
+        .generate_note(&project_id, &incident.title, note_type, template)
+        .await?;
+
+    Ok(json_no_cache(&json!({ "note": note })))
+}
+
+async fn get_subscriber_audience(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+
+    let has_incident_id = body_map.get("incidentId").is_some_and(|v| !v.is_null());
+    let has_draft = body_map.get("monitorIds").is_some_and(|v| !v.is_null())
+        || body_map.get("statusPageIds").is_some_and(|v| !v.is_null());
+
+    if has_incident_id && has_draft {
+        return Err(DomainError::BadData(
+            "Send either incidentId, or monitorIds and statusPageIds - not both.".to_string(),
+        ));
+    }
+    if !has_incident_id && !has_draft {
+        return Err(DomainError::BadData(
+            "Send incidentId, or monitorIds and statusPageIds.".to_string(),
+        ));
+    }
+
+    let mut target_status_page_ids: HashSet<String> = HashSet::new();
+    let mut excluded_page_ids: HashSet<String> = HashSet::new();
+
+    if has_incident_id {
+        let raw_id = body_map
+            .get("incidentId")
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("value").and_then(Value::as_str))
+            })
+            .ok_or_else(|| DomainError::BadData("incidentId must be a valid ID.".to_string()))?;
+        let inc_id = parse_uuid(raw_id, "incidentId must be a valid ID.")?;
+        let incident = state
+            .incidents_store
+            .get_incident(&inc_id)
+            .await?
+            .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+            .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+        for sp_id in &incident.status_page_ids {
+            target_status_page_ids.insert(sp_id.to_lowercase());
+        }
+        for mon_id in &incident.monitor_ids {
+            if let Some(mon) = state.incidents_store.get_monitor(mon_id).await? {
+                for sp_id in &mon.status_page_ids {
+                    target_status_page_ids.insert(sp_id.to_lowercase());
+                }
+            }
+        }
+        if body_map
+            .get("excludeStatusPagesNotifiedOnCreation")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            for sp_id in &incident.status_pages_notified_on_creation {
+                excluded_page_ids.insert(sp_id.to_lowercase());
+            }
+        }
+    } else {
+        let monitor_ids = parse_uuid_list(
+            body_map.get("monitorIds"),
+            "monitorIds",
+            MAX_SUBSCRIBER_AUDIENCE_IDS,
+        )?;
+        let status_page_ids = parse_uuid_list(
+            body_map.get("statusPageIds"),
+            "statusPageIds",
+            MAX_SUBSCRIBER_AUDIENCE_IDS,
+        )?;
+        for sp_id in status_page_ids {
+            target_status_page_ids.insert(sp_id);
+        }
+        for mon_id in monitor_ids {
+            if let Some(mon) = state.incidents_store.get_monitor(&mon_id).await? {
+                if mon.project_id.eq_ignore_ascii_case(&project_id) {
+                    for sp_id in mon.status_page_ids {
+                        target_status_page_ids.insert(sp_id.to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+
+    let pages = state.incidents_store.list_status_pages(&project_id).await?;
+    let mut email_count = 0usize;
+    let mut sms_count = 0usize;
+    let mut webhook_count = 0usize;
+    let mut matched_pages = Vec::new();
+
+    for page in pages {
+        let pid = page.id.to_lowercase();
+        if target_status_page_ids.contains(&pid) && !excluded_page_ids.contains(&pid) {
+            if page.enable_notifications {
+                email_count += page.email_subscriber_count;
+                sms_count += page.sms_subscriber_count;
+                webhook_count += page.webhook_subscriber_count;
+            }
+            matched_pages.push(json!({
+                "statusPageId": page.id,
+                "name": page.name,
+                "enableNotifications": page.enable_notifications,
+                "subscriberCount": page.email_subscriber_count + page.sms_subscriber_count + page.webhook_subscriber_count,
+            }));
+        }
+    }
+
+    Ok(json_no_cache(&json!({
+        "totalSubscribers": email_count + sms_count + webhook_count,
+        "emailSubscribers": email_count,
+        "smsSubscribers": sms_count,
+        "webhookSubscribers": webhook_count,
+        "statusPages": matched_pages,
+    })))
+}
+
+async fn get_incident_public_note_reach(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    let raw_id = body_map
+        .get("incidentId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("incidentId is required.".to_string()))?;
+    let inc_id = parse_uuid(raw_id, "incidentId must be a valid ID.")?;
+
+    let incident = state
+        .incidents_store
+        .get_incident(&inc_id)
+        .await?
+        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+
+    let pages = state.incidents_store.list_status_pages(&project_id).await?;
+    let mut notified_subscribers = 0usize;
+    let mut visible_pages = 0usize;
+    if incident.is_visible_on_status_page {
+        for sp in pages {
+            if incident
+                .status_page_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&sp.id))
+            {
+                visible_pages += 1;
+                if sp.enable_notifications {
+                    notified_subscribers += sp.email_subscriber_count
+                        + sp.sms_subscriber_count
+                        + sp.webhook_subscriber_count;
+                }
+            }
+        }
+    }
+
+    Ok(json_no_cache(&json!({
+        "isVisibleOnStatusPage": incident.is_visible_on_status_page && visible_pages > 0,
+        "statusPageCount": visible_pages,
+        "notifiedSubscriberCount": notified_subscribers,
+    })))
+}
+
+async fn collect_active_incidents(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+) -> Result<Vec<crate::state::IncidentRecord>, DomainError> {
+    let project_ids: Vec<String> = if props.is_multi_tenant_request {
+        get_openable_project_ids(props)
+    } else {
+        vec![assert_tenant_scoped(props)?]
+    };
+
+    let mut active = Vec::new();
+    for pid in project_ids {
+        let states = state
+            .incidents_store
+            .list_states(&pid, StateTimelineRecordKind::Incident)
+            .await?;
+        let resolved_min_order = states
+            .iter()
+            .filter(|s| s.is_resolved_state)
+            .filter_map(|s| s.order)
+            .min();
+        let resolved_ids: HashSet<String> = states
+            .iter()
+            .filter(|s| {
+                s.is_resolved_state
+                    || resolved_min_order
+                        .is_some_and(|min_ord| s.order.is_some_and(|ord| ord >= min_ord))
+            })
+            .map(|s| s.id.to_lowercase())
+            .collect();
+
+        let teams = caller_teams(state, props, &pid).await;
+        for inc in state.incidents_store.list_incidents(&pid).await? {
+            if resolved_ids.contains(&inc.current_incident_state_id.to_lowercase()) {
+                continue;
+            }
+            if !can_access_related_record(&inc.privacy, &pid, props, &teams) {
+                continue;
+            }
+            active.push(inc);
+        }
+    }
+    active.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+    Ok(active)
+}
+
+async fn list_active_incidents(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        query.clone(),
+        Some(body_map),
+    )
+    .await?;
+    let active = collect_active_incidents(&state, &props).await?;
+    let skip: usize = query.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let limit: usize = query
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10)
+        .clamp(1, 100);
+    let total = active.len();
+    let page: Vec<_> = active.into_iter().skip(skip).take(limit).collect();
+
+    Ok(json_no_cache(&json!({
+        "data": page,
+        "count": total,
+        "skip": skip,
+        "limit": limit,
+    })))
+}
+
+async fn count_active_incidents(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map),
+    )
+    .await?;
+    let active = collect_active_incidents(&state, &props).await?;
+    Ok(json_no_cache(&json!({ "count": active.len() })))
+}
+
+// ============================================================================
+// IncidentEpisodeAPI, IncidentEpisodeMemberAPI, AlertAPI, AlertEpisodeMemberAPI
+// ============================================================================
+
+async fn generate_episode_postmortem_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(episode_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let episode_id = parse_uuid(&episode_id_raw, "Invalid Episode ID")?;
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin", "EditIncidentEpisode"],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate postmortem for this episode. You need to have one of these permissions: Project Owner, Project Admin, Edit Incident Episode."
+                .to_string(),
+        ));
+    }
+
+    let episode = state
+        .incidents_store
+        .get_episode(EpisodeKind::Incident, &episode_id)
+        .await?
+        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Episode not found".to_string()))?;
+
+    assert_project_ai_enabled(&state, &project_id).await?;
+    let template = body_map.get("template").and_then(Value::as_str);
+    let draft = state
+        .ai_provider
+        .generate_postmortem(&project_id, &episode.title, template)
+        .await?;
+
+    Ok(json_no_cache(&json!({ "postmortemNote": draft })))
+}
+
+async fn get_episode_public_note_reach(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    let raw_id = body_map
+        .get("incidentEpisodeId")
+        .or_else(|| body_map.get("episodeId"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData("incidentEpisodeId is required.".to_string()))?;
+    let episode_id = parse_uuid(raw_id, "incidentEpisodeId must be a valid ID.")?;
+
+    let episode = state
+        .incidents_store
+        .get_episode(EpisodeKind::Incident, &episode_id)
+        .await?
+        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Episode not found".to_string()))?;
+
+    let pages = state.incidents_store.list_status_pages(&project_id).await?;
+    let mut visible_pages = 0usize;
+    let mut notified = 0usize;
+    if episode.is_visible_on_status_page {
+        for sp in pages {
+            if episode
+                .status_page_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&sp.id))
+            {
+                visible_pages += 1;
+                if sp.enable_notifications {
+                    notified += sp.email_subscriber_count
+                        + sp.sms_subscriber_count
+                        + sp.webhook_subscriber_count;
+                }
+            }
+        }
+    }
+
+    Ok(json_no_cache(&json!({
+        "isVisibleOnStatusPage": episode.is_visible_on_status_page && visible_pages > 0,
+        "statusPageCount": visible_pages,
+        "notifiedSubscriberCount": notified,
+    })))
+}
+
+async fn add_incidents_to_episode(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    add_records_to_episode(state, headers, body, EpisodeKind::Incident).await
+}
+
+async fn add_alerts_to_episode(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    add_records_to_episode(state, headers, body, EpisodeKind::Alert).await
+}
+
+async fn add_records_to_episode(
+    state: Arc<IncidentsDomainState>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+    kind: EpisodeKind,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    let product = match kind {
+        EpisodeKind::Incident => "Incidents",
+        EpisodeKind::Alert => "Alerts",
+    };
+    state
+        .assert_product_enabled(Some(&project_id), product)
+        .await?;
+
+    let (ep_key, ids_key) = match kind {
+        EpisodeKind::Incident => ("incidentEpisodeId", "incidentIds"),
+        EpisodeKind::Alert => ("alertEpisodeId", "alertIds"),
+    };
+    let raw_ep = body_map
+        .get(ep_key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData(format!("{ep_key} is required.")))?;
+    let episode_id = parse_uuid(raw_ep, &format!("{ep_key} must be a valid ID."))?;
+    let record_ids = parse_uuid_list(body_map.get(ids_key), ids_key, MAX_EPISODE_MEMBERS_PER_ADD)?;
+    if record_ids.is_empty() {
+        return Err(DomainError::BadData(format!(
+            "{ids_key} must include at least one ID."
+        )));
+    }
+
+    let _episode = state
+        .incidents_store
+        .get_episode(kind, &episode_id)
+        .await?
+        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Episode not found".to_string()))?;
+
+    let existing_members = state
+        .incidents_store
+        .list_members_of_episode(kind, &episode_id)
+        .await?;
+    let existing_set: HashSet<String> = existing_members
+        .into_iter()
+        .map(|m| m.record_id.to_lowercase())
+        .collect();
+
+    let mut added = Vec::new();
+    let mut already_in_episode = Vec::new();
+    let mut failed = Vec::new();
+    let now = state.clock.now();
+
+    for rec_id in record_ids {
+        if existing_set.contains(&rec_id) {
+            already_in_episode.push(rec_id);
+            continue;
+        }
+        // Check record exists in project.
+        let exists = match kind {
+            EpisodeKind::Incident => state
+                .incidents_store
+                .get_incident(&rec_id)
+                .await?
+                .is_some_and(|i| i.project_id.eq_ignore_ascii_case(&project_id)),
+            EpisodeKind::Alert => state
+                .incidents_store
+                .get_alert(&rec_id)
+                .await?
+                .is_some_and(|a| a.project_id.eq_ignore_ascii_case(&project_id)),
+        };
+        if !exists {
+            failed.push(json!({ "id": rec_id, "reason": "Record not found in this project." }));
+            continue;
+        }
+        match state
+            .grouping_engine
+            .assert_single_membership(&project_id, kind, &rec_id, &episode_id)
+            .await
+        {
+            Ok(()) => {
+                state
+                    .incidents_store
+                    .add_episode_member(EpisodeMemberRecord {
+                        id: Uuid::new_v4().to_string(),
+                        project_id: project_id.clone(),
+                        kind,
+                        episode_id: episode_id.clone(),
+                        record_id: rec_id.clone(),
+                        added_at: now,
+                    })
+                    .await?;
+                added.push(rec_id);
+            }
+            Err(err) => {
+                failed.push(json!({
+                    "id": rec_id,
+                    "reason": err.to_string(),
+                    "inAnotherEpisode": matches!(err, DomainError::RecordInAnotherEpisode(_)),
+                }));
+            }
+        }
+    }
+
+    Ok(json_no_cache(&json!({
+        "added": added,
+        "alreadyInEpisode": already_in_episode,
+        "failed": failed,
+    })))
+}
+
+async fn generate_alert_note_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(alert_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let alert_id = parse_uuid(&alert_id_raw, "Invalid Alert ID")?;
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Alerts")
+        .await?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "EditAlert",
+            "CreateAlertInternalNote",
+        ],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate notes for this alert.".to_string(),
+        ));
+    }
+
+    let alert = state
+        .incidents_store
+        .get_alert(&alert_id)
+        .await?
+        .filter(|a| a.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Alert not found".to_string()))?;
+
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&alert.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Alert not found".to_string()));
+    }
+
+    assert_project_ai_enabled(&state, &project_id).await?;
+    let template = body_map.get("template").and_then(Value::as_str);
+    let note = state
+        .ai_provider
+        .generate_note(&project_id, &alert.title, "internal", template)
+        .await?;
+
+    Ok(json_no_cache(&json!({ "note": note })))
+}
+
+// ============================================================================
+// Note Attachments & PublicNoteApprovalRoutes
+// ============================================================================
+
+async fn get_note_attachment_common(
+    state: Arc<IncidentsDomainState>,
+    headers: HeaderMap,
+    project_id_raw: String,
+    note_id_raw: String,
+    file_id_raw: String,
+    note_kind: NoteKind,
+) -> Result<Response, DomainError> {
+    let project_id = parse_uuid(&project_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+    let note_id = parse_uuid(&note_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+    let file_id = parse_uuid(&file_id_raw, "Attachment not found")
+        .map_err(|_| DomainError::NotFound("Attachment not found".to_string()))?;
+
+    let mut path_params = HashMap::new();
+    path_params.insert("projectId".to_string(), project_id.clone());
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        path_params,
+        HashMap::new(),
+        None,
+    )
+    .await?;
+
+    let note = state
+        .incidents_store
+        .get_note(note_kind, &note_id)
+        .await?
+        .filter(|n| n.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Attachment not found".to_string()))?;
+
+    // Enforce parent incident / alert privacy filter.
+    let teams = caller_teams(&state, &props, &project_id).await;
+    match note_kind {
+        NoteKind::IncidentPublicNote | NoteKind::IncidentInternalNote => {
+            if let Some(inc) = state.incidents_store.get_incident(&note.parent_id).await? {
+                if !can_access_related_record(&inc.privacy, &project_id, &props, &teams) {
+                    return Err(DomainError::NotFound("Attachment not found".to_string()));
+                }
+            }
+        }
+        NoteKind::AlertInternalNote => {
+            if let Some(alert) = state.incidents_store.get_alert(&note.parent_id).await? {
+                if !can_access_related_record(&alert.privacy, &project_id, &props, &teams) {
+                    return Err(DomainError::NotFound("Attachment not found".to_string()));
+                }
+            }
+        }
+        NoteKind::IncidentEpisodePublicNote | NoteKind::ScheduledMaintenancePublicNote => {}
+    }
+
+    let file = find_project_attachment(
+        state.incidents_store.as_ref(),
+        &note.attachment_ids,
+        &file_id,
+        &note.project_id,
+    )
+    .await?;
+    Ok(file_response(file))
+}
+
+async fn get_incident_public_note_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((p, n, f)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    get_note_attachment_common(state, headers, p, n, f, NoteKind::IncidentPublicNote).await
+}
+
+async fn get_incident_internal_note_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((p, n, f)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    get_note_attachment_common(state, headers, p, n, f, NoteKind::IncidentInternalNote).await
+}
+
+async fn get_incident_episode_public_note_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((p, n, f)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    get_note_attachment_common(state, headers, p, n, f, NoteKind::IncidentEpisodePublicNote).await
+}
+
+async fn get_alert_internal_note_attachment(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path((p, n, f)): Path<(String, String, String)>,
+) -> Result<Response, DomainError> {
+    get_note_attachment_common(state, headers, p, n, f, NoteKind::AlertInternalNote).await
+}
+
+async fn handle_public_note_decide(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(note_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+    note_kind: NoteKind,
+    approve: bool,
+) -> Result<Response, DomainError> {
+    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+
+    let text_key = if approve { "comment" } else { "reason" };
+    let text = match body_map.get(text_key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s
+            .trim()
+            .chars()
+            .take(PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH)
+            .collect(),
+        Some(_) => return Err(DomainError::BadData(format!("{text_key} must be text."))),
+    };
+
+    let project_id = props.tenant_id.clone().unwrap_or_default();
+    let teams = caller_teams(&state, &props, &project_id).await;
+    let outcome = state
+        .approval_engine
+        .decide(note_kind, &note_id, approve, &text, &props, &teams)
+        .await?;
+    Ok(json_no_cache(&outcome))
+}
+
+async fn handle_public_note_resubmit(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(note_id_raw): Path<String>,
+    note_kind: NoteKind,
+) -> Result<Response, DomainError> {
+    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let outcome = state
+        .approval_engine
+        .resubmit(note_kind, &note_id, &props)
+        .await?;
+    Ok(json_no_cache(&outcome))
+}
+
+async fn handle_public_note_discard_edit(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(note_id_raw): Path<String>,
+    note_kind: NoteKind,
+) -> Result<Response, DomainError> {
+    let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let outcome = state
+        .approval_engine
+        .discard_edit(note_kind, &note_id, &props)
+        .await?;
+    Ok(json_no_cache(&outcome))
+}
+
+async fn handle_public_note_approval_notes(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+    note_kind: NoteKind,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let raw_list = body_map
+        .get("noteIds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| DomainError::BadData("noteIds must be a list of note IDs.".to_string()))?;
+    if raw_list.len() > PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT {
+        return Err(DomainError::BadData(format!(
+            "Ask about at most {PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT} notes at a time."
+        )));
+    }
+    let mut ids = Vec::new();
+    for item in raw_list {
+        let s = item.as_str().ok_or_else(|| {
+            DomainError::BadData("noteIds must be a list of note IDs.".to_string())
+        })?;
+        let id = parse_uuid(s, "noteIds must be a list of note IDs.")?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let project_id = assert_authenticated_project_principal(&props)?;
+    let teams = caller_teams(&state, &props, &project_id).await;
+    let summaries = state
+        .approval_engine
+        .describe_notes(note_kind, &ids, &props, &teams)
+        .await?;
+    Ok(json_no_cache(&json!({ "notes": summaries })))
+}
+
+async fn handle_public_note_approval_policy(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    note_kind: NoteKind,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let policy = state
+        .approval_engine
+        .describe_policy(note_kind, &props)
+        .await?;
+    Ok(json_no_cache(&policy))
+}
+
+// ============================================================================
+// IncidentPostmortemActionItemAPI
+// ============================================================================
+
+async fn track_action_items_from_postmortem(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let _user_id = assert_authenticated_user(
+        &props,
+        "This endpoint requires a signed-in user session, not an API key.",
+    )?;
+    let project_id = assert_tenant_scoped(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    let raw_inc = body_map
+        .get("incidentId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Say which incident you mean: its id is missing or is not an id.".to_string(),
+            )
+        })?;
+    let incident_id = parse_uuid(
+        raw_inc,
+        "Say which incident you mean: its id is missing or is not an id.",
+    )?;
+
+    let incident = state
+        .incidents_store
+        .get_incident(&incident_id)
+        .await?
+        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+
+    // Extract markdown checklist items (`- [ ] ...` or `* [ ] ...`).
+    let listed: Vec<String> = incident
+        .postmortem_note
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            let rest = trimmed
+                .strip_prefix("- [ ] ")
+                .or_else(|| trimmed.strip_prefix("* [ ] "))
+                .or_else(|| trimmed.strip_prefix("- [x] "))
+                .or_else(|| trimmed.strip_prefix("- [X] "))?;
+            let title = rest.trim();
+            if title.is_empty() {
+                None
+            } else {
+                Some(title.to_string())
+            }
+        })
+        .collect();
+
+    let existing = state
+        .incidents_store
+        .list_action_items(&incident_id)
+        .await?;
+    let existing_titles: HashSet<String> = existing
+        .iter()
+        .map(|i| i.title.trim().to_lowercase())
+        .collect();
+
+    let mut tracked_count = 0usize;
+    for title in &listed {
+        if !existing_titles.contains(&title.to_lowercase()) {
+            state
+                .incidents_store
+                .upsert_action_item(PostmortemActionItemRecord {
+                    id: Uuid::new_v4().to_string(),
+                    project_id: project_id.clone(),
+                    incident_id: incident_id.clone(),
+                    title: title.clone(),
+                    due_date: None,
+                    is_completed: false,
+                })
+                .await?;
+            tracked_count += 1;
+        }
+    }
+
+    Ok(json_no_cache(&json!({
+        "trackedCount": tracked_count,
+        "listedCount": listed.len(),
+    })))
+}
+
+async fn start_action_item_code_task(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let _user_id = assert_authenticated_user(
+        &props,
+        "This endpoint requires a signed-in user session, not an API key.",
+    )?;
+    let project_id = assert_tenant_scoped(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    let kind = body_map
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|&k| k == "PullRequest" || k == "Test")
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Say what OneUptime AI should write for the action item: PullRequest or Test."
+                    .to_string(),
+            )
+        })?;
+
+    let action_item_id = body_map
+        .get("actionItemId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Say which action item you mean: its id is missing or is not an id.".to_string(),
+            )
+        })
+        .and_then(|s| {
+            parse_uuid(
+                s,
+                "Say which action item you mean: its id is missing or is not an id.",
+            )
+        })?;
+
+    let repository_id = body_map
+        .get("repositoryId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Say which repository you mean: its id is missing or is not an id.".to_string(),
+            )
+        })
+        .and_then(|s| {
+            parse_uuid(
+                s,
+                "Say which repository you mean: its id is missing or is not an id.",
+            )
+        })?;
+
+    let item = state
+        .incidents_store
+        .get_action_item(&action_item_id)
+        .await?
+        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Action item not found.".to_string()))?;
+
+    let instructions = body_map.get("instructions").and_then(Value::as_str);
+    let task_id = state
+        .ai_provider
+        .start_code_task(&project_id, &item.id, kind, &repository_id, instructions)
+        .await?;
+
+    Ok(json_no_cache(&json!({ "taskId": task_id })))
+}
+
+// ============================================================================
+// IncidentVideoCallAPI
+// ============================================================================
+
+async fn load_authorized_call(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    call_id_raw: &str,
+) -> Result<crate::state::IncidentVideoCallRecord, DomainError> {
+    let call_id = parse_uuid(call_id_raw, "A valid video call ID is required.")?;
+    let call = state
+        .incidents_store
+        .get_video_call(&call_id)
+        .await?
+        .filter(|c| c.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotFound("Video call not found.".to_string()))?;
+
+    let teams = caller_teams(state, props, project_id).await;
+    if let Some(inc) = state
+        .incidents_store
+        .get_incident(&call.incident_id)
+        .await?
+    {
+        if !can_access_related_record(&inc.privacy, project_id, props, &teams) {
+            return Err(DomainError::NotFound("Video call not found.".to_string()));
+        }
+    }
+    Ok(call)
+}
+
+async fn add_video_call_transcript(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(call_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    let text = body_map
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Add the transcript: upload the file your meeting tool saved (.vtt, .srt or .txt), or paste its text."
+                    .to_string(),
+            )
+        })?;
+
+    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    let (summary, suggested_rc) = state
+        .ai_provider
+        .summarize_call_transcript(&project_id, &call.id, text)
+        .await?;
+
+    call.transcript = Some(text.to_string());
+    call.transcript_source = Some("Upload".to_string());
+    call.call_summary_status = CallSummaryStatus::Ready;
+    call.call_summary_text = Some(summary);
+    call.suggested_root_cause = suggested_rc.clone();
+    call.root_cause_suggestion_status = suggested_rc.map(|_| RootCauseSuggestionStatus::Suggested);
+    state
+        .incidents_store
+        .upsert_video_call(call.clone())
+        .await?;
+
+    Ok(json_no_cache(&json!({
+        "transcriptSource": "Upload",
+        "transcriptInfo": {
+            "lineCount": text.lines().count(),
+            "characterCount": text.chars().count(),
+        },
+        "callSummaryStatus": call.call_summary_status,
+    })))
+}
+
+async fn read_video_call_transcript_from_provider(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(call_id_raw): Path<String>,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    match state
+        .transcript_provider
+        .fetch_from_provider(&project_id, &call)
+        .await?
+    {
+        ProviderTranscriptResult::Unavailable { reason, message } => Ok(json_no_cache(&json!({
+            "added": false,
+            "reason": reason,
+            "message": message,
+        }))),
+        ProviderTranscriptResult::Found { text, format } => {
+            let (summary, suggested_rc) = state
+                .ai_provider
+                .summarize_call_transcript(&project_id, &call.id, &text)
+                .await?;
+            call.transcript = Some(text.clone());
+            call.transcript_source = Some("Provider".to_string());
+            call.call_summary_status = CallSummaryStatus::Ready;
+            call.call_summary_text = Some(summary);
+            call.suggested_root_cause = suggested_rc.clone();
+            call.root_cause_suggestion_status =
+                suggested_rc.map(|_| RootCauseSuggestionStatus::Suggested);
+            state
+                .incidents_store
+                .upsert_video_call(call.clone())
+                .await?;
+
+            Ok(json_no_cache(&json!({
+                "added": true,
+                "transcriptSource": "Provider",
+                "transcriptInfo": {
+                    "format": format,
+                    "lineCount": text.lines().count(),
+                },
+                "callSummaryStatus": call.call_summary_status,
+            })))
+        }
+    }
+}
+
+async fn remove_video_call_transcript(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(call_id_raw): Path<String>,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    let had_transcript = call.transcript.is_some();
+    let messages_left_in = call.undeletable_channel_names.clone();
+    call.transcript = None;
+    call.transcript_source = None;
+    call.call_summary_status = CallSummaryStatus::NotStarted;
+    call.call_summary_text = None;
+    call.suggested_root_cause = None;
+    call.root_cause_suggestion_status = None;
+    call.posted_channel_names.clear();
+    state.incidents_store.upsert_video_call(call).await?;
+
+    Ok(json_no_cache(&json!({
+        "removed": had_transcript,
+        "messagesLeftIn": messages_left_in,
+        "mayHaveMessagesLeft": !messages_left_in.is_empty(),
+    })))
+}
+
+async fn regenerate_video_call_summary(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(call_id_raw): Path<String>,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    let transcript = call
+        .transcript
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| {
+            DomainError::BadData("This call has no transcript to read. Add one first.".to_string())
+        })?;
+
+    let (summary, suggested_rc) = state
+        .ai_provider
+        .summarize_call_transcript(&project_id, &call.id, &transcript)
+        .await?;
+    call.call_summary_status = CallSummaryStatus::Ready;
+    call.call_summary_text = Some(summary);
+    call.suggested_root_cause = suggested_rc.clone();
+    call.root_cause_suggestion_status = suggested_rc.map(|_| RootCauseSuggestionStatus::Suggested);
+    state
+        .incidents_store
+        .upsert_video_call(call.clone())
+        .await?;
+
+    Ok(json_no_cache(&json!({
+        "callSummaryStatus": call.call_summary_status,
+    })))
+}
+
+async fn review_root_cause_suggestion(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(call_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
+    state
+        .assert_product_enabled(Some(&project_id), "Incidents")
+        .await?;
+
+    let decision = match body_map.get("decision").and_then(Value::as_str) {
+        Some("Accepted") => RootCauseSuggestionStatus::Accepted,
+        Some("Dismissed") => RootCauseSuggestionStatus::Dismissed,
+        Some("Suggested") => RootCauseSuggestionStatus::Suggested,
+        _ => {
+            return Err(DomainError::BadData(
+                "Decision must be Accepted, Dismissed or Suggested.".to_string(),
+            ));
+        }
+    };
+
+    let mut call = load_authorized_call(&state, &props, &project_id, &call_id_raw).await?;
+    if call.call_summary_status != CallSummaryStatus::Ready
+        || call.suggested_root_cause.is_none()
+        || call.root_cause_suggestion_status.is_none()
+    {
+        return Err(DomainError::BadData(
+            "OneUptime AI did not suggest a root cause from this call.".to_string(),
+        ));
+    }
+
+    if decision == RootCauseSuggestionStatus::Accepted {
+        if !holds_any_permission(
+            &props,
+            &project_id,
+            &["ProjectOwner", "ProjectAdmin", "EditProjectIncident"],
+        ) {
+            return Err(DomainError::NotAuthorized(
+                "You do not have permission to edit this incident's root cause.".to_string(),
+            ));
+        }
+        let root_cause = body_map
+            .get("rootCause")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| DomainError::BadData("Write the root cause to save.".to_string()))?;
+        if root_cause.chars().count() > MAX_ACCEPTED_ROOT_CAUSE_LENGTH {
+            return Err(DomainError::BadData(format!(
+                "The root cause is too long: it can be up to {MAX_ACCEPTED_ROOT_CAUSE_LENGTH} characters."
+            )));
+        }
+        let mut inc = state
+            .incidents_store
+            .get_incident(&call.incident_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Incident not found".to_string()))?;
+        inc.root_cause = Some(root_cause.to_string());
+        state.incidents_store.upsert_incident(inc).await?;
+    }
+
+    call.root_cause_suggestion_status = Some(decision);
+    if decision == RootCauseSuggestionStatus::Suggested {
+        call.root_cause_suggestion_reviewed_at = None;
+        call.root_cause_suggestion_reviewed_by_user_id = None;
+    } else {
+        call.root_cause_suggestion_reviewed_at = Some(state.clock.now());
+        call.root_cause_suggestion_reviewed_by_user_id = props.user_id.clone();
+    }
+    state.incidents_store.upsert_video_call(call).await?;
+
+    Ok(json_no_cache(&json!({
+        "rootCauseSuggestionStatus": decision,
+    })))
+}
+
+// ============================================================================
+// AffectedResourceSearchAPI, WhoIsToldAPI, WhoWasToldAPI, AI Activity API
+// ============================================================================
+
+async fn search_affected_resources(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let project_id = assert_authenticated_project_principal(&props)?;
+
+    let query_text = body_map
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let requested_kinds: Vec<String> = body_map
+        .get("kinds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            vec![
+                "host".to_string(),
+                "networkDevice".to_string(),
+                "kubernetesCluster".to_string(),
+                "databaseServer".to_string(),
+                "cloudResource".to_string(),
+                "service".to_string(),
+                "monitor".to_string(),
+            ]
+        });
+    let limit_per_kind = body_map
+        .get("limitPerKind")
+        .and_then(Value::as_u64)
+        .unwrap_or(10)
+        .clamp(1, 50) as usize;
+
+    let all = state
+        .incidents_store
+        .list_affected_resources(&project_id)
+        .await?;
+
+    let mut groups = Vec::new();
+    for kind in requested_kinds {
+        let mut matched: Vec<_> = all
+            .iter()
+            .filter(|r| {
+                r.kind.eq_ignore_ascii_case(&kind)
+                    && (query_text.is_empty() || r.name.to_lowercase().contains(&query_text))
+            })
+            .cloned()
+            .collect();
+        matched.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        let total = matched.len();
+        matched.truncate(limit_per_kind);
+        groups.push(json!({
+            "kind": kind,
+            "totalCount": total,
+            "readable": true,
+            "items": matched,
+        }));
+    }
+
+    Ok(json_no_cache(&json!({ "groups": groups })))
+}
+
+async fn who_is_told_draft(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+
+    let monitor_type = body_map
+        .get("monitorType")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            DomainError::BadData("Send the monitor's type as monitorType.".to_string())
+        })?;
+
+    let steps = body_map
+        .get("monitorSteps")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| {
+            DomainError::BadData("Send the monitor's steps as monitorSteps.".to_string())
+        })?;
+
+    let policy_ids = parse_uuid_list(steps.get("onCallPolicyIds"), "onCallPolicyIds", 100)?;
+    let mut policies = Vec::new();
+    for pid in policy_ids {
+        if let Some(pol) = state.oncall_store.get_policy(&pid).await? {
+            if pol.project_id.eq_ignore_ascii_case(&project_id) {
+                policies.push(json!({ "policyId": pol.id, "policyName": pol.name }));
+            }
+        }
+    }
+
+    Ok(json_no_cache(&json!({
+        "monitorType": monitor_type,
+        "name": body_map.get("name").and_then(Value::as_str).unwrap_or(""),
+        "policies": policies,
+    })))
+}
+
+async fn who_is_told_monitor(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(monitor_id_raw): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        query.clone(),
+        None,
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let monitor_id = parse_uuid(&monitor_id_raw, "Name the monitor by its ID.")?;
+
+    let monitor = state
+        .incidents_store
+        .get_monitor(&monitor_id)
+        .await?
+        .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor not found.".to_string()))?;
+
+    let mut policies = Vec::new();
+    for pid in &monitor.on_call_policy_ids {
+        if let Some(pol) = state.oncall_store.get_policy(pid).await? {
+            let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
+            policies.push(json!({
+                "policyId": pol.id,
+                "policyName": pol.name,
+                "levelCount": rules.len(),
+            }));
+        }
+    }
+    let refreshed = query
+        .get("refresh")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+
+    Ok(json_no_cache(&json!({
+        "monitorId": monitor.id,
+        "monitorName": monitor.name,
+        "refreshed": refreshed,
+        "policies": policies,
+        "statusPageIds": monitor.status_page_ids,
+    })))
+}
+
+async fn who_is_told_monitor_group(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(group_id_raw): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        query,
+        None,
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let group_id = parse_uuid(&group_id_raw, "Name the monitor group by its ID.")?;
+
+    let monitors: Vec<_> = state
+        .incidents_store
+        .list_monitors(&project_id)
+        .await?
+        .into_iter()
+        .filter(|m| {
+            m.monitor_group_ids
+                .iter()
+                .any(|g| g.eq_ignore_ascii_case(&group_id))
+        })
+        .collect();
+
+    let mut monitor_results = Vec::new();
+    for m in monitors {
+        monitor_results.push(json!({
+            "monitorId": m.id,
+            "monitorName": m.name,
+            "onCallPolicyIds": m.on_call_policy_ids,
+            "statusPageIds": m.status_page_ids,
+        }));
+    }
+
+    Ok(json_no_cache(&json!({
+        "monitorGroupId": group_id,
+        "monitors": monitor_results,
+    })))
+}
+
+async fn who_was_told_incident(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(incident_id_raw): Path<String>,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let incident_id = parse_uuid(
+        &incident_id_raw,
+        "Name the incident by its ID, as the incident's page address has it.",
+    )?;
+
+    let inc = state
+        .incidents_store
+        .get_incident(&incident_id)
+        .await?
+        .filter(|i| i.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Incident not found.".to_string()))?;
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&inc.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Incident not found.".to_string()));
+    }
+
+    who_was_told_response(&state, &props, &project_id, "incident", &incident_id).await
+}
+
+async fn who_was_told_alert(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(alert_id_raw): Path<String>,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let alert_id = parse_uuid(
+        &alert_id_raw,
+        "Name the alert by its ID, as the alert's page address has it.",
+    )?;
+
+    let alert = state
+        .incidents_store
+        .get_alert(&alert_id)
+        .await?
+        .filter(|a| a.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound("Alert not found.".to_string()))?;
+    let teams = caller_teams(&state, &props, &project_id).await;
+    if !can_access_related_record(&alert.privacy, &project_id, &props, &teams) {
+        return Err(DomainError::NotFound("Alert not found.".to_string()));
+    }
+
+    who_was_told_response(&state, &props, &project_id, "alert", &alert_id).await
+}
+
+async fn who_was_told_response(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    record_kind: &str,
+    record_id: &str,
+) -> Result<Response, DomainError> {
+    let entries = state
+        .incidents_store
+        .list_who_was_told(project_id, record_kind, record_id)
+        .await?;
+    let can_read_restricted =
+        holds_any_permission(props, project_id, &["ProjectOwner", "ProjectAdmin"]);
+
+    let mut visible = Vec::new();
+    let mut hidden_count = 0usize;
+    for entry in entries {
+        if entry.restricted && !can_read_restricted {
+            hidden_count += 1;
+        } else {
+            visible.push(entry);
+        }
+    }
+
+    Ok(json_no_cache(&json!({
+        "recordKind": record_kind,
+        "recordId": record_id,
+        "entries": visible,
+        "hiddenCount": hidden_count,
+    })))
+}
+
+async fn ai_activity_incident_logs(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    ai_activity_logs(state, headers, body, "incident").await
+}
+
+async fn ai_activity_alert_logs(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    ai_activity_logs(state, headers, body, "alert").await
+}
+
+async fn ai_activity_logs(
+    state: Arc<IncidentsDomainState>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+    subject_kind: &str,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+
+    let before: Option<DateTime<Utc>> = match body_map.get("before") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(
+            DateTime::parse_from_rfc3339(s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .map_err(|_| DomainError::BadData("before must be an ISO date.".to_string()))?,
+        ),
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "before must be an ISO date.".to_string(),
+            ))
+        }
+    };
+
+    let kinds: Option<Vec<String>> = match body_map.get("kinds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(arr)) => {
+            let mut parsed = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(k) = item.as_str().filter(|k| AI_LOG_KINDS.contains(k)) else {
+                    return Err(DomainError::BadData(format!(
+                        "kinds must be a list of: {}.",
+                        AI_LOG_KINDS.join(", ")
+                    )));
+                };
+                parsed.push(k.to_string());
+            }
+            Some(parsed)
+        }
+        Some(_) => {
+            return Err(DomainError::BadData(format!(
+                "kinds must be a list of: {}.",
+                AI_LOG_KINDS.join(", ")
+            )));
+        }
+    };
+
+    let logs: Vec<_> = state
+        .incidents_store
+        .list_ai_activity_logs(&project_id)
+        .await?
+        .into_iter()
+        .filter(|l| {
+            l.subject_kind == subject_kind
+                && before.is_none_or(|b| l.created_at < b)
+                && kinds.as_ref().is_none_or(|ks| ks.contains(&l.kind))
+        })
+        .collect();
+
+    Ok(json_no_cache(&json!({
+        "subjectKind": subject_kind,
+        "logs": logs,
+    })))
+}
+
+async fn ai_activity_incident_insights(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+) -> Result<Response, DomainError> {
+    ai_activity_insights(state, headers, "incident").await
+}
+
+async fn ai_activity_alert_insights(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+) -> Result<Response, DomainError> {
+    ai_activity_insights(state, headers, "alert").await
+}
+
+async fn ai_activity_insights(
+    state: Arc<IncidentsDomainState>,
+    headers: HeaderMap,
+    subject_kind: &str,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+
+    let cutoff = state.clock.now() - Duration::days(30);
+    let logs: Vec<_> = state
+        .incidents_store
+        .list_ai_activity_logs(&project_id)
+        .await?
+        .into_iter()
+        .filter(|l| l.subject_kind == subject_kind && l.created_at >= cutoff)
+        .collect();
+
+    let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+    for log in &logs {
+        *by_kind.entry(log.kind.clone()).or_insert(0) += 1;
+    }
+
+    Ok(json_no_cache(&json!({
+        "subjectKind": subject_kind,
+        "windowDays": 30,
+        "totalCount": logs.len(),
+        "countsByKind": by_kind,
+    })))
+}
+
+async fn ai_activity_outcomes(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let logs = state
+        .incidents_store
+        .list_ai_activity_logs(&project_id)
+        .await?;
+
+    let mut by_outcome: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_model: BTreeMap<String, usize> = BTreeMap::new();
+    for log in &logs {
+        *by_outcome.entry(log.outcome.clone()).or_insert(0) += 1;
+        *by_model.entry(log.model.clone()).or_insert(0) += 1;
+    }
+
+    Ok(json_no_cache(&json!({
+        "totalCount": logs.len(),
+        "byOutcome": by_outcome,
+        "byModel": by_model,
+    })))
+}
+
+async fn ai_activity_outcomes_records(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+
+    let part = body_map
+        .get("part")
+        .and_then(Value::as_str)
+        .filter(|p| AI_OUTCOMES_PARTS.contains(p))
+        .ok_or_else(|| {
+            DomainError::BadData(format!(
+                "The part must be one of: {}.",
+                AI_OUTCOMES_PARTS.join(", ")
+            ))
+        })?;
+
+    let outcome = body_map
+        .get("outcome")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            DomainError::BadData(format!(
+                "The outcome must be one of the outcomes of {part}, as the page counts them."
+            ))
+        })?;
+
+    let window_end: Option<DateTime<Utc>> = match body_map.get("windowEnd") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(
+            DateTime::parse_from_rfc3339(s)
+                .map(|dt| dt.with_timezone(&Utc))
+                .map_err(|_| {
+                    DomainError::BadData("The windowEnd field must be an ISO date.".to_string())
+                })?,
+        ),
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "The windowEnd field must be an ISO date.".to_string(),
+            ));
+        }
+    };
+
+    let skip: usize = match body_map.get("skip") {
+        None | Some(Value::Null) => 0,
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .filter(|&n| n <= AI_OUTCOMES_SCAN_LIMIT)
+                .ok_or_else(|| {
+                    DomainError::BadData(format!(
+                        "The skip field must be a whole number from 0 to {AI_OUTCOMES_SCAN_LIMIT}."
+                    ))
+                })?;
+            n as usize
+        }
+    };
+
+    let records: Vec<_> = state
+        .incidents_store
+        .list_ai_activity_logs(&project_id)
+        .await?
+        .into_iter()
+        .filter(|l| l.outcome == outcome && window_end.is_none_or(|we| l.created_at <= we))
+        .skip(skip)
+        .take(50)
+        .collect();
+
+    Ok(json_no_cache(&json!({
+        "part": part,
+        "outcome": outcome,
+        "records": records,
+    })))
+}

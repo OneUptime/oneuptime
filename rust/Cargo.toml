@@ -34,6 +34,7 @@ members = [
     "crates/ou-mcp",
     "crates/ou-markdown",
     "crates/ou-notifications",
+    "crates/ou-domain-incidents",
     "crates/ou-domain-platform",
     "bins/oneuptime",
     "bins/oneuptime-home",

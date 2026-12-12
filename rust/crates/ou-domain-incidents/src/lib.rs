@@ -1,0 +1,25 @@
+//! Phase 5 Wave 3 (`#13741` — Incidents, Alerts, Episodes, SLA, Grouping, Postmortems)
+//! and Wave 4 (`#13742` — On-Call Duty Policies, Schedules, DST Rotations, Restrictions,
+//! Skip/Cover Overrides, Escalation Chain Execution, Mobile App On-Call Contract).
+
+pub mod escalation;
+pub mod grouping;
+pub mod incidents_api;
+pub mod oncall_api;
+pub mod postmortem;
+pub mod schedule_math;
+pub mod sla;
+pub mod state;
+pub mod state_timeline;
+
+use axum::Router;
+use state::IncidentsDomainState;
+use std::sync::Arc;
+
+/// Builds the combined Axum router mounting all Wave 3 (Incidents/Alerts/Episodes/Postmortems)
+/// and Wave 4 (On-Call Policies/Schedules/Overrides/Escalations/Mobile) custom HTTP routes.
+pub fn build_router(state: Arc<IncidentsDomainState>) -> Router {
+    Router::new()
+        .merge(incidents_api::router(Arc::clone(&state)))
+        .merge(oncall_api::router().with_state(state))
+}

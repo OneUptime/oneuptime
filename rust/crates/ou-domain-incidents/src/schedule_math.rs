@@ -1,0 +1,1464 @@
+//! Wave 4 On-Call Schedule Rotation, Restriction, Holiday, and Override Math.
+//!
+//! Implements the exact 4-step resolution pipeline (`ScheduleResolution::resolve`):
+//! 1. Expand each layer independently (`LayerUtil::get_layer_events_with_meta`) with
+//!    `rotation_turn_index` and un-clamped `rotation_period_starts_at` epoch ms.
+//! 2. Apply skip overrides (`route_alerts_to_user_id == None`) per layer *before* merge,
+//!    handing the skipped slice to the next non-away user in that layer without shifting
+//!    the base rotation index (dropping the slice if everyone in the layer is away).
+//! 3. Priority-merge all layers by ascending `priority` (lower wins) with a 1-second seam
+//!    and active-set pruning.
+//! 4. Apply named cover overrides *after* merge, splitting matching `original_user_id`
+//!    segments and attaching override metadata.
+
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Default pre-window simulation cap (5,000,000 periods).
+pub const DEFAULT_PRE_WINDOW_CAP: usize = 5_000_000;
+/// Default in-window simulation cap (1,000,000 periods).
+pub const DEFAULT_IN_WINDOW_CAP: usize = 1_000_000;
+/// Calendar feed simulation cap (200,000 periods).
+pub const CALENDAR_FEED_SIMULATION_CAP: usize = 200_000;
+/// Checkpoint stride during restricted rotation simulation.
+pub const CHECKPOINT_EVERY_TURNS: usize = 256;
+
+/// UTC half-open interval `(starts_at, ends_at)`.
+pub type UtcInterval = (DateTime<Utc>, DateTime<Utc>);
+/// Single on-call time-log stint `(user_id, starts_at, ends_at)`.
+pub type TimeLogStint = (String, DateTime<Utc>, Option<DateTime<Utc>>);
+
+/// Rotation period unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RotationUnit {
+    /// Absolute hour stepping (ignores DST clock shifts).
+    Hour,
+    /// Wall-clock day stepping in `layer.timezone`.
+    Day,
+    /// Wall-clock week stepping in `layer.timezone`.
+    Week,
+    /// Wall-clock month stepping in `layer.timezone` (1 month at a time for end-of-month clamping).
+    Month,
+    /// Wall-clock year stepping in `layer.timezone` (1 year at a time).
+    Year,
+}
+
+/// Rotation cadence definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotationInterval {
+    /// Unit of rotation.
+    pub unit: RotationUnit,
+    /// Positive count of units per turn (values `< 1` clamp to `1`).
+    pub count: u32,
+}
+
+impl RotationInterval {
+    /// Creates a new rotation interval, clamping `count` to at least `1`.
+    pub fn new(unit: RotationUnit, count: u32) -> Self {
+        Self {
+            unit,
+            count: count.max(1),
+        }
+    }
+}
+
+/// Restriction kind for a layer or working-hours window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RestrictionType {
+    /// No restriction (24x7).
+    #[default]
+    None,
+    /// Daily wall-clock window (supports overnight wrap `end < start`).
+    Daily,
+    /// Weekly wall-clock windows (supports wrap-around `start > end`).
+    Weekly,
+}
+
+/// ISO day of week (Monday = 1 .. Sunday = 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum DayOfWeek {
+    /// Monday.
+    Monday,
+    /// Tuesday.
+    Tuesday,
+    /// Wednesday.
+    Wednesday,
+    /// Thursday.
+    Thursday,
+    /// Friday.
+    Friday,
+    /// Saturday.
+    Saturday,
+    /// Sunday.
+    Sunday,
+}
+
+impl DayOfWeek {
+    /// Zero-based offset from Monday (`0..=6`).
+    pub fn days_from_monday(self) -> i64 {
+        match self {
+            Self::Monday => 0,
+            Self::Tuesday => 1,
+            Self::Wednesday => 2,
+            Self::Thursday => 3,
+            Self::Friday => 4,
+            Self::Saturday => 5,
+            Self::Sunday => 6,
+        }
+    }
+}
+
+/// Wall-clock time of day (`HH:MM[:SS]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WallClockTime {
+    /// Hour `0..=23`.
+    pub hour: u32,
+    /// Minute `0..=59`.
+    pub minute: u32,
+    /// Second `0..=59`.
+    #[serde(default)]
+    pub second: u32,
+}
+
+impl WallClockTime {
+    /// Constructs a validated wall-clock time (clamping out-of-range fields safely).
+    pub fn new(hour: u32, minute: u32, second: u32) -> Self {
+        Self {
+            hour: hour.min(23),
+            minute: minute.min(59),
+            second: second.min(59),
+        }
+    }
+
+    /// Converts to `chrono::NaiveTime`.
+    pub fn to_naive_time(self) -> NaiveTime {
+        NaiveTime::from_hms_opt(self.hour.min(23), self.minute.min(59), self.second.min(59))
+            .unwrap_or(NaiveTime::MIN)
+    }
+
+    /// Seconds since midnight.
+    pub fn seconds_from_midnight(self) -> i64 {
+        i64::from(self.hour.min(23)) * 3600
+            + i64::from(self.minute.min(59)) * 60
+            + i64::from(self.second.min(59))
+    }
+}
+
+/// Daily restriction start/end wall-clock window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyRestriction {
+    /// Local start time.
+    pub start_time: WallClockTime,
+    /// Local end time (if `< start_time`, wraps overnight into next day).
+    pub end_time: WallClockTime,
+}
+
+/// Weekly restriction window anchored to ISO week in `layer.timezone`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyRestriction {
+    /// Start weekday.
+    pub start_day: DayOfWeek,
+    /// Start wall-clock time.
+    pub start_time: WallClockTime,
+    /// End weekday.
+    pub end_day: DayOfWeek,
+    /// End wall-clock time.
+    pub end_time: WallClockTime,
+}
+
+impl WeeklyRestriction {
+    /// Offset in seconds from Monday 00:00:00 for the start boundary.
+    pub fn start_offset_secs(self) -> i64 {
+        self.start_day.days_from_monday() * 86_400 + self.start_time.seconds_from_midnight()
+    }
+
+    /// Offset in seconds from Monday 00:00:00 for the end boundary.
+    pub fn end_offset_secs(self) -> i64 {
+        self.end_day.days_from_monday() * 86_400 + self.end_time.seconds_from_midnight()
+    }
+
+    /// Whether this weekly restriction wraps across the Sunday -> Monday boundary.
+    pub fn wraps_week(self) -> bool {
+        self.start_offset_secs() > self.end_offset_secs()
+    }
+}
+
+/// Restriction configuration supporting both `restrictionType` and legacy misspelled
+/// `restictionType` on deserialize, and emitting **both** in JSON until June 2027 deprecation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RestrictionTimes {
+    /// Restriction type (`None`, `Daily`, `Weekly`).
+    pub restriction_type: RestrictionType,
+    /// Daily restriction window (when `Daily`).
+    pub day_restriction_times: Option<DailyRestriction>,
+    /// Weekly restriction windows (when `Weekly`).
+    pub weekly_restriction_times: Vec<WeeklyRestriction>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestrictionTimesWireIn {
+    #[serde(default)]
+    restriction_type: Option<RestrictionType>,
+    #[serde(default, rename = "restictionType")]
+    legacy_restiction_type: Option<RestrictionType>,
+    #[serde(default)]
+    day_restriction_times: Option<DailyRestriction>,
+    #[serde(default)]
+    weekly_restriction_times: Vec<WeeklyRestriction>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestrictionTimesWireOut<'a> {
+    restriction_type: RestrictionType,
+    #[serde(rename = "restictionType")]
+    legacy_restiction_type: RestrictionType,
+    day_restriction_times: &'a Option<DailyRestriction>,
+    weekly_restriction_times: &'a [WeeklyRestriction],
+}
+
+impl Serialize for RestrictionTimes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = RestrictionTimesWireOut {
+            restriction_type: self.restriction_type,
+            legacy_restiction_type: self.restriction_type,
+            day_restriction_times: &self.day_restriction_times,
+            weekly_restriction_times: &self.weekly_restriction_times,
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RestrictionTimes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = RestrictionTimesWireIn::deserialize(deserializer)?;
+        let restriction_type = wire
+            .restriction_type
+            .or(wire.legacy_restiction_type)
+            .unwrap_or(RestrictionType::None);
+        Ok(Self {
+            restriction_type,
+            day_restriction_times: wire.day_restriction_times,
+            weekly_restriction_times: wire.weekly_restriction_times,
+        })
+    }
+}
+
+/// Holiday date interval excluded after restriction trimming (still advances rotation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HolidayDates {
+    /// Optional holiday display name.
+    pub name: Option<String>,
+    /// Inclusive start timestamp (UTC).
+    pub starts_at: DateTime<Utc>,
+    /// Exclusive end timestamp (UTC).
+    pub ends_at: DateTime<Utc>,
+}
+
+/// Rotation & restriction configuration for one schedule layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerConfig {
+    /// Timestamp when this layer begins taking effect.
+    pub start_date_time_of_layer: DateTime<Utc>,
+    /// Anchor timestamp defining rotation handoff boundaries (`handOffTime + k * rotation`).
+    pub hand_off_time: DateTime<Utc>,
+    /// Rotation interval (unit + count).
+    pub rotation: RotationInterval,
+    /// Optional restriction windows.
+    #[serde(default)]
+    pub restriction_times: RestrictionTimes,
+    /// Optional IANA timezone (defaults to `"UTC"`).
+    pub timezone: Option<String>,
+}
+
+/// Input descriptor for expanding a single layer.
+#[derive(Debug, Clone)]
+pub struct LayerInput {
+    /// Layer UUID.
+    pub layer_id: String,
+    /// Priority (ascending: lower number wins, e.g. `1` beats `2`).
+    pub priority: i32,
+    /// Ordered user IDs participating in this layer's rotation.
+    pub users: Vec<String>,
+    /// Layer rotation & restriction config.
+    pub config: LayerConfig,
+    /// Holiday date ranges applied *after* restriction trimming.
+    pub holidays: Vec<HolidayDates>,
+}
+
+/// One user override (either named cover or skip when `route_alerts_to_user_id` is `None`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserOverrideRecord {
+    /// User being overridden/away.
+    pub override_user_id: String,
+    /// Replacement user (`None` or empty means **skip** override).
+    pub route_alerts_to_user_id: Option<String>,
+    /// Optional policy scope (`None` means global override).
+    pub on_call_duty_policy_id: Option<String>,
+    /// Override start (UTC).
+    pub starts_at: DateTime<Utc>,
+    /// Override end (UTC).
+    pub ends_at: DateTime<Utc>,
+}
+
+impl UserOverrideRecord {
+    /// Returns `true` when this override is a skip (no replacement user).
+    pub fn is_skip(&self) -> bool {
+        self.route_alerts_to_user_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+    }
+
+    /// Precedence rank (`UserOverrideUtil.getPrecedence`, lower wins):
+    /// - `0`: Policy-scoped cover
+    /// - `1`: Policy-scoped skip
+    /// - `2`: Global cover
+    /// - `3`: Global skip
+    pub fn precedence(&self) -> u8 {
+        let is_policy = self
+            .on_call_duty_policy_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        let is_skip = self.is_skip();
+        match (is_policy, is_skip) {
+            (true, false) => 0,
+            (true, true) => 1,
+            (false, false) => 2,
+            (false, true) => 3,
+        }
+    }
+
+    /// Checks whether this override applies for `policy_id`:
+    /// - Policy-blind callers (`policy_id == None`) apply ONLY global overrides.
+    /// - Policy-scoped callers apply matching policy overrides AND global overrides.
+    pub fn applies_to_policy(&self, policy_id: Option<&str>) -> bool {
+        match (self.on_call_duty_policy_id.as_deref(), policy_id) {
+            (None | Some(""), _) => true,
+            (Some(ov_pid), Some(caller_pid)) => ov_pid.eq_ignore_ascii_case(caller_pid),
+            (Some(_), None) => false,
+        }
+    }
+}
+
+/// Metadata attached when a cover or skip override rewrites a segment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverrideMeta {
+    /// Originally scheduled user UUID.
+    pub original_user_id: String,
+    /// Whether this rewrite came from a skip (`true`) or named cover (`false`).
+    pub is_skip: bool,
+    /// Precedence rank (`0..=3`) of the winning override.
+    pub precedence: u8,
+}
+
+/// One resolved on-call schedule event slice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleEvent {
+    /// Active on-call user UUID for this slice.
+    pub user_id: String,
+    /// Slice start (UTC).
+    pub starts_at: DateTime<Utc>,
+    /// Slice end (UTC).
+    pub ends_at: DateTime<Utc>,
+    /// Priority of the layer that produced this slice.
+    pub priority: i32,
+    /// Originating layer UUID.
+    pub layer_id: String,
+    /// Base turn index in the originating layer (`0..users.len()`).
+    pub rotation_turn_index: usize,
+    /// Un-clamped start timestamp (epoch ms) of the rotation period containing this slice.
+    pub rotation_period_starts_at_ms: i64,
+    /// Optional override annotation (`_override`).
+    #[serde(rename = "_override", skip_serializing_if = "Option::is_none")]
+    pub override_meta: Option<OverrideMeta>,
+}
+
+/// Checkpoint saved during restricted rotation simulation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RotationCheckpoint {
+    /// Period boundary timestamp.
+    pub period_start: DateTime<Utc>,
+    /// User turn index at `period_start`.
+    pub user_index: usize,
+}
+
+/// Result of expanding a single layer or full schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleResolutionResult {
+    /// Resolved, merged, override-applied events sorted by `starts_at`.
+    pub events: Vec<ScheduleEvent>,
+    /// `true` if the simulation cap was exhausted before/during the query window.
+    pub truncated: bool,
+}
+
+/// Simulation cap configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimulationCaps {
+    /// Maximum periods simulated before `window_start`.
+    pub pre_window_cap: usize,
+    /// Maximum periods simulated within `[window_start, window_end)`.
+    pub in_window_cap: usize,
+}
+
+impl Default for SimulationCaps {
+    fn default() -> Self {
+        Self {
+            pre_window_cap: DEFAULT_PRE_WINDOW_CAP,
+            in_window_cap: DEFAULT_IN_WINDOW_CAP,
+        }
+    }
+}
+
+impl SimulationCaps {
+    /// Caps used for `.ics` calendar feed materialization.
+    pub fn calendar_feed() -> Self {
+        Self {
+            pre_window_cap: CALENDAR_FEED_SIMULATION_CAP,
+            in_window_cap: CALENDAR_FEED_SIMULATION_CAP,
+        }
+    }
+}
+
+/// Canonical layer reference used for optimistic concurrency version hashing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleLayersStateLayer {
+    /// Lowercased layer UUID.
+    pub id: String,
+    /// Priority order.
+    pub order: i32,
+}
+
+/// Canonical layer-user reference used for optimistic concurrency version hashing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleLayersStateLayerUser {
+    /// Lowercased `layerUser` UUID.
+    pub id: String,
+    /// Lowercased parent layer UUID.
+    pub layer_id: String,
+    /// Lowercased user UUID.
+    pub user_id: String,
+    /// Turn order.
+    pub order: i32,
+}
+
+/// Canonical snapshot of schedule layer ordering & assignments for version hashing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleLayersState {
+    /// Layers snapshot.
+    pub layers: Vec<ScheduleLayersStateLayer>,
+    /// Layer-user assignments snapshot.
+    pub layer_users: Vec<ScheduleLayersStateLayerUser>,
+}
+
+/// Deterministic optimistic-concurrency version helper for `save-layers`.
+#[derive(Debug, Clone, Copy)]
+pub struct ScheduleLayersSaveUtil;
+
+impl ScheduleLayersSaveUtil {
+    /// Computes a deterministic SHA-256 hex version token over sorted layers & layer users.
+    pub fn get_version(state: &ScheduleLayersState) -> String {
+        let mut layers = state.layers.clone();
+        layers.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
+        let mut layer_users = state.layer_users.clone();
+        layer_users.sort_by(|a, b| {
+            a.layer_id
+                .cmp(&b.layer_id)
+                .then(a.order.cmp(&b.order))
+                .then(a.user_id.cmp(&b.user_id))
+                .then(a.id.cmp(&b.id))
+        });
+
+        let mut hasher = Sha256::new();
+        for l in &layers {
+            hasher.update(b"L:");
+            hasher.update(l.id.as_bytes());
+            hasher.update(b":");
+            hasher.update(l.order.to_string().as_bytes());
+            hasher.update(b"\n");
+        }
+        for u in &layer_users {
+            hasher.update(b"U:");
+            hasher.update(u.id.as_bytes());
+            hasher.update(b":");
+            hasher.update(u.layer_id.as_bytes());
+            hasher.update(b":");
+            hasher.update(u.user_id.as_bytes());
+            hasher.update(b":");
+            hasher.update(u.order.to_string().as_bytes());
+            hasher.update(b"\n");
+        }
+        hex::encode(hasher.finalize())
+    }
+}
+
+/// Parses an optional IANA timezone name, defaulting to `Tz::UTC`.
+pub fn parse_timezone(tz: Option<&str>) -> Tz {
+    tz.and_then(|name| name.trim().parse::<Tz>().ok())
+        .unwrap_or(Tz::UTC)
+}
+
+/// Resolves a local `NaiveDateTime` in `tz`, handling DST gaps (spring forward) and
+/// ambiguities (fall back) deterministically.
+fn resolve_local_in_tz(tz: Tz, naive: NaiveDateTime) -> DateTime<Utc> {
+    match tz.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
+        chrono::LocalResult::None => {
+            // Spring-forward gap: advance by 1 minute until valid (at most 180 min).
+            for mins in 1..=180_i64 {
+                let candidate = naive + Duration::minutes(mins);
+                match tz.from_local_datetime(&candidate) {
+                    chrono::LocalResult::Single(dt) => return dt.with_timezone(&Utc),
+                    chrono::LocalResult::Ambiguous(earliest, _) => {
+                        return earliest.with_timezone(&Utc)
+                    }
+                    chrono::LocalResult::None => {}
+                }
+            }
+            DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
+        }
+    }
+}
+
+/// Adds `months` calendar months to `date`, clamping day to the last day of target month
+/// (e.g., Jan 31 + 1 month -> Feb 28 / Feb 29).
+fn add_calendar_months(date: NaiveDate, months: i32) -> NaiveDate {
+    let total_months = (date.year() * 12 + (date.month0() as i32)) + months;
+    let new_year = total_months.div_euclid(12);
+    let new_month0 = total_months.rem_euclid(12) as u32;
+    let new_month = new_month0 + 1;
+    let max_day = days_in_month(new_year, new_month);
+    let clamped_day = date.day().min(max_day);
+    NaiveDate::from_ymd_opt(new_year, new_month, clamped_day).unwrap_or(date)
+}
+
+/// Returns the number of days in `(year, month)`.
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let first_this = NaiveDate::from_ymd_opt(year, month, 1);
+    let first_next = NaiveDate::from_ymd_opt(next_year, next_month, 1);
+    match (first_this, first_next) {
+        (Some(a), Some(b)) => (b - a).num_days().max(28) as u32,
+        _ => 30,
+    }
+}
+
+/// Advances a timestamp by `step_sign * count` rotation units (`step_sign` is `+1` or `-1`).
+///
+/// - `Hour`: absolute UTC hours (`Duration::hours`).
+/// - `Day` / `Week`: wall-clock days in `tz` (preserves local handoff hour across DST!).
+/// - `Month` / `Year`: iterated ONE period at a time for consistent end-of-month clamping
+///   (e.g., Jan 31 -> Feb 28 -> Mar 28).
+pub fn step_rotation(
+    from: DateTime<Utc>,
+    interval: RotationInterval,
+    tz: Tz,
+    step_sign: i32,
+) -> DateTime<Utc> {
+    let count = i64::from(interval.count.max(1));
+    let sign = i64::from(step_sign.signum());
+    if sign == 0 {
+        return from;
+    }
+    match interval.unit {
+        RotationUnit::Hour => from + Duration::hours(sign * count),
+        RotationUnit::Day => {
+            let local = from.with_timezone(&tz).naive_local();
+            let target = local.date() + Duration::days(sign * count);
+            resolve_local_in_tz(tz, NaiveDateTime::new(target, local.time()))
+        }
+        RotationUnit::Week => {
+            let local = from.with_timezone(&tz).naive_local();
+            let target = local.date() + Duration::days(sign * count * 7);
+            resolve_local_in_tz(tz, NaiveDateTime::new(target, local.time()))
+        }
+        RotationUnit::Month => {
+            let local = from.with_timezone(&tz).naive_local();
+            let mut date = local.date();
+            let delta = (interval.count.max(1) as i32) * step_sign.signum();
+            // Step 1 rotation period at a time (each period = `count` months; clamping happens per period).
+            date = add_calendar_months(date, delta);
+            resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
+        }
+        RotationUnit::Year => {
+            let local = from.with_timezone(&tz).naive_local();
+            let delta_months = (interval.count.max(1) as i32) * 12 * step_sign.signum();
+            let date = add_calendar_months(local.date(), delta_months);
+            resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
+        }
+    }
+}
+
+/// Finds the smallest rotation grid boundary `hand_off_time + k * interval` that is
+/// strictly greater than `current_start`, AND returns `(period_start, period_end, k)`
+/// where `period_start <= current_start < period_end`.
+pub fn align_to_rotation_grid(
+    hand_off_time: DateTime<Utc>,
+    interval: RotationInterval,
+    tz: Tz,
+    current_start: DateTime<Utc>,
+) -> (DateTime<Utc>, DateTime<Utc>, i64) {
+    // Fast jump estimate for Hour/Day/Week to avoid millions of iterations on distant dates.
+    let mut k: i64 = match interval.unit {
+        RotationUnit::Hour => {
+            let secs = i64::from(interval.count.max(1)) * 3600;
+            (current_start - hand_off_time)
+                .num_seconds()
+                .div_euclid(secs)
+        }
+        RotationUnit::Day => {
+            let days = i64::from(interval.count.max(1));
+            (current_start - hand_off_time).num_days().div_euclid(days)
+        }
+        RotationUnit::Week => {
+            let days = i64::from(interval.count.max(1)) * 7;
+            (current_start - hand_off_time).num_days().div_euclid(days)
+        }
+        RotationUnit::Month | RotationUnit::Year => 0,
+    };
+
+    let mut period_start = match interval.unit {
+        RotationUnit::Hour => hand_off_time + Duration::hours(k * i64::from(interval.count.max(1))),
+        RotationUnit::Day => {
+            let local = hand_off_time.with_timezone(&tz).naive_local();
+            let date = local.date() + Duration::days(k * i64::from(interval.count.max(1)));
+            resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
+        }
+        RotationUnit::Week => {
+            let local = hand_off_time.with_timezone(&tz).naive_local();
+            let date = local.date() + Duration::days(k * i64::from(interval.count.max(1)) * 7);
+            resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
+        }
+        RotationUnit::Month | RotationUnit::Year => hand_off_time,
+    };
+
+    // Walk backward if estimate overshot.
+    while period_start > current_start {
+        period_start = step_rotation(period_start, interval, tz, -1);
+        k -= 1;
+    }
+
+    // Walk forward so `period_start <= current_start < period_end`.
+    loop {
+        let period_end = step_rotation(period_start, interval, tz, 1);
+        if period_end > current_start {
+            return (period_start, period_end, k);
+        }
+        period_start = period_end;
+        k += 1;
+    }
+}
+
+/// Counts elapsed rotation periods between `start` and `target` (`>= 0` if `target >= start`).
+/// Used by O(1) analytical turn formula for `RestrictionType::None`.
+pub fn count_elapsed_rotation_periods(
+    hand_off_time: DateTime<Utc>,
+    interval: RotationInterval,
+    tz: Tz,
+    layer_start: DateTime<Utc>,
+    target: DateTime<Utc>,
+) -> i64 {
+    let (_, _, k_start) = align_to_rotation_grid(hand_off_time, interval, tz, layer_start);
+    let (_, _, k_target) = align_to_rotation_grid(hand_off_time, interval, tz, target);
+    k_target - k_start
+}
+
+/// Merges overlapping or abutting `[start, end)` UTC intervals.
+pub fn merge_intervals(
+    mut intervals: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    intervals.retain(|(s, e)| e > s);
+    intervals.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut merged: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::with_capacity(intervals.len());
+    for (s, e) in intervals {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                if e > last.1 {
+                    last.1 = e;
+                }
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    merged
+}
+
+/// Intersects `[start, end)` against `restrictions` in `tz`.
+///
+/// - `RestrictionType::None`: returns `[(start, end)]`.
+/// - `RestrictionType::Daily`: supports normal `[s, e]` and overnight wrap (`e < s`,
+///   iterating from `startOfDay(start) - 1 day` in `tz` so morning tails are kept).
+/// - `RestrictionType::Weekly`: anchors to ISO week start (Monday 00:00 in `tz`);
+///   supports wrap-around (`start > end`, e.g. Fri 20:00 -> Mon 08:00), emitting head
+///   tail `[weekStart, endTime]` + main `[startTime, endTime + 7 wall-clock days]`,
+///   tiled weekly and merged.
+pub fn apply_restrictions(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    restrictions: &RestrictionTimes,
+    tz: Tz,
+) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    if end <= start {
+        return Vec::new();
+    }
+    match restrictions.restriction_type {
+        RestrictionType::None => vec![(start, end)],
+        RestrictionType::Daily => {
+            let Some(day_r) = restrictions.day_restriction_times else {
+                return vec![(start, end)];
+            };
+            let local_start = start.with_timezone(&tz).naive_local();
+            let local_end = end.with_timezone(&tz).naive_local();
+            let mut cursor_date = local_start.date() - Duration::days(1);
+            let stop_date = local_end.date() + Duration::days(1);
+            let mut raw = Vec::new();
+
+            let s_time = day_r.start_time.to_naive_time();
+            let e_time = day_r.end_time.to_naive_time();
+            let overnight = day_r.end_time < day_r.start_time;
+
+            while cursor_date <= stop_date {
+                if overnight {
+                    let seg_start =
+                        resolve_local_in_tz(tz, NaiveDateTime::new(cursor_date, s_time));
+                    let next_day = cursor_date + Duration::days(1);
+                    let seg_end = resolve_local_in_tz(tz, NaiveDateTime::new(next_day, e_time));
+                    let clamped_s = seg_start.max(start);
+                    let clamped_e = seg_end.min(end);
+                    if clamped_e > clamped_s {
+                        raw.push((clamped_s, clamped_e));
+                    }
+                } else {
+                    let seg_start =
+                        resolve_local_in_tz(tz, NaiveDateTime::new(cursor_date, s_time));
+                    let seg_end = resolve_local_in_tz(tz, NaiveDateTime::new(cursor_date, e_time));
+                    let clamped_s = seg_start.max(start);
+                    let clamped_e = seg_end.min(end);
+                    if clamped_e > clamped_s {
+                        raw.push((clamped_s, clamped_e));
+                    }
+                }
+                cursor_date += Duration::days(1);
+            }
+            merge_intervals(raw)
+        }
+        RestrictionType::Weekly => {
+            if restrictions.weekly_restriction_times.is_empty() {
+                return vec![(start, end)];
+            }
+            let local_start = start.with_timezone(&tz).naive_local();
+            let local_end = end.with_timezone(&tz).naive_local();
+            let start_dow = i64::from(local_start.date().weekday().num_days_from_monday());
+            let mut week_monday =
+                local_start.date() - Duration::days(start_dow) - Duration::days(7);
+            let stop_date = local_end.date() + Duration::days(7);
+            let mut raw = Vec::new();
+
+            while week_monday <= stop_date {
+                for w in &restrictions.weekly_restriction_times {
+                    let s_date = week_monday + Duration::days(w.start_day.days_from_monday());
+                    let e_date = week_monday + Duration::days(w.end_day.days_from_monday());
+                    if w.wraps_week() {
+                        // Head tail: [Monday 00:00, endDay endTime]
+                        let head_s = resolve_local_in_tz(
+                            tz,
+                            NaiveDateTime::new(week_monday, NaiveTime::MIN),
+                        );
+                        let head_e = resolve_local_in_tz(
+                            tz,
+                            NaiveDateTime::new(e_date, w.end_time.to_naive_time()),
+                        );
+                        let cs = head_s.max(start);
+                        let ce = head_e.min(end);
+                        if ce > cs {
+                            raw.push((cs, ce));
+                        }
+                        // Main: [startDay startTime, endDay + 7 wall-clock days endTime]
+                        let main_s = resolve_local_in_tz(
+                            tz,
+                            NaiveDateTime::new(s_date, w.start_time.to_naive_time()),
+                        );
+                        let main_e = resolve_local_in_tz(
+                            tz,
+                            NaiveDateTime::new(
+                                e_date + Duration::days(7),
+                                w.end_time.to_naive_time(),
+                            ),
+                        );
+                        let ms = main_s.max(start);
+                        let me = main_e.min(end);
+                        if me > ms {
+                            raw.push((ms, me));
+                        }
+                    } else {
+                        let seg_s = resolve_local_in_tz(
+                            tz,
+                            NaiveDateTime::new(s_date, w.start_time.to_naive_time()),
+                        );
+                        let seg_e = resolve_local_in_tz(
+                            tz,
+                            NaiveDateTime::new(e_date, w.end_time.to_naive_time()),
+                        );
+                        let cs = seg_s.max(start);
+                        let ce = seg_e.min(end);
+                        if ce > cs {
+                            raw.push((cs, ce));
+                        }
+                    }
+                }
+                week_monday += Duration::days(7);
+            }
+            merge_intervals(raw)
+        }
+    }
+}
+
+/// Subtracts `holidays` from `intervals`. Holidays are cut *after* restriction trimming
+/// and do NOT suppress rotation advancement.
+pub fn subtract_holidays(
+    intervals: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+    holidays: &[HolidayDates],
+) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    if holidays.is_empty() || intervals.is_empty() {
+        return intervals;
+    }
+    let merged_holidays = merge_intervals(
+        holidays
+            .iter()
+            .filter(|h| h.ends_at > h.starts_at)
+            .map(|h| (h.starts_at, h.ends_at))
+            .collect(),
+    );
+    let mut out = Vec::new();
+    for (mut cur_s, cur_e) in intervals {
+        for &(hs, he) in &merged_holidays {
+            if he <= cur_s {
+                continue;
+            }
+            if hs >= cur_e {
+                break;
+            }
+            if hs > cur_s {
+                out.push((cur_s, hs.min(cur_e)));
+            }
+            cur_s = cur_s.max(he);
+            if cur_s >= cur_e {
+                break;
+            }
+        }
+        if cur_s < cur_e {
+            out.push((cur_s, cur_e));
+        }
+    }
+    out
+}
+
+/// Layer expansion and priority-merging utilities (`LayerUtil`).
+#[derive(Debug, Clone, Copy)]
+pub struct LayerUtil;
+
+impl LayerUtil {
+    /// Expands a single layer over `[window_start, window_end)`, recording
+    /// `rotation_turn_index` and un-clamped `rotation_period_starts_at_ms`.
+    ///
+    /// - For `RestrictionType::None`, uses the **O(1)** analytical turn formula.
+    /// - For `Daily`/`Weekly`, simulates period-by-period from `start_date_time_of_layer`
+    ///   with checkpoints every `CHECKPOINT_EVERY_TURNS` turns. Fully-restricted periods
+    ///   do NOT advance `current_user_index`, whereas holidays cut afterwards DO advance it.
+    /// - On pre-window cap exhaustion, returns `([], truncated: true)` (never emits wrong user).
+    pub fn get_layer_events_with_meta(
+        layer: &LayerInput,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        caps: SimulationCaps,
+    ) -> (Vec<ScheduleEvent>, bool, Vec<RotationCheckpoint>) {
+        if layer.users.is_empty() || window_end <= window_start {
+            return (Vec::new(), false, Vec::new());
+        }
+        let effective_start = window_start.max(layer.config.start_date_time_of_layer);
+        if effective_start >= window_end {
+            return (Vec::new(), false, Vec::new());
+        }
+
+        let tz = parse_timezone(layer.config.timezone.as_deref());
+        let user_count = layer.users.len();
+        let mut checkpoints = Vec::new();
+
+        // Fast path: RestrictionType::None -> O(1) analytical turn index.
+        if layer.config.restriction_times.restriction_type == RestrictionType::None {
+            let elapsed = count_elapsed_rotation_periods(
+                layer.config.hand_off_time,
+                layer.config.rotation,
+                tz,
+                layer.config.start_date_time_of_layer,
+                effective_start,
+            );
+            let mut turn_idx = elapsed.rem_euclid(user_count as i64) as usize;
+            let (mut period_start, mut period_end, _) = align_to_rotation_grid(
+                layer.config.hand_off_time,
+                layer.config.rotation,
+                tz,
+                effective_start,
+            );
+            let mut events = Vec::new();
+            let mut iterations = 0_usize;
+
+            while period_start < window_end {
+                if iterations >= caps.in_window_cap {
+                    return (events, true, checkpoints);
+                }
+                iterations += 1;
+
+                let seg_s = period_start.max(effective_start);
+                let seg_e = period_end.min(window_end);
+                if seg_e > seg_s {
+                    let slices = subtract_holidays(vec![(seg_s, seg_e)], &layer.holidays);
+                    for (s, e) in slices {
+                        events.push(ScheduleEvent {
+                            user_id: layer.users[turn_idx].clone(),
+                            starts_at: s,
+                            ends_at: e,
+                            priority: layer.priority,
+                            layer_id: layer.layer_id.clone(),
+                            rotation_turn_index: turn_idx,
+                            rotation_period_starts_at_ms: period_start.timestamp_millis(),
+                            override_meta: None,
+                        });
+                    }
+                }
+
+                turn_idx = (turn_idx + 1) % user_count;
+                period_start = period_end;
+                period_end = step_rotation(period_start, layer.config.rotation, tz, 1);
+            }
+            return (events, false, checkpoints);
+        }
+
+        // Restricted path (Daily / Weekly): simulate from `start_date_time_of_layer`.
+        let (mut period_start, mut period_end, _) = align_to_rotation_grid(
+            layer.config.hand_off_time,
+            layer.config.rotation,
+            tz,
+            layer.config.start_date_time_of_layer,
+        );
+        let mut turn_idx: usize = 0;
+        let mut pre_iterations: usize = 0;
+        let mut in_iterations: usize = 0;
+        let mut events = Vec::new();
+        let mut turns_advanced: usize = 0;
+
+        while period_start < window_end {
+            let active_in_period_start = period_start.max(layer.config.start_date_time_of_layer);
+            let restricted_slices = apply_restrictions(
+                active_in_period_start,
+                period_end,
+                &layer.config.restriction_times,
+                tz,
+            );
+
+            let has_active_time = !restricted_slices.is_empty();
+            let period_before_window = period_end <= effective_start;
+
+            if period_before_window {
+                if pre_iterations >= caps.pre_window_cap {
+                    // Never emit wrong user when pre-window cap exhausts.
+                    return (Vec::new(), true, checkpoints);
+                }
+                pre_iterations += 1;
+            } else {
+                if in_iterations >= caps.in_window_cap {
+                    return (events, true, checkpoints);
+                }
+                in_iterations += 1;
+
+                if has_active_time {
+                    // Clamp to query window, then cut holidays.
+                    let clamped: Vec<_> = restricted_slices
+                        .into_iter()
+                        .filter_map(|(s, e)| {
+                            let cs = s.max(effective_start);
+                            let ce = e.min(window_end);
+                            (ce > cs).then_some((cs, ce))
+                        })
+                        .collect();
+                    let after_holidays = subtract_holidays(clamped, &layer.holidays);
+                    for (s, e) in after_holidays {
+                        events.push(ScheduleEvent {
+                            user_id: layer.users[turn_idx].clone(),
+                            starts_at: s,
+                            ends_at: e,
+                            priority: layer.priority,
+                            layer_id: layer.layer_id.clone(),
+                            rotation_turn_index: turn_idx,
+                            rotation_period_starts_at_ms: period_start.timestamp_millis(),
+                            override_meta: None,
+                        });
+                    }
+                }
+            }
+
+            if has_active_time {
+                turn_idx = (turn_idx + 1) % user_count;
+                turns_advanced += 1;
+                if turns_advanced.is_multiple_of(CHECKPOINT_EVERY_TURNS) {
+                    checkpoints.push(RotationCheckpoint {
+                        period_start: period_end,
+                        user_index: turn_idx,
+                    });
+                }
+            }
+
+            period_start = period_end;
+            period_end = step_rotation(period_start, layer.config.rotation, tz, 1);
+        }
+
+        (events, false, checkpoints)
+    }
+
+    /// Priority-merges events from multiple layers (`removeOverlappingEvents`).
+    ///
+    /// Ascending `priority` wins (e.g., priority 1 carves priority 2 with a 1-second seam).
+    /// Active-set pruning keeps complexity near-linear instead of $O(n^2)$.
+    pub fn merge_layer_events(layers_events: Vec<Vec<ScheduleEvent>>) -> Vec<ScheduleEvent> {
+        let mut by_priority: BTreeMap<i32, Vec<ScheduleEvent>> = BTreeMap::new();
+        for evs in layers_events {
+            for ev in evs {
+                if ev.ends_at > ev.starts_at {
+                    by_priority.entry(ev.priority).or_default().push(ev);
+                }
+            }
+        }
+
+        // Higher-priority claimed intervals (sorted & merged).
+        let mut claimed: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+        let mut merged_events: Vec<ScheduleEvent> = Vec::new();
+
+        for (_priority, mut evs) in by_priority {
+            evs.sort_by(|a, b| {
+                a.starts_at
+                    .cmp(&b.starts_at)
+                    .then(a.ends_at.cmp(&b.ends_at))
+            });
+            let mut layer_claimed: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+            let mut claimed_idx: usize = 0;
+
+            for ev in evs {
+                // Advance active-set pointer past claimed intervals ending at/before ev.starts_at.
+                while claimed_idx < claimed.len() && claimed[claimed_idx].1 <= ev.starts_at {
+                    claimed_idx += 1;
+                }
+
+                let mut current_start = ev.starts_at;
+                let event_end = ev.ends_at;
+                let mut scan = claimed_idx;
+
+                while scan < claimed.len() && current_start < event_end {
+                    let (cs, ce) = claimed[scan];
+                    if cs >= event_end {
+                        break;
+                    }
+                    if cs > current_start {
+                        // Emit segment before higher-priority carve, with 1-second seam.
+                        let seg_end = (cs - Duration::seconds(1)).min(event_end);
+                        if seg_end > current_start {
+                            let mut piece = ev.clone();
+                            piece.starts_at = current_start;
+                            piece.ends_at = seg_end;
+                            merged_events.push(piece);
+                            layer_claimed.push((current_start, seg_end));
+                        }
+                    }
+                    // Resume 1 second after higher-priority interval ends.
+                    let after = ce + Duration::seconds(1);
+                    if after > current_start {
+                        current_start = after;
+                    }
+                    scan += 1;
+                }
+
+                if current_start < event_end {
+                    let mut piece = ev.clone();
+                    piece.starts_at = current_start;
+                    piece.ends_at = event_end;
+                    merged_events.push(piece);
+                    layer_claimed.push((current_start, event_end));
+                }
+            }
+
+            claimed.extend(layer_claimed);
+            claimed = merge_intervals(claimed);
+        }
+
+        merged_events.sort_by(|a, b| {
+            a.starts_at
+                .cmp(&b.starts_at)
+                .then(a.priority.cmp(&b.priority))
+                .then(a.ends_at.cmp(&b.ends_at))
+        });
+        merged_events
+    }
+}
+
+/// User override application utilities (`UserOverrideUtil`).
+#[derive(Debug, Clone, Copy)]
+pub struct UserOverrideUtil;
+
+impl UserOverrideUtil {
+    /// Returns the winning override for `(user_id, instant)` among `applicable` overrides
+    /// according to `UserOverrideRecord::precedence` (lower wins).
+    fn best_override_at<'a>(
+        applicable: &'a [UserOverrideRecord],
+        user_id: &str,
+        instant: DateTime<Utc>,
+    ) -> Option<&'a UserOverrideRecord> {
+        applicable
+            .iter()
+            .filter(|ov| {
+                ov.override_user_id.eq_ignore_ascii_case(user_id)
+                    && ov.starts_at <= instant
+                    && instant < ov.ends_at
+            })
+            .min_by_key(|ov| (ov.precedence(), ov.starts_at))
+    }
+
+    /// Collects sorted split boundary points inside `(start, end)` from `overrides`.
+    fn split_points(
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        overrides: &[UserOverrideRecord],
+    ) -> Vec<DateTime<Utc>> {
+        let mut pts = vec![start, end];
+        for ov in overrides {
+            if ov.starts_at > start && ov.starts_at < end {
+                pts.push(ov.starts_at);
+            }
+            if ov.ends_at > start && ov.ends_at < end {
+                pts.push(ov.ends_at);
+            }
+        }
+        pts.sort();
+        pts.dedup();
+        pts
+    }
+
+    /// Step 2 of 4: Applies skip overrides *per layer before merge*.
+    ///
+    /// A skip override (`route_alerts_to_user_id == None`) hands the skipped slice to the
+    /// next user in `layer_users` after `event.rotation_turn_index` who is NOT away
+    /// (neither covered nor skipped) at that slice. If everyone in the layer is away,
+    /// the slice is dropped so lower-priority layers can cover it. The base rotation index
+    /// never shifts.
+    pub fn apply_skips_to_layer_events(
+        events: Vec<ScheduleEvent>,
+        layer_users: &[String],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+    ) -> Vec<ScheduleEvent> {
+        let applicable: Vec<UserOverrideRecord> = overrides
+            .iter()
+            .filter(|ov| ov.ends_at > ov.starts_at && ov.applies_to_policy(policy_id))
+            .cloned()
+            .collect();
+        if applicable.is_empty() || layer_users.is_empty() {
+            return events;
+        }
+
+        let mut out = Vec::with_capacity(events.len());
+        let n = layer_users.len();
+
+        for ev in events {
+            let pts = Self::split_points(ev.starts_at, ev.ends_at, &applicable);
+            for pair in pts.windows(2) {
+                let s = pair[0];
+                let e = pair[1];
+                if e <= s {
+                    continue;
+                }
+                let best = Self::best_override_at(&applicable, &ev.user_id, s);
+                match best {
+                    // Only rewrite on skip here; named covers run in Step 4 after merge.
+                    Some(ov) if ov.is_skip() => {
+                        let mut replacement: Option<String> = None;
+                        for offset in 1..n {
+                            let cand = &layer_users[(ev.rotation_turn_index + offset) % n];
+                            // Candidate is available iff they have NO active override (neither skip nor cover).
+                            if Self::best_override_at(&applicable, cand, s).is_none() {
+                                replacement = Some(cand.clone());
+                                break;
+                            }
+                        }
+                        if let Some(next_user) = replacement {
+                            let mut piece = ev.clone();
+                            piece.starts_at = s;
+                            piece.ends_at = e;
+                            piece.user_id = next_user;
+                            piece.override_meta = Some(OverrideMeta {
+                                original_user_id: ev.user_id.clone(),
+                                is_skip: true,
+                                precedence: ov.precedence(),
+                            });
+                            out.push(piece);
+                        }
+                        // Else: everyone in layer is away -> drop slice so lower layers take over.
+                    }
+                    _ => {
+                        let mut piece = ev.clone();
+                        piece.starts_at = s;
+                        piece.ends_at = e;
+                        out.push(piece);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Step 4 of 4: Applies named cover overrides *after* priority merge.
+    pub fn apply_overrides_to_events(
+        events: Vec<ScheduleEvent>,
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+    ) -> Vec<ScheduleEvent> {
+        let applicable: Vec<UserOverrideRecord> = overrides
+            .iter()
+            .filter(|ov| {
+                ov.ends_at > ov.starts_at && !ov.is_skip() && ov.applies_to_policy(policy_id)
+            })
+            .cloned()
+            .collect();
+        if applicable.is_empty() {
+            return events;
+        }
+
+        let mut out = Vec::with_capacity(events.len());
+        for ev in events {
+            let pts = Self::split_points(ev.starts_at, ev.ends_at, &applicable);
+            for pair in pts.windows(2) {
+                let s = pair[0];
+                let e = pair[1];
+                if e <= s {
+                    continue;
+                }
+                if let Some(ov) = Self::best_override_at(&applicable, &ev.user_id, s) {
+                    if let Some(cover_user) = ov.route_alerts_to_user_id.as_ref() {
+                        let mut piece = ev.clone();
+                        piece.starts_at = s;
+                        piece.ends_at = e;
+                        piece.override_meta = Some(OverrideMeta {
+                            original_user_id: ev.user_id.clone(),
+                            is_skip: false,
+                            precedence: ov.precedence(),
+                        });
+                        piece.user_id = cover_user.clone();
+                        out.push(piece);
+                        continue;
+                    }
+                }
+                let mut piece = ev.clone();
+                piece.starts_at = s;
+                piece.ends_at = e;
+                out.push(piece);
+            }
+        }
+        out
+    }
+}
+
+/// Complete 4-step on-call schedule resolution pipeline (`ScheduleResolution`).
+#[derive(Debug, Clone, Copy)]
+pub struct ScheduleResolution;
+
+impl ScheduleResolution {
+    /// Resolves `layers` + `overrides` over `[window_start, window_end)`.
+    pub fn resolve(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        caps: SimulationCaps,
+    ) -> ScheduleResolutionResult {
+        let mut any_truncated = false;
+        let mut per_layer_events = Vec::with_capacity(layers.len());
+
+        // Step 1 & Step 2: Expand each layer + apply per-layer skip overrides before merge.
+        for layer in layers {
+            let (expanded, truncated, _checkpoints) =
+                LayerUtil::get_layer_events_with_meta(layer, window_start, window_end, caps);
+            if truncated {
+                any_truncated = true;
+            }
+            let after_skips = UserOverrideUtil::apply_skips_to_layer_events(
+                expanded,
+                &layer.users,
+                overrides,
+                policy_id,
+            );
+            per_layer_events.push(after_skips);
+        }
+
+        // Step 3: Priority merge (lower priority number wins, 1s seam).
+        let merged = LayerUtil::merge_layer_events(per_layer_events);
+
+        // Step 4: Named cover overrides after merge.
+        let final_events =
+            UserOverrideUtil::apply_overrides_to_events(merged, overrides, policy_id);
+
+        ScheduleResolutionResult {
+            events: final_events,
+            truncated: any_truncated,
+        }
+    }
+
+    /// Resolves the currently on-call user ID at exact timestamp `at` (if any).
+    pub fn current_on_call_user(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Option<String> {
+        let res = Self::resolve(
+            layers,
+            overrides,
+            policy_id,
+            at,
+            at + Duration::seconds(1),
+            SimulationCaps::default(),
+        );
+        res.events
+            .into_iter()
+            .find(|ev| ev.starts_at <= at && at < ev.ends_at)
+            .map(|ev| ev.user_id)
+    }
+
+    /// Resolves the "next in rotation" backup user at timestamp `at` for a schedule.
+    pub fn next_in_rotation_user(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        at: DateTime<Utc>,
+    ) -> Option<String> {
+        let res = Self::resolve(
+            layers,
+            overrides,
+            policy_id,
+            at,
+            at + Duration::seconds(1),
+            SimulationCaps::default(),
+        );
+        let active = res
+            .events
+            .into_iter()
+            .find(|ev| ev.starts_at <= at && at < ev.ends_at)?;
+        let layer = layers.iter().find(|l| l.layer_id == active.layer_id)?;
+        if layer.users.len() < 2 {
+            return None;
+        }
+        let next_idx = (active.rotation_turn_index + 1) % layer.users.len();
+        let cand = layer.users[next_idx].clone();
+        if cand.eq_ignore_ascii_case(&active.user_id) {
+            return None;
+        }
+        Some(cand)
+    }
+
+    /// Computes the next active start timestamp after `at` (used for off-hours hold).
+    pub fn next_active_start_after(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        at: DateTime<Utc>,
+        lookahead: Duration,
+    ) -> Option<DateTime<Utc>> {
+        let res = Self::resolve(
+            layers,
+            overrides,
+            policy_id,
+            at,
+            at + lookahead,
+            SimulationCaps::calendar_feed(),
+        );
+        res.events
+            .into_iter()
+            .filter(|ev| ev.ends_at > at)
+            .map(|ev| ev.starts_at.max(at))
+            .min()
+    }
+
+    /// Aggregates total on-call minutes per user across `stints` clipped to `[starts_at, ends_at]`.
+    pub fn minutes_by_user(
+        stints: &[TimeLogStint],
+        starts_at: DateTime<Utc>,
+        ends_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> HashMap<String, i64> {
+        let mut totals: HashMap<String, i64> = HashMap::new();
+        let clamp_end = ends_at.min(now);
+        if clamp_end <= starts_at {
+            return totals;
+        }
+        let mut by_user: HashMap<String, Vec<UtcInterval>> = HashMap::new();
+        for (uid, s, e) in stints {
+            let eff_e = e.unwrap_or(now).min(clamp_end);
+            let eff_s = (*s).max(starts_at);
+            if eff_e > eff_s {
+                by_user
+                    .entry(uid.to_lowercase())
+                    .or_default()
+                    .push((eff_s, eff_e));
+            }
+        }
+        for (uid, ivals) in by_user {
+            let merged = merge_intervals(ivals);
+            let secs: i64 = merged.into_iter().map(|(s, e)| (e - s).num_seconds()).sum();
+            totals.insert(uid, secs / 60);
+        }
+        totals
+    }
+
+    /// Collects distinct active user IDs across `[window_start, window_end)`.
+    pub fn distinct_users_in_window(
+        layers: &[LayerInput],
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+    ) -> HashSet<String> {
+        Self::resolve(
+            layers,
+            overrides,
+            policy_id,
+            window_start,
+            window_end,
+            SimulationCaps::default(),
+        )
+        .events
+        .into_iter()
+        .map(|ev| ev.user_id)
+        .collect()
+    }
+}
