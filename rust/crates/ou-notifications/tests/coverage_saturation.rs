@@ -2,6 +2,8 @@
 //! for `ou-notifications` across all 7 modules (`email`, `voice_sms`, `messaging_push`,
 //! `slack`, `teams`, `rules`, `router`).
 
+mod router_support;
+
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -25,7 +27,7 @@ use ou_notifications::messaging_push::{
     send_unified_push, send_web_push, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel,
     TelegramClient, UnifiedPushDeviceKeys, UnifiedPushSubscription, WhatsAppClient,
 };
-use ou_notifications::router::{notification_router, NotificationRouterState};
+use ou_notifications::router::NotificationRouterState;
 use ou_notifications::rules::{
     does_condition_match, evaluate_merged_page_standing, find_cover_page,
     get_on_call_page_cover_name, validate_repeat_for_channel, ConditionField, ConditionType,
@@ -80,7 +82,7 @@ async fn router_unconfigured_503_and_error_paths() -> TestResult {
     let dbg = format!("{state:?}");
     assert!(dbg.contains("NotificationRouterState"));
 
-    let app = notification_router(state);
+    let app = router_support::keyed_router(state);
 
     let post_503_routes: Vec<(&str, Value)> = vec![
         (
@@ -151,7 +153,7 @@ async fn router_unconfigured_503_and_error_paths() -> TestResult {
         slack_signing_secret: Some("slack-sec".to_owned()),
         ..Default::default()
     };
-    let app_sec = notification_router(Arc::new(state_with_secrets));
+    let app_sec = router_support::keyed_router(Arc::new(state_with_secrets));
 
     for (path, body) in [
         ("/email/events/sendgrid", json!({})),

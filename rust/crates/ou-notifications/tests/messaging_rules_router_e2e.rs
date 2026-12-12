@@ -1,4 +1,6 @@
 use aws_lc_rs::rand::SystemRandom;
+mod router_support;
+
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
@@ -21,7 +23,7 @@ use ou_notifications::messaging_push::{
     ExpoPushTarget, ExpoRelayOutcome, PushDeliveryLevel, PushEndpointOutcome, TelegramClient,
     UnifiedPushDeviceKeys, WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending,
 };
-use ou_notifications::router::{notification_router, EmailEventSecrets, NotificationRouterState};
+use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use ou_notifications::rules::{
     does_condition_match, evaluate_merged_page_standing, find_cover_page, get_due_repeat_number,
     get_first_owed_rule_execution, get_on_call_page_merge_taken_over_message,
@@ -1331,7 +1333,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         ..NotificationRouterState::default()
     };
 
-    let app = notification_router(Arc::new(state));
+    let app = router_support::keyed_router(Arc::new(state));
 
     // Verify BOTH `/` and `/api/notification` prefixes! Twilio is given the public
     // URL, where `/api/notification` is served as `/notification`.

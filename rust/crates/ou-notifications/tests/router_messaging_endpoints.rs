@@ -8,10 +8,11 @@ use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
 use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus};
-use ou_notifications::router::{notification_router, NotificationRouterState};
+use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::TwilioClient;
 use router_support::{
-    post_json, router, send, serve, FakeProvider, RecordingMailTransport, Reply, TestResult,
+    keyed_router, post_json, router, send, serve, FakeProvider, RecordingMailTransport, Reply,
+    TestResult,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -177,7 +178,7 @@ async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_i
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
         ..NotificationRouterState::default()
     });
-    let app = notification_router(Arc::clone(&state));
+    let app = keyed_router(Arc::clone(&state));
 
     let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
 
@@ -323,7 +324,7 @@ async fn post_whatsapp_event(
     body: &str,
     signature: Option<String>,
 ) -> Result<Reply, Box<dyn std::error::Error>> {
-    let app = notification_router(Arc::clone(state));
+    let app = keyed_router(Arc::clone(state));
     let mut request = Request::builder()
         .method("POST")
         .uri("/whatsapp/webhook")
@@ -453,7 +454,7 @@ async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_i
         .whatsapp_statuses
         .lock()
         .insert("wamid.known".to_owned(), WhatsAppDeliveryStatus::Sent);
-    let app = notification_router(Arc::clone(&state));
+    let app = keyed_router(Arc::clone(&state));
     let sending = tokio::spawn(async move {
         post_json(&app, "/whatsapp/send", &whatsapp_send_body())
             .await
@@ -524,7 +525,7 @@ async fn a_whatsapp_send_meta_refused_is_no_longer_on_its_way() -> TestResult {
         whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
         ..NotificationRouterState::default()
     });
-    let app = notification_router(Arc::clone(&state));
+    let app = keyed_router(Arc::clone(&state));
     let refused = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
     assert_eq!(refused.status, StatusCode::BAD_GATEWAY);
 

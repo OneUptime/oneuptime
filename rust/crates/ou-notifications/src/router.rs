@@ -26,7 +26,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use ou_http_kit::{verify_slack_signature, SsrfPolicy};
-use ou_security::ClientIpResolver;
+use ou_security::{
+    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
+};
 use parking_lot::Mutex;
 use push_relay::push_relay_routes;
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 mod answers;
 mod push_relay;
@@ -94,6 +97,10 @@ pub struct NotificationRouterState {
     pub expo_receipts_timeout: Duration,
     /// The waits before asking Expo again after its `429`, as `expo-server-sdk` waits.
     pub expo_rate_limit_waits: [Duration; 2],
+    /// Checks the cluster-key header of every route only OneUptime's own services call
+    /// (`ONEUPTIME_SECRET`). By default a key nobody holds, so those routes refuse every
+    /// request until the server is given its own.
+    pub cluster_key: Arc<ClusterKeyAuthorization>,
     pub slack_client: Option<Arc<SlackClient>>,
     pub slack_signing_secret: Option<String>,
     pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
@@ -147,6 +154,14 @@ impl Default for NotificationRouterState {
             expo_send_timeout: Duration::from_secs(30),
             expo_receipts_timeout: Duration::from_secs(30),
             expo_rate_limit_waits: [Duration::from_secs(1), Duration::from_secs(2)],
+            cluster_key: Arc::new(ClusterKeyAuthorization::new(
+                None,
+                format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+                Arc::new(WrongClusterKeyLimit::new(Arc::new(
+                    InMemoryRateLimitStore::new(),
+                ))),
+                ClientIpResolver::default(),
+            )),
             slack_client: None,
             slack_signing_secret: None,
             teams_client: None,
@@ -218,16 +233,40 @@ pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
     Router::new()
         .merge(core.clone())
         .nest("/api/notification", core)
-        .merge(workspace_routes())
+        .merge(workspace_routes(&state))
         .with_state(state)
 }
 
 fn core_notification_routes(
     state: &Arc<NotificationRouterState>,
 ) -> Router<Arc<NotificationRouterState>> {
-    Router::new()
-        .route("/email/send", post(handle_email_send))
+    // Signed by the provider that calls them, or open by design (the push relay).
+    let open = Router::new()
         .route("/email/events/{provider}", post(handle_email_events))
+        .route(
+            "/sms/status-callback/{token}",
+            post(handle_twilio_status_callback),
+        )
+        .route(
+            "/call/status-callback/{token}",
+            post(handle_twilio_status_callback),
+        )
+        .route("/call/gather-input", post(handle_call_gather_input))
+        .route(
+            "/call-and-sms-gateway/status-callback/{token}",
+            post(handle_gateway_status_callback),
+        )
+        .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
+        .route("/telegram/webhook", post(handle_telegram_webhook))
+        .route(
+            "/whatsapp/webhook",
+            get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
+        )
+        .nest_service("/push-relay", push_relay_routes(Arc::clone(state)));
+    // Each of these sends with this server's credentials, or buys and releases its
+    // phone numbers: only OneUptime's own services may ask, with the cluster-key header.
+    let internal = Router::new()
+        .route("/email/send", post(handle_email_send))
         .route("/smtp-config/test", post(handle_smtp_config_test))
         .route("/broadcast-email/send", post(handle_broadcast_email_send))
         .route(
@@ -235,17 +274,8 @@ fn core_notification_routes(
             post(handle_subscriber_preview),
         )
         .route("/sms/send", post(handle_sms_send))
-        .route(
-            "/sms/status-callback/{token}",
-            post(handle_twilio_status_callback),
-        )
         .route("/call/make-call", post(handle_call_make))
         .route("/call/twiml", post(handle_call_twiml))
-        .route(
-            "/call/status-callback/{token}",
-            post(handle_twilio_status_callback),
-        )
-        .route("/call/gather-input", post(handle_call_gather_input))
         .route(
             "/call-and-sms-gateway/send",
             post(handle_call_and_sms_gateway_send),
@@ -254,37 +284,50 @@ fn core_notification_routes(
             "/call-and-sms-gateway/test",
             post(handle_call_and_sms_gateway_test),
         )
-        .route(
-            "/call-and-sms-gateway/status-callback/{token}",
-            post(handle_gateway_status_callback),
-        )
-        .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
         .route("/phone-number/search", post(handle_phone_number_search))
         .route("/phone-number/purchase", post(handle_phone_number_purchase))
         .route("/phone-number/release", post(handle_phone_number_release))
         .route("/telegram/send", post(handle_telegram_send))
-        .route("/telegram/webhook", post(handle_telegram_webhook))
         .route("/whatsapp/send", post(handle_whatsapp_send))
-        .route(
-            "/whatsapp/webhook",
-            get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
-        )
         .route("/webhook/send", post(handle_outgoing_webhook_send))
-        .nest_service("/push-relay", push_relay_routes(Arc::clone(state)))
         .route("/server-test/send", post(handle_server_test_send))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            require_cluster_key,
+        ));
+    open.merge(internal)
 }
 
-fn workspace_routes() -> Router<Arc<NotificationRouterState>> {
-    Router::new()
+/// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`: the request names
+/// this installation's cluster key in the cluster-key header, or is refused before its
+/// route reads it.
+async fn require_cluster_key(
+    State(state): State<Arc<NotificationRouterState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    Arc::clone(&state.cluster_key)
+        .authorize_request(request, next)
+        .await
+}
+
+fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
+    let open = Router::new()
         .route("/api/slack/events", post(handle_slack_events))
         .route("/api/slack/actions", post(handle_slack_actions))
-        .route("/api/slack/send", post(handle_slack_send))
         .route(
             "/api/microsoft-bot/messages",
             post(handle_microsoft_bot_messages),
-        )
+        );
+    let internal = Router::new()
+        .route("/api/slack/send", post(handle_slack_send))
         .route("/api/microsoft-teams/send", post(handle_teams_send))
         .route("/api/microsoft-teams/webhook", post(handle_teams_webhook))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            require_cluster_key,
+        ));
+    open.merge(internal)
 }
 
 // ============================================================================
