@@ -877,6 +877,8 @@ async fn build_feed_events(
         feed.future_days
             .clamp(MIN_ON_CALL_FUTURE_DAYS, MAX_ON_CALL_FUTURE_DAYS),
     );
+    // CalendarFeedWindow.computeFeedWindow: from midnight `past_days` ago to
+    // the end of the `future_days`-th day after today.
     let win_start = midnight - Duration::days(past_days);
 
     let effective_schedule = schedule_filter.or(feed.schedule_id.as_deref());
@@ -894,7 +896,7 @@ async fn build_feed_events(
 
     let mut truncated = false;
     loop {
-        let win_end = midnight + Duration::days(future_days);
+        let win_end = midnight + Duration::days(future_days + 1);
         let matching: Vec<ICalendarEvent> = shifts
             .iter()
             .filter(|s| s.end > win_start && s.start < win_end && s.end > s.start)

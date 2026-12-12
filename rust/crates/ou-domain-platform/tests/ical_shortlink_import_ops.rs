@@ -2393,3 +2393,76 @@ async fn calendar_feed_refusals_are_in_nodes_words() -> TestResult {
     assert_eq!(killed.header("retry-after"), Some("3600"));
     Ok(())
 }
+
+fn shift_at(uid: String, start: DateTime<Utc>, minutes: i64) -> CalendarShiftEvent {
+    CalendarShiftEvent {
+        uid,
+        schedule_id: "schedule-1".to_string(),
+        schedule_name: "Primary".to_string(),
+        user_id: "user-feeds".to_string(),
+        user_name: "Fay".to_string(),
+        start,
+        end: start + Duration::minutes(minutes),
+        summary: "On call".to_string(),
+        description: None,
+        url: None,
+        last_modified: start,
+    }
+}
+
+async fn feed_with_window(
+    state: &Arc<PlatformDomainState>,
+    router: &axum::Router,
+    project_id: &str,
+    future_days: u32,
+) -> TestResult<String> {
+    let token = minted_feed_token(router, project_id).await?;
+    let (mut feed, _) = state
+        .store
+        .find_calendar_feed_by_token_hash(
+            CalendarFeedKind::OnCallUser,
+            &hash_calendar_feed_token(&token),
+        )
+        .await
+        .ok_or("the minted feed")?;
+    feed.future_days = future_days;
+    state.store.upsert_calendar_feed(feed).await;
+    Ok(format!("/api/on-call-calendar/user/{token}/shifts.ics"))
+}
+
+/// CalendarFeedWindow.computeFeedWindow: the feed runs from midnight
+/// `pastDays` ago to the end of the `futureDays`-th day after today.
+#[tokio::test]
+async fn an_on_call_feed_covers_today_and_its_future_days_after() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    state.config.set_now(Some(now));
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(Arc::clone(&state));
+    let feed = feed_with_window(&state, &router, &project_id, 7).await?;
+
+    let midnight = dt(2026, 3, 10, 0, 0, 0)?;
+    state
+        .store
+        .set_calendar_shifts(
+            &project_id,
+            vec![
+                // Ends as the feed starts (two days back): not in it.
+                shift_at("ended@x".into(), midnight - Duration::days(3), 24 * 60),
+                // On the seventh day after today: in it.
+                shift_at(
+                    "last-day@x".into(),
+                    midnight + Duration::days(7) + Duration::hours(22),
+                    60,
+                ),
+                // Starts as the feed ends: not in it.
+                shift_at("after@x".into(), midnight + Duration::days(8), 60),
+            ],
+        )
+        .await;
+    let body = send(&router, Method::GET, &feed, &[], None).await?.text()?;
+    assert!(body.contains("UID:last-day@x"), "{body}");
+    assert!(!body.contains("UID:ended@x"));
+    assert!(!body.contains("UID:after@x"));
+    Ok(())
+}
