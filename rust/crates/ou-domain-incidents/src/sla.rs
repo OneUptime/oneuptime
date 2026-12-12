@@ -149,6 +149,15 @@ fn diff_minutes_floored(a: DateTime<Utc>, b: DateTime<Utc>) -> i64 {
     secs / 60
 }
 
+/// A deadline `minutes` after `start`, for a budget Node reads as set: any but none or 0,
+/// a negative one too, which puts the deadline before the start (`minutes ? addRemoveMinutes(...)
+/// : undefined`, IncidentSlaStartUtil.compute and IncidentSlaService.recalculateDeadlines).
+fn deadline_after(start: DateTime<Utc>, minutes: Option<i64>) -> Option<DateTime<Utc>> {
+    minutes
+        .filter(|&m| m != 0)
+        .map(|m| start + Duration::minutes(m))
+}
+
 /// Pure SLA computation and breach/reminder scanning engine.
 #[derive(Debug, Default)]
 pub struct IncidentSlaEngine;
@@ -200,12 +209,8 @@ impl IncidentSlaEngine {
         now: DateTime<Utc>,
     ) -> IncidentSlaStart {
         let sla_started_at = declared_at.unwrap_or(created_at);
-        let response_deadline = response_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| sla_started_at + Duration::minutes(m));
-        let resolution_deadline = resolution_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| sla_started_at + Duration::minutes(m));
+        let response_deadline = deadline_after(sla_started_at, response_time_in_minutes);
+        let resolution_deadline = deadline_after(sla_started_at, resolution_time_in_minutes);
 
         let mut status = IncidentSlaStatus::OnTrack;
 
@@ -349,14 +354,10 @@ impl IncidentSlaEngine {
             return false;
         }
         sla.incident_sla_rule_id = new_rule.id.to_lowercase();
-        sla.response_deadline = new_rule
-            .response_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| sla.sla_started_at + Duration::minutes(m));
-        sla.resolution_deadline = new_rule
-            .resolution_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| sla.sla_started_at + Duration::minutes(m));
+        sla.response_deadline =
+            deadline_after(sla.sla_started_at, new_rule.response_time_in_minutes);
+        sla.resolution_deadline =
+            deadline_after(sla.sla_started_at, new_rule.resolution_time_in_minutes);
         true
     }
 

@@ -177,6 +177,22 @@ fn an_sla_starts_when_the_incident_was_declared_with_its_deadlines() -> TestResu
 }
 
 #[test]
+fn a_negative_budget_is_a_deadline_before_the_start() -> TestResult {
+    // Node reads a budget as set when it is truthy: -10 minutes is a deadline 10
+    // minutes before the SLA starts, at start and when the rule changes.
+    let t0 = at(2026, 4, 1, 9, 0)?;
+    let start = Sla::compute_start(Some(t0), t0, Some(-10), Some(-1), None, None, t0);
+    assert_eq!(start.response_deadline, Some(t0 - Duration::minutes(10)));
+    assert_eq!(start.resolution_deadline, Some(t0 - Duration::minutes(1)));
+    let mut new_rule = rule("a5a00002-0000-4000-8000-000000000002", 1);
+    new_rule.response_time_in_minutes = Some(-5);
+    let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
+    assert!(Sla::recalculate_deadlines(&mut record, &new_rule));
+    assert_eq!(record.response_deadline, Some(t0 - Duration::minutes(5)));
+    Ok(())
+}
+
+#[test]
 fn a_resolved_incident_starts_its_sla_met_or_breached() -> TestResult {
     let t0 = at(2026, 4, 1, 9, 0)?;
     let m = Duration::minutes;
