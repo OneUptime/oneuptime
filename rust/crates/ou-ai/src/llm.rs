@@ -1298,10 +1298,13 @@ pub fn scrub_internal_addresses(message: &str) -> String {
             .split('/')
             .next()
             .unwrap_or(clean);
-        let bare = host_part
-            .strip_prefix('[')
-            .and_then(|s| s.split(']').next())
-            .unwrap_or_else(|| host_part.split(':').next().unwrap_or(host_part));
+        // An IPv6 address is bracketed when a port follows it, the opening
+        // bracket already trimmed off a bare token.
+        let host_part = host_part.trim_start_matches('[');
+        let bare = match host_part.split_once(']') {
+            Some((inside, _)) => inside,
+            None => host_part.split(':').next().unwrap_or(host_part),
+        };
         let is_ip = bare.parse::<IpAddr>().is_ok() || host_part.parse::<IpAddr>().is_ok();
         let lower = bare.to_ascii_lowercase();
         let is_internal_host = lower.ends_with(".internal")

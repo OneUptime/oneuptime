@@ -615,3 +615,15 @@ fn an_error_naming_a_parameter_teaches_the_adaptation() {
         assert!(!learn(&mut adaptation, error), "{error}");
     }
 }
+
+#[test]
+fn internal_addresses_are_scrubbed_from_provider_words() {
+    assert_eq!(
+        scrub_internal_addresses("connect to [fd00::1]:8443 failed"),
+        "connect to [redacted-address] failed"
+    );
+    assert_eq!(
+        scrub_internal_addresses("POST http://[fd00::1]:8443/v1 and [fd00::2]"),
+        "POST [redacted-address] and [redacted-address]"
+    );
+}
