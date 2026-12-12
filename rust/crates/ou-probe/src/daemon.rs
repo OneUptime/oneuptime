@@ -17,6 +17,7 @@ use crate::ingress::{
     build_incoming_request_ingress_router, build_probe_control_router, IngressState,
     NetworkDevicePollTracker, ProbeControlState,
 };
+use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::MonitorExecutor;
 use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::snmp_trap::SnmpTrapReceiver;
@@ -278,6 +279,18 @@ impl ProbeDaemon {
         if self.start_passive_receivers {
             self.spawn_passive_receivers(&mut bg_tasks, &shutdown).await;
         }
+
+        // Whether Ping and IP monitors are pinged or checked over TCP port 80: decided while
+        // monitors already run, as the TS probe's `Register.reportIfOffline` is, and again
+        // every ten minutes while they are not pinged.
+        let icmp_executor = self.executor.clone();
+        let icmp_shutdown = shutdown.clone();
+        bg_tasks.spawn(async move {
+            tokio::select! {
+                () = icmp_shutdown.wait() => {}
+                () = icmp_executor.watch_icmp_capability(ICMP_RECHECK_INTERVAL) => {}
+            }
+        });
 
         runtime_state.gate().open();
         tracing::info!(%local_control_addr, "native Rust probe daemon ready");

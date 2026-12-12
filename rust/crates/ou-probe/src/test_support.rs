@@ -196,6 +196,101 @@ impl crate::monitors::network::HostResolver for FakeResolver {
     }
 }
 
+/// Writes an executable `/bin/sh` script `name` into `dir`.
+///
+/// A child process writes it, so this process never holds it open for writing:
+/// exec'ing a file fails with ETXTBSY ("Text file busy") while any process has it
+/// open for writing, and a child another test thread forks right then keeps a copy
+/// of every descriptor open here until it execs.
+pub(crate) fn write_script(
+    dir: &std::path::Path,
+    name: &str,
+    body: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let path = dir.join(name);
+    std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$0""#])
+        .arg(&path)
+        .arg(format!("#!/bin/sh\n{body}\n"))
+        .status()?
+        .success()
+        .then_some(())
+        .ok_or(std::io::Error::other("could not write the script"))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(path)
+}
+
+/// A script that announces itself on the FIFO `$0.fifo`, then hangs holding it open.
+pub(crate) const HANGING_SCRIPT: &str = "exec 3> \"$0.fifo\"\necho started >&3\nexec sleep 30";
+
+/// Creates the FIFO of a [`HANGING_SCRIPT`] at `script` and opens its read end, which
+/// reaches end-of-file once the script has started and its process is gone.
+pub(crate) fn hanging_script_fifo(
+    script: &std::path::Path,
+) -> std::io::Result<tokio::net::unix::pipe::Receiver> {
+    let fifo = std::path::PathBuf::from(format!("{}.fifo", script.display()));
+    std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()?
+        .success()
+        .then_some(())
+        .ok_or(std::io::Error::other("mkfifo failed"))?;
+    tokio::net::unix::pipe::OpenOptions::new().open_receiver(&fifo)
+}
+
+/// Reads everything a [`HANGING_SCRIPT`] wrote to `fifo`, waiting up to 10 s for its exit.
+pub(crate) async fn read_until_script_exits(
+    fifo: &mut tokio::net::unix::pipe::Receiver,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use tokio::io::AsyncReadExt;
+    let mut announced = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        fifo.read_to_string(&mut announced),
+    )
+    .await
+    .ok()
+    .ok_or("the script process outlived the check")??;
+    Ok(announced)
+}
+
+/// What iputils' ping prints for 127.0.0.1 answering five echo requests.
+pub(crate) const PING_ANSWERED: &str = "PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.
+64 bytes from 127.0.0.1: icmp_seq=1 ttl=64 time=0.041 ms
+64 bytes from 127.0.0.1: icmp_seq=2 ttl=64 time=0.052 ms
+64 bytes from 127.0.0.1: icmp_seq=3 ttl=64 time=0.048 ms
+64 bytes from 127.0.0.1: icmp_seq=4 ttl=64 time=0.060 ms
+64 bytes from 127.0.0.1: icmp_seq=5 ttl=64 time=0.049 ms
+
+--- 127.0.0.1 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 816ms
+rtt min/avg/max/mdev = 0.041/0.050/0.060/0.006 ms
+";
+
+/// What it prints for a host that answers none of them.
+pub(crate) const PING_UNANSWERED: &str = "PING 192.0.2.1 (192.0.2.1) 56(84) bytes of data.
+
+--- 192.0.2.1 ping statistics ---
+5 packets transmitted, 0 received, 100% packet loss, time 820ms
+";
+
+/// A ping script `dir/name` that records its arguments and `LANG` in `dir/name.args`, then
+/// prints `output` and exits with `status`.
+pub(crate) fn fake_ping(
+    dir: &std::path::Path,
+    name: &str,
+    output: &str,
+    status: u8,
+) -> std::io::Result<()> {
+    let body = format!(
+        "printf '%s LANG=%s\\n' \"$*\" \"$LANG\" >> \"$0.args\"\ncat <<'OUTPUT'\n{output}\nOUTPUT\nexit {status}"
+    );
+    write_script(dir, name, &body).map(|_| ())
+}
+
 /// Every event emitted while a [`capture_logs`] guard is alive, rendered as
 /// `LEVEL field=value ...` lines.
 #[derive(Clone, Default)]

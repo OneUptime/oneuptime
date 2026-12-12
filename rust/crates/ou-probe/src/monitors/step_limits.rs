@@ -26,6 +26,12 @@ pub(crate) fn can_retry(attempt_number: u32, retries: u32) -> bool {
     attempt_number <= retries
 }
 
+/// The TS probe's words for a check whose attempts timed out, `tried` of them
+/// (`writeProbeTimeoutFailureCause`): the plural sentence whatever the count, as it writes it.
+pub(crate) fn probe_timeout_failure_cause(tried: u32) -> String {
+    format!("Request was tried {tried} times and it timed out.")
+}
+
 /// The retries after a check's first attempt: the step's `retryCount` (clamped to 0..=3),
 /// else the monitor type's own setting (`config_retries`, a negative one meaning the type's
 /// `default_when_unset`), else the probe's `PROBE_MONITOR_RETRY_LIMIT`.
@@ -85,6 +91,18 @@ pub(crate) fn resolve_timeout(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_timed_out_check_says_how_often_it_was_tried() {
+        assert_eq!(
+            probe_timeout_failure_cause(1),
+            "Request was tried 1 times and it timed out."
+        );
+        assert_eq!(
+            probe_timeout_failure_cause(4),
+            "Request was tried 4 times and it timed out."
+        );
+    }
 
     #[test]
     fn a_failed_attempt_is_retried_while_retries_remain() {

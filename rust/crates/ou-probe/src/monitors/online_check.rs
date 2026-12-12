@@ -8,6 +8,9 @@
 //! check here: the TS probe's `ProbeEgress`, which holds some of them after the probe lost
 //! the internet access it had, is not ported yet.
 
+use crate::monitors::ping::{
+    ping_reference_site, PingProgram, DEFAULT_PING_RETRIES, DEFAULT_PING_TIMEOUT,
+};
 use crate::monitors::website_api::{execute_http_monitor, HttpMonitorRequestConfig};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_http_kit::SsrfPolicy;
@@ -45,6 +48,8 @@ const REFERENCE_RETRY_PAUSE: Duration = Duration::from_secs(1);
 pub(crate) enum OnlineCheckProtocol {
     /// An HTTPS request (`canProbeMonitorWebsiteMonitors`).
     Website,
+    /// A ping (`canProbeMonitorPingMonitors`).
+    Ping,
 }
 
 /// The sites asked and how.
@@ -58,6 +63,24 @@ struct ReferenceSites {
     timeout: Duration,
     /// The retries a site gets after its first attempt.
     retries: u32,
+    /// The hosts a ping round pings.
+    pings: Vec<String>,
+    /// What it pings them with.
+    ping_program: PingProgram,
+    /// The reply wait and the retries a pinged host gets: a Ping monitor's when its step
+    /// sets none.
+    ping_timeout: Duration,
+    ping_retries: u32,
+}
+
+impl ReferenceSites {
+    /// What a round of `protocol` asks, in order.
+    fn asked(&self, protocol: OnlineCheckProtocol) -> &[String] {
+        match protocol {
+            OnlineCheckProtocol::Website => &self.websites,
+            OnlineCheckProtocol::Ping => &self.pings,
+        }
+    }
 }
 
 /// A round of asking still running, shared by the checks that wait for it.
@@ -119,6 +142,10 @@ impl OnlineCheck {
             ssrf_policy,
             timeout: REFERENCE_TIMEOUT,
             retries: REFERENCE_RETRIES,
+            pings: REFERENCE_DOMAINS.iter().map(ToString::to_string).collect(),
+            ping_program: PingProgram::default(),
+            ping_timeout: DEFAULT_PING_TIMEOUT,
+            ping_retries: DEFAULT_PING_RETRIES,
         };
         Self::with_sites(billing_enabled.then_some(sites))
     }
@@ -139,12 +166,32 @@ impl OnlineCheck {
             ssrf_policy: crate::test_support::loopback_ssrf_policy(),
             timeout: Duration::from_secs(2),
             retries: 0,
+            pings: Vec::new(),
+            ping_program: PingProgram::default(),
+            ping_timeout: Duration::from_secs(1),
+            ping_retries: 0,
         }))
+    }
+
+    /// This check, its ping rounds pinging `hosts` with `program` (fakes in tests).
+    #[cfg(test)]
+    pub(crate) fn pinging(self, hosts: Vec<String>, program: PingProgram) -> Self {
+        let sites = self.reference_sites.as_deref().map(|sites| ReferenceSites {
+            pings: hosts,
+            ping_program: program,
+            ..sites.clone()
+        });
+        Self::with_sites(sites)
     }
 
     /// Whether a failed Website-like check (SQL, Database, DNS) is to be reported.
     pub(crate) async fn can_probe_website_monitors(&self) -> bool {
         self.check(OnlineCheckProtocol::Website).await
+    }
+
+    /// Whether a failed Ping or IP check is to be reported.
+    pub(crate) async fn can_probe_ping_monitors(&self) -> bool {
+        self.check(OnlineCheckProtocol::Ping).await
     }
 
     async fn check(&self, protocol: OnlineCheckProtocol) -> bool {
@@ -199,8 +246,20 @@ async fn ask_round(
     id: u64,
 ) -> bool {
     let mut online = false;
-    for site in &sites.websites {
-        if ask_site(&sites, site).await {
+    for site in sites.asked(protocol) {
+        let answered = match protocol {
+            OnlineCheckProtocol::Website => ask_site(&sites, site).await,
+            OnlineCheckProtocol::Ping => {
+                ping_reference_site(
+                    sites.ping_program.clone(),
+                    site.clone(),
+                    sites.ping_timeout,
+                    sites.ping_retries,
+                )
+                .await
+            }
+        };
+        if answered {
             online = true;
             break;
         }
@@ -292,12 +351,58 @@ mod tests {
             ])
         );
         assert!(format!("{check:?}").contains("google.com"));
+        // A ping round pings the same sites, as a Ping monitor whose step sets nothing.
+        let pinged = check
+            .reference_sites
+            .as_deref()
+            .map(|sites| (sites.pings.clone(), sites.ping_timeout, sites.ping_retries));
+        assert_eq!(
+            pinged,
+            Some((
+                REFERENCE_DOMAINS.map(ToString::to_string).to_vec(),
+                Duration::from_secs(5),
+                4
+            ))
+        );
     }
 
     #[tokio::test]
     async fn a_self_hosted_probe_reports_every_failed_check() {
         let check = OnlineCheck::new(false, SsrfPolicy::default());
         assert!(check.can_probe_website_monitors().await);
+        assert!(check.can_probe_ping_monitors().await);
+    }
+
+    #[tokio::test]
+    async fn pinging_the_sites_is_asked_and_kept_apart_from_fetching_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        // A ping that answers for 127.0.0.1 only.
+        crate::test_support::write_script(
+            dir.path(),
+            "ping",
+            "for last; do :; done\n\
+             if [ \"$last\" = 127.0.0.1 ]; then\n\
+             echo 'PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.'\n\
+             echo '64 bytes from 127.0.0.1: icmp_seq=1 ttl=64 time=0.040 ms'\n\
+             else echo \"$last\" >> \"$0.unanswered\"; exit 1; fi",
+        )?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let (down, _) = unreachable_site().await?;
+        let check = OnlineCheck::asking(vec![down]).pinging(
+            vec!["192.0.2.1".into(), "127.0.0.1".into()],
+            program.clone(),
+        );
+        assert!(check.can_probe_ping_monitors().await);
+        assert!(!check.can_probe_website_monitors().await);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping.unanswered"))?,
+            "192.0.2.1\n"
+        );
+        // Nothing answers the ping round of a check that pings nothing.
+        let check = OnlineCheck::asking(Vec::new()).pinging(Vec::new(), program);
+        assert!(!check.can_probe_ping_monitors().await);
+        Ok(())
     }
 
     #[tokio::test]

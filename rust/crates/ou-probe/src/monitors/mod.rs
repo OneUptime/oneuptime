@@ -3,8 +3,10 @@
 pub mod custom_code;
 pub(crate) mod database;
 pub mod dns_domain;
+pub(crate) mod icmp_capability;
 pub mod network;
 pub(crate) mod online_check;
+pub(crate) mod ping;
 pub mod snmp;
 pub(crate) mod sql;
 pub mod ssl;
@@ -21,11 +23,12 @@ use crate::monitors::dns_domain::{
     check_dns, check_dnssec, is_valid_domain, normalize_domain, query_rdap_url, system_dns_server,
     DNS_PORT,
 };
+use crate::monitors::icmp_capability::IcmpCapability;
 use crate::monitors::network::{
-    check_ntp, check_ping, check_port, HostResolver, NetworkPathMonitor, SystemResolver,
-    PING_FALLBACK_PORT,
+    check_ntp, check_port, HostResolver, NetworkPathMonitor, SystemResolver,
 };
 use crate::monitors::online_check::OnlineCheck;
+use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
 use crate::monitors::snmp::{poll_snmp_get, SnmpVersion};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
@@ -81,6 +84,10 @@ pub struct MonitorExecutor {
     online_check: OnlineCheck,
     /// Each Database monitor's counters at its last check, for the next check's ratios.
     database_counters: CounterHistory,
+    /// What Ping and IP checks ping with.
+    ping_program: PingProgram,
+    /// Whether they can ping, or connect to their destination's port 80 instead.
+    icmp: IcmpCapability,
 }
 
 impl MonitorExecutor {
@@ -112,7 +119,20 @@ impl MonitorExecutor {
             host_resolver: Arc::new(SystemResolver),
             online_check,
             database_counters: CounterHistory::default(),
+            ping_program: PingProgram::default(),
+            icmp: IcmpCapability::default(),
         }
+    }
+
+    /// Decides whether this probe pings its Ping and IP monitors or connects to their port 80
+    /// instead, then checks again every `recheck_interval` while it does not ping
+    /// (`Register.reportIfOffline`, `ProbeCapabilityCheck.startPeriodicRecheck`). Runs until
+    /// dropped.
+    pub fn watch_icmp_capability(
+        &self,
+        recheck_interval: Duration,
+    ) -> impl std::future::Future<Output = ()> + '_ {
+        self.icmp.watch(&self.online_check, recheck_interval)
     }
 
     /// Overrides the `SsrfPolicy` (useful in loopback integration tests).
@@ -146,6 +166,20 @@ impl MonitorExecutor {
     #[cfg(test)]
     pub(crate) fn with_online_check(mut self, check: OnlineCheck) -> Self {
         self.online_check = check;
+        self
+    }
+
+    /// Pings with `program` (fake scripts in tests).
+    #[cfg(test)]
+    pub(crate) fn with_ping_program(mut self, program: PingProgram) -> Self {
+        self.ping_program = program;
+        self
+    }
+
+    /// Learns whether this probe pings from `icmp` (one looking at fakes in tests).
+    #[cfg(test)]
+    pub(crate) fn with_icmp_capability(mut self, icmp: IcmpCapability) -> Self {
+        self.icmp = icmp;
         self
     }
 
@@ -277,18 +311,52 @@ impl MonitorExecutor {
                 }
             }
             "Ping" | "IP" => {
-                let host = extract_wrapped_str(step.get("monitorDestination")).unwrap_or_default();
-                resp.monitor_destination = Some(destination_for_host(&host));
-                // Ping and IP wait 5 seconds for a reply unless the step sets otherwise.
+                // A step without a destination reports nothing of its own (Monitor.ts).
+                let Some((destination, host)) = ping_destination(step.get("monitorDestination"))
+                else {
+                    return Some(resp);
+                };
+                let Some(target) = PingTarget::new(&host) else {
+                    // PingMonitor.getPingTarget threw, and the step's check failed with it.
+                    resp.is_online = Some(false);
+                    resp.failure_cause = "Ping target has no hostname".to_string();
+                    return Some(resp);
+                };
+                resp.monitor_destination = Some(destination);
+                // Ping and IP wait 5 seconds for a reply unless the step sets otherwise, and the
+                // connection to port 80 that stands in for them waits as long.
                 let ping_timeout = resolve_timeout(step, None, SHORT_REQUEST_TIMEOUT_MS);
-                let out = check_ping(&host, 3, ping_timeout, true, PING_FALLBACK_PORT).await;
-                resp.is_online = Some(out.is_online);
-                resp.is_timeout = Some(out.is_timeout);
-                resp.response_time_in_ms = out.response_time_in_ms;
-                resp.failure_cause = out.failure_cause;
-                resp.ping_response = out.ping_response;
-                resp.ping_fallback = out.ping_fallback;
-                resp.port_timings = out.port_timings;
+                if self.icmp.is_fallback_active() {
+                    let port = self.icmp.fallback_port();
+                    let out = check_port(target.address(), port, ping_timeout, retries).await;
+                    resp.is_online = Some(out.is_online);
+                    resp.is_timeout = Some(out.is_timeout);
+                    resp.response_time_in_ms = out.response_time_in_ms;
+                    resp.failure_cause = out.failure_cause;
+                    resp.probe_attempts = Some(out.probe_attempts);
+                    resp.total_attempts = Some(out.total_attempts);
+                    resp.port_timings = out.port_timings;
+                    resp.request_failed_details = out.request_failed_details;
+                    // Says it was a TCP connection to port 80, and why.
+                    resp.ping_fallback = Some(self.icmp.ping_fallback());
+                } else {
+                    let check = PingCheck {
+                        program: &self.ping_program,
+                        timeout: ping_timeout,
+                        retries,
+                        monitor_id: Some(monitor_id),
+                        online_check: Some(&self.online_check),
+                    };
+                    let out = ping(&target, check).await?;
+                    resp.is_online = Some(out.is_online);
+                    resp.is_timeout = out.is_timeout;
+                    resp.response_time_in_ms = out.response_time_in_ms;
+                    resp.failure_cause = out.failure_cause;
+                    resp.total_attempts =
+                        Some(u32::try_from(out.probe_attempts.len()).unwrap_or(u32::MAX));
+                    resp.probe_attempts = Some(out.probe_attempts);
+                    resp.ping_response = out.ping_response;
+                }
             }
             "SSL Certificate" => {
                 let dest = extract_wrapped_str(step.get("monitorDestination")).unwrap_or_default();
@@ -862,6 +930,26 @@ fn parse_totp_secrets(val: Option<&Value>) -> BTreeMap<String, TotpSecretSpec> {
     out
 }
 
+/// A Ping or IP step's destination as reported, and the host it pings
+/// (`MonitorStep.fromJSON`, `PingMonitor.getPingTarget`): a URL's host, a host name's or an
+/// address's value as written. `None` for a destination of no such type.
+fn ping_destination(value: Option<&Value>) -> Option<(TaggedDestination, String)> {
+    let value = value?;
+    let text = value.get("value").and_then(Value::as_str)?.to_string();
+    match value.get("_type").and_then(Value::as_str)? {
+        "URL" => {
+            let host = url::Url::parse(text.trim())
+                .ok()
+                .and_then(|url| url.host_str().map(ToString::to_string))
+                .unwrap_or_default();
+            Some((TaggedDestination::Url(text), host))
+        }
+        "Hostname" => Some((TaggedDestination::Hostname(text.clone()), text)),
+        "IP" => Some((TaggedDestination::Ip(text.clone()), text)),
+        _ => None,
+    }
+}
+
 fn destination_for_host(host: &str) -> TaggedDestination {
     if host.parse::<IpAddr>().is_ok() {
         TaggedDestination::Ip(host.to_string())
@@ -930,7 +1018,11 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{joined, loopback_ssrf_policy, serve, FakeResolver};
+    use crate::test_support::{
+        fake_ping, joined, loopback_ssrf_policy, serve, FakeResolver, PING_ANSWERED,
+        PING_UNANSWERED,
+    };
+    use crate::wire::PingFallbackCause;
     use axum::body::Bytes;
     use axum::http::{HeaderMap, Method as AxumMethod};
     use axum::routing::{any, get, post};
@@ -1336,19 +1428,181 @@ mod tests {
         Ok(())
     }
 
+    /// An executor whose pings run the fake `ping` and `ping6` in `dir`.
+    fn pinging_executor(
+        dir: &std::path::Path,
+    ) -> Result<MonitorExecutor, Box<dyn std::error::Error>> {
+        Ok(executor()?.with_ping_program(PingProgram::in_dir(dir, Duration::from_secs(5))))
+    }
+
     #[tokio::test]
-    async fn ping_step_reports_a_result_for_loopback() -> TestResult {
-        let res = run_step(
-            &executor()?,
-            "Ping",
-            json!({ "monitorDestination": { "_type": "IP", "value": "127.0.0.1" } }),
+    async fn a_ping_step_pings_its_destination_as_the_step_says() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_ANSWERED, 0)?;
+        fake_ping(dir.path(), "ping6", PING_ANSWERED, 0)?;
+        let exec = pinging_executor(dir.path())?;
+        for (destination, reported) in [
+            (
+                json!({ "_type": "IP", "value": "127.0.0.1" }),
+                TaggedDestination::Ip("127.0.0.1".into()),
+            ),
+            (
+                json!({ "_type": "Hostname", "value": "probe.example" }),
+                TaggedDestination::Hostname("probe.example".into()),
+            ),
+            (
+                json!({ "_type": "URL", "value": "https://[::1]:8443/health" }),
+                TaggedDestination::Url("https://[::1]:8443/health".into()),
+            ),
+        ] {
+            let step = json!({
+                "monitorDestination": destination,
+                "requestTimeoutInMs": 2500,
+                "retryCount": 2,
+            });
+            let res = run_step(&exec, "IP", step).await?;
+            assert_eq!(res.monitor_destination, Some(reported));
+            assert_eq!(res.is_online, Some(true));
+            assert_eq!(res.is_timeout, None);
+            assert_eq!(res.response_time_in_ms, Some(1.0));
+            assert_eq!(res.total_attempts, Some(1));
+            assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(1));
+            assert!(res
+                .ping_response
+                .is_some_and(|stats| stats.packets_received == 5));
+            assert!(res.ping_fallback.is_none());
+        }
+        // Each reply waited for as long as the step says, in whole seconds.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping.args"))?,
+            "-n -W 3 -c 5 -s 56 -i 0.2 127.0.0.1 LANG=C\n-n -W 3 -c 5 -s 56 -i 0.2 probe.example LANG=C\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping6.args"))?,
+            "-n -W 3 -c 5 -s 56 -i 0.2 ::1 LANG=C\n"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_without_a_destination_pings_nothing() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let exec = pinging_executor(dir.path())?;
+        for step in [
+            json!({}),
+            json!({ "monitorDestination": "127.0.0.1" }),
+            json!({ "monitorDestination": { "_type": "Port", "value": "80" } }),
+            json!({ "monitorDestination": { "_type": "IP", "value": 1 } }),
+        ] {
+            let res = run_step(&exec, "Ping", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, "");
+            assert_eq!(res.monitor_destination, None);
+        }
+        for value in [" ", "https:// /"] {
+            let step = json!({ "monitorDestination": { "_type": "URL", "value": value } });
+            let res = run_step(&exec, "Ping", step).await?;
+            assert_eq!(res.is_online, Some(false));
+            assert_eq!(res.failure_cause, "Ping target has no hostname");
+            assert_eq!(res.monitor_destination, None);
+        }
+        assert!(!dir.path().join("ping.args").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_tries_a_silent_host_as_often_as_the_step_says() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "192.0.2.1" },
+            "retryCount": 1,
+        });
+        let res = run_step(&pinging_executor(dir.path())?, "Ping", step).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(
+            res.failure_cause,
+            "Error: Unable to reach host 192.0.2.1. No ICMP echo reply from 192.0.2.1 (5 sent) Monitor ID: mon-1"
+        );
+        assert_eq!(res.total_attempts, Some(2));
+        assert!(res.ping_response.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_ping_step_of_a_probe_that_cannot_ping_connects_to_port_80() -> TestResult {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
+        // A self-hosted probe reaches the sites it needs, so it falls back.
+        icmp.decide_at_start(&OnlineCheck::new(false, SsrfPolicy::default()))
+            .await;
+        let exec = executor()?.with_icmp_capability(icmp);
+        let step = json!({
+            "monitorDestination": { "_type": "Hostname", "value": "127.0.0.1" },
+            "retryCount": 2,
+        });
+        let res = run_step(&exec, "Ping", step).await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.total_attempts, Some(1));
+        assert!(res.port_timings.is_some());
+        assert!(res.ping_response.is_none());
+        let fallback = res.ping_fallback.ok_or("no pingFallback")?;
+        assert_eq!(fallback.port, port);
+        assert_eq!(fallback.cause, PingFallbackCause::NoIcmpOnProbe);
+        assert!(fallback
+            .reason
+            .starts_with("ICMP ping binary (/bin/ping) was not found."));
+
+        // A port that refuses: offline, with its attempts and why.
+        drop(listener);
+        let step = json!({
+            "monitorDestination": { "_type": "IP", "value": "127.0.0.1" },
+            "retryCount": 1,
+        });
+        let res = run_step(&exec, "IP", step).await?;
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.total_attempts, Some(2));
+        assert!(res.request_failed_details.is_some());
+        assert!(res.ping_fallback.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_executor_learns_whether_it_can_ping_and_keeps_watching() -> TestResult {
+        let exec = executor()?.with_icmp_capability(IcmpCapability::looking_at(Vec::new()));
+        // Watching never ends: it is stopped once the probe has decided.
+        let watched = tokio::time::timeout(
+            Duration::from_millis(500),
+            exec.watch_icmp_capability(Duration::from_secs(600)),
         )
-        .await?;
-        assert!(matches!(
-            res.monitor_destination,
-            Some(TaggedDestination::Ip(_))
-        ));
-        assert!(res.ping_response.is_some() || res.ping_fallback.is_some());
+        .await;
+        assert!(watched.is_err());
+        assert!(exec.icmp.is_fallback_active());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_cannot_ping_the_reference_sites_reports_no_ping_result() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        fake_ping(dir.path(), "ping", PING_UNANSWERED, 1)?;
+        let program = PingProgram::in_dir(dir.path(), Duration::from_secs(5));
+        let exec = executor()?
+            .with_ping_program(program.clone())
+            .with_online_check(
+                OnlineCheck::asking(Vec::new()).pinging(vec!["192.0.2.9".into()], program),
+            );
+        let monitor = json!({
+            "_id": "mon-ping",
+            "monitorType": "Ping",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": { "id": "step-ping", "retryCount": 0, "monitorDestination": { "_type": "IP", "value": "192.0.2.1" } } },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
         Ok(())
     }
 
