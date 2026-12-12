@@ -687,11 +687,13 @@ impl WorkflowEngine {
             .unwrap_or_default();
 
         // Determine resume state from request or persisted WorkflowLog.
+        // What the state does not hold is empty, as Node reads it
+        // (`persisted["pendingStack"] || []`): a run resumes from what is there.
         let effective_resume = req.resume_state.clone().or_else(|| {
             existing_log
                 .as_ref()
                 .and_then(|l| l.resume_data.clone())
-                .and_then(|v| serde_json::from_value::<ResumeState>(v).ok())
+                .map(|v| serde_json::from_value::<ResumeState>(v).unwrap_or_default())
         });
 
         let mut log_record = WorkflowLogRecord {

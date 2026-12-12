@@ -401,7 +401,7 @@ pub struct WorkflowStepTraceEntry {
 /// **CRITICAL SECURITY INVARIANT:** This struct MUST NEVER contain workflow variables,
 /// secrets, or OAuth tokens — variables are always re-read fresh from storage on resume.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ResumeState {
     /// Remaining FIFO BFS queue of node IDs to execute upon wakeup.
     pub pending_stack: VecDeque<String>,

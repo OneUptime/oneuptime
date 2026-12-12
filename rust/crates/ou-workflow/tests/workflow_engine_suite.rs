@@ -1193,3 +1193,39 @@ async fn a_dry_run_skips_side_effects_as_node_does() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_run_resumes_from_what_its_state_holds() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "value": "after" })),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    let mut resumed = Vec::new();
+    // State with only some of its parts, and state that is not state at all.
+    for (id, state) in [
+        ("partial", json!({ "pendingStack": ["l"] })),
+        ("unreadable", json!("not a state")),
+    ] {
+        let mut waiting = log_record(id, "wf", WorkflowStatus::Waiting);
+        waiting.resume_data = Some(state);
+        store.save_log(waiting).await?;
+        let mut resume = request("wf");
+        resume.workflow_log_id = Some(id.to_string());
+        let log = engine.execute(resume).await?;
+        let ran: Vec<String> = steps(&log).into_iter().map(str::to_string).collect();
+        resumed.push((log.workflow_status, ran));
+    }
+    // Neither starts the run again from its trigger.
+    assert_eq!(
+        resumed,
+        [
+            (WorkflowStatus::Success, vec!["l".to_string()]),
+            (WorkflowStatus::Success, Vec::new()),
+        ]
+    );
+    Ok(())
+}
