@@ -1994,18 +1994,6 @@ impl SamlSingleLogout {
             ));
         }
 
-        if let Some(dest) = root
-            .attr("Destination")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if !SamlServiceProvider::is_same_address(dest, expected_slo_url) {
-                return Err(AuthError::BadData(
-                    "SAML SLO Destination does not match Single Logout URL.".to_string(),
-                ));
-            }
-        }
-
         let issuer = root
             .direct_children_ns(SAML2_ASSERTION_NS, "Issuer")
             .into_iter()
@@ -2018,6 +2006,30 @@ impl SamlSingleLogout {
             return Err(AuthError::BadData(
                 "SAML SLO Issuer does not match configured identity provider.".to_string(),
             ));
+        }
+
+        // As `SamlSingleLogout.assertFromProviderToUs`: a signed message names
+        // the address it was sent to (SAML 2.0 Bindings 3.4.5.2 and 3.5.5.2),
+        // so its signature covers where it was meant to go; an unsigned one
+        // may leave it out.
+        match root
+            .attr("Destination")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(dest) if !SamlServiceProvider::is_same_address(dest, expected_slo_url) => {
+                return Err(AuthError::BadData(
+                    "The SAML sign-out message was sent to another address: its Destination is not this provider's Single Logout URL."
+                        .to_string(),
+                ));
+            }
+            None if is_signed => {
+                return Err(AuthError::BadData(
+                    "The signed SAML sign-out message names no Destination, which a signed message must."
+                        .to_string(),
+                ));
+            }
+            _ => {}
         }
 
         let id = root

@@ -146,3 +146,91 @@ fn a_logout_request_must_carry_a_recent_issue_instant() -> TestResult {
     }
     Ok(())
 }
+
+fn redirect(p: &Parties, query: &str) -> Verified {
+    SamlSingleLogout::verify_redirect_message(
+        query,
+        PROVIDER_TYPE,
+        PROVIDER_ID,
+        ISSUER,
+        SLO_URL,
+        &p.idp.certificate_pem,
+        &p.sp,
+        p.now,
+    )
+}
+
+/// The query of an HTTP-Redirect message the identity provider signed.
+fn signed_redirect_query(
+    p: &Parties,
+    parameter: &str,
+    xml: &str,
+    relay_state: Option<&str>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let url =
+        SamlSingleLogout::build_signed_redirect_url(SLO_URL, parameter, xml, relay_state, &p.idp)?;
+    let (_, query) = url.split_once('?').ok_or("no query")?;
+    Ok(query.to_string())
+}
+
+fn post_response(p: &Parties, xml: &str) -> Verified {
+    SamlSingleLogout::verify_post_message(
+        None,
+        Some(&STANDARD.encode(xml)),
+        None,
+        PROVIDER_TYPE,
+        PROVIDER_ID,
+        ISSUER,
+        SLO_URL,
+        &p.idp.certificate_pem,
+        &p.sp,
+        p.now,
+    )
+}
+
+fn logout_response(attributes: &str, body: &str) -> String {
+    format!(
+        r#"<samlp:LogoutResponse xmlns:samlp="{SAML_PROTOCOL_NS}" xmlns:saml="{SAML2_ASSERTION_NS}" ID="_resp1" Version="2.0"{attributes}><saml:Issuer>{ISSUER}</saml:Issuer>{body}</samlp:LogoutResponse>"#
+    )
+}
+
+fn status(code: &str) -> String {
+    format!(r#"<samlp:Status><samlp:StatusCode Value="{code}"/></samlp:Status>"#)
+}
+
+const NO_DESTINATION: &str =
+    "The signed SAML sign-out message names no Destination, which a signed message must.";
+const ELSEWHERE: &str = "The SAML sign-out message was sent to another address: its Destination is not this provider's Single Logout URL.";
+
+/// SamlSingleLogout.assertFromProviderToUs: a signed message names the
+/// address it was sent to (SAML 2.0 Bindings 3.4.5.2, 3.5.5.2), so its
+/// signature covers where it was meant to go; an unsigned one may leave it
+/// out, and one that names another address is refused.
+#[test]
+fn a_signed_sign_out_message_must_name_its_destination() -> TestResult {
+    let p = parties()?;
+    let issued = format!(r#" IssueInstant="{}""#, p.now.to_rfc3339());
+
+    let post = sign(&p, &logout_request(&issued, ADA), "_lr1")?;
+    assert_eq!(refusal(post_request(&p, &post))?, NO_DESTINATION);
+
+    let query = signed_redirect_query(&p, "SAMLRequest", &logout_request(&issued, ADA), None)?;
+    assert_eq!(refusal(redirect(&p, &query))?, NO_DESTINATION);
+
+    let elsewhere = format!(
+        r#"{issued} Destination="https://oneuptime.example.com/identity/idp-logout/p1/s2""#
+    );
+    let post = sign(&p, &logout_request(&elsewhere, ADA), "_lr1")?;
+    assert_eq!(refusal(post_request(&p, &post))?, ELSEWHERE);
+
+    let request_id = SamlSingleLogout::create_request_id(PROVIDER_TYPE, PROVIDER_ID, &p.sp, p.now);
+    let unsigned = logout_response(
+        &format!(r#"{issued} InResponseTo="{request_id}""#),
+        &status(ou_auth::saml::SAML_STATUS_SUCCESS),
+    );
+    let response = post_response(&p, &unsigned)?
+        .err()
+        .ok_or("not a response")?;
+    assert!(!response.is_signed);
+    Ok(())
+}
