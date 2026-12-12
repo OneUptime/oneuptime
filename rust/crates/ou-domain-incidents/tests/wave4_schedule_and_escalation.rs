@@ -1363,7 +1363,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(cal_resp["holidayCount"], 1);
+    assert_eq!(cal_resp["lastReadError"], Value::Null);
     let (st, _) = send_json(
         &app,
         Method::POST,
@@ -1372,7 +1372,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     Ok(())
 }

@@ -192,7 +192,14 @@ const TEST_PAGE_RESULT_READ_PERMS: &[&str] = &[
 /// route's is (`CommonAPI.assertResourceBelongsToProject`), so it tells nothing apart.
 const NOT_AUTHORIZED: &str = "You are not authorized to access this project's data.";
 
+/// `HOLIDAY_CALENDAR_READ_NOW_COOLDOWN_IN_SECONDS`: a calendar is read at most this often.
 const HOLIDAY_READ_COOLDOWN_SECS: i64 = 30;
+/// `HOLIDAY_CALENDAR_READ_TOO_SOON_MESSAGE`.
+const HOLIDAY_READ_TOO_SOON: &str =
+    "This calendar was read a moment ago. Try again in a few seconds.";
+/// `HOLIDAY_CALENDAR_NO_LINK_MESSAGE`.
+const HOLIDAY_CALENDAR_NO_LINK: &str =
+    "This calendar has no link to read. Add one, or type its holidays in.";
 const SETUP_REMINDER_COOLDOWN_SECS: i64 = 3600;
 
 /// Mounts all Wave 4 On-Call custom routes.
@@ -1952,57 +1959,59 @@ async fn holiday_calendar_read_now(
         })
         .ok_or_else(|| DomainError::NotFound(HOLIDAY_CALENDAR_NOT_FOUND.to_string()))?;
 
+    // `HolidayCalendarRefresher.readNow`: a calendar with a link, not read a moment ago.
+    if cal
+        .calendar_host
+        .as_deref()
+        .is_none_or(|host| host.trim().is_empty())
+    {
+        return Err(DomainError::BadData(HOLIDAY_CALENDAR_NO_LINK.to_string()));
+    }
     let now = state.clock.now();
-    if let Some(last_attempt) = cal.last_read_attempt_at {
-        if (now - last_attempt).num_seconds() < HOLIDAY_READ_COOLDOWN_SECS {
-            return Err(DomainError::TooManyRequests(
-                "Please wait 30 seconds before reading this holiday calendar again.".to_string(),
-            ));
-        }
+    if cal
+        .last_read_attempt_at
+        .is_some_and(|last| (now - last).num_seconds() < HOLIDAY_READ_COOLDOWN_SECS)
+    {
+        return Err(DomainError::BadData(HOLIDAY_READ_TOO_SOON.to_string()));
     }
 
-    let _url = cal
-        .calendar_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "This holiday calendar has no external URL configured.".to_string(),
-            )
-        })?;
-
+    // `readCalendar`: what the read found is written on the calendar - a failed read too,
+    // read again in an hour (`HOLIDAY_CALENDAR_RETRY_AFTER_FAILURE_IN_MINUTES`) - and the
+    // answer is the calendar's status either way. A failure is kept in the dispatcher's
+    // words, with no status: it reports neither Node's error code nor the link's status.
     cal.last_read_attempt_at = Some(now);
     match state
         .notification_dispatcher
         .refresh_holiday_calendar(&cal)
         .await
     {
-        Ok((holidays, http_status)) => {
+        Ok((holidays, _)) => {
             cal.holidays = holidays;
             cal.last_read_at = Some(now);
             cal.last_read_error = None;
-            cal.last_read_http_status = Some(http_status);
+            cal.last_read_http_status = None;
             cal.next_read_at = Some(now + Duration::hours(24));
-            state
-                .oncall_store
-                .upsert_holiday_calendar(cal.clone())
-                .await?;
-            Ok(json_no_cache(&json!({
-                "holidayCalendarId": cal.id,
-                "holidayCount": cal.holidays.len(),
-                "lastReadAt": cal.last_read_at,
-                "httpStatus": http_status,
-                "status": "ok",
-            })))
         }
         Err(err) => {
             cal.last_read_error = Some(err.to_string());
-            cal.last_read_http_status = Some(502);
-            state.oncall_store.upsert_holiday_calendar(cal).await?;
-            Err(err)
+            cal.last_read_http_status = None;
+            cal.next_read_at = Some(now + Duration::minutes(60));
         }
     }
+    state
+        .oncall_store
+        .upsert_holiday_calendar(cal.clone())
+        .await?;
+    Ok(json_no_cache(&json!({
+        "_id": cal.id,
+        "name": cal.name,
+        "calendarHost": cal.calendar_host,
+        "lastReadAt": cal.last_read_at,
+        "lastReadAttemptAt": cal.last_read_attempt_at,
+        "lastReadError": cal.last_read_error,
+        "lastReadHttpStatus": cal.last_read_http_status,
+        "nextReadAt": cal.next_read_at,
+    })))
 }
 
 /// Helper summarizing mobile on-call endpoint contract coverage for integration checks.

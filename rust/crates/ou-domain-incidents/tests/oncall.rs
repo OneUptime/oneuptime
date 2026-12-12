@@ -16,8 +16,8 @@ use ou_domain_incidents::escalation::{
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use ou_domain_incidents::schedule_math::{
-    DailyRestriction, LayerConfig, RestrictionTimes, RestrictionType, RotationInterval,
-    RotationUnit, ScheduleLayersSaveUtil, UserOverrideRecord, WallClockTime,
+    DailyRestriction, HolidayDates, LayerConfig, RestrictionTimes, RestrictionType,
+    RotationInterval, RotationUnit, ScheduleLayersSaveUtil, UserOverrideRecord, WallClockTime,
 };
 use ou_domain_incidents::state::{
     schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
@@ -2453,10 +2453,99 @@ async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["acknowledged"], true);
     let acknowledged = w.run(&run.id).await?;
-    assert_eq!(acknowledged.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert_eq!(
+        acknowledged.status,
+        OnCallDutyPolicyStatus::ExecutionCompleted
+    );
     assert_eq!(
         acknowledged.acknowledged_by_user_id.as_deref(),
         Some(MEMBER)
     );
+    Ok(())
+}
+
+// ============================================================================
+// Read now (HolidayCalendarAPI.ts, HolidayCalendarRefresher.ts)
+// ============================================================================
+
+#[tokio::test]
+async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResult {
+    let w = world().await?;
+    let uri = format!("/holiday-calendar/{CALENDAR}/read-now");
+
+    // A calendar with no link is refused before how lately it was read is asked.
+    w.calendar(None).await?;
+    let mut unlinked = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    unlinked.last_read_attempt_at = Some(t0());
+    w.store.upsert_holiday_calendar(unlinked).await?;
+    let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "This calendar has no link to read. Add one, or type its holidays in."
+    );
+
+    // A read answers the calendar's status, and keeps what it found.
+    w.calendar(Some("https://calendar.example.com/holidays.ics"))
+        .await?;
+    let juneteenth = HolidayDates {
+        name: Some("Juneteenth".to_string()),
+        starts_at: t0() + Duration::days(18),
+        ends_at: t0() + Duration::days(19),
+    };
+    w.dispatcher
+        .set_holiday_refresh(CALENDAR, Ok((vec![juneteenth.clone()], 200)));
+    let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "_id": CALENDAR,
+            "name": "Holidays",
+            "calendarHost": "calendar.example.com",
+            "lastReadAt": t0(),
+            "lastReadAttemptAt": t0(),
+            "lastReadError": null,
+            "lastReadHttpStatus": null,
+            "nextReadAt": t0() + Duration::hours(24),
+        })
+    );
+    let stored = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    assert_eq!(stored.holidays, [juneteenth]);
+
+    // Read again within half a minute, it is refused.
+    w.clock.advance(Duration::seconds(29));
+    let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message_of(&body),
+        "This calendar was read a moment ago. Try again in a few seconds."
+    );
+
+    // A read that fails is answered too: what failed, and a read again in an hour.
+    w.clock.advance(Duration::seconds(1));
+    w.dispatcher
+        .set_holiday_refresh(CALENDAR, Err("The link answered 404.".to_string()));
+    let later = t0() + Duration::seconds(30);
+    let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lastReadAt"], json!(t0()));
+    assert_eq!(body["lastReadAttemptAt"], json!(later));
+    assert_eq!(body["lastReadError"], "The link answered 404.");
+    assert_eq!(body["nextReadAt"], json!(later + Duration::minutes(60)));
+    let stored = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    assert_eq!(stored.holidays.len(), 1);
     Ok(())
 }
