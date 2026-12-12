@@ -113,74 +113,74 @@ impl Evaluator {
     pub fn create_root_env(&self, args: &Value) -> Result<Arc<Mutex<EnvFrame>>, SandboxError> {
         let env = Arc::new(Mutex::new(EnvFrame::default()));
         let js_args = JsValue::from_json(args);
-        EnvFrame::define(&env, "args".to_string(), js_args);
+        EnvFrame::define(&env, "args".to_string(), js_args)?;
         self.host.memory.check()?;
 
         EnvFrame::define(
             &env,
             "console".to_string(),
             JsValue::Native(NativeHandle::Console),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "oneuptime".to_string(),
             JsValue::Native(NativeHandle::OneUptime),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "axios".to_string(),
             JsValue::Native(NativeHandle::Axios),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "crypto".to_string(),
             JsValue::Native(NativeHandle::Crypto),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "http".to_string(),
             JsValue::Native(NativeHandle::HttpModule { is_https: false }),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "https".to_string(),
             JsValue::Native(NativeHandle::HttpModule { is_https: true }),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "JSON".to_string(),
             JsValue::Native(NativeHandle::Json),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Math".to_string(),
             JsValue::Native(NativeHandle::Math),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Object".to_string(),
             JsValue::Native(NativeHandle::ObjectNs),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Array".to_string(),
             JsValue::Native(NativeHandle::ArrayNs),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Promise".to_string(),
             JsValue::Native(NativeHandle::PromiseNs),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Date".to_string(),
             JsValue::Native(NativeHandle::DateNs),
-        );
+        )?;
         EnvFrame::define(
             &env,
             "Buffer".to_string(),
             JsValue::Native(NativeHandle::BufferNs),
-        );
+        )?;
         for name in [
             "setTimeout",
             "clearTimeout",
@@ -200,10 +200,10 @@ impl Evaluator {
                 &env,
                 name.to_string(),
                 JsValue::Native(NativeHandle::BuiltinFn(name)),
-            );
+            )?;
         }
-        EnvFrame::define(&env, "NaN".to_string(), JsValue::Number(f64::NAN));
-        EnvFrame::define(&env, "Infinity".to_string(), JsValue::Number(f64::INFINITY));
+        EnvFrame::define(&env, "NaN".to_string(), JsValue::Number(f64::NAN))?;
+        EnvFrame::define(&env, "Infinity".to_string(), JsValue::Number(f64::INFINITY))?;
         Ok(env)
     }
 
@@ -215,7 +215,7 @@ impl Evaluator {
         env: Arc<Mutex<EnvFrame>>,
     ) -> Result<JsValue, SandboxError> {
         // Hoist top-level function declarations.
-        self.hoist_functions(stmts, &env);
+        self.hoist_functions(stmts, &env)?;
 
         let mut last_value = JsValue::Undefined;
         for stmt in stmts {
@@ -248,7 +248,11 @@ impl Evaluator {
         self.host.timers.cancel_all();
     }
 
-    fn hoist_functions(&self, stmts: &[Stmt], env: &Arc<Mutex<EnvFrame>>) {
+    fn hoist_functions(
+        &self,
+        stmts: &[Stmt],
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<(), SandboxError> {
         for stmt in stmts {
             if let Stmt::FnDecl { name, params, body } = stmt {
                 let func = JsFunction {
@@ -256,9 +260,10 @@ impl Evaluator {
                     body: body.clone(),
                     closure: self.closure_over(env),
                 };
-                EnvFrame::define(env, name.clone(), JsValue::Function(func));
+                EnvFrame::define(env, name.clone(), JsValue::Function(func))?;
             }
         }
+        Ok(())
     }
 
     async fn drain_timers(&self, depth: usize) -> Result<(), SandboxError> {
@@ -346,7 +351,7 @@ impl Evaluator {
                         body: body.clone(),
                         closure: self.closure_over(&env),
                     };
-                    EnvFrame::define(&env, name.clone(), JsValue::Function(func));
+                    EnvFrame::define(&env, name.clone(), JsValue::Function(func))?;
                     Ok(ControlFlow::None)
                 }
                 Stmt::Block(stmts) => {
@@ -454,7 +459,7 @@ impl Evaluator {
                     for item in items {
                         self.host.check_budget(1)?;
                         let iter_env = EnvFrame::child(Arc::clone(&env));
-                        EnvFrame::define(&iter_env, binding.clone(), item);
+                        EnvFrame::define(&iter_env, binding.clone(), item)?;
                         match self.exec_stmt(body, iter_env, depth + 1).await? {
                             ControlFlow::None | ControlFlow::Continue => {}
                             ControlFlow::Break => break,
@@ -513,7 +518,7 @@ impl Evaluator {
                             if let Some((binding, catch_body)) = catch_clause {
                                 let catch_env = EnvFrame::child(Arc::clone(&env));
                                 if let Some(name) = binding {
-                                    EnvFrame::define(&catch_env, name.clone(), thrown);
+                                    EnvFrame::define(&catch_env, name.clone(), thrown)?;
                                 }
                                 self.exec_block(catch_body, catch_env, depth + 1).await?
                             } else {
@@ -534,7 +539,7 @@ impl Evaluator {
                                         &catch_env,
                                         name.clone(),
                                         JsValue::object(obj),
-                                    );
+                                    )?;
                                 }
                                 self.exec_block(catch_body, catch_env, depth + 1).await?
                             } else {
@@ -576,7 +581,7 @@ impl Evaluator {
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
     ) -> Result<ControlFlow, SandboxError> {
-        self.hoist_functions(stmts, &env);
+        self.hoist_functions(stmts, &env)?;
         for stmt in stmts {
             let cf = self.exec_stmt(stmt, Arc::clone(&env), depth + 1).await?;
             if !matches!(cf, ControlFlow::None) {
@@ -594,7 +599,7 @@ impl Evaluator {
     ) -> Result<(), SandboxError> {
         match pattern {
             BindingPattern::Ident(name) => {
-                EnvFrame::define(env, name.clone(), value);
+                EnvFrame::define(env, name.clone(), value)?;
                 Ok(())
             }
             BindingPattern::Object(pairs) => {
@@ -604,7 +609,7 @@ impl Evaluator {
                 };
                 for (key, alias) in pairs {
                     let val = map.get(key).cloned().unwrap_or(JsValue::Undefined);
-                    EnvFrame::define(env, alias.clone(), val);
+                    EnvFrame::define(env, alias.clone(), val)?;
                 }
                 Ok(())
             }
@@ -615,7 +620,7 @@ impl Evaluator {
                 };
                 for (idx, name) in names.iter().enumerate() {
                     let val = arr.get(idx).cloned().unwrap_or(JsValue::Undefined);
-                    EnvFrame::define(env, name.clone(), val);
+                    EnvFrame::define(env, name.clone(), val)?;
                 }
                 Ok(())
             }
@@ -730,7 +735,7 @@ impl Evaluator {
                         .unwrap_or(JsValue::Undefined)
                         .to_number();
                     let next = if *increment { old + 1.0 } else { old - 1.0 };
-                    EnvFrame::set(&env, name, JsValue::Number(next));
+                    EnvFrame::set(&env, name, JsValue::Number(next))?;
                     Ok(JsValue::Number(if *prefix { next } else { old }))
                 }
                 Expr::Binary { op, left, right } => {
@@ -921,7 +926,7 @@ impl Evaluator {
                 let next = self
                     .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
                     .await?;
-                EnvFrame::set(&env, name, next.clone());
+                EnvFrame::set(&env, name, next.clone())?;
                 Ok(next)
             }
             Expr::Member {
@@ -935,7 +940,7 @@ impl Evaluator {
                         .await?;
                     if let JsValue::Object(ref mut map) = root {
                         map.edit(|map| map.insert(property.clone(), next.clone()));
-                        EnvFrame::set(&env, obj_name, root);
+                        EnvFrame::set(&env, obj_name, root)?;
                     }
                     return Ok(next);
                 }
@@ -973,7 +978,7 @@ impl Evaluator {
                         }
                         _ => {}
                     }
-                    EnvFrame::set(&env, obj_name, root);
+                    EnvFrame::set(&env, obj_name, root)?;
                     return Ok(next);
                 }
                 let val = self.eval_expr(value_expr, env, depth).await?;
@@ -1266,7 +1271,7 @@ impl Evaluator {
                     None => JsValue::Undefined,
                 },
             };
-            EnvFrame::define(&fn_env, param_name.clone(), val);
+            EnvFrame::define(&fn_env, param_name.clone(), val)?;
         }
         match self.exec_block(&func.body, fn_env, depth + 1).await? {
             ControlFlow::Return(v) => Ok(v),
@@ -1423,7 +1428,7 @@ impl Evaluator {
                     .await?;
                 if mutated {
                     if let Expr::Ident(name) = object_expr {
-                        EnvFrame::set(&env, name, JsValue::array(items));
+                        EnvFrame::set(&env, name, JsValue::array(items))?;
                     }
                 }
                 Ok(res)

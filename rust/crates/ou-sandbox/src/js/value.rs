@@ -40,8 +40,14 @@ impl EnvFrame {
     }
 
     /// Declares or overwrites a variable in the current frame.
-    pub fn define(frame: &Arc<Mutex<Self>>, name: String, value: JsValue) {
+    pub fn define(
+        frame: &Arc<Mutex<Self>>,
+        name: String,
+        value: JsValue,
+    ) -> Result<(), SandboxError> {
+        check_nesting(&value)?;
         frame.lock().bind(name, value);
+        Ok(())
     }
 
     fn bind(&mut self, name: String, value: JsValue) {
@@ -66,21 +72,42 @@ impl EnvFrame {
     }
 
     /// Updates an existing binding along the lexical scope chain, or defines it in the root frame.
-    pub fn set(frame: &Arc<Mutex<Self>>, name: &str, value: JsValue) {
+    pub fn set(frame: &Arc<Mutex<Self>>, name: &str, value: JsValue) -> Result<(), SandboxError> {
+        check_nesting(&value)?;
         let mut cursor = Some(Arc::clone(frame));
         while let Some(current) = cursor {
             let next = {
                 let mut guard = current.lock();
                 if let Some(slot) = guard.vars.get_mut(name) {
                     *slot = value;
-                    return;
+                    return Ok(());
                 }
                 guard.parent.clone()
             };
             cursor = next;
         }
         frame.lock().bind(name.to_string(), value);
+        Ok(())
     }
+}
+
+/// Deepest nesting of arrays and objects a variable may hold (`1,000`).
+///
+/// The interpreter copies, compares, prints and drops values by walking them
+/// recursively on the native stack, and overflowing it aborts the process.
+/// Values only nest deeper across steps through variables (`a = [a]`), so
+/// refusing a too-deep value there bounds every walk. V8 builds such values
+/// but cannot `JSON.stringify` them either ("Maximum call stack size
+/// exceeded"); no script needs a thousand levels.
+pub const MAX_VALUE_DEPTH: usize = 1_000;
+
+fn check_nesting(value: &JsValue) -> Result<(), SandboxError> {
+    if value.nesting_exceeds(MAX_VALUE_DEPTH) {
+        return Err(SandboxError::RuntimeError(format!(
+            "RangeError: Value nesting exceeds the maximum depth ({MAX_VALUE_DEPTH})"
+        )));
+    }
+    Ok(())
 }
 
 /// User-defined JavaScript function or closure.
@@ -344,6 +371,20 @@ impl JsValue {
             (Self::Number(a), Self::String(_)) => *a == other.to_number(),
             (Self::String(_), Self::Number(b)) => self.to_number() == *b,
             _ => self.strict_eq(other),
+        }
+    }
+
+    /// Whether arrays and objects nest more than `limit` levels deep in this
+    /// value. Stops descending past `limit`, so it never walks deeper itself.
+    pub fn nesting_exceeds(&self, limit: usize) -> bool {
+        match self {
+            Self::Array(items) => {
+                limit == 0 || items.iter().any(|item| item.nesting_exceeds(limit - 1))
+            }
+            Self::Object(map) => {
+                limit == 0 || map.values().any(|item| item.nesting_exceeds(limit - 1))
+            }
+            _ => false,
         }
     }
 
