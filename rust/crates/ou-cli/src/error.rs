@@ -1,7 +1,7 @@
 //! Exit codes, error classification, contextual hints, and JSON/text stderr formatting
 //! matching `packages/CLI/Core/ErrorHandler.ts` (`#13728`).
 
-use serde::Serialize;
+use serde_json::Value;
 
 /// Process exit codes used across `oneuptime-cli`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,27 +194,15 @@ impl CliError {
         let exit_code = self.exit_code();
         let hint = self.hint();
         if json_mode {
-            #[derive(Serialize)]
-            #[serde(rename_all = "camelCase")]
-            struct ErrorBody<'a> {
-                message: &'a str,
-                status: Option<u16>,
-                exit_code: u8,
-                hint: Option<String>,
-            }
-            #[derive(Serialize)]
-            struct Envelope<'a> {
-                error: ErrorBody<'a>,
-            }
-            let env = Envelope {
-                error: ErrorBody {
-                    message: &self.message,
-                    status: self.resolved_status(),
-                    exit_code: exit_code as u8,
-                    hint,
-                },
-            };
-            return serde_json::to_string(&env).unwrap_or_else(|_| self.message.clone());
+            // `{"error":{"message":…,"status":…,"exitCode":…,"hint":…}}` in the key order of
+            // `ErrorHandler.ts`; each value is rendered by `Value`'s infallible `Display`.
+            let message = Value::from(self.message.as_str());
+            let status = self.resolved_status().map_or(Value::Null, Value::from);
+            let hint = hint.map_or(Value::Null, Value::from);
+            return format!(
+                "{{\"error\":{{\"message\":{message},\"status\":{status},\"exitCode\":{},\"hint\":{hint}}}}}",
+                exit_code as u8
+            );
         }
 
         let line1 = match exit_code {
@@ -296,6 +284,73 @@ fn parse_api_status_from_message(msg: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_stderr_keeps_the_error_handler_key_order_and_escapes_text() {
+        let err = CliError::api(422, "Bad \"name\"\nline");
+        assert_eq!(
+            err.format_stderr(true, true),
+            "{\"error\":{\"message\":\"API error (422): Bad \\\"name\\\"\\nline\",\"status\":422,\"exitCode\":1,\"hint\":\"Your API key lacks permission for this action. Grant the required role under Project Settings → API Keys.\"}}"
+        );
+    }
+
+    #[test]
+    fn json_stderr_renders_a_missing_status_and_hint_as_null() {
+        assert_eq!(
+            CliError::new("Boom").format_stderr(true, false),
+            "{\"error\":{\"message\":\"Boom\",\"status\":null,\"exitCode\":1,\"hint\":null}}"
+        );
+    }
+
+    #[test]
+    fn bad_request_outside_create_or_update_has_no_fields_hint() {
+        let err = CliError::api(400, "Bad input").with_context(ErrorContext {
+            resource: Some("monitor".into()),
+            operation: Some("delete".into()),
+            custom_hint: None,
+        });
+        assert_eq!(err.exit_code(), CliExitCode::GeneralError);
+        assert_eq!(err.hint(), None);
+    }
+
+    #[test]
+    fn bad_request_without_a_resource_has_no_fields_hint() {
+        let err = CliError::api(400, "Bad input").with_context(ErrorContext {
+            operation: Some("create".into()),
+            ..Default::default()
+        });
+        assert_eq!(err.hint(), None);
+    }
+
+    #[test]
+    fn error_marked_as_success_carries_no_hint() {
+        let err = CliError::new("Nothing to do")
+            .with_context(ErrorContext {
+                custom_hint: Some("only for general errors".into()),
+                ..Default::default()
+            })
+            .with_exit_code(CliExitCode::Success);
+        assert_eq!(err.exit_code(), CliExitCode::Success);
+        assert_eq!(err.hint(), None);
+        assert_eq!(err.format_stderr(false, false), "Error: Nothing to do");
+    }
+
+    #[test]
+    fn string_errors_convert_into_general_errors() {
+        let err = CliError::from("disk full".to_string());
+        assert_eq!(err, CliError::new("disk full"));
+        assert_eq!(err.exit_code(), CliExitCode::GeneralError);
+    }
+
+    #[test]
+    fn status_is_read_from_an_api_error_message_prefix() {
+        let err = CliError::new("API error (404): Monitor not found");
+        assert_eq!(err.resolved_status(), Some(404));
+        assert_eq!(err.exit_code(), CliExitCode::NotFound);
+        assert_eq!(CliError::new("API error (4)").resolved_status(), None);
+        assert_eq!(CliError::new("API error (5000)").resolved_status(), None);
+        assert_eq!(CliError::new("API error (abc): x").resolved_status(), None);
+    }
 
     #[test]
     fn exit_code_classification_and_hints() {
