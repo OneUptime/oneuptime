@@ -374,3 +374,33 @@ fn xml_and_web_manifests_carry_no_charset() {
         "application/manifest+json"
     );
 }
+
+/// `map "$arg_transport:$arg_sid" $realtime_backend { "websocket:" backend_app; ... }`: nginx's
+/// `$arg_<name>` is the first argument of that name, matched in any case, and a map compares
+/// a string in any case.
+#[test]
+fn realtime_arguments_are_read_as_nginx_reads_them() {
+    use axum::http::{HeaderMap, Uri};
+    use ou_frontend_host::ingress::{classify_realtime_routing, RealtimeRouting};
+
+    let no_cookie = HeaderMap::new();
+    assert_eq!(
+        classify_realtime_routing(
+            &Uri::from_static("/realtime/socket.io/?EIO=4&TRANSPORT=WebSocket"),
+            &no_cookie
+        ),
+        RealtimeRouting::AnyReplica
+    );
+    for uri in [
+        "/realtime/socket.io/?transport=polling&transport=websocket",
+        "/realtime/socket.io/?transport=websocket&SID=abc&sid=",
+    ] {
+        assert!(
+            matches!(
+                classify_realtime_routing(&Uri::from_static(uri), &no_cookie),
+                RealtimeRouting::StickyReplica { .. }
+            ),
+            "{uri}"
+        );
+    }
+}

@@ -212,22 +212,24 @@ pub enum RealtimeRouting {
     },
 }
 
-/// Evaluates `/realtime` routing affinity from URI query and `Cookie` header.
+/// nginx's `$arg_<name>`: the value of the first `name=` argument in `query`, its name matched
+/// in any case; `""` where there is none.
+fn nginx_query_arg<'a>(query: &'a str, name: &str) -> &'a str {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map_or("", |(_, value)| value)
+}
+
+/// Evaluates `/realtime` routing affinity from URI query and `Cookie` header, as
+/// `map "$arg_transport:$arg_sid" $realtime_backend` does: `"websocket:"` - compared in any
+/// case, as a map compares - goes to any replica.
 pub fn classify_realtime_routing(uri: &Uri, headers: &HeaderMap) -> RealtimeRouting {
-    let mut transport: Option<&str> = None;
-    let mut sid: Option<&str> = None;
-    if let Some(query) = uri.query() {
-        for pair in query.split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                if k == "transport" {
-                    transport = Some(v);
-                } else if k == "sid" {
-                    sid = Some(v);
-                }
-            }
-        }
-    }
-    if transport == Some("websocket") && sid.is_none_or(str::is_empty) {
+    let query = uri.query().unwrap_or("");
+    if nginx_query_arg(query, "transport").eq_ignore_ascii_case("websocket")
+        && nginx_query_arg(query, "sid").is_empty()
+    {
         return RealtimeRouting::AnyReplica;
     }
     let cookie_value = headers
