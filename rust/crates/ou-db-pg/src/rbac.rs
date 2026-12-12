@@ -1476,6 +1476,10 @@ impl RbacEngine {
             }
         }
 
+        if !props.is_master_admin {
+            Self::keep_create_to_current_user(table, props, &held, &mut data)?;
+        }
+
         // Pin tenant column (never trust caller-supplied cross-tenant projectId)
         if let Some(tc) = table.tenant_column {
             if tc != "_id" {
@@ -1512,6 +1516,47 @@ impl RbacEngine {
             data,
             fields_left_out,
         })
+    }
+
+    /// Node's `CreatePermission.checkCreateOwnership`: on a model whose rows belong to a user, a
+    /// caller let through only as themselves creates rows for themselves and nobody else. The
+    /// row's user is the caller when the payload names nobody; naming another user, by the column
+    /// or by the relation over it, is refused; the relation is dropped once checked, so the
+    /// column alone says whose row it is.
+    fn keep_create_to_current_user(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+        data: &mut Map<String, Value>,
+    ) -> Result<(), DbError> {
+        if current_user_column(table.table_name).is_none()
+            || !Self::is_granted_only_as_current_user(table, DatabaseRequestType::Create, held)
+        {
+            return Ok(());
+        }
+        let (column, user_id) =
+            Self::current_user_scope(table, props, DatabaseRequestType::Create)?;
+        let names_another = |id: &Value| !id.is_null() && extract_uuid(id).ok() != Some(user_id);
+        let refusal = DbError::NotAuthorized(format!(
+            "You do not have permission to create another user's {}.",
+            table.singular_name
+        ));
+        // The relation over the column: "user" over "userId" (none over User's "_id").
+        let relation = column.strip_suffix("Id").unwrap_or_default();
+        if let Some(Value::Object(related)) = data.get(relation) {
+            if related.get("_id").is_some_and(names_another) {
+                return Err(refusal);
+            }
+            data.remove(relation);
+        }
+        match data.get(column) {
+            Some(owner) if names_another(owner) => Err(refusal),
+            Some(owner) if !owner.is_null() => Ok(()),
+            _ => {
+                data.insert(column.to_string(), Value::String(user_id.to_string()));
+                Ok(())
+            }
+        }
     }
 
     /// Evaluates `UpdatePermission`:
@@ -1827,6 +1872,75 @@ mod tests {
         assert_eq!(
             unscoped,
             DbError::NotAuthorized("Current user scope is not configured for File.".to_string())
+        );
+        Ok(())
+    }
+
+    /// CreatePermission.checkCreateOwnership: a caller let through only by CurrentUser creates
+    /// rows for themselves, by the column or the relation over it; one holding a role in the
+    /// model's create list creates them for anyone.
+    #[test]
+    fn a_caller_here_only_as_themselves_creates_rows_only_for_themselves(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let email = find_table("UserEmail").ok_or("UserEmail")?;
+        let profile = find_table("ProjectUserProfile").ok_or("ProjectUserProfile")?;
+        let file = find_table("File").ok_or("File")?;
+        let create = |table: &PgTableDescriptor, props: &InteractionProps, data: Value| {
+            let created = rbac.check_create_permission(table, &object(data), props, Vec::new())?;
+            Ok::<_, DbError>(Value::Object(created.data))
+        };
+        let member = user_with_perms(P1, vec![UserPermission::allow("ProjectMember")]);
+        let mine = json!({"userId": U1, "projectId": P1});
+
+        assert_eq!(create(email, &member, json!({}))?, mine);
+        assert_eq!(create(email, &member, json!({"userId": null}))?, mine);
+        assert_eq!(create(email, &member, json!({"userId": U1}))?, mine);
+        assert_eq!(create(email, &member, json!({"user": {"_id": U1}}))?, mine);
+        assert_eq!(
+            create(email, &member, json!({"user": {"_id": null}, "userId": U1}))?,
+            mine
+        );
+        let another = DbError::NotAuthorized(
+            "You do not have permission to create another user's Email for Notifications."
+                .to_string(),
+        );
+        assert_eq!(
+            create(email, &member, json!({"userId": U2})),
+            Err(another.clone())
+        );
+        assert_eq!(
+            create(email, &member, json!({"user": {"_id": U2}, "userId": U1})),
+            Err(another)
+        );
+
+        // A member may add another member's profile; a viewer is here only as themselves.
+        let theirs = json!({"userId": U2, "projectId": P1});
+        assert_eq!(create(profile, &member, json!({"userId": U2}))?, theirs);
+        let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
+        let refused = create(profile, &viewer, json!({"userId": U2}))
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(
+            refused.to_string(),
+            "You do not have permission to create another user's Project User Profile."
+        );
+        let mut admin = InteractionProps::master_admin(Some(U1));
+        admin.tenant_id = Some(P1.to_string());
+        assert_eq!(
+            create(email, &admin, json!({"userId": U2}))?,
+            json!({"userId": U2, "projectId": P1})
+        );
+
+        // A model whose rows belong to no user is left as it is; a key is no user.
+        assert_eq!(create(file, &member, json!({}))?, json!({}));
+        let key = key_with_perms(P1, vec![UserPermission::allow("CurrentUser")]);
+        let no_user = create(email, &key, json!({})).err().ok_or("refused")?;
+        assert_eq!(
+            no_user,
+            DbError::NotAuthorized(
+                "A user session is required to create Email for Notifications.".to_string()
+            )
         );
         Ok(())
     }
