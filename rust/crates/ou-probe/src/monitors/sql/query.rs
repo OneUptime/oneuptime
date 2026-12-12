@@ -1,12 +1,11 @@
 //! The SQL Query monitor (`SqlMonitor.execute`, and the SQL Query arm of `Monitor.ts`): runs
 //! the step's read-only query and reports the row count, the first cell and the first row.
 
-use crate::monitors::custom_code::js_number_to_string;
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::validator::rejection_reason;
 use crate::monitors::sql::{
-    is_timeout_message, js_number, js_truthy, mssql, mysql, postgres, DbError, JsRow,
-    SqlConnectionConfig, SqlDatabaseType, DEFAULT_STATEMENT_TIMEOUT_MS, SUPPORTED_DATABASE_TYPES,
+    is_timeout_message, js_number, js_template_string, js_truthy, mssql, mysql, postgres, DbError,
+    JsRow, SqlConnectionConfig, SqlDatabaseType, DEFAULT_STATEMENT_TIMEOUT_MS,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::wire::{ProbeAttempt, SqlMonitorResponse};
@@ -64,27 +63,6 @@ impl SqlQueryConfig {
             },
             max_rows: max_rows as usize,
         }
-    }
-}
-
-/// A value as a JavaScript template literal writes it (`${value}`).
-fn js_template_string(value: Option<&Value>) -> String {
-    match value {
-        None => "undefined".to_string(),
-        Some(Value::Null) => "null".to_string(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        Some(Value::Number(number)) => js_number_to_string(number.as_f64().unwrap_or_default()),
-        // `Array.prototype.toString`: the items joined, null and undefined as nothing.
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| match item {
-                Value::Null => String::new(),
-                item => js_template_string(Some(item)),
-            })
-            .collect::<Vec<_>>()
-            .join(","),
-        Some(Value::Object(_)) => "[object Object]".to_string(),
     }
 }
 
@@ -175,21 +153,7 @@ pub(crate) async fn execute_sql_query(
 /// Why the TS probe refused to run the step at all, before connecting: the query, the
 /// engine, or Windows authentication on an engine without it.
 fn refusal(config: &SqlQueryConfig) -> Option<String> {
-    if let Some(reason) = rejection_reason(&config.query) {
-        return Some(reason);
-    }
-    let Some(engine) = config.connection.engine() else {
-        return Some(format!(
-            "Database type \"{}\" is not supported yet. Supported: {SUPPORTED_DATABASE_TYPES}.",
-            config.connection.database_type
-        ));
-    };
-    (config.connection.use_windows_integrated_authentication
-        && engine != SqlDatabaseType::MicrosoftSqlServer)
-        .then(|| {
-            "Windows Integrated Authentication is only supported for Microsoft SQL Server."
-                .to_string()
-        })
+    rejection_reason(&config.query).or_else(|| config.connection.runnable_engine().err())
 }
 
 /// Runs the query on the step's engine.

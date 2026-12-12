@@ -1,7 +1,7 @@
 //! Unified monitor execution engines for `ou-probe`.
 
 pub mod custom_code;
-pub mod database;
+pub(crate) mod database;
 pub mod dns_domain;
 pub mod network;
 pub(crate) mod online_check;
@@ -16,9 +16,7 @@ pub mod website_api;
 
 use crate::config::ProbeConfig;
 use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
-use crate::monitors::database::{
-    postgres_health_groups, run_database_health_monitor, DatabaseEngine, DefaultSqlExecutor,
-};
+use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
 use crate::monitors::dns_domain::{
     check_dns, check_dnssec, is_valid_domain, normalize_domain, query_rdap_url, system_dns_server,
     DNS_PORT,
@@ -81,6 +79,8 @@ pub struct MonitorExecutor {
     /// Asked before a failed check is reported: a probe that is itself offline reports
     /// nothing.
     online_check: OnlineCheck,
+    /// Each Database monitor's counters at its last check, for the next check's ratios.
+    database_counters: CounterHistory,
 }
 
 impl MonitorExecutor {
@@ -111,6 +111,7 @@ impl MonitorExecutor {
             resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
             host_resolver: Arc::new(SystemResolver),
             online_check,
+            database_counters: CounterHistory::default(),
         }
     }
 
@@ -509,28 +510,33 @@ impl MonitorExecutor {
                 resp.sql_query_monitor_response = Some(sql_res);
             }
             "Database" => {
-                let cfg = step.get("databaseMonitor").unwrap_or(step);
-                let engine = cfg
-                    .get("engine")
-                    .and_then(Value::as_str)
-                    .and_then(DatabaseEngine::parse)
-                    .unwrap_or(DatabaseEngine::Postgres);
-                let conn_str = cfg
-                    .get("connectionString")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let groups = postgres_health_groups();
-                let db_res = run_database_health_monitor(
-                    engine,
-                    conn_str,
-                    &groups,
-                    request_timeout,
-                    &DefaultSqlExecutor,
+                // Monitor.ts: the step must hold a database configuration and a host.
+                let Some(cfg) = step
+                    .get("databaseMonitor")
+                    .filter(|cfg| js_truthy(Some(cfg)))
+                else {
+                    resp.failure_cause = "Database monitor configuration not specified".to_string();
+                    return Some(resp);
+                };
+                let config = DatabaseMonitorConfig::from_json(cfg);
+                if config.connection.host.is_empty() {
+                    resp.failure_cause = "Database host not specified".to_string();
+                    return Some(resp);
+                }
+                let db_res = execute_database_monitor(
+                    &config,
+                    retries,
+                    &self.online_check,
+                    &self.database_counters,
+                    monitor_id,
                 )
-                .await;
+                .await?;
                 resp.is_online = Some(db_res.is_online);
+                resp.is_timeout = db_res.is_timeout;
                 resp.response_time_in_ms = Some(db_res.response_time_in_ms);
                 resp.failure_cause = db_res.failure_cause.clone();
+                resp.probe_attempts = db_res.probe_attempts.clone();
+                resp.total_attempts = db_res.total_attempts;
                 resp.database_monitor_response = Some(db_res);
             }
             "SNMP" => {
@@ -1831,16 +1837,107 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn database_steps_fail_cleanly_without_a_server() -> TestResult {
+    async fn database_steps_need_a_configuration_and_a_host() -> TestResult {
         let exec = executor()?;
-        let db = run_step(
-            &exec,
-            "Database",
-            json!({ "databaseMonitor": { "engine": "redis", "connectionString": "redis://127.0.0.1:1" } }),
-        )
+        for (step, cause) in [
+            (json!({}), "Database monitor configuration not specified"),
+            (
+                json!({ "databaseMonitor": false }),
+                "Database monitor configuration not specified",
+            ),
+            (
+                json!({ "databaseMonitor": { "databaseType": "MySQL" } }),
+                "Database host not specified",
+            ),
+            (
+                json!({ "databaseMonitor": "db.internal" }),
+                "Database host not specified",
+            ),
+        ] {
+            let res = run_step(&exec, "Database", step).await?;
+            assert_eq!(res.is_online, None);
+            assert_eq!(res.failure_cause, cause);
+            assert!(res.database_monitor_response.is_none());
+        }
+        Ok(())
+    }
+
+    /// A Database step against the PostgreSQL database at `addr`.
+    fn database_step(addr: SocketAddr, retry_count: u32) -> Value {
+        json!({
+            "id": "step-db",
+            "retryCount": retry_count,
+            "databaseMonitor": {
+                "databaseType": "PostgreSQL",
+                "host": addr.ip().to_string(),
+                "port": addr.port(),
+                "databaseName": "app",
+                "username": "monitor",
+                "password": concat!("hun", "ter2"),
+                "enabledMetricGroups": ["Storage"],
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn a_database_step_reports_its_check() -> TestResult {
+        let server = sql::fakes::postgres(sql::fakes::script(vec![(
+            "has_stats_access",
+            sql::fakes::Answer::Rows(
+                vec![sql::fakes::FakeColumn::pg("engine_version", 25)],
+                vec![vec![Some(b"PostgreSQL 16.4".to_vec())]],
+            ),
+        )]))
         .await?;
-        assert_eq!(db.is_online, Some(false));
-        assert!(db.database_monitor_response.is_some());
+        let res = run_step(&executor()?, "Database", database_step(server.addr, 0)).await?;
+        assert_eq!(res.is_online, Some(true));
+        assert_eq!(res.is_timeout, None);
+        assert_eq!(res.failure_cause, "");
+        assert_eq!(res.total_attempts, Some(1));
+        let db = res
+            .database_monitor_response
+            .ok_or("no database response")?;
+        assert_eq!(res.response_time_in_ms, Some(db.response_time_in_ms));
+        assert_eq!(res.probe_attempts, db.probe_attempts);
+        assert_eq!(db.engine_version.as_deref(), Some("PostgreSQL 16.4"));
+        assert_eq!(db.collected_groups, ["Storage"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_database_step_is_tried_as_often_as_the_step_says() -> TestResult {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let res = run_step(&executor()?, "Database", database_step(closed, 1)).await?;
+        let cause = format!("connect ECONNREFUSED ***:{}", closed.port());
+        assert_eq!(res.is_online, Some(false));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.failure_cause, cause);
+        assert_eq!(res.total_attempts, Some(2));
+        assert_eq!(res.probe_attempts.map(|attempts| attempts.len()), Some(2));
+        assert_eq!(
+            res.database_monitor_response
+                .and_then(|db| db.connection_error)
+                .as_deref(),
+            Some(cause.as_str())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_offline_reports_no_database_result() -> TestResult {
+        // Neither the database nor the one reference site can be reached.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let exec =
+            executor()?.with_online_check(OnlineCheck::asking(vec![format!("http://{closed}/")]));
+        let monitor = json!({
+            "_id": "mon-db",
+            "monitorType": "Database",
+            "monitorSteps": { "monitorStepsInstanceArray": [
+                { "value": database_step(closed, 0) },
+            ] },
+        });
+        let results = Box::pin(exec.execute_monitor_json(&monitor, "probe-1")).await;
+        assert!(results.is_empty());
         Ok(())
     }
 

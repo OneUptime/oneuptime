@@ -77,13 +77,15 @@ pub(crate) struct SqlConnectionConfig {
 }
 
 impl SqlConnectionConfig {
-    /// Reads the connection fields of a step's `sqlMonitor` or `databaseMonitor`; a missing
-    /// statement timeout is `default_statement_timeout_ms`.
+    /// Reads the connection fields of a step's `sqlMonitor` or `databaseMonitor`. A statement
+    /// timeout the step leaves unset is `default_statement_timeout_ms`; one it sets is
+    /// clamped as `clampSqlStatementTimeoutInMs` clamps it, so a negative one is 15 seconds.
     pub(crate) fn from_json(config: &Value, default_statement_timeout_ms: f64) -> Self {
         let database_type = match config.get("databaseType") {
-            Some(value) if js_truthy(Some(value)) => js_string(Some(value)),
+            Some(value) if js_truthy(Some(value)) => js_template_string(Some(value)),
             _ => "PostgreSQL".to_string(),
         };
+        let statement_timeout = config.get("statementTimeoutInMs");
         let port = match js_number(config.get("port")) {
             Some(port) if port != 0.0 && !port.is_nan() => {
                 if port.fract() == 0.0 && (1.0..=65_535.0).contains(&port) {
@@ -116,17 +118,47 @@ impl SqlConnectionConfig {
                 DEFAULT_CONNECTION_TIMEOUT_MS,
                 MAX_CONNECTION_TIMEOUT_MS,
             ),
-            statement_timeout_ms: clamp_ms(
-                js_number(config.get("statementTimeoutInMs")),
-                default_statement_timeout_ms,
-                MAX_STATEMENT_TIMEOUT_MS,
-            ),
+            statement_timeout_ms: if js_truthy(statement_timeout) {
+                clamp_ms(
+                    js_number(statement_timeout),
+                    DEFAULT_STATEMENT_TIMEOUT_MS,
+                    MAX_STATEMENT_TIMEOUT_MS,
+                )
+            } else {
+                default_statement_timeout_ms
+            },
         }
     }
 
     /// The engine, if the probe runs the one the step names.
     pub(crate) fn engine(&self) -> Option<SqlDatabaseType> {
         SqlDatabaseType::parse(&self.database_type)
+    }
+
+    /// The engine to run the step on, or why the TS probe refused to before connecting: an
+    /// engine it does not run, or Windows Integrated Authentication on one without it.
+    pub(crate) fn runnable_engine(&self) -> Result<SqlDatabaseType, String> {
+        let engine = self.engine().ok_or_else(|| {
+            format!(
+                "Database type \"{}\" is not supported yet. Supported: {SUPPORTED_DATABASE_TYPES}.",
+                self.database_type
+            )
+        })?;
+        if self.use_windows_integrated_authentication
+            && engine != SqlDatabaseType::MicrosoftSqlServer
+        {
+            return Err(
+                "Windows Integrated Authentication is only supported for Microsoft SQL Server."
+                    .to_string(),
+            );
+        }
+        Ok(engine)
+    }
+
+    /// The port as the TS probe's logs wrote it.
+    pub(crate) fn port_text(&self) -> String {
+        self.port
+            .map_or_else(js_number_to_string, |port| port.to_string())
     }
 
     /// The port to connect to, or the error Node's sockets give for a number that is none.
@@ -199,6 +231,71 @@ pub(crate) fn js_number(value: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// A value as a JavaScript template literal writes it (`${value}`).
+pub(crate) fn js_template_string(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".to_string(),
+        Some(Value::Null) => "null".to_string(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => js_number_to_string(number.as_f64().unwrap_or_default()),
+        // `Array.prototype.toString`: the items joined, null and undefined as nothing.
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                item => js_template_string(Some(item)),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::Object(_)) => "[object Object]".to_string(),
+    }
+}
+
+/// `Number(text)`: a string read as JavaScript reads it as a number, NaN when it is none.
+pub(crate) fn js_string_to_number(text: &str) -> f64 {
+    let text = text.trim_matches(is_js_space);
+    if text.is_empty() {
+        return 0.0;
+    }
+    // Hexadecimal, octal and binary literals, unsigned.
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        let literal = text
+            .get(..2)
+            .filter(|start| start.eq_ignore_ascii_case(prefix))
+            .map(|_| &text[2..]);
+        if let Some(digits) = literal {
+            return digits
+                .chars()
+                .try_fold(0.0, |value: f64, digit| {
+                    Some(value * f64::from(radix) + f64::from(digit.to_digit(radix)?))
+                })
+                .filter(|_| !digits.is_empty())
+                .unwrap_or(f64::NAN);
+        }
+    }
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned == "Infinity" {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    // Digits with at most one point, at least one digit, then an optional exponent: what
+    // Rust's parser takes besides its `inf` and `nan`.
+    let mantissa = unsigned.split(['e', 'E']).next().unwrap_or_default();
+    let is_decimal = mantissa.bytes().any(|b| b.is_ascii_digit())
+        && unsigned
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b));
+    if is_decimal {
+        text.parse().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    }
+}
+
 /// A text field as `(json[key] as string) || ""` left it, numbers and `true` written out.
 fn js_string(value: Option<&Value>) -> String {
     match value {
@@ -226,6 +323,35 @@ impl JsRow {
             Some(entry) => entry.1 = value,
             None => self.entries.push((name.to_string(), value)),
         }
+    }
+
+    /// The cell of column `name` (`row[name]`).
+    pub(crate) fn get(&self, name: &str) -> Option<&Value> {
+        self.entries
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    }
+
+    /// The column names in the order `Object.keys` lists them: the array indexes first,
+    /// smallest first, then the others in the order they were added.
+    pub(crate) fn keys(&self) -> Vec<&str> {
+        let mut indexes = self
+            .entries
+            .iter()
+            .filter_map(|(key, _)| Some((array_index(key)?, key.as_str())))
+            .collect::<Vec<_>>();
+        indexes.sort_unstable();
+        indexes
+            .into_iter()
+            .map(|(_, key)| key)
+            .chain(
+                self.entries
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .filter(|key| array_index(key).is_none()),
+            )
+            .collect()
     }
 
     /// The cell `Object.keys` lists first: JavaScript lists the keys that are array indexes
@@ -618,8 +744,24 @@ mod tests {
         assert!(config.use_ssl);
         assert!(!config.reject_unauthorized_ssl);
         assert_eq!(config.connection_timeout(), Duration::from_secs(30));
-        assert_eq!(config.statement_timeout(), Duration::from_secs(10));
-        assert_eq!(config.hard_statement_timeout(), Duration::from_secs(12));
+        // `clampSqlStatementTimeoutInMs(-1 || 10000)`: a timeout the step sets but that is
+        // no time is the SQL default, whatever the monitor's own default.
+        assert_eq!(config.statement_timeout(), Duration::from_secs(15));
+        assert_eq!(config.hard_statement_timeout(), Duration::from_secs(17));
+        for (timeout, ms) in [
+            (json!(0), 10_000.0),
+            (json!(""), 10_000.0),
+            (json!(false), 10_000.0),
+            (json!("soon"), 15_000.0),
+            (json!("2500"), 2_500.0),
+            (json!(61_000), 60_000.0),
+        ] {
+            let config = SqlConnectionConfig::from_json(
+                &json!({ "statementTimeoutInMs": timeout }),
+                10_000.0,
+            );
+            assert_eq!(config.statement_timeout_ms, ms, "{timeout}");
+        }
         let config = SqlConnectionConfig::from_json(
             &json!({ "databaseType": "Microsoft SQL Server", "statementTimeoutInMs": 2500.7 }),
             DEFAULT_STATEMENT_TIMEOUT_MS,
@@ -628,6 +770,43 @@ mod tests {
         assert_eq!(config.statement_timeout_whole_ms(), 2500);
         let config = SqlConnectionConfig::from_json(&json!({ "databaseType": "Oracle" }), 15_000.0);
         assert_eq!(config.engine(), None);
+        let config = SqlConnectionConfig::from_json(&json!({ "databaseType": [1, 2] }), 15_000.0);
+        assert_eq!(config.database_type, "1,2");
+    }
+
+    #[test]
+    fn steps_the_ts_probe_would_not_run_are_refused() {
+        let refusal =
+            |step: Value| SqlConnectionConfig::from_json(&step, 15_000.0).runnable_engine();
+        assert_eq!(
+            refusal(json!({ "databaseType": { "name": "Oracle" } })),
+            Err(
+                "Database type \"[object Object]\" is not supported yet. Supported: PostgreSQL, \
+                 MySQL, Microsoft SQL Server."
+                    .to_string()
+            )
+        );
+        for engine in ["PostgreSQL", "MySQL"] {
+            assert_eq!(
+                refusal(json!({
+                    "databaseType": engine,
+                    "useWindowsIntegratedAuthentication": true,
+                })),
+                Err(
+                    "Windows Integrated Authentication is only supported for Microsoft SQL \
+                     Server."
+                        .to_string()
+                )
+            );
+        }
+        assert_eq!(
+            refusal(json!({
+                "databaseType": "Microsoft SQL Server",
+                "useWindowsIntegratedAuthentication": true,
+            })),
+            Ok(SqlDatabaseType::MicrosoftSqlServer)
+        );
+        assert_eq!(refusal(json!({})), Ok(SqlDatabaseType::PostgreSql));
     }
 
     #[test]
@@ -643,6 +822,9 @@ mod tests {
         }
         let config = SqlConnectionConfig::from_json(&json!({ "port": 0 }), 15_000.0);
         assert_eq!(config.port(), Ok(5432));
+        assert_eq!(config.port_text(), "5432");
+        let config = SqlConnectionConfig::from_json(&json!({ "port": 80.5 }), 15_000.0);
+        assert_eq!(config.port_text(), "80.5");
     }
 
     #[test]
@@ -661,6 +843,35 @@ mod tests {
         assert_eq!(js_string(Some(&json!(0))), "");
         assert_eq!(js_string(Some(&json!(false))), "");
         assert_eq!(js_string(Some(&json!({ "a": 1 }))), "");
+    }
+
+    #[test]
+    fn strings_read_as_javascript_reads_them_as_numbers() {
+        for (text, number) in [
+            ("", 0.0),
+            (" \u{feff}12\n", 12.0),
+            ("+5", 5.0),
+            ("-0.5", -0.5),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("1e3", 1000.0),
+            ("1E-3", 0.001),
+            ("0x1f", 31.0),
+            ("0X1F", 31.0),
+            ("0o17", 15.0),
+            ("0b101", 5.0),
+            ("Infinity", f64::INFINITY),
+            ("+Infinity", f64::INFINITY),
+            ("-Infinity", f64::NEG_INFINITY),
+        ] {
+            assert_eq!(js_string_to_number(text), number, "{text:?}");
+        }
+        for text in [
+            "inf", "infinity", "NaN", "nan", "0x", "0xg", "-0x10", "1e", "e5", ".", "1.2.3", "+-1",
+            "1_000", "12abc", "١٢",
+        ] {
+            assert!(js_string_to_number(text).is_nan(), "{text:?}");
+        }
     }
 
     #[test]
@@ -683,6 +894,14 @@ mod tests {
         named.insert("4294967295", json!(3));
         named.insert("", json!(4));
         assert_eq!(named.first_value(), Some(&json!(1)));
+        assert_eq!(named.keys(), ["b", "a", "4294967295", ""]);
+        assert_eq!(named.get("a"), Some(&json!(2)));
+        assert_eq!(named.get("A"), None);
+        let mut indexed = JsRow::default();
+        indexed.insert("x", json!(1));
+        indexed.insert("10", json!(2));
+        indexed.insert("2", json!(3));
+        assert_eq!(indexed.keys(), ["2", "10", "x"]);
         assert_eq!(array_index("4294967294"), Some(4_294_967_294));
         assert_eq!(array_index("4294967295"), None);
         assert_eq!(array_index("1e3"), None);
