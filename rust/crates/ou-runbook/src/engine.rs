@@ -811,8 +811,12 @@ impl WorkerStepExecutor for DefaultWorkerStepExecutor {
             .get("prompt")
             .and_then(Value::as_str)
             .unwrap_or("");
+        // AIStepExecutor.runAiStep's words for a step with no prompt.
         if prompt.trim().is_empty() {
-            return failed_step_result("AI step requires non-empty payload.prompt".to_string());
+            return failed_step_result(
+                "AI step has no prompt configured. Edit the step and describe what the AI should do."
+                    .to_string(),
+            );
         }
         RunnerJobResult {
             success: true,

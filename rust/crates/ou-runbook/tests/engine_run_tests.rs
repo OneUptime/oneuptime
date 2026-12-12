@@ -465,3 +465,26 @@ async fn an_ai_step_runs_on_the_worker() -> TestResult {
     assert_eq!(done.step_executions[0].error_message, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_ai_step_without_a_prompt_says_what_to_do() -> TestResult {
+    // AIStepExecutor.runAiStep: a prompt is trimmed, and none is refused
+    // with what to do about it.
+    let h = harness();
+    for payload in [
+        json!({}),
+        json!({ "prompt": "  \n " }),
+        json!({ "prompt": 7 }),
+    ] {
+        let mut ai = step("triage", "Triage the alert", RunbookStepType::Ai);
+        ai.payload = payload;
+        let failed = h.run(&h.start(vec![ai]).await?).await?;
+        assert_eq!(failed.status, RunbookExecutionStatus::Failed);
+        assert_eq!(
+            failed.step_executions[0].error_message.as_deref(),
+            Some("AI step has no prompt configured. Edit the step and describe what the AI should do.")
+        );
+        assert_eq!(failed.step_executions[0].output.as_deref(), Some(""));
+    }
+    Ok(())
+}
