@@ -1,10 +1,25 @@
 //! FIFO BFS DAG workflow execution engine, durable suspension/resume, sub-workflow
 //! authority checks, approval resumption, and `Workflow:TimeoutJobs` cursor-paginated sweeper.
+//!
+//! The steps run, the order they run in, and why a run ends are Node's
+//! `RunWorkflow`: a run that ends early logs the sentence Node logs, as do a
+//! dry run, pinned outputs and a suspension. Not ported yet, so different
+//! from Node, are the run's record around that: Node writes every log line
+//! with a timestamp, cut to a maximum length, and logs each step as
+//! "Executing Component", "Component Args", "Component Logs", "Data Returned"
+//! and "Executing Port" lines; it opens a test run's log with who started it
+//! (a request here carries only their id); it keeps the step trace in the
+//! `WorkflowStepTrace` shape the dashboard reads (`StepTrace.ts`) and the
+//! resume state in its own shape. This engine logs a step's own lines and its
+//! failure, and keeps traces and resume state in the shapes in `types.rs`.
+//! Node's `failOnUnresolvedReferences` (a run that fails on a reference that
+//! does not resolve) is not ported either.
 
+use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
-    default_dns_lookup, ApprovalRecord, ApprovalStatus, ApprovalStore, BaseModelStore,
-    ChildWorkflowInvoker, ComponentRegistry, ComponentRunContext, InMemoryBaseModelStore,
-    IntegrationBackend, RecordingIntegrationBackend,
+    default_dns_lookup, ApprovalDecision, ApprovalRecord, ApprovalStatus, ApprovalStore,
+    BaseModelStore, ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry,
+    ComponentRunContext, InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
 };
 use crate::redaction::{
     cap_workflow_logs_text, get_secret_values_for_redaction, get_secret_workflow_variable_values,
@@ -13,13 +28,12 @@ use crate::redaction::{
 };
 use crate::template::{
     refresh_referenced_oauth_variables, EmptyValueOptions, OAuth2TokenRefresher, StorageMap,
-    TemplateEngine, OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS,
+    TemplateEngine,
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
-    WorkflowLogRecord, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus,
-    WorkflowStepTraceEntry, WorkflowVariable, DEFAULT_SCRIPT_TIMEOUT_MS,
-    DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
+    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -28,18 +42,42 @@ use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// Written into the log of a run queued before its workflow was archived
+/// (`WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE`).
+pub const WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE: &str =
+    "Workflow was archived before this run started, so it did not run.";
+/// Written into the log of a run that was waiting when its workflow was
+/// archived (`WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE`).
+pub const WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE: &str =
+    "Workflow was archived while it was waiting. Cancelling the run.";
+/// The line a dry run's log opens with.
+pub const DRY_RUN_STARTED_LINE: &str = "Dry run (simulated): evaluating triggers, conditions, branches, and templates without executing external side effects.";
+/// Written into the log of a run of a workflow with no trigger to start from.
+pub const NO_STEPS_TO_RUN_MESSAGE: &str = "This workflow has no components to execute. Please open the workflow and add a Trigger (e.g. a Manual trigger) along with at least one component connected to it.";
+/// Written into the log of a waiting run whose resume state is gone (Node's
+/// refusal to resume it).
+pub const RESUME_STATE_NOT_FOUND_MESSAGE: &str = "Cannot resume workflow run: execution state not found. The run may have already completed or been cleaned up.";
+/// Written into the log of a run that was waiting when its workflow was turned off.
+pub const WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE: &str =
+    "Workflow was disabled while it was waiting. Cancelling the run.";
+/// The refusal of a run of a workflow that is turned off (`WORKFLOW_TURNED_OFF_MESSAGE`).
+pub const WORKFLOW_TURNED_OFF_MESSAGE: &str = "This workflow is turned off, so its trigger can't start it. Turn it on with the Enabled switch at the top of its Builder, then try again.";
 
 /// Default batch size for cursor-paginated `Workflow:TimeoutJobs` sweeps.
 pub const TIMEOUT_SWEEPER_BATCH_SIZE: usize = 500;
 /// Grace period for `Scheduled` runs before timing out (`5 minutes`).
 pub const SCHEDULED_TIMEOUT_SECS: i64 = 5 * 60;
-/// Grace period past `resumeAt` for `Waiting` runs before timing out (`5 minutes`).
-pub const WAITING_TIMEOUT_SECS: i64 = 5 * 60;
+/// Grace period past `resumeAt` for `Waiting` runs before timing out (`10 minutes`, as Node's
+/// `Workflow:TimeoutJobs`).
+pub const WAITING_TIMEOUT_SECS: i64 = 10 * 60;
 /// Minimum stale threshold for `Running` zombie runs (`10 minutes`).
 pub const MIN_RUNNING_STALE_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 
@@ -49,6 +87,11 @@ pub fn running_workflow_stale_threshold_ms(workflow_timeout_ms: u64) -> u64 {
         .saturating_mul(2)
         .max(MIN_RUNNING_STALE_TIMEOUT_MS)
 }
+
+/// A future boxed where it is made: the code it runs is compiled once, in
+/// this crate, however many crates await it (an `async fn` is compiled again
+/// in every crate that awaits it).
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Job queued onto the `Workflow` durable queue (`ou-jobs` `"Workflow"` partition).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,24 +129,21 @@ impl PgWorkflowQueue {
     }
 
     /// Builds the `ou_jobs::EnqueueJob` descriptor for a `QueuedWorkflowJob`.
-    pub fn build_enqueue_job(
-        job: &QueuedWorkflowJob,
-    ) -> Result<ou_jobs::EnqueueJob, WorkflowError> {
-        let payload = serde_json::to_value(&job.request).map_err(|e| {
-            WorkflowError::Internal(format!("Failed to serialize workflow job: {e}"))
-        })?;
+    pub fn build_enqueue_job(job: &QueuedWorkflowJob) -> ou_jobs::EnqueueJob {
+        // Text, flags and JSON values only, so the request always serializes.
+        let payload = serde_json::to_value(&job.request).unwrap_or_default();
         let mut enq = ou_jobs::EnqueueJob::new(WORKFLOW_QUEUE_NAME, payload);
         enq.max_attempts = 1;
         enq.delay = Duration::from_millis(job.delay_ms);
         enq.idempotency_key = job.idempotency_key.clone();
-        Ok(enq)
+        enq
     }
 }
 
 #[async_trait]
 impl WorkflowQueue for PgWorkflowQueue {
     async fn enqueue(&self, job: QueuedWorkflowJob) -> Result<(), WorkflowError> {
-        let enq = Self::build_enqueue_job(&job)?;
+        let enq = Self::build_enqueue_job(&job);
         self.pg_queue
             .enqueue(&enq)
             .await
@@ -202,8 +242,11 @@ pub trait WorkflowStore: Send + Sync + Debug {
         limit: usize,
     ) -> Result<Vec<String>, WorkflowError>;
 
-    /// Atomically transitions a log from `expected_status` to `Timeout` (appending `log_line`
-    /// and optionally clearing `resume_data` + `resume_at`) without loading `logs` upfront.
+    /// Atomically ends a stuck run as Node's `markTimedOutWithoutSelectingLogs` does: from
+    /// `expected_status` to `Error`, with `log_line` appended, without loading `logs` upfront.
+    /// The sweeper sets `clear_resume_state` for runs that had started (`Waiting`, `Running`):
+    /// they also lose `resume_data` + `resume_at` and get `completed_at`; a `Scheduled` run
+    /// gets neither, as in Node.
     async fn mark_timed_out_atomic(
         &self,
         log_id: &str,
@@ -407,10 +450,10 @@ impl WorkflowStore for InMemoryWorkflowStore {
         if log.workflow_status != expected_status {
             return Ok(false);
         }
-        log.workflow_status = WorkflowStatus::Timeout;
+        log.workflow_status = WorkflowStatus::Error;
         log.updated_at = now;
-        log.completed_at = Some(now);
         if clear_resume_state {
+            log.completed_at = Some(now);
             log.resume_data = None;
             log.resume_at = None;
         }
@@ -432,6 +475,7 @@ impl OAuth2TokenRefresher for NoopOAuth2Refresher {
     async fn refresh_token(
         &self,
         variable: &WorkflowVariable,
+        _accept_token_refreshed_at_or_after: DateTime<Utc>,
         _timeout: Duration,
     ) -> Result<crate::template::OAuth2TokenUpdate, WorkflowError> {
         Err(WorkflowError::BadData(format!(
@@ -515,7 +559,14 @@ impl WorkflowEngine {
 
     /// Executes (or resumes) a workflow run according to `req` and persists the resulting
     /// `WorkflowLogRecord`.
-    pub async fn execute(
+    pub fn execute(
+        &self,
+        req: ExecuteWorkflowRequest,
+    ) -> BoxFuture<'_, Result<WorkflowLogRecord, WorkflowError>> {
+        Box::pin(self.run_request(req))
+    }
+
+    async fn run_request(
         &self,
         req: ExecuteWorkflowRequest,
     ) -> Result<WorkflowLogRecord, WorkflowError> {
@@ -525,46 +576,76 @@ impl WorkflowEngine {
             .store
             .get_workflow(&req.workflow_id)
             .await?
-            .ok_or_else(|| {
-                WorkflowError::NotFound(format!("Workflow '{}' not found.", req.workflow_id))
-            })?;
+            .ok_or_else(|| WorkflowError::NotFound("Workflow not found".to_string()))?;
 
-        if workflow.is_archived {
-            return Err(WorkflowError::BadData(
-                "Archived workflows cannot run.".to_string(),
-            ));
-        }
-
-        // Disabled-workflow gate (bypassed only for member-initiated test runs).
-        if !workflow.is_enabled && !req.is_test_run {
-            return Err(WorkflowError::BadData(
-                "Workflow is disabled and cannot run unless isTestRun is true.".to_string(),
-            ));
-        }
-
-        // Sub-workflow depth and cycle checks.
-        if req.call_chain.contains(&workflow.id) {
-            return Err(WorkflowError::CyclicWorkflow(format!(
-                "Cyclic sub-workflow call detected for workflow '{}'.",
-                workflow.id
-            )));
-        }
-        if req.call_chain.len() >= MAX_WORKFLOW_CALL_DEPTH {
-            return Err(WorkflowError::BadData(format!(
-                "Maximum sub-workflow call depth ({MAX_WORKFLOW_CALL_DEPTH}) exceeded."
-            )));
-        }
-
-        // Non-escalation check when invoked by a parent workflow.
-        if let Some(ref caller_run_as) = req.caller_run_as {
-            WorkflowRunAsAuthority::assert_may_start(caller_run_as, &workflow.run_as)?;
-        }
+        // The cycle, depth and Run As rules, met again by a queued child.
+        assert_run_may_start(&req, &workflow)?;
 
         let log_id = req
             .workflow_log_id
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let existing_log = self.store.get_log(&log_id).await?;
+
+        // A resume job names a run that already started: a log that is no
+        // longer Scheduled, where a fresh run names none or the one queued
+        // for it. (Node's resume job says `isResume`; this queue's say it so.)
+        let has_resume_state = req.resume_state.is_some()
+            || existing_log
+                .as_ref()
+                .is_some_and(|log| log.resume_data.is_some());
+        let started_log = existing_log
+            .as_ref()
+            .filter(|log| log.workflow_status != WorkflowStatus::Scheduled);
+        let is_resume = has_resume_state || started_log.is_some();
+        if let Some(log) = started_log
+            .filter(|log| !has_resume_state && log.workflow_status != WorkflowStatus::Waiting)
+        {
+            // A stale resume job: the run went on without it, and is left be.
+            return Ok(log.clone());
+        }
+
+        // An archived workflow never runs, and a waiting run of one turned
+        // off is cancelled: the run's log says so, as Node's runner writes it.
+        let was_test_run = existing_log
+            .as_ref()
+            .map_or(req.is_test_run, |log| log.is_test_run);
+        let cancellation = if is_resume && !has_resume_state {
+            Some(RESUME_STATE_NOT_FOUND_MESSAGE)
+        } else if workflow.is_archived {
+            Some(if is_resume {
+                WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE
+            } else {
+                WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE
+            })
+        } else if is_resume && !workflow.is_enabled && !was_test_run {
+            Some(WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE)
+        } else {
+            None
+        };
+        if let Some(message) = cancellation {
+            // Node skips a scheduled run, which has no log, without writing one.
+            let mut log = existing_log.ok_or(WorkflowError::BadData(message.to_string()))?;
+            log.logs = [log.logs.as_str(), message]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            log.workflow_status = WorkflowStatus::Error;
+            log.updated_at = now;
+            log.completed_at = Some(now);
+            log.resume_data = None;
+            log.resume_at = None;
+            self.store.save_log(log.clone()).await?;
+            return Ok(log);
+        }
+        // Only a person's test run starts a workflow that is turned off
+        // (QueueWorkflow refuses everything else before a run exists).
+        if !workflow.is_enabled && !req.is_test_run && !is_resume {
+            return Err(WorkflowError::BadData(
+                WORKFLOW_TURNED_OFF_MESSAGE.to_string(),
+            ));
+        }
 
         let timeout_ms = req
             .timeout_ms
@@ -607,17 +688,22 @@ impl WorkflowEngine {
             .filter(|l| !l.logs.is_empty())
             .map(|l| vec![l.logs.clone()])
             .unwrap_or_default();
+        if req.is_dry_run && !is_resume {
+            raw_logs.push(DRY_RUN_STARTED_LINE.to_string());
+        }
         let mut step_trace: Vec<WorkflowStepTraceEntry> = existing_log
             .as_ref()
             .map(|l| l.step_trace.clone())
             .unwrap_or_default();
 
         // Determine resume state from request or persisted WorkflowLog.
+        // What the state does not hold is empty, as Node reads it
+        // (`persisted["pendingStack"] || []`): a run resumes from what is there.
         let effective_resume = req.resume_state.clone().or_else(|| {
             existing_log
                 .as_ref()
                 .and_then(|l| l.resume_data.clone())
-                .and_then(|v| serde_json::from_value::<ResumeState>(v).ok())
+                .map(|v| serde_json::from_value::<ResumeState>(v).unwrap_or_default())
         });
 
         let mut log_record = WorkflowLogRecord {
@@ -629,8 +715,7 @@ impl WorkflowEngine {
             step_trace: Vec::new(),
             trigger_values: existing_log
                 .as_ref()
-                .map(|l| l.trigger_values.clone())
-                .unwrap_or_else(|| req.data.clone()),
+                .map_or_else(|| kept_trigger_values(&req), |l| l.trigger_values.clone()),
             resume_data: None,
             resume_at: None,
             created_at: existing_log.as_ref().map_or(now, |l| l.created_at),
@@ -653,35 +738,79 @@ impl WorkflowEngine {
         };
         self.store.save_log(log_record.clone()).await?;
 
-        if let Some(resume) = effective_resume {
+        // Every step with its component (Node's `makeRunStack`): a step whose
+        // component is unknown stops the run before any step runs.
+        let steps: HashMap<&str, (&WorkflowNode, &ComponentDescriptor)> = workflow
+            .graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let desc = self.registry.get(&node.component_id)?;
+                Some((node.id.as_str(), (node, desc)))
+            })
+            .collect();
+        let unknown_step = workflow
+            .graph
+            .nodes
+            .iter()
+            .find(|node| !steps.contains_key(node.id.as_str()));
+        let mut final_status = WorkflowStatus::Success;
+
+        if let Some(node) = unknown_step {
+            raw_logs.push(format!("Metadata not found for {}", node.component_id));
+            final_status = WorkflowStatus::Error;
+        } else if let Some(resume) = effective_resume {
             pending_stack = resume.pending_stack;
             executed_components = resume.executed_components.into_iter().collect();
             for (node_id, rv) in resume.component_return_values {
-                // Re-carry sensitive outputs from pre-suspend steps!
-                if let Some(node) = workflow.graph.find_node(&node_id) {
-                    if let Some(desc) = self.registry.get(&node.component_id) {
-                        let sens_ids: Vec<&str> = desc
-                            .sensitive_return_value_ids
-                            .iter()
-                            .map(String::as_str)
-                            .collect();
-                        sensitive_values.carry(&rv, &sens_ids);
-                    }
+                // What the steps before the Sleep marked sensitive stays so,
+                // by each step's own component.
+                if let Some(&(_, desc)) = steps.get(node_id.as_str()) {
+                    let sens_ids: Vec<&str> = desc
+                        .sensitive_return_value_ids
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    sensitive_values.carry(&rv, &sens_ids);
                 }
                 storage.components.insert(node_id, rv);
             }
             unhandled_step_failures = resume.unhandled_step_failures;
             reenter_node_id = resume.reenter_node_id;
-        } else if let Some(ref only_node_id) = req.run_only_component_id {
-            // Single-step editor test mode (`pinnedStepOutputs`).
-            for (k, v) in &req.pinned_step_outputs {
-                storage.components.insert(k.clone(), v.clone());
+        } else {
+            if let Some(ref only_node_id) = req.run_only_component_id {
+                if steps.contains_key(only_node_id.as_str()) {
+                    pending_stack.push_back(only_node_id.clone());
+                } else {
+                    raw_logs.push(format!(
+                        "Cannot run step {only_node_id}: there is no step with that id in this workflow."
+                    ));
+                    final_status = WorkflowStatus::Error;
+                }
+            } else if let Some(trigger) = workflow.graph.trigger_node() {
+                pending_stack.push_back(trigger.id.clone());
+            } else {
+                // A run starts at its trigger; without one, nothing runs.
+                raw_logs.push(NO_STEPS_TO_RUN_MESSAGE.to_string());
+                final_status = WorkflowStatus::Error;
             }
-            pending_stack.push_back(only_node_id.clone());
-        } else if let Some(trigger) = workflow.graph.trigger_node() {
-            pending_stack.push_back(trigger.id.clone());
-        } else if let Some(first) = workflow.graph.nodes.first() {
-            pending_stack.push_back(first.id.clone());
+            if !pending_stack.is_empty() {
+                // Outputs of earlier steps pinned for this run (`pinnedStepOutputs`),
+                // whether it tests one step or all: only objects, as Node takes them.
+                let mut pinned = Vec::new();
+                for (k, v) in &req.pinned_step_outputs {
+                    if v.is_object() {
+                        storage.components.insert(k.clone(), v.clone());
+                        pinned.push(k.as_str());
+                    }
+                }
+                if !pinned.is_empty() {
+                    raw_logs.push(format!(
+                        "Using pinned upstream outputs for steps: {}.",
+                        pinned.join(", ")
+                    ));
+                }
+            }
         }
 
         let mut next_call_chain = req.call_chain.clone();
@@ -694,16 +823,13 @@ impl WorkflowEngine {
             queue: Arc::clone(&self.queue),
         });
 
-        let mut final_status = WorkflowStatus::Success;
         let mut suspended = false;
 
         // Main FIFO BFS DAG loop
         while let Some(node_id) = pending_stack.pop_front() {
             // Global deadline check BEFORE every step.
             if Instant::now() >= deadline {
-                raw_logs.push(format!(
-                    "Workflow execution timed out after {timeout_ms}ms."
-                ));
+                raw_logs.extend(timed_out_lines(timeout_ms));
                 final_status = WorkflowStatus::Timeout;
                 break;
             }
@@ -713,67 +839,43 @@ impl WorkflowEngine {
             if is_reentry {
                 reenter_node_id = None;
             } else if executed_components.contains(&node_id) {
-                raw_logs.push(format!("Cyclic workflow detected at node '{node_id}'."));
+                raw_logs.push(format!("Cyclic Workflow Detected. Cannot execute {node_id} when it has already been executed."));
                 final_status = WorkflowStatus::Error;
                 break;
             }
 
-            let Some(node) = workflow.graph.find_node(&node_id) else {
-                raw_logs.push(format!("Node '{node_id}' not found in workflow graph."));
+            let Some(&(node, desc)) = steps.get(node_id.as_str()) else {
+                raw_logs.push(format!("Component with ID {node_id} not found."));
                 final_status = WorkflowStatus::Error;
                 break;
             };
 
-            let Some(desc) = self.registry.get(&node.component_id) else {
-                raw_logs.push(format!(
-                    "Component '{}' not found in registry.",
-                    node.component_id
-                ));
-                final_status = WorkflowStatus::Error;
-                break;
-            };
+            let configured_args = &node.arguments;
 
-            // Prepare raw step arguments (merging trigger payload for trigger node).
-            let mut configured_args = node.arguments.clone();
-            if node.is_trigger {
-                if let Value::Object(trigger_map) = &req.data {
-                    for (k, v) in trigger_map {
-                        configured_args.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-
-            // JIT OAuth 2.0 variable refresh before step interpolation.
-            let oauth_timeout = Duration::from_millis(
-                OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS
-                    .min(
-                        deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_millis() as u64,
-                    )
-                    .max(1),
-            );
-            let new_oauth_secrets = match refresh_referenced_oauth_variables(
-                &Value::Object(configured_args.clone()),
+            // JIT OAuth 2.0 variable refresh before step interpolation: the
+            // variables the step's own arguments name, not a trigger's payload.
+            let refreshed = match refresh_referenced_oauth_variables(
+                &node.arguments,
                 &mut variables,
                 &mut storage,
                 withhold_global,
                 self.oauth_refresher.as_ref(),
-                Utc::now(),
-                oauth_timeout,
+                now,
+                deadline,
             )
             .await
             {
-                Ok(s) => s,
+                Ok(refreshed) => refreshed,
                 Err(err) => {
-                    raw_logs.push(format!("OAuth 2.0 refresh failed at '{node_id}': {err}"));
+                    raw_logs.push(err.to_string());
                     final_status = WorkflowStatus::Error;
                     break;
                 }
             };
-            if !new_oauth_secrets.is_empty() {
+            raw_logs.extend(refreshed.logs);
+            if !refreshed.new_secrets.is_empty() {
                 let mut combined = secrets;
-                combined.extend(new_oauth_secrets);
+                combined.extend(refreshed.new_secrets);
                 secrets = get_secret_values_for_redaction(combined.iter().map(String::as_str));
             }
 
@@ -781,7 +883,7 @@ impl WorkflowEngine {
             let storage_obj = storage.to_json_object();
             let mut resolved_args = Map::new();
             let mut empty_opts = EmptyValueOptions::default();
-            for (arg_id, raw_val) in &configured_args {
+            for (arg_id, raw_val) in configured_args {
                 let is_json_arg = desc.json_argument_ids.iter().any(|id| id == arg_id);
                 let interpolated = TemplateEngine::render_value(
                     &storage_obj,
@@ -791,26 +893,44 @@ impl WorkflowEngine {
                 );
                 resolved_args.insert(arg_id.clone(), interpolated);
             }
+            // A trigger's values are handed to it as they came, over its own
+            // arguments: they are never read as templates (as in Node).
+            if node.is_trigger {
+                if let Value::Object(trigger_map) = &req.data {
+                    for (k, v) in trigger_map {
+                        resolved_args.insert(k.clone(), v.clone());
+                    }
+                }
+            }
 
             let remaining_ms = deadline
                 .saturating_duration_since(Instant::now())
                 .as_millis() as u64;
             let mut step_logs = Vec::new();
+            let sens_arg_ids: Vec<&str> = desc
+                .sensitive_argument_ids
+                .iter()
+                .map(String::as_str)
+                .collect();
 
-            // Dry-run mode: execute pure/read-only components, simulate side-effect ones.
+            // A dry run runs the steps without side effects; any other step is
+            // not run, and the run says what it would have done and goes on
+            // (Node's `simulateDryRunComponent`).
             let outcome_res = if req.is_dry_run && !desc.is_dry_run_executable {
+                let summary = format!("[Dry run] Would execute {} ({})", desc.title, node.id);
                 step_logs.push(format!(
-                    "[Dry Run] Simulated side-effect component '{}' ({})",
-                    node.component_id, node.id
+                    "{summary} — skipped external side effect in dry-run mode."
                 ));
-                let default_port = desc
-                    .out_ports
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "out".to_string());
                 Ok(crate::components::ComponentRunOutcome::ok(
-                    default_port,
-                    json!({ "simulated": true, "componentId": node.component_id }),
+                    dry_run_port(desc),
+                    json!({
+                        "dryRun": true,
+                        "simulatedMessage": summary,
+                        "resolvedArguments": redact_sensitive_fields(
+                            &Value::Object(resolved_args.clone()),
+                            &sens_arg_ids,
+                        ),
+                    }),
                 ))
             } else {
                 let mut run_ctx = ComponentRunContext {
@@ -840,10 +960,7 @@ impl WorkflowEngine {
             // Global deadline check AFTER every step.
             if Instant::now() >= deadline {
                 raw_logs.extend(step_logs);
-                raw_logs.push(format!(
-                    "Workflow execution timed out after step '{}' ({timeout_ms}ms budget).",
-                    node.id
-                ));
+                raw_logs.extend(timed_out_lines(timeout_ms));
                 final_status = WorkflowStatus::Timeout;
                 break;
             }
@@ -859,12 +976,6 @@ impl WorkflowEngine {
                         .map(String::as_str)
                         .collect();
                     sensitive_values.carry(&outcome.return_values, &sens_ret_ids);
-
-                    let sens_arg_ids: Vec<&str> = desc
-                        .sensitive_argument_ids
-                        .iter()
-                        .map(String::as_str)
-                        .collect();
 
                     let all_redaction_texts = combine_redaction_texts(&secrets, &sensitive_values);
 
@@ -883,26 +994,47 @@ impl WorkflowEngine {
                         &all_redaction_texts,
                     );
 
-                    // Handle durable suspension (`Sleep` or `RequestApproval`).
-                    if let Some(suspend_ms) = outcome.suspend_for_ms {
-                        if outcome.reenter_current_component_on_resume {
-                            pending_stack.push_front(node_id.clone());
-                            reenter_node_id = Some(node_id.clone());
+                    // RequestApproval waits to run this step again; any other
+                    // step is done, and the run goes on along its port.
+                    if outcome.reenter_current_component_on_resume
+                        && outcome.suspend_for_ms.is_some()
+                    {
+                        pending_stack.push_front(node_id.clone());
+                        reenter_node_id = Some(node_id.clone());
+                    } else {
+                        executed_components.insert(node_id.clone());
+                        storage
+                            .components
+                            .insert(node_id.clone(), outcome.return_values.clone());
+                        // A test of one step runs nothing after it (Node takes its
+                        // ports away), so a failure there is not handled.
+                        let targets = if req.run_only_component_id.is_some() {
+                            Vec::new()
                         } else {
-                            executed_components.insert(node_id.clone());
-                            storage
-                                .components
-                                .insert(node_id.clone(), outcome.return_values.clone());
-                            if req.run_only_component_id.is_none() {
-                                for target in workflow
-                                    .graph
-                                    .outgoing_targets(&node_id, &outcome.execute_port)
-                                {
-                                    pending_stack.push_back(target);
-                                }
-                            }
+                            workflow
+                                .graph
+                                .outgoing_targets(&node_id, &outcome.execute_port)
+                        };
+                        if outcome.execute_port == "error" && targets.is_empty() {
+                            // Unhandled error port: record failure, continue draining unrelated pending branches!
+                            unhandled_step_failures.push(UnhandledStepFailure {
+                                node_id: node.id.clone(),
+                                component_id: node.component_id.clone(),
+                                title: desc.title.clone(),
+                            });
+                        } else {
+                            queue_steps(&mut pending_stack, targets);
                         }
+                    }
 
+                    // A step that sleeps suspends the run only when something is
+                    // left to run after it, as in Node.
+                    if let Some(suspend_ms) =
+                        outcome.suspend_for_ms.filter(|_| !pending_stack.is_empty())
+                    {
+                        raw_logs.push(format!(
+                            "Workflow suspended for {suspend_ms}ms. It will resume automatically."
+                        ));
                         // Build durable ResumeState — NEVER contains variables, secrets, or OAuth tokens!
                         let resume_state = ResumeState {
                             pending_stack: pending_stack.clone(),
@@ -975,11 +1107,6 @@ impl WorkflowEngine {
                         break;
                     }
 
-                    executed_components.insert(node_id.clone());
-                    storage
-                        .components
-                        .insert(node_id.clone(), outcome.return_values.clone());
-
                     let step_status = if req.is_dry_run && !desc.is_dry_run_executable {
                         "DryRunSimulated"
                     } else if outcome.execute_port == "error" {
@@ -1014,29 +1141,6 @@ impl WorkflowEngine {
                         error_message: error_msg.clone(),
                         finished_at: Utc::now(),
                     });
-
-                    // Single-step mode stops immediately after executing the one target step.
-                    if req.run_only_component_id.is_some() {
-                        break;
-                    }
-
-                    let targets = workflow
-                        .graph
-                        .outgoing_targets(&node_id, &outcome.execute_port);
-                    if outcome.execute_port == "error" && targets.is_empty() {
-                        // Unhandled error port: record failure, continue draining unrelated pending branches!
-                        unhandled_step_failures.push(UnhandledStepFailure {
-                            node_id: node.id.clone(),
-                            component_id: node.component_id.clone(),
-                            message: error_msg.unwrap_or_else(|| {
-                                format!("Step '{}' routed to unconnected error port.", node.id)
-                            }),
-                        });
-                    } else {
-                        for target in targets {
-                            pending_stack.push_back(target);
-                        }
-                    }
                 }
                 Err(err) => {
                     raw_logs.extend(step_logs);
@@ -1072,12 +1176,7 @@ impl WorkflowEngine {
             && final_status == WorkflowStatus::Success
             && !unhandled_step_failures.is_empty()
         {
-            for fail in &unhandled_step_failures {
-                raw_logs.push(format!(
-                    "Unhandled error at step '{}': {}",
-                    fail.node_id, fail.message
-                ));
-            }
+            raw_logs.push(UnhandledStepFailure::log_line(&unhandled_step_failures));
             final_status = WorkflowStatus::Error;
         }
 
@@ -1102,135 +1201,139 @@ impl WorkflowEngine {
         Ok(log_record)
     }
 
-    /// Records a human approval decision (`approve` / `reject`), enforcing Separation of Duties,
-    /// and immediately enqueues a zero-delay resume job once the approval reaches a terminal state
-    /// (`WorkflowApprovalStore.registerResumer` parity).
-    pub async fn decide_approval(
+    /// Records a person's decision on an approval request
+    /// (`WorkflowApprovalStore.recordDecision`) and, once the request is
+    /// decided, queues its run to resume at once, as the resumer Node's
+    /// workflow service registers does. As there, a resume that cannot be
+    /// queued is logged, not returned: the decision stands, and the run
+    /// resumes when its wait ends.
+    pub fn decide_approval<'a>(
+        &'a self,
+        decision: ApprovalDecision<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<ApprovalRecord, WorkflowError>> + Send + 'a>> {
+        Box::pin(self.record_approval_decision(decision))
+    }
+
+    async fn record_approval_decision(
         &self,
-        approval_id: &str,
-        decider_user_id: &str,
-        approved: bool,
-        reason: Option<String>,
+        decision: ApprovalDecision<'_>,
     ) -> Result<ApprovalRecord, WorkflowError> {
         let now = Utc::now();
-        let rec = self.approval_store.record_decision(
-            approval_id,
-            decider_user_id,
-            approved,
-            reason,
-            now,
-        )?;
+        let record = self.approval_store.record_decision(&decision, now)?;
         if matches!(
-            rec.status,
-            ApprovalStatus::Approved | ApprovalStatus::Rejected | ApprovalStatus::TimedOut
+            record.status,
+            ApprovalStatus::Approved | ApprovalStatus::Rejected
         ) {
-            self.queue
-                .enqueue(QueuedWorkflowJob {
-                    request: ExecuteWorkflowRequest {
-                        workflow_id: rec.workflow_id.clone(),
-                        workflow_log_id: Some(rec.workflow_log_id.clone()),
-                        data: json!({}),
-                        is_test_run: true,
-                        is_dry_run: false,
-                        call_chain: Vec::new(),
-                        run_only_component_id: None,
-                        pinned_step_outputs: BTreeMap::new(),
-                        resume_state: None,
-                        started_by_user_id: rec.requested_by_user_id.clone(),
-                        caller_run_as: None,
-                        timeout_ms: None,
-                    },
-                    delay_ms: 0,
-                    idempotency_key: Some(format!("approval-{approval_id}-{:?}", rec.status)),
-                })
-                .await?;
+            if let Err(err) = self.queue_approval_resume(&record, now).await {
+                let log_id = &record.workflow_log_id;
+                tracing::error!("Could not queue the resume of workflow log {log_id}: {err}");
+            }
         }
-        Ok(rec)
+        Ok(record)
     }
+
+    /// `QueueWorkflow.addResumeJobToQueue`, with the run's own test-run flag
+    /// (Node's resumed run reads it from its log).
+    async fn queue_approval_resume(
+        &self,
+        record: &ApprovalRecord,
+        now: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let log = self.store.get_log(&record.workflow_log_id).await?;
+        let status = match record.status {
+            ApprovalStatus::Rejected => "dismissed",
+            _ => "approved",
+        };
+        self.queue
+            .enqueue(QueuedWorkflowJob {
+                request: ExecuteWorkflowRequest {
+                    workflow_id: record.workflow_id.clone(),
+                    workflow_log_id: Some(record.workflow_log_id.clone()),
+                    data: json!({}),
+                    is_test_run: log.is_some_and(|log| log.is_test_run),
+                    is_dry_run: false,
+                    call_chain: Vec::new(),
+                    run_only_component_id: None,
+                    pinned_step_outputs: BTreeMap::new(),
+                    resume_state: None,
+                    started_by_user_id: None,
+                    caller_run_as: None,
+                    timeout_ms: None,
+                },
+                delay_ms: 0,
+                idempotency_key: Some(format!(
+                    "{}-resume-approval-{status}-{}",
+                    record.workflow_log_id,
+                    now.timestamp_millis()
+                )),
+            })
+            .await
+    }
+}
+
+/// Queues the steps a port leads to, each once: a step already waiting in
+/// the queue is not added again, as Node's run does.
+fn queue_steps(pending: &mut VecDeque<String>, targets: Vec<String>) {
+    for target in targets {
+        if !pending.contains(&target) {
+            pending.push_back(target);
+        }
+    }
+}
+
+/// The most of what a run started with that its log keeps, in UTF-16 units of
+/// its JSON (`MAX_TRIGGER_VALUES_LENGTH`).
+pub const MAX_TRIGGER_VALUES_LENGTH: usize = 1024 * 1024;
+
+/// What a run's log keeps of what the run started with, to run it again
+/// (Node's `getRunAgainColumns`): nothing for a test of one step, or for
+/// values whose JSON is longer than `MAX_TRIGGER_VALUES_LENGTH`.
+fn kept_trigger_values(req: &ExecuteWorkflowRequest) -> Value {
+    if req.run_only_component_id.is_some() {
+        return Value::Null;
+    }
+    // `returnValues || {}`
+    let values = if crate::js::is_truthy(&req.data) {
+        req.data.clone()
+    } else {
+        json!({})
+    };
+    if crate::js::utf16_len(&crate::js::json_stringify(&values)) > MAX_TRIGGER_VALUES_LENGTH {
+        Value::Null
+    } else {
+        values
+    }
+}
+
+/// The port a step a dry run skips leaves by: its Success or Out port, else
+/// its first port that is not Error (Node's `simulateDryRunComponent`). Every
+/// component has such a port, so a skipped step always goes on.
+fn dry_run_port(desc: &ComponentDescriptor) -> &str {
+    desc.out_ports
+        .iter()
+        .find(|port| *port == "success" || *port == "out")
+        .or_else(|| desc.out_ports.iter().find(|port| *port != "error"))
+        .map_or("out", String::as_str)
+}
+
+/// What Node's run logs when its time runs out: the TimeoutException's
+/// message, then "Workflow Timed out.".
+fn timed_out_lines(timeout_ms: u64) -> [String; 2] {
+    [
+        format!("Workflow execution time was more than {timeout_ms}ms and workflow timed-out."),
+        "Workflow Timed out.".to_string(),
+    ]
+}
+
+/// Node's refusal of a step whose component it does not have.
+pub(crate) fn unknown_component_message(component_id: &str) -> String {
+    format!("Component {component_id} not found")
 }
 
 fn combine_redaction_texts(secrets: &[String], sensitive: &SensitiveValues) -> Vec<String> {
     let mut all: Vec<String> = secrets.to_vec();
     all.extend(sensitive.texts());
     get_secret_values_for_redaction(all.iter().map(String::as_str))
-}
-
-#[derive(Debug)]
-struct EngineChildInvoker {
-    parent_project_id: String,
-    caller_run_as: WorkflowRunAs,
-    call_chain: Vec<String>,
-    store: Arc<dyn WorkflowStore>,
-    queue: Arc<dyn WorkflowQueue>,
-}
-
-#[async_trait]
-impl ChildWorkflowInvoker for EngineChildInvoker {
-    async fn invoke_child(
-        &self,
-        target_workflow_id: &str,
-        payload: Value,
-    ) -> Result<Value, WorkflowError> {
-        if self.call_chain.contains(&target_workflow_id.to_string()) {
-            return Err(WorkflowError::CyclicWorkflow(format!(
-                "Cyclic sub-workflow call detected for '{target_workflow_id}'."
-            )));
-        }
-        if self.call_chain.len() >= MAX_WORKFLOW_CALL_DEPTH {
-            return Err(WorkflowError::BadData(format!(
-                "Maximum workflow call depth ({MAX_WORKFLOW_CALL_DEPTH}) reached."
-            )));
-        }
-
-        let target = self
-            .store
-            .get_workflow(target_workflow_id)
-            .await?
-            .ok_or_else(|| {
-                WorkflowError::NotFound(format!("Child workflow '{target_workflow_id}' not found."))
-            })?;
-
-        if target.project_id != self.parent_project_id {
-            return Err(WorkflowError::NotAuthorized(
-                "Sub-workflows can only invoke workflows within the same project.".to_string(),
-            ));
-        }
-        if target.is_archived {
-            return Err(WorkflowError::BadData(
-                "Cannot invoke an archived child workflow.".to_string(),
-            ));
-        }
-        if !target.is_enabled {
-            return Err(WorkflowError::BadData(
-                "Cannot invoke a disabled child workflow.".to_string(),
-            ));
-        }
-
-        WorkflowRunAsAuthority::assert_may_start(&self.caller_run_as, &target.run_as)?;
-
-        self.queue
-            .enqueue(QueuedWorkflowJob {
-                request: ExecuteWorkflowRequest {
-                    workflow_id: target.id.clone(),
-                    workflow_log_id: None,
-                    data: payload,
-                    is_test_run: false,
-                    is_dry_run: false,
-                    call_chain: self.call_chain.clone(),
-                    run_only_component_id: None,
-                    pinned_step_outputs: BTreeMap::new(),
-                    resume_state: None,
-                    started_by_user_id: None,
-                    caller_run_as: Some(self.caller_run_as.clone()),
-                    timeout_ms: None,
-                },
-                delay_ms: 0,
-                idempotency_key: None,
-            })
-            .await?;
-
-        Ok(json!({ "enqueuedWorkflowId": target.id }))
-    }
 }
 
 // ============================================================================
@@ -1243,7 +1346,7 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
 pub struct TimeoutSweepReport {
     /// Count of `Scheduled` runs timed out (`createdAt < now - 5m`).
     pub scheduled_timed_out: usize,
-    /// Count of `Waiting` runs timed out (`resumeAt < now - 5m`).
+    /// Count of `Waiting` runs timed out (`resumeAt < now - 10m`).
     pub waiting_timed_out: usize,
     /// Count of `Running` zombie runs timed out (`updatedAt < now - max(2*timeout, 10m)`).
     pub running_timed_out: usize,
@@ -1259,7 +1362,7 @@ pub struct TimeoutJobsSweeper {
     pub batch_size: usize,
     /// Grace seconds for `Scheduled` runs (default 5m).
     pub scheduled_grace_secs: i64,
-    /// Grace seconds past `resumeAt` for `Waiting` runs (default 5m).
+    /// Grace seconds past `resumeAt` for `Waiting` runs (default 10m).
     pub waiting_grace_secs: i64,
 }
 
@@ -1276,7 +1379,15 @@ impl Default for TimeoutJobsSweeper {
 
 impl TimeoutJobsSweeper {
     /// Runs one full cursor-paginated sweep across `Scheduled`, `Waiting`, and `Running`.
-    pub async fn run_once(
+    pub fn run_once<'a>(
+        &'a self,
+        store: &'a dyn WorkflowStore,
+        now: DateTime<Utc>,
+    ) -> BoxFuture<'a, Result<TimeoutSweepReport, WorkflowError>> {
+        Box::pin(self.sweep(store, now))
+    }
+
+    async fn sweep(
         &self,
         store: &dyn WorkflowStore,
         now: DateTime<Utc>,
@@ -1296,7 +1407,7 @@ impl TimeoutJobsSweeper {
             )
             .await?;
 
-        // 2. Waiting > 5m past resumeAt (clears resume state)
+        // 2. Waiting > 10m past resumeAt (clears resume state)
         let waiting_cutoff = now - chrono::Duration::seconds(self.waiting_grace_secs);
         report.waiting_timed_out = self
             .sweep_status(

@@ -13,31 +13,31 @@ use crate::engine::{
     WorkflowStore,
 };
 use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
-use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition};
+use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    extract::{DefaultBodyLimit, OriginalUri, Path, RawQuery, State},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use chrono::Utc;
-use ou_http_kit::{
-    encode_cluster_key_header_value, is_shipped_secret_value, verify_sha256_signature,
-    verify_standard_webhook, CLUSTER_KEY_HEADER, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
-};
-use ou_schema_ir::{find_pg_table, pg_tables, PgTableDescriptor};
+use hmac::{Hmac, Mac};
+use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
+use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use sha2::Sha256;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
 /// Maximum body size on `GET|POST|OPTIONS /workflow/trigger/{secretkey}` (`50 MiB`).
 pub const PUBLIC_WEBHOOK_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
-/// Maximum body size on Huntress signed webhook routes (`5 MiB`).
+/// The longest body of a Huntress event, in UTF-16 code units as Node counts the raw
+/// body's length (`HUNTRESS_MAX_BODY_LENGTH`, `5 MiB`).
 pub const HUNTRESS_MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 /// Maximum verification challenge token length (`512` chars).
 pub const MAX_VERIFICATION_TOKEN_LENGTH: usize = 512;
@@ -48,15 +48,33 @@ pub const MAX_VERIFICATION_ORIGIN_LENGTH: usize = 253;
 /// `/workflow/trigger/{secretkey}` route.
 pub const SIGNED_WEBHOOK_TRIGGER_IDS: &[&str] = &["huntress-incident-report"];
 
-/// Authenticated member identity resolved from request headers for operator routes.
+/// Node's Webhook trigger's refusal of a workflow whose trigger signs its requests
+/// (`SIGNED_WEBHOOK_WORKFLOW_MESSAGE`, Server/Types/Workflow/Components/Webhook.ts).
+const SIGNED_WEBHOOK_WORKFLOW_MESSAGE: &str = "This workflow starts from Huntress, which signs its requests. Send them to the URL its Huntress trigger shows.";
+
+/// Why an archived workflow does not run (`WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE`,
+/// Common/Types/Workflow/WorkflowArchive.ts).
+const WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE: &str =
+    "This workflow is archived, so it does not run. Unarchive it to run it again.";
+
+/// Why a workflow that is off is not started by its trigger (`WORKFLOW_TURNED_OFF_MESSAGE`,
+/// Common/Types/Workflow/WorkflowEnabled.ts).
+const WORKFLOW_TURNED_OFF_MESSAGE: &str = "This workflow is turned off, so its trigger can't start it. Turn it on with the Enabled switch at the top of its Builder, then try again.";
+
+/// The member a session token stands for, on the member routes: a stand-in for what Node's
+/// `UserMiddleware` reads from a session and its permissions.
 #[derive(Debug, Clone)]
 pub struct AuthenticatedMember {
     /// Authenticated user ID.
     pub user_id: String,
-    /// Project ID named in the tenant header.
+    /// The project the member belongs to: the one tenant its permissions name.
     pub project_id: String,
-    /// Whether this member holds `WorkflowRunAccess` permissions for running workflows.
+    /// Whether the member may run the project's workflows: a run permission
+    /// (`WORKFLOW_RUN_ONLY_PERMISSIONS`) that reaches them.
     pub can_run_workflows: bool,
+    /// Whether the member may edit the project's workflows (`WORKFLOW_EDIT_PERMISSIONS`),
+    /// which also lets it run them, and run one step on its own.
+    pub can_edit_workflows: bool,
     /// Whether this member can read `WorkflowLog` records.
     pub can_read_logs: bool,
 }
@@ -133,11 +151,11 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
         )
         .layer(DefaultBodyLimit::max(PUBLIC_WEBHOOK_MAX_BODY_BYTES));
 
+    // The Huntress trigger's address (`HUNTRESS_TRIGGER_PATH`), and the one Huntress
+    // connections had before they became workflows (`HUNTRESS_WEBHOOK_ROUTE`). Their
+    // bodies are held to the App's own limit, as Node's JSON parser holds them: the
+    // handler refuses one larger than any Huntress event itself, with its own sentence.
     let huntress_router = Router::new()
-        .route(
-            "/workflow/huntress-webhook/{secretkey}",
-            post(handle_huntress_webhook),
-        )
         .route(
             "/workflow/huntress/{secretkey}",
             post(handle_huntress_webhook),
@@ -146,7 +164,7 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
             "/api/huntress/webhook/{secretkey}",
             post(handle_huntress_webhook),
         )
-        .layer(DefaultBodyLimit::max(HUNTRESS_MAX_BODY_BYTES));
+        .layer(DefaultBodyLimit::max(PUBLIC_WEBHOOK_MAX_BODY_BYTES));
 
     Router::new()
         .route(
@@ -173,12 +191,8 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
             get(handle_model_schema),
         )
         .route(
-            "/workflow/incoming-email/trigger",
-            post(handle_incoming_email_trigger),
-        )
-        .route(
             "/workflow/incoming-email/deliver",
-            post(handle_incoming_email_trigger),
+            post(handle_incoming_email_delivery),
         )
         .route(
             "/workflow/model/{projectId}/{modelId}/{eventType}",
@@ -193,90 +207,378 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
 // Security Helpers: Cluster-Key Auth, Header Stripping, Member Auth
 // ============================================================================
 
-/// Returns `HeaderMap` stripped of `CLUSTER_KEY_HEADER` and `x-{CLUSTER_KEY_HEADER}`
-/// so public webhook requests can never pass internal service credentials into workflow runs.
-pub fn strip_cluster_key_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
-    let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
-    let mut out = BTreeMap::new();
-    for (name, value) in headers {
-        let lower = name.as_str().to_ascii_lowercase();
-        if lower == CLUSTER_KEY_HEADER || lower == prefixed {
-            continue;
-        }
-        if let Ok(text) = value.to_str() {
-            out.insert(lower, text.to_string());
-        }
-    }
-    out
+/// The headers whose repeats Node's `http.IncomingMessage` drops, keeping the first.
+const NODE_FIRST_VALUE_HEADERS: &[&str] = &[
+    "age",
+    "authorization",
+    "content-length",
+    "content-type",
+    "etag",
+    "expires",
+    "from",
+    "host",
+    "if-modified-since",
+    "if-unmodified-since",
+    "last-modified",
+    "location",
+    "max-forwards",
+    "proxy-authorization",
+    "referer",
+    "retry-after",
+    "server",
+    "user-agent",
+];
+
+/// A request header as Node's `req.headers` holds it: its bytes read as Latin-1, as
+/// Node's HTTP parser reads them; a repeated header's values joined with `", "` (`"; "`
+/// for `cookie`), or only its first for the headers Node holds once; and `set-cookie`
+/// always as a list.
+fn node_header_value(headers: &HeaderMap, name: &str) -> Option<Value> {
+    let mut values = headers.get_all(name).iter().map(|value| {
+        value
+            .as_bytes()
+            .iter()
+            .copied()
+            .map(char::from)
+            .collect::<String>()
+    });
+    let first = values.next()?;
+    let all = std::iter::once(first.clone()).chain(values);
+    Some(match name {
+        "set-cookie" => Value::Array(all.map(Value::String).collect()),
+        "cookie" => Value::String(all.collect::<Vec<_>>().join("; ")),
+        _ if NODE_FIRST_VALUE_HEADERS.contains(&name) => Value::String(first),
+        _ => Value::String(all.collect::<Vec<_>>().join(", ")),
+    })
 }
 
-fn verify_cluster_key(state: &WorkflowState, headers: &HeaderMap) -> Result<(), Response> {
-    if is_shipped_secret_value(Some(&state.cluster_key)) {
+/// A request header as Node's `WebhookVerification` reads one: its text, trimmed, and
+/// nothing for a header Node holds as a list.
+fn node_header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    node_header_value(headers, name).and_then(|value| Some(value.as_str()?.trim().to_string()))
+}
+
+/// The request's headers as Node's `req.headers` holds them (see [`node_header_value`]),
+/// without `CLUSTER_KEY_HEADER` and `x-{CLUSTER_KEY_HEADER}`, as Node's
+/// `ClusterKeyAuthorization.withoutClusterKeyHeaders` hands them to a run: public webhook
+/// requests can never pass internal service credentials into workflow runs.
+pub fn strip_cluster_key_headers(headers: &HeaderMap) -> Map<String, Value> {
+    let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
+    headers
+        .keys()
+        .map(|name| name.as_str())
+        .filter(|name| *name != CLUSTER_KEY_HEADER && *name != prefixed)
+        .filter_map(|name| Some((name.to_string(), node_header_value(headers, name)?)))
+        .collect()
+}
+
+/// `CLUSTER_KEY_IN_URL_MESSAGE` (Server/Middleware/ClusterKeyAuthorization.ts).
+const CLUSTER_KEY_IN_URL_MESSAGE: &str = r#"OneUptime takes the cluster key only in the "clusterkey" request header, never in the URL, which proxies and access logs keep. Send it in the header, and if it was sent in a URL, change ONEUPTIME_SECRET on the OneUptime app and on every service that uses it."#;
+
+/// `CLUSTER_KEY_NOT_FOUND_MESSAGE`.
+const CLUSTER_KEY_NOT_FOUND_MESSAGE: &str =
+    r#"Cluster key not found. OneUptime's services send it in the "clusterkey" request header."#;
+
+/// `SHIPPED_CLUSTER_KEY_MESSAGE`.
+const SHIPPED_CLUSTER_KEY_MESSAGE: &str = r#"This cluster key is a value the OneUptime repository ships ("secret", or a "please-change-this-to-random-value" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service."#;
+
+/// `INVALID_CLUSTER_KEY_MESSAGE`.
+const INVALID_CLUSTER_KEY_MESSAGE: &str = "Invalid cluster key provided";
+
+/// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`, which refuses with a 400
+/// (BadDataException) a request that names the key in its URL, sends none, sends a value
+/// the repository ships, or sends a wrong one.
+///
+/// Not ported here: the limit on wrong keys a client may send (`WrongClusterKeyLimit`),
+/// and the key an installation whose `ONEUPTIME_SECRET` is a shipped value derives from
+/// its token signing key - this refuses every key then. ou-security's
+/// `ClusterKeyAuthorization` has both; ou-workflow does not depend on it.
+fn verify_cluster_key(
+    state: &WorkflowState,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+) -> Result<(), Response> {
+    let names_the_key = express_query(raw_query).keys().any(|name| {
+        let name: String = name
+            .to_lowercase()
+            .chars()
+            .filter(|c| *c != '-' && *c != '_' && !crate::js::is_js_whitespace(*c))
+            .collect();
+        name == CLUSTER_KEY_HEADER || name == format!("x{CLUSTER_KEY_HEADER}")
+    });
+    if names_the_key {
         return Err(json_err(
-            StatusCode::UNAUTHORIZED,
-            "Cluster key is not configured.",
+            StatusCode::BAD_REQUEST,
+            CLUSTER_KEY_IN_URL_MESSAGE,
         ));
     }
-    let expected = encode_cluster_key_header_value(&state.cluster_key)
-        .map_err(|_| json_err(StatusCode::UNAUTHORIZED, "Cluster key is not configured."))?;
-    let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
 
-    let presented = headers
-        .get(CLUSTER_KEY_HEADER)
-        .or_else(|| headers.get(prefixed.as_str()))
-        .and_then(|v| v.to_str().ok());
-
-    let Some(val) = presented else {
+    // The key in `clusterkey`, else in `x-clusterkey` (KEDA's): whichever is not empty.
+    let presented = [
+        CLUSTER_KEY_HEADER.to_string(),
+        format!("x-{CLUSTER_KEY_HEADER}"),
+    ]
+    .iter()
+    .filter_map(|name| node_header_value(headers, name))
+    .find_map(|value| {
+        value
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    });
+    let Some(presented) = presented else {
         return Err(json_err(
-            StatusCode::UNAUTHORIZED,
-            &format!("Missing required \"{CLUSTER_KEY_HEADER}\" header."),
+            StatusCode::BAD_REQUEST,
+            CLUSTER_KEY_NOT_FOUND_MESSAGE,
         ));
     };
 
-    let eq = val.len() == expected.len() && bool::from(val.as_bytes().ct_eq(expected.as_bytes()));
-    if !eq {
-        return Err(json_err(StatusCode::UNAUTHORIZED, "Invalid cluster key."));
+    let decoded = decode_uri_component(&presented);
+    if is_shipped_secret_value(Some(&presented))
+        || decoded.is_some_and(|text| is_shipped_secret_value(Some(&text)))
+    {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            SHIPPED_CLUSTER_KEY_MESSAGE,
+        ));
+    }
+
+    // The installation's key as it travels: `encodeURIComponent(ONEUPTIME_SECRET)`.
+    let accepted = encode_cluster_key_header_value(&state.cluster_key).is_ok_and(|expected| {
+        presented.len() == expected.len()
+            && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
+    });
+    if !accepted {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            INVALID_CLUSTER_KEY_MESSAGE,
+        ));
     }
     Ok(())
 }
 
-fn authenticate_member(
+// ============================================================================
+// Member routes: who may use them, as Node's middleware and CommonAPI decide
+// ============================================================================
+
+/// `UserMiddleware`'s answer to a session token that is no session's.
+const ACCESS_TOKEN_INVALID_MESSAGE: &str =
+    "AccessToken is invalid or expired. Please refresh your token.";
+
+/// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`.
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// `CommonAPI.assertAuthenticatedProjectMember`'s answer when no project is named.
+const PROJECT_ID_REQUIRED_MESSAGE: &str = "Project ID is required";
+
+/// CommonAPI's refusal of a project the member is not in, and of a resource of another
+/// project or none.
+const NOT_AUTHORIZED_FOR_PROJECT_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// `WORKFLOW_RUN_REFUSED_MESSAGE` (Common/Types/Workflow/WorkflowRunPermissions.ts).
+const WORKFLOW_RUN_REFUSED_MESSAGE: &str = "You do not have permission to run this workflow.";
+
+/// `WORKFLOW_STEP_RUN_REFUSED_MESSAGE`.
+const WORKFLOW_STEP_RUN_REFUSED_MESSAGE: &str =
+    "Running one step on its own takes permission to edit this workflow.";
+
+/// What `StepSamplesAPI` says to a member who cannot read the workflow's runs.
+const STEP_SAMPLES_READ_REFUSED_MESSAGE: &str =
+    "You do not have permission to read this workflow's runs.";
+
+/// `getProductOffMessage` for Workflows (Common/Types/Product/ServerProducts.ts).
+const WORKFLOWS_SWITCHED_OFF_MESSAGE: &str = "Workflows is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.";
+
+/// A member route's request as its handler gets it: the body Node's parsers leave, and
+/// the member whose session it carries, if any.
+struct MemberRequest {
+    body: Value,
+    session: Option<AuthenticatedMember>,
+}
+
+/// What runs before a member route's handler: StartServer's body parsers,
+/// `UserMiddleware.getUserMiddleware`, and on the routes behind it
+/// `ServerProductRoutes.refuseWhileOff(ProductKey.Workflows)`.
+fn member_request(
     state: &WorkflowState,
     headers: &HeaderMap,
+    raw_body: &[u8],
+    refuses_while_off: bool,
+) -> Result<MemberRequest, Response> {
+    let body = parse_request_body(headers, raw_body, false)?;
+    let session = read_session(state, headers)?;
+    if refuses_while_off && !state.workflows_product_enabled {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            WORKFLOWS_SWITCHED_OFF_MESSAGE,
+        ));
+    }
+    Ok(MemberRequest { body, session })
+}
+
+/// The member whose session a request carries, as `UserMiddleware.getUserMiddleware` reads
+/// it: none without a bearer token, and a 401 for a token that is no session's.
+///
+/// Sessions are the tokens registered on [`WorkflowState`]. Not ported: the session
+/// cookie, API keys, MCP delegation, session lengths, blocked users, and the permission
+/// model behind a session (labels, owned scope, Run-As authority), which the flags of
+/// [`AuthenticatedMember`] stand in for.
+fn read_session(
+    state: &WorkflowState,
+    headers: &HeaderMap,
+) -> Result<Option<AuthenticatedMember>, Response> {
+    let Some(token) = node_header_text(headers, "authorization")
+        .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
+    else {
+        return Ok(None);
+    };
+    let member = state.member_tokens.lock().get(&token).cloned();
+    member
+        .map(Some)
+        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_INVALID_MESSAGE))
+}
+
+/// `CommonAPI.assertAuthenticatedProjectMember`: the member, in the project the request
+/// names.
+fn assert_project_member(
+    request: &MemberRequest,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
 ) -> Result<AuthenticatedMember, Response> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(str::trim)
-        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "Authentication required."))?;
-
-    let member = state
-        .member_tokens
-        .lock()
-        .get(token)
-        .cloned()
-        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "Invalid session token."))?;
-
-    if let Some(tenant) = headers.get("tenantid").and_then(|v| v.to_str().ok()) {
-        if tenant.trim() != member.project_id {
-            return Err(json_err(
-                StatusCode::FORBIDDEN,
-                "Tenant header does not match authenticated project.",
-            ));
-        }
+    let Some(member) = request.session.clone() else {
+        return Err(json_err(
+            StatusCode::UNAUTHORIZED,
+            AUTHENTICATION_REQUIRED_MESSAGE,
+        ));
+    };
+    let Some(project_id) = requested_project(raw_query, headers, &request.body) else {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            PROJECT_ID_REQUIRED_MESSAGE,
+        ));
+    };
+    if project_id != member.project_id {
+        return Err(not_authorized_for_project());
     }
     Ok(member)
 }
 
-fn assert_workflows_product_enabled(state: &WorkflowState) -> Result<(), Response> {
-    if !state.workflows_product_enabled {
-        return Err(json_err(
-            StatusCode::FORBIDDEN,
-            "Workflows product is disabled for this installation.",
-        ));
+/// `ProjectMiddleware.getProjectId`: the first of the query's `tenantid`, the `tenantid`
+/// and `projectid` headers and the body's `projectId` that is set. One that is not text
+/// is `new ObjectID(value)`'s empty id, which is no project's.
+fn requested_project(raw_query: Option<&str>, headers: &HeaderMap, body: &Value) -> Option<String> {
+    let query = express_query(raw_query);
+    [
+        query.get("tenantid").cloned(),
+        node_header_value(headers, "tenantid"),
+        node_header_value(headers, "projectid"),
+        body.get("projectId").cloned(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(crate::js::is_truthy)
+    .map(|id| id.as_str().unwrap_or_default().to_string())
+}
+
+/// `WorkflowRunAccess.assertMayRunWorkflow`'s first question: does the member hold a
+/// permission that runs workflows.
+fn assert_may_run(member: &AuthenticatedMember) -> Result<(), Response> {
+    if member.can_run_workflows || member.can_edit_workflows {
+        return Ok(());
     }
-    Ok(())
+    Err(json_err(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        WORKFLOW_RUN_REFUSED_MESSAGE,
+    ))
+}
+
+/// The workflow a route names, if it is in the member's project: CommonAPI's
+/// `assertResourceBelongsToProject` refuses one of another project and one that does not
+/// exist alike, so a route cannot tell which ids exist.
+async fn workflow_in_project(
+    state: &WorkflowState,
+    member: &AuthenticatedMember,
+    workflow_id: &str,
+) -> Result<WorkflowDefinition, Response> {
+    let workflow = state
+        .store
+        .get_workflow(workflow_id)
+        .await
+        .map_err(error_answer)?;
+    workflow
+        .filter(|wf| wf.project_id == member.project_id)
+        .ok_or_else(not_authorized_for_project)
+}
+
+fn not_authorized_for_project() -> Response {
+    json_err(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
+    )
+}
+
+/// A refusal from a store or the queue, answered as Node answers the exception it stands
+/// for (ExceptionCode): BadDataException 400, NotAuthorizedException 422,
+/// NotFoundException 404, TimeoutException 408, PayloadTooLargeException 413,
+/// ServiceUnavailableException 503, anything else 500.
+fn error_answer(error: WorkflowError) -> Response {
+    let status = match &error {
+        WorkflowError::BadData(_)
+        | WorkflowError::CyclicWorkflow(_)
+        | WorkflowError::PrivateRecordRefused(_) => StatusCode::BAD_REQUEST,
+        WorkflowError::NotAuthorized(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        WorkflowError::NotFound(_) => StatusCode::NOT_FOUND,
+        WorkflowError::Timeout(_) => StatusCode::REQUEST_TIMEOUT,
+        WorkflowError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        WorkflowError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        WorkflowError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    json_err(status, &error.to_string())
+}
+
+/// The answer of a handler written as `Result<Response, Response>`: its answer, or its
+/// refusal.
+fn answer(result: Result<Response, Response>) -> Response {
+    let (Ok(answer) | Err(answer)) = result;
+    answer
+}
+
+/// A run of `workflow_id` with `data`, and nothing else set.
+fn run_request(workflow_id: String, data: Value) -> ExecuteWorkflowRequest {
+    ExecuteWorkflowRequest {
+        workflow_id,
+        workflow_log_id: None,
+        data,
+        is_test_run: false,
+        is_dry_run: false,
+        call_chain: Vec::new(),
+        run_only_component_id: None,
+        pinned_step_outputs: BTreeMap::new(),
+        resume_state: None,
+        started_by_user_id: None,
+        caller_run_as: None,
+        timeout_ms: None,
+    }
+}
+
+/// Queues `request` to run now.
+async fn enqueue_run(
+    state: &WorkflowState,
+    request: ExecuteWorkflowRequest,
+) -> Result<(), Response> {
+    let job = QueuedWorkflowJob {
+        request,
+        delay_ms: 0,
+        idempotency_key: None,
+    };
+    state.queue.enqueue(job).await.map_err(error_answer)
+}
+
+/// `{ "status": "Scheduled" }`: a run was queued.
+fn scheduled() -> Response {
+    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
 }
 
 fn json_err(status: StatusCode, message: &str) -> Response {
@@ -290,24 +592,30 @@ fn json_err(status: StatusCode, message: &str) -> Response {
 async fn handle_update_workflow(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers) {
-        return resp;
-    }
+    answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers).await)
+}
 
-    let workflow = match state.store.get_workflow(&workflow_id).await {
-        Ok(wf) => wf,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-
+/// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first, then the
+/// answer says what was found: no workflow, no trigger, a trigger that is no component,
+/// or `Updated`.
+async fn update_workflow(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    verify_cluster_key(state, headers, raw_query)?;
+    let workflow = state
+        .store
+        .get_workflow(workflow_id)
+        .await
+        .map_err(error_answer)?;
     let Some(wf) = workflow else {
-        state.schedule_reconciler.lock().remove(&workflow_id);
-        return (
-            StatusCode::OK,
-            Json(json!({ "status": "Workflow not found" })),
-        )
-            .into_response();
+        state.schedule_reconciler.lock().remove(workflow_id);
+        return Ok(update_status("Workflow not found"));
     };
 
     // Reconcile `schedule` trigger cron (removes stale schedule if workflow is off/archived/changed).
@@ -324,245 +632,313 @@ async fn handle_update_workflow(
     state
         .schedule_reconciler
         .lock()
-        .insert(wf.id.clone(), active_cron.clone());
+        .insert(wf.id.clone(), active_cron);
 
-    (
-        StatusCode::OK,
-        Json(json!({
-            "status": "Updated",
-            "workflowId": wf.id,
-            "schedule": active_cron
-        })),
-    )
-        .into_response()
+    let Some(trigger_id) = wf.trigger_id.as_deref().filter(|id| !id.is_empty()) else {
+        return Ok(update_status("Trigger not found in workflow"));
+    };
+    if state.engine.registry.get(trigger_id).is_none() {
+        return Ok(update_status("Component not found"));
+    }
+    Ok(update_status("Updated"))
+}
+
+/// `{ "status": <status> }`, as the update route answers.
+fn update_status(status: &str) -> Response {
+    (StatusCode::OK, Json(json!({ "status": status }))).into_response()
 }
 
 // ============================================================================
 // 2. POST /workflow/manual/run/{workflowId} & /run-again/{workflowLogId}
 // ============================================================================
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ManualRunPayload {
-    #[serde(default)]
-    data: Value,
-    #[serde(default)]
-    is_dry_run: bool,
-}
-
 async fn handle_manual_run(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<ManualRunPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = assert_workflows_product_enabled(&state) {
-        return resp;
-    }
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    if !member.can_run_workflows {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to run this workflow.",
-        );
-    }
+    answer(
+        manual_run(
+            &state,
+            &workflow_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
+}
 
-    let wf = match state.store.get_workflow(&workflow_id).await {
-        Ok(Some(w)) if w.project_id == member.project_id => w,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+/// `ManualAPI.manuallyRunWorkflow`.
+async fn manual_run(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, true)?;
+    let member = assert_project_member(&request, raw_query, headers)?;
+    assert_may_run(&member)?;
+    let wf = workflow_in_project(state, &member, workflow_id).await?;
+    // `(req.body?.data as JSONObject) || {}`, and a dry run only when asked for with `true`.
+    // Not ported: resolveRunRecordValues, which looks up a record trigger's record when
+    // it is named by its number (INC-8), and failOnUnresolvedReferences, which
+    // ExecuteWorkflowRequest has no field for.
+    let data = request
+        .body
+        .get("data")
+        .filter(|data| crate::js::is_truthy(data));
+    let run = ExecuteWorkflowRequest {
+        is_dry_run: is_dry_run_asked(&request.body),
+        ..member_run(wf, member, data.cloned().unwrap_or(json!({})))?
     };
+    enqueue_run(state, run).await?;
+    Ok(scheduled())
+}
+
+/// `req.body?.isDryRun === true`.
+fn is_dry_run_asked(body: &Value) -> bool {
+    body.get("isDryRun") == Some(&Value::Bool(true))
+}
+
+/// `WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE` (Common/Types/Workflow/WorkflowRunAgain.ts).
+const WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE: &str = "This run cannot be run again, because what it started with was not kept. A test of one step, a run that started with too much to keep, and a run from before OneUptime kept these are not kept.";
+
+/// A run `member` starts of `wf` with `data`, past the gates of
+/// `QueueWorkflow.addWorkflowToQueue`: an archived workflow does not run, and one that is
+/// off runs as a test run - off pauses its trigger, not a person testing it.
+fn member_run(
+    wf: WorkflowDefinition,
+    member: AuthenticatedMember,
+    data: Value,
+) -> Result<ExecuteWorkflowRequest, Response> {
     if wf.is_archived {
-        return json_err(StatusCode::BAD_REQUEST, "Archived workflows cannot run.");
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
+        ));
     }
-
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: wf.id,
-                workflow_log_id: None,
-                data: payload.data,
-                is_test_run: true,
-                is_dry_run: payload.is_dry_run,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: Some(member.user_id),
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
-        .await
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-
-    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+    Ok(ExecuteWorkflowRequest {
+        is_test_run: !wf.is_enabled,
+        started_by_user_id: Some(member.user_id),
+        ..run_request(wf.id, data)
+    })
 }
 
 async fn handle_manual_run_again(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_log_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = assert_workflows_product_enabled(&state) {
-        return resp;
-    }
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    if !member.can_run_workflows {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to run this workflow.",
-        );
-    }
+    answer(
+        run_again(
+            &state,
+            &workflow_log_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
+}
 
-    let run = match state.store.get_log(&workflow_log_id).await {
-        Ok(Some(l)) if l.project_id == member.project_id => l,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow log not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: run.workflow_id,
-                workflow_log_id: None,
-                data: run.trigger_values,
-                is_test_run: true,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: Some(member.user_id),
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
+/// `ManualAPI.runAgain`: the run's project first, so a run of another project and one that
+/// does not exist are refused alike; then whether the member may run its workflow.
+async fn run_again(
+    state: &WorkflowState,
+    workflow_log_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, true)?;
+    let member = assert_project_member(&request, raw_query, headers)?;
+    let run = state
+        .store
+        .get_log(workflow_log_id)
         .await
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        .map_err(error_answer)?
+        .filter(|run| run.project_id == member.project_id)
+        .ok_or_else(not_authorized_for_project)?;
+    assert_may_run(&member)?;
+    let wf = workflow_in_project(state, &member, &run.workflow_id).await?;
+    // readTriggerValues: what a run started with is kept as an object, or not at all.
+    // (Node also refuses a run with no workflow, which a run here cannot be.)
+    if !run.trigger_values.is_object() {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            WORKFLOW_RUN_CANNOT_RUN_AGAIN_MESSAGE,
+        ));
     }
-
-    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+    enqueue_run(state, member_run(wf, member, run.trigger_values)?).await?;
+    Ok(scheduled())
 }
 
 // ============================================================================
 // 3. POST /workflow/run-step/{workflowId}, /step-samples, /run-records, GET /model-schema
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RunStepPayload {
-    component_id: String,
-    #[serde(default)]
-    pinned_step_outputs: BTreeMap<String, Value>,
-}
-
 async fn handle_run_step(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<RunStepPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = assert_workflows_product_enabled(&state) {
-        return resp;
-    }
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    if !member.can_run_workflows {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to run workflow steps.",
-        );
-    }
-    if payload.component_id.trim().is_empty() {
-        return json_err(StatusCode::BAD_REQUEST, "componentId is required.");
-    }
-    let wf = match state.store.get_workflow(&workflow_id).await {
-        Ok(Some(w)) if w.project_id == member.project_id => w,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: wf.id,
-                workflow_log_id: None,
-                data: json!({}),
-                is_test_run: true,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: Some(payload.component_id),
-                pinned_step_outputs: payload.pinned_step_outputs,
-                resume_state: None,
-                started_by_user_id: Some(member.user_id),
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
-        .await
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-
-    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+    answer(
+        run_step(
+            &state,
+            &workflow_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
 }
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct StepSamplesPayload {
-    #[serde(default)]
-    component_ids: Vec<String>,
+/// `RunStepAPI.runSingleStep`: the step is checked before the member.
+async fn run_step(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, true)?;
+    let Some(component_id) = request
+        .body
+        .get("componentId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return Err(json_err(StatusCode::BAD_REQUEST, "componentId is required"));
+    };
+    let member = assert_project_member(&request, raw_query, headers)?;
+    if !member.can_edit_workflows {
+        return Err(json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            WORKFLOW_STEP_RUN_REFUSED_MESSAGE,
+        ));
+    }
+    let wf = workflow_in_project(state, &member, workflow_id).await?;
+    let pinned_step_outputs = parse_pinned_step_outputs(request.body.get("pinnedStepOutputs"))?;
+    let step = ExecuteWorkflowRequest {
+        is_dry_run: is_dry_run_asked(&request.body),
+        run_only_component_id: Some(component_id.to_string()),
+        pinned_step_outputs,
+        ..member_run(wf, member, json!({}))?
+    };
+    enqueue_run(state, step).await?;
+    Ok(scheduled())
+}
+
+/// The most upstream steps a run of one step may pin (`parsePinnedStepOutputs`).
+const MAX_PINNED_STEPS: usize = 50;
+
+/// The longest the pinned outputs may be as JSON, in UTF-16 units.
+const MAX_PINNED_STEP_OUTPUTS_LENGTH: usize = 100 * 1024;
+
+/// The longest step id a pinned output may be keyed by.
+const MAX_STEP_ID_LENGTH: usize = 200;
+
+/// `RunStepAPI.parsePinnedStepOutputs`: the upstream steps' outputs a run of one step starts
+/// from, keyed by step id (trimmed), each an object - or `{ "returnValues": {...} }`, which
+/// is unwrapped - at most [`MAX_PINNED_STEPS`] of them and shorter than 100 KB as JSON.
+fn parse_pinned_step_outputs(value: Option<&Value>) -> Result<BTreeMap<String, Value>, Response> {
+    let raw = match value {
+        None | Some(Value::Null) => return Ok(BTreeMap::new()),
+        Some(Value::Object(raw)) => raw,
+        Some(_) => return Err(bad_request(
+            "Pinned step outputs must be a JSON object mapping step IDs to their return values.",
+        )),
+    };
+    if raw.len() > MAX_PINNED_STEPS {
+        return Err(bad_request(
+            "Pinned step outputs can include at most 50 upstream steps.",
+        ));
+    }
+    let serialized = crate::js::json_stringify(&Value::Object(raw.clone()));
+    if crate::js::utf16_len(&serialized) > MAX_PINNED_STEP_OUTPUTS_LENGTH {
+        return Err(bad_request(
+            "Pinned step outputs must be smaller than 100\u{a0}KB.",
+        ));
+    }
+    let mut normalized = BTreeMap::new();
+    for (step_id, entry) in raw {
+        let step_id = crate::js::js_trim(step_id);
+        if step_id.is_empty() || crate::js::utf16_len(step_id) > MAX_STEP_ID_LENGTH {
+            return Err(bad_request(
+                "Each key in pinnedStepOutputs must be a valid step ID.",
+            ));
+        }
+        let Some(entry) = entry.as_object() else {
+            return Err(bad_request(&format!(
+                "Pinned output for step \"{step_id}\" must be a JSON object."
+            )));
+        };
+        let output = match entry.get("returnValues") {
+            Some(Value::Object(return_values)) if entry.len() == 1 => return_values,
+            _ => entry,
+        };
+        normalized.insert(step_id.to_string(), Value::Object(output.clone()));
+    }
+    Ok(normalized)
+}
+
+fn bad_request(sentence: &str) -> Response {
+    json_err(StatusCode::BAD_REQUEST, sentence)
 }
 
 async fn handle_step_samples(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<StepSamplesPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
+    answer(
+        step_samples(
+            &state,
+            &workflow_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
+}
+
+/// `StepSamplesAPI.getStepSamples`, which is not behind the product switch.
+async fn step_samples(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, false)?;
+    validate_uuid(workflow_id)?;
+    let wanted = parse_component_ids(request.body.get("componentIds"))?;
+    let member = assert_project_member(&request, raw_query, headers)?;
     if !member.can_read_logs {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to read workflow logs.",
-        );
+        return Err(json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            STEP_SAMPLES_READ_REFUSED_MESSAGE,
+        ));
     }
-    let wf = match state.store.get_workflow(&workflow_id).await {
-        Ok(Some(w)) if w.project_id == member.project_id => w,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+    let wf = workflow_in_project(state, &member, workflow_id).await?;
+    let logs = state
+        .store
+        .list_logs_for_workflow(&wf.id, 10)
+        .await
+        .map_err(error_answer)?;
 
-    let logs = match state.store.list_logs_for_workflow(&wf.id, 10).await {
-        Ok(l) => l,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-
-    let wanted: BTreeSet<String> = payload.component_ids.into_iter().collect();
     let mut samples: BTreeMap<String, Value> = BTreeMap::new();
     for log in &logs {
         for entry in &log.step_trace {
@@ -575,8 +951,97 @@ async fn handle_step_samples(
         }
     }
 
-    (StatusCode::OK, Json(json!({ "samples": samples }))).into_response()
+    Ok((StatusCode::OK, Json(json!({ "samples": samples }))).into_response())
 }
+
+/// `ObjectID.validateUUID`: an id that is no UUID is refused, quoting at most 80 of its
+/// UTF-16 units (`refusedValue`).
+fn validate_uuid(id: &str) -> Result<(), Response> {
+    if is_uuid(id) {
+        return Ok(());
+    }
+    Err(bad_request(&format!(
+        "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+        refused_value(id)
+    )))
+}
+
+/// `ObjectID.isValidUUID`: 8-4-4-4-12 hex digits, in either case.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// The most of a refused value a refusal quotes (`MAX_REFUSED_VALUE_LENGTH`).
+const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+
+/// `refusedValue`: `text` when it is at most [`MAX_REFUSED_VALUE_LENGTH`] UTF-16 units,
+/// else that many (one fewer rather than half a surrogate pair) and `…`.
+fn refused_value(text: &str) -> String {
+    if crate::js::utf16_len(text) <= MAX_REFUSED_VALUE_LENGTH {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let kept: String = text
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_REFUSED_VALUE_LENGTH
+        })
+        .collect();
+    format!("{kept}\u{2026}")
+}
+
+/// The most steps one request for step samples names (`STEP_SAMPLES_MAX_COMPONENT_IDS`).
+const STEP_SAMPLES_MAX_COMPONENT_IDS: usize = 200;
+
+/// `StepSamplesAPI.parseComponentIds`: the steps asked for, each named once, in order.
+fn parse_component_ids(value: Option<&Value>) -> Result<Vec<String>, Response> {
+    const NOT_A_LIST: &str = "componentIds must be a list of step IDs.";
+    let ids = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(ids)) => ids,
+        Some(_) => return Err(bad_request(NOT_A_LIST)),
+    };
+    if ids.len() > STEP_SAMPLES_MAX_COMPONENT_IDS {
+        return Err(bad_request("componentIds can name at most 200 steps."));
+    }
+    let mut wanted: Vec<String> = Vec::new();
+    for id in ids {
+        let Some(id) = id.as_str().filter(|id| {
+            !crate::js::js_trim(id).is_empty() && crate::js::utf16_len(id) <= MAX_STEP_ID_LENGTH
+        }) else {
+            return Err(bad_request(NOT_A_LIST));
+        };
+        if !wanted.iter().any(|seen| seen == id) {
+            wanted.push(id.to_string());
+        }
+    }
+    Ok(wanted)
+}
+
+/// The longest search a run-record lookup takes (`RUN_RECORD_SEARCH_MAX_LENGTH`).
+const RUN_RECORD_SEARCH_MAX_LENGTH: usize = 200;
+
+/// `RunRecordsAPI.parseSearch`.
+fn parse_search(value: Option<&Value>) -> Result<String, Response> {
+    let search = match value {
+        None | Some(Value::Null) => return Ok(String::new()),
+        Some(Value::String(search)) => search,
+        Some(_) => return Err(bad_request("search must be text.")),
+    };
+    if crate::js::utf16_len(search) > RUN_RECORD_SEARCH_MAX_LENGTH {
+        return Err(bad_request("Type at most 200 characters."));
+    }
+    Ok(search.clone())
+}
+
+/// `RunRecordMessages.notARecordTrigger` (Common/Types/Workflow/RunRecord.ts).
+const NOT_A_RECORD_TRIGGER_MESSAGE: &str =
+    "This workflow's trigger doesn't run on a record, so there is nothing to look up.";
 
 fn redact_preview_secret_keys(val: &Value) -> Value {
     match val {
@@ -604,82 +1069,100 @@ fn redact_preview_secret_keys(val: &Value) -> Value {
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct RunRecordsPayload {
-    #[serde(default)]
-    search: String,
-}
-
 async fn handle_run_records(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<RunRecordsPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = assert_workflows_product_enabled(&state) {
-        return resp;
-    }
-    let member = match authenticate_member(&state, &headers) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    if !member.can_run_workflows {
-        return json_err(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to run this workflow.",
-        );
-    }
-    let wf = match state.store.get_workflow(&workflow_id).await {
-        Ok(Some(w)) if w.project_id == member.project_id => w,
-        Ok(_) => return json_err(StatusCode::NOT_FOUND, "Workflow not found."),
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    answer(
+        run_records(
+            &state,
+            &workflow_id,
+            raw_query.as_deref(),
+            &headers,
+            &raw_body,
+        )
+        .await,
+    )
+}
+
+/// `RunRecordsAPI.searchRunRecords`.
+async fn run_records(
+    state: &WorkflowState,
+    workflow_id: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let request = member_request(state, headers, raw_body, true)?;
+    validate_uuid(workflow_id)?;
+    let search = parse_search(request.body.get("search"))?;
+    let member = assert_project_member(&request, raw_query, headers)?;
+    assert_may_run(&member)?;
+    let wf = workflow_in_project(state, &member, workflow_id).await?;
+
+    let Some((table, _)) = wf.trigger_id.as_deref().and_then(record_trigger) else {
+        return Err(bad_request(NOT_A_RECORD_TRIGGER_MESSAGE));
     };
 
-    let trigger_id = wf.trigger_id.as_deref().unwrap_or("");
-    let Some(table) = resolve_table_for_trigger_id(trigger_id) else {
-        return (StatusCode::OK, Json(json!({ "records": [] }))).into_response();
-    };
-
-    let all = match state
+    let all = state
         .model_store
         .find_many(table.table_name, &member.project_id, &Map::new(), 50)
         .await
-    {
-        Ok(r) => r,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+        .map_err(error_answer)?;
 
-    let q = payload.search.trim().to_ascii_lowercase();
+    // Not ported: RunRecordSearch, which looks records up by number, ID or name with the
+    // member's own permissions and answers RunRecordOptions; this answers the project's
+    // records whose JSON holds the search.
+    let q = search.trim().to_ascii_lowercase();
     let filtered: Vec<Value> = all
         .into_iter()
-        .filter(|rec| {
-            if q.is_empty() {
-                return true;
-            }
-            rec.to_string().to_ascii_lowercase().contains(&q)
-        })
+        .filter(|rec| q.is_empty() || rec.to_string().to_ascii_lowercase().contains(&q))
         .collect();
 
-    (
+    Ok((
         StatusCode::OK,
         Json(json!({
             "tableName": table.table_name,
             "records": filtered
         })),
     )
-        .into_response()
+        .into_response())
 }
 
-fn resolve_table_for_trigger_id(trigger_id: &str) -> Option<&'static PgTableDescriptor> {
-    let model_prefix = trigger_id
-        .strip_suffix("-on-create-or-update")
-        .or_else(|| trigger_id.strip_suffix("-on-create"))
-        .or_else(|| trigger_id.strip_suffix("-on-update"))
-        .or_else(|| trigger_id.strip_suffix("-on-delete"))?;
-    pg_tables()
-        .iter()
-        .find(|t| pascal_case_to_dashes(t.table_name) == model_prefix)
+/// The record trigger events, the combined one first so its suffix is not read as
+/// `on-update`'s.
+const RECORD_TRIGGER_EVENTS: [&str; 4] =
+    ["on-create-or-update", "on-create", "on-update", "on-delete"];
+
+/// The table and event of a record trigger (`getRunRecordTrigger`): `<table>-<event>`, for
+/// a table whose `enableWorkflowOn` gives it that trigger.
+fn record_trigger(trigger_id: &str) -> Option<(&'static PgTableDescriptor, &'static str)> {
+    RECORD_TRIGGER_EVENTS.into_iter().find_map(|event| {
+        let model_id = trigger_id.strip_suffix(event)?.strip_suffix('-')?;
+        let table = find_model_table(model_id, event)?;
+        Some((table, event))
+    })
+}
+
+/// The table whose name in dashes is `model_id`, if it has the trigger `event`.
+fn find_model_table(model_id: &str, event: &str) -> Option<&'static PgTableDescriptor> {
+    pg_tables().iter().find(|table| {
+        pascal_case_to_dashes(table.table_name) == model_id && has_workflow_trigger(table, event)
+    })
+}
+
+/// Whether `table`'s `enableWorkflowOn` gives it the trigger for `event`: on-create-or-update
+/// takes both create and update (`hasCreateOrUpdateTrigger`).
+fn has_workflow_trigger(table: &PgTableDescriptor, event: &str) -> bool {
+    match event {
+        "on-create" => table.workflow_create,
+        "on-update" => table.workflow_update,
+        "on-delete" => table.workflow_delete,
+        _ => table.workflow_create && table.workflow_update,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -700,30 +1183,46 @@ struct ModelSchemaColumnDto {
 async fn handle_model_schema(
     State(state): State<Arc<WorkflowState>>,
     Path(table_name): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = authenticate_member(&state, &headers) {
-        return resp;
-    }
-    let Some(table) = find_pg_table(&table_name) else {
-        return json_err(
-            StatusCode::NOT_FOUND,
-            &format!("Model schema not found for table '{table_name}'."),
-        );
-    };
+    answer(model_schema(
+        &state,
+        &table_name,
+        raw_query.as_deref(),
+        &headers,
+    ))
+}
 
-    let access = query.get("access").map(String::as_str).unwrap_or("read");
-    let cols: Vec<ModelSchemaColumnDto> = table
+/// `ModelSchemaAPI.getModelSchema`, behind getUserMiddleware only: no member is needed,
+/// but a token that is no session's is refused.
+///
+/// Not ported: Node's column descriptors (`describeColumns`) - titles, descriptions,
+/// relations and their columns, linked records, defaults and examples, sorted by title -
+/// which ou-schema-ir does not hold. These are the columns as ou-schema-ir describes them,
+/// chosen by Node's access rule.
+fn model_schema(
+    state: &WorkflowState,
+    table_name: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    read_session(state, headers)?;
+    let Some(table) = find_pg_table(table_name) else {
+        return Err(bad_request(&format!(
+            "No model found for tableName: {table_name}"
+        )));
+    };
+    // parseAccess: write only when the query says exactly that.
+    let access = if express_query(raw_query).get("access") == Some(&json!("write")) {
+        "write"
+    } else {
+        "read"
+    };
+    let columns: Vec<ModelSchemaColumnDto> = table
         .columns()
         .iter()
-        .filter(|c| {
-            if access == "write" {
-                !c.create_permissions().is_empty() || !c.update_permissions().is_empty()
-            } else {
-                !c.read_permissions().is_empty()
-            }
-        })
+        .filter(|column| has_column_access(column, access))
         .map(|c| ModelSchemaColumnDto {
             id: c.name,
             sql_type: c.sql_type,
@@ -741,16 +1240,25 @@ async fn handle_model_schema(
         })
         .collect();
 
-    (
+    Ok((
         StatusCode::OK,
         Json(json!({
             "tableName": table.table_name,
-            "singularName": table.singular_name,
-            "pluralName": table.plural_name,
-            "columns": cols
+            "access": access,
+            "columns": columns
         })),
     )
-        .into_response()
+        .into_response())
+}
+
+/// `hasAccess`: write is a create or update permission; read is a read permission held by
+/// someone other than the current user alone.
+fn has_column_access(column: &PgColumnDescriptor, access: &str) -> bool {
+    if access == "write" {
+        return !column.create_permissions().is_empty() || !column.update_permissions().is_empty();
+    }
+    let readers = column.read_permissions();
+    !readers.is_empty() && !readers.iter().all(|reader| *reader == "CurrentUser")
 }
 
 // ============================================================================
@@ -772,94 +1280,71 @@ pub enum WebhookHandshakeAnswer {
 }
 
 /// Recognizes all 5 webhook verification handshakes (Azure Event Grid, Slack,
-/// Microsoft Graph, Okta, and CloudEvents `OPTIONS`) with strict token/hostname validation.
+/// Microsoft Graph, Okta, and CloudEvents `OPTIONS`) with strict token/hostname validation,
+/// as Node's `WebhookVerification.recognize` does: `query` is the request's query as
+/// [`express_query`] reads it, and `body` its body as the parsers left it.
 pub fn recognize_webhook_handshake(
     method: &Method,
     headers: &HeaderMap,
-    query: &HashMap<String, String>,
+    query: &Map<String, Value>,
     body: &Value,
-    raw_body_empty: bool,
 ) -> Option<WebhookHandshakeAnswer> {
     match *method {
-        Method::POST => {
-            // 1. Azure Event Grid SubscriptionValidation
-            if header_str(headers, "aeg-event-type") == Some("SubscriptionValidation") {
-                if let Some(arr) = body.as_array() {
-                    if arr.len() == 1 {
-                        let ev = &arr[0];
-                        if ev.get("eventType").and_then(Value::as_str)
-                            == Some("Microsoft.EventGrid.SubscriptionValidationEvent")
-                        {
-                            if let Some(code) = ev
-                                .get("data")
-                                .and_then(|d| d.get("validationCode"))
-                                .and_then(Value::as_str)
-                            {
-                                if is_opaque_verification_token(code) {
-                                    return Some(WebhookHandshakeAnswer::Json(
-                                        json!({ "validationResponse": code }),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. Slack Events API url_verification
-            if let Some(obj) = body.as_object() {
-                if obj.get("type").and_then(Value::as_str) == Some("url_verification") {
-                    if let Some(challenge) = obj.get("challenge").and_then(Value::as_str) {
-                        if is_opaque_verification_token(challenge) {
-                            return Some(WebhookHandshakeAnswer::Json(
-                                json!({ "challenge": challenge }),
-                            ));
-                        }
-                    }
-                }
-            }
-
-            // 3. Microsoft Graph ?validationToken=... with empty body
-            if raw_body_empty {
-                if let Some(token) = query.get("validationToken") {
-                    if is_text_verification_token(token) {
-                        return Some(WebhookHandshakeAnswer::Text(token.clone()));
-                    }
-                }
-            }
-            None
-        }
+        Method::POST => event_grid_validation(headers, body)
+            .or_else(|| slack_url_verification(body))
+            .or_else(|| graph_validation(query, body)),
         Method::GET => {
             // 4. Okta event hook verification
-            let challenge = header_str(headers, "x-okta-verification-challenge")?;
-            if is_opaque_verification_token(challenge) {
-                Some(WebhookHandshakeAnswer::Json(
-                    json!({ "verification": challenge }),
-                ))
-            } else {
-                None
-            }
+            let challenge = node_header_text(headers, "x-okta-verification-challenge")?;
+            is_opaque_verification_token(&challenge)
+                .then(|| WebhookHandshakeAnswer::Json(json!({ "verification": challenge })))
         }
         Method::OPTIONS => {
             // 5. CloudEvents webhook abuse protection (must NOT be a CORS preflight)
-            if header_str(headers, "access-control-request-method").is_some() {
-                return None;
-            }
-            let origin = header_str(headers, "webhook-request-origin")?;
-            if is_valid_hostname(origin) {
-                Some(WebhookHandshakeAnswer::CloudEvents {
-                    allowed_origin: origin.to_string(),
-                })
-            } else {
-                None
-            }
+            let preflight = node_header_text(headers, "access-control-request-method").is_some();
+            let origin =
+                node_header_text(headers, "webhook-request-origin").filter(|_| !preflight)?;
+            is_valid_hostname(&origin).then_some(WebhookHandshakeAnswer::CloudEvents {
+                allowed_origin: origin,
+            })
         }
         _ => None,
     }
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers.get(name)?.to_str().ok().map(str::trim)
+/// Azure Event Grid's SubscriptionValidation (the first handshake): one event, carrying its
+/// validation code.
+fn event_grid_validation(headers: &HeaderMap, body: &Value) -> Option<WebhookHandshakeAnswer> {
+    let kind = node_header_text(headers, "aeg-event-type")?;
+    let [event] = body.as_array()?.as_slice() else {
+        return None;
+    };
+    let is_validation = kind == "SubscriptionValidation"
+        && event.get("eventType").and_then(Value::as_str)
+            == Some("Microsoft.EventGrid.SubscriptionValidationEvent");
+    let code = event
+        .get("data")?
+        .get("validationCode")?
+        .as_str()
+        .filter(|_| is_validation)?;
+    is_opaque_verification_token(code)
+        .then(|| WebhookHandshakeAnswer::Json(json!({ "validationResponse": code })))
+}
+
+/// The Slack Events API's url_verification (the second handshake).
+fn slack_url_verification(body: &Value) -> Option<WebhookHandshakeAnswer> {
+    let challenge = body.get("challenge")?.as_str()?;
+    let is_verification = body.get("type").and_then(Value::as_str) == Some("url_verification");
+    (is_verification && is_opaque_verification_token(challenge))
+        .then(|| WebhookHandshakeAnswer::Json(json!({ "challenge": challenge })))
+}
+
+/// Microsoft Graph's `?validationToken=...` (the third handshake), with a body the parsers
+/// left empty. One value: a repeated parameter is read as a list, and is no token.
+fn graph_validation(query: &Map<String, Value>, body: &Value) -> Option<WebhookHandshakeAnswer> {
+    let token = query.get("validationToken")?.as_str()?;
+    (is_empty_parsed_body(body) && is_text_verification_token(token))
+        .then(|| WebhookHandshakeAnswer::Text(token.to_string()))
 }
 
 fn is_opaque_verification_token(s: &str) -> bool {
@@ -922,21 +1407,202 @@ fn is_valid_hostname(s: &str) -> bool {
     })
 }
 
+/// Whether a parsed body has nothing in it, as Node's `WebhookVerification.isEmpty` asks:
+/// none, empty text, or an object without a field.
+fn is_empty_parsed_body(body: &Value) -> bool {
+    match body {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+/// qs's `arrayLimit`: a name repeated more often is an object of its values by index.
+const QS_ARRAY_LIMIT: usize = 20;
+
+/// qs's `parameterLimit`: the parameters past it are not read.
+const QS_PARAMETER_LIMIT: usize = 1000;
+
+/// A request's query as Express 4's `req.query` holds it, which qs parses (qs 6.17,
+/// `allowPrototypes: true`): a repeated name is the list of its values, or past
+/// [`QS_ARRAY_LIMIT`] an object of them by index; a name with no `=` is `""`; `+` is a
+/// space; a part that is no percent-encoded UTF-8 is kept as it came; and the parts past
+/// [`QS_PARAMETER_LIMIT`] are not read.
+///
+/// Not ported: qs's bracket syntax (`a[b]=c`, `a[]=1`), which nests values in objects
+/// and lists. Such a name is kept as it is written.
+fn express_query(raw: Option<&str>) -> Map<String, Value> {
+    qs_parse(raw.unwrap_or_default(), QS_ARRAY_LIMIT)
+}
+
+/// qs's `parse` of `text` (see [`express_query`]) with the `arrayLimit` its caller sets.
+fn qs_parse(text: &str, array_limit: usize) -> Map<String, Value> {
+    let mut query = Map::new();
+    for part in text.split('&').take(QS_PARAMETER_LIMIT) {
+        // qs splits at the first "]=" when there is one, else at the first "=".
+        let split_at = part.find("]=").map(|at| at + 1).or_else(|| part.find('='));
+        let (name, value) = match split_at {
+            Some(at) => (qs_decode(&part[..at]), qs_decode(&part[at + 1..])),
+            None => (qs_decode(part), String::new()),
+        };
+        if name.is_empty() || name == "__proto__" {
+            continue;
+        }
+        let combined = match query.remove(&name) {
+            None => Value::String(value),
+            Some(Value::Object(mut by_index)) => {
+                by_index.insert(by_index.len().to_string(), Value::String(value));
+                Value::Object(by_index)
+            }
+            Some(Value::Array(mut values)) => {
+                values.push(Value::String(value));
+                if values.len() > array_limit {
+                    let by_index = values
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, value)| (index.to_string(), value));
+                    Value::Object(by_index.collect())
+                } else {
+                    Value::Array(values)
+                }
+            }
+            Some(first) => Value::Array(vec![first, Value::String(value)]),
+        };
+        query.insert(name, combined);
+    }
+    query
+}
+
+/// qs's decoder: `+` as a space, then `decodeURIComponent`, or the text as it was when
+/// that throws.
+fn qs_decode(text: &str) -> String {
+    let spaced = text.replace('+', " ");
+    decode_uri_component(&spaced).unwrap_or(spaced)
+}
+
+/// `decodeURIComponent`: nothing when it throws - a `%` not followed by two hex digits,
+/// or escapes that are no UTF-8.
+fn decode_uri_component(text: &str) -> Option<String> {
+    let raw = text.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    while at < raw.len() {
+        if raw[at] != b'%' {
+            bytes.push(raw[at]);
+            at += 1;
+            continue;
+        }
+        let hex = std::str::from_utf8(raw.get(at + 1..at + 3)?).ok()?;
+        bytes.push(u8::from_str_radix(hex, 16).ok()?);
+        at += 3;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// StartServer's answer to JSON that does not parse, or whose top level is no object or
+/// list (`REQUEST_BODY_REFUSAL_MESSAGES.invalidJson`, Server/Utils/RequestBodyRefusal.ts).
+const INVALID_JSON_BODY_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
+
+/// StartServer's answer to a form with more fields than its parser reads
+/// (`REQUEST_BODY_REFUSAL_MESSAGES.tooManyFields`).
+const TOO_MANY_FORM_FIELDS_MESSAGE: &str = "The form sent has more fields than OneUptime reads in one request, so this did not finish. Send fewer fields at once, or send the body as JSON.";
+
+/// A body a parser refused, answered as StartServer's error handler answers one: its
+/// status and `{ "error": <sentence> }`.
+fn body_refusal(status: StatusCode, sentence: &str) -> Response {
+    (status, Json(json!({ "error": sentence }))).into_response()
+}
+
+/// The request's media type: its `Content-Type` without parameters, lower-cased.
+fn media_type(headers: &HeaderMap) -> String {
+    let content_type = node_header_text(headers, "content-type").unwrap_or_default();
+    let media_type = content_type.split(';').next().unwrap_or_default();
+    media_type.trim().to_ascii_lowercase()
+}
+
+/// A request body as Node's parsers leave `req.body`: body-parser's strict JSON for
+/// `application/json`, its qs-parsed object for a form, and `{}` for any other type - or,
+/// where `reads_text` (the Webhook trigger's `WebhookRequestBody`), the JSON or else the
+/// text of a `text/plain` or `application/*+json` body.
+///
+/// Not ported: body-parser's charsets other than UTF-8 (read here as UTF-8), and the
+/// JSON value counts of `RequestBodyJson`, past which Node refuses JSON or keeps it as text.
+fn parse_request_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    reads_text: bool,
+) -> Result<Value, Response> {
+    let media_type = media_type(headers);
+    let text = String::from_utf8_lossy(raw);
+    if media_type == "application/json" {
+        return strict_json_body(&text);
+    }
+    if media_type == "application/x-www-form-urlencoded" {
+        return form_body(&text);
+    }
+    let is_text = media_type == "text/plain"
+        || (media_type.starts_with("application/") && media_type.ends_with("+json"));
+    if reads_text && is_text {
+        return Ok(webhook_text_body(&text));
+    }
+    Ok(json!({}))
+}
+
+/// body-parser's JSON in its strict mode: an empty body is `{}`, and anything but an
+/// object or a list at the top level is refused, as JSON that does not parse is.
+fn strict_json_body(text: &str) -> Result<Value, Response> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.is_empty() {
+        return Ok(json!({}));
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(value) if value.is_object() || value.is_array() => Ok(value),
+        _ => Err(body_refusal(
+            StatusCode::BAD_REQUEST,
+            INVALID_JSON_BODY_MESSAGE,
+        )),
+    }
+}
+
+/// body-parser 1.20's extended form parser: refused past [`QS_PARAMETER_LIMIT`]
+/// parameters, and otherwise qs with an `arrayLimit` of the parameter count (at least
+/// 100), which no repeated name passes.
+fn form_body(text: &str) -> Result<Value, Response> {
+    let parameters = text.matches('&').count() + 1;
+    if parameters > QS_PARAMETER_LIMIT {
+        return Err(body_refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            TOO_MANY_FORM_FIELDS_MESSAGE,
+        ));
+    }
+    Ok(Value::Object(qs_parse(text, parameters.max(100))))
+}
+
+/// `WebhookRequestBody.fromText`: the text without its byte order mark, `{}` when blank,
+/// and the JSON it holds when that is an object or a list (how Amazon SNS posts JSON as
+/// text/plain), else the text as it is.
+fn webhook_text_body(text: &str) -> Value {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if crate::js::js_trim(text).is_empty() {
+        return json!({});
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(value) if value.is_object() || value.is_array() => value,
+        _ => Value::String(text.to_string()),
+    }
+}
+
 async fn handle_public_webhook_trigger(
     State(state): State<Arc<WorkflowState>>,
     Path(secretkey): Path<String>,
     method: Method,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    RawQuery(raw_query): RawQuery,
     raw_body: Bytes,
 ) -> Response {
-    if secretkey.trim().is_empty() {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "Secret key is required to trigger workflow.",
-        );
-    }
-
+    // The route never matches an empty key, and a key of spaces is looked up as
+    // Node's `!secretKey` check lets it be: no workflow has it.
     let wf = match state.store.find_workflow_by_webhook_key(&secretkey).await {
         Ok(Some(w)) => w,
         Ok(None) => {
@@ -954,29 +1620,24 @@ async fn handle_public_webhook_trigger(
         .as_deref()
         .is_some_and(|tid| SIGNED_WEBHOOK_TRIGGER_IDS.contains(&tid))
     {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "This workflow uses a signed webhook trigger and must be called on its signed endpoint.",
-        );
+        return json_err(StatusCode::BAD_REQUEST, SIGNED_WEBHOOK_WORKFLOW_MESSAGE);
     }
 
-    let raw_body_empty = raw_body.is_empty() || raw_body.iter().all(u8::is_ascii_whitespace);
-    let parsed_body: Value = if raw_body_empty {
-        json!({})
-    } else if let Ok(v) = serde_json::from_slice::<Value>(&raw_body) {
-        v
-    } else {
-        Value::String(String::from_utf8_lossy(&raw_body).into_owned())
+    let parsed_body = match parse_request_body(&headers, &raw_body, true) {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
     };
 
-    if let Some(handshake) =
-        recognize_webhook_handshake(&method, &headers, &query, &parsed_body, raw_body_empty)
-    {
+    let query = express_query(raw_query.as_deref());
+    if let Some(handshake) = recognize_webhook_handshake(&method, &headers, &query, &parsed_body) {
         if wf.is_archived {
-            return json_err(StatusCode::BAD_REQUEST, "Workflow is archived.");
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
+            );
         }
         if !wf.is_enabled {
-            return json_err(StatusCode::BAD_REQUEST, "Workflow is turned off.");
+            return json_err(StatusCode::BAD_REQUEST, WORKFLOW_TURNED_OFF_MESSAGE);
         }
         return build_handshake_response(handshake);
     }
@@ -987,10 +1648,13 @@ async fn handle_public_webhook_trigger(
     }
 
     if wf.is_archived {
-        return json_err(StatusCode::BAD_REQUEST, "Workflow is archived.");
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            WORKFLOW_ARCHIVED_RUN_REFUSED_MESSAGE,
+        );
     }
     if !wf.is_enabled {
-        return json_err(StatusCode::BAD_REQUEST, "Workflow is turned off.");
+        return json_err(StatusCode::BAD_REQUEST, WORKFLOW_TURNED_OFF_MESSAGE);
     }
 
     // CRITICAL SECURITY INVARIANT: strip cluster-key headers before passing into workflow data!
@@ -1031,7 +1695,12 @@ async fn handle_public_webhook_trigger(
 
 fn build_handshake_response(answer: WebhookHandshakeAnswer) -> Response {
     let mut resp = match answer {
-        WebhookHandshakeAnswer::Json(v) => (StatusCode::OK, Json(v)).into_response(),
+        WebhookHandshakeAnswer::Json(v) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            v.to_string(),
+        )
+            .into_response(),
         WebhookHandshakeAnswer::Text(t) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -1040,9 +1709,10 @@ fn build_handshake_response(answer: WebhookHandshakeAnswer) -> Response {
             .into_response(),
         WebhookHandshakeAnswer::CloudEvents { allowed_origin } => {
             let mut r = StatusCode::OK.into_response();
-            if let Ok(v) = HeaderValue::from_str(&allowed_origin) {
-                r.headers_mut().insert("webhook-allowed-origin", v);
-            }
+            let origin = HeaderValue::from_str(&allowed_origin).ok();
+            r.headers_mut().extend(
+                origin.map(|origin| (HeaderName::from_static("webhook-allowed-origin"), origin)),
+            );
             r.headers_mut()
                 .insert("webhook-allowed-rate", HeaderValue::from_static("*"));
             r.headers_mut().insert(
@@ -1065,24 +1735,76 @@ fn build_handshake_response(answer: WebhookHandshakeAnswer) -> Response {
 // 5. POST /workflow/huntress-webhook/{secretkey} & /api/huntress/webhook/{secretkey}
 // ============================================================================
 
+/// Node's answer when no Huntress workflow has the address (`HUNTRESS_NO_WORKFLOW_MESSAGE`).
+const HUNTRESS_NO_WORKFLOW_MESSAGE: &str = "No Huntress workflow has this address.";
+
+/// `HUNTRESS_NO_SIGNING_SECRET_MESSAGE` (Server/Utils/Huntress/HuntressWebhookHandler.ts).
+const HUNTRESS_NO_SIGNING_SECRET_MESSAGE: &str = "A request arrived but was refused, because no signing secret is saved for this workflow yet. In Huntress, open the endpoint's menu (\u{22ef}), choose View Signing Secret, and save it in the workflow's Huntress trigger. Huntress sends the refused request again.";
+
+/// `HUNTRESS_WORKFLOW_OFF_MESSAGE`.
+const HUNTRESS_WORKFLOW_OFF_MESSAGE: &str = "A request arrived while this workflow is off, so it started nothing. Turn the workflow on: Huntress sends the request again.";
+
+/// `HUNTRESS_NO_BODY_MESSAGE`.
+const HUNTRESS_NO_BODY_MESSAGE: &str =
+    "The request has no JSON body. Huntress sends every event as JSON.";
+
+/// `HUNTRESS_BODY_TOO_LARGE_MESSAGE`.
+const HUNTRESS_BODY_TOO_LARGE_MESSAGE: &str =
+    "The request body is larger than any Huntress event, so it was refused.";
+
+/// `HUNTRESS_INVALID_JSON_MESSAGE`.
+const HUNTRESS_INVALID_JSON_MESSAGE: &str = "The request body is not valid JSON.";
+
+/// `HUNTRESS_DUPLICATE_MESSAGE`.
+const HUNTRESS_DUPLICATE_MESSAGE: &str =
+    "Received before. This event already started the workflow, so it starts nothing more.";
+
+/// `HUNTRESS_NOT_STARTED_MESSAGE`: a run that could not be queued for a reason Node does
+/// not put in words.
+const HUNTRESS_NOT_STARTED_MESSAGE: &str =
+    "The workflow could not be started. Huntress sends the event again.";
+
+/// The longest secret key Node looks a Huntress workflow up by (`MAX_KEY_LENGTH`).
+const HUNTRESS_MAX_KEY_LENGTH: usize = 500;
+
+/// Node's `HuntressWebhookHandler.handle`, for both Huntress addresses.
+///
+/// Not ported: Node parses the verified event (`parseHuntressWebhook`), answers an event
+/// that is no incident report, or one from an organization the trigger does not watch,
+/// without starting the run, and hands the run the trigger's delivery values
+/// (`getHuntressDeliveryValues`), adding `event` and `reportId` to its answers; here the
+/// run gets the verified JSON as it came. Node also records each request's outcome on the
+/// workflow (`lastWebhookRequestAt`, `lastWebhookError`), and remembers deliveries in
+/// Valkey for seven days, where this keeps them in memory.
 async fn handle_huntress_webhook(
     State(state): State<Arc<WorkflowState>>,
     Path(secretkey): Path<String>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    let wf = match state.store.find_workflow_by_webhook_key(&secretkey).await {
+    // Node's raw body is what StartServer's JSON parser keeps, and only that parser keeps
+    // one: it refuses JSON that does not parse before the handler runs.
+    let raw_text = String::from_utf8_lossy(&raw_body);
+    let raw_text = if media_type(&headers) == "application/json" {
+        if let Err(refusal) = strict_json_body(&raw_text) {
+            return refusal;
+        }
+        raw_text
+    } else {
+        Default::default()
+    };
+
+    let secret_key = crate::js::js_trim(&secretkey);
+    if secret_key.is_empty() || crate::js::utf16_len(secret_key) > HUNTRESS_MAX_KEY_LENGTH {
+        return json_err(StatusCode::NOT_FOUND, HUNTRESS_NO_WORKFLOW_MESSAGE);
+    }
+    let wf = match state.store.find_workflow_by_webhook_key(secret_key).await {
         Ok(Some(w))
             if !w.is_archived && w.trigger_id.as_deref() == Some("huntress-incident-report") =>
         {
             w
         }
-        Ok(_) => {
-            return json_err(
-                StatusCode::NOT_FOUND,
-                "No Huntress workflow has this address.",
-            )
-        }
+        Ok(_) => return json_err(StatusCode::NOT_FOUND, HUNTRESS_NO_WORKFLOW_MESSAGE),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
 
@@ -1091,92 +1813,58 @@ async fn handle_huntress_webhook(
         .as_deref()
         .filter(|s| !s.is_empty())
     else {
-        return json_err(
-            StatusCode::UNAUTHORIZED,
-            "No signing secret is saved for this workflow.",
-        );
+        return json_err(StatusCode::UNAUTHORIZED, HUNTRESS_NO_SIGNING_SECRET_MESSAGE);
     };
 
-    if raw_body.is_empty() {
-        return json_err(StatusCode::BAD_REQUEST, "The request has no JSON body.");
+    if raw_text.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, HUNTRESS_NO_BODY_MESSAGE);
     }
-    if raw_body.len() > HUNTRESS_MAX_BODY_BYTES {
+    if crate::js::utf16_len(&raw_text) > HUNTRESS_MAX_BODY_BYTES {
         return json_err(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "The request body is larger than any Huntress event.",
+            HUNTRESS_BODY_TOO_LARGE_MESSAGE,
         );
     }
 
-    // Verify raw body HMAC before parsing JSON! Supports Standard Webhooks / Svix
-    // (`webhook-id`/`svix-id`, `webhook-timestamp`/`svix-timestamp`, `webhook-signature`/`svix-signature`)
-    // AND direct `x-huntress-signature: sha256=<hex>`.
-    let now_secs = Utc::now().timestamp();
-    let svix_id = header_str(&headers, "webhook-id").or_else(|| header_str(&headers, "svix-id"));
-    let svix_ts = header_str(&headers, "webhook-timestamp")
-        .or_else(|| header_str(&headers, "svix-timestamp"));
-    let svix_sig = header_str(&headers, "webhook-signature")
-        .or_else(|| header_str(&headers, "svix-signature"));
-
-    let (verified, message_id) = match (svix_id, svix_ts, svix_sig) {
-        (Some(id), Some(ts), Some(sig)) => (
-            verify_standard_webhook(
-                signing_secret,
-                id,
-                ts,
-                sig,
-                &raw_body,
-                now_secs,
-                DEFAULT_TIMESTAMP_TOLERANCE_SECS,
-            ),
-            Some(id.to_string()),
-        ),
-        _ => {
-            let direct_sig = header_str(&headers, "x-huntress-signature")
-                .or_else(|| header_str(&headers, "x-hub-signature-256"))
-                .unwrap_or("");
-            (
-                verify_sha256_signature(signing_secret, &raw_body, direct_sig),
-                None,
-            )
-        }
+    // The signature is checked over the raw body, before it is parsed.
+    let message_id = match verify_huntress_signature(
+        signing_secret,
+        &headers,
+        &raw_text,
+        Utc::now().timestamp(),
+    ) {
+        Ok(message_id) => message_id,
+        Err(sentence) => return json_err(StatusCode::UNAUTHORIZED, sentence),
     };
 
-    if !verified {
-        return json_err(
-            StatusCode::UNAUTHORIZED,
-            "Huntress webhook signature verification failed.",
-        );
-    }
-
-    // Parse strictly from the verified raw bytes.
-    let body: Value = match serde_json::from_slice(&raw_body) {
-        Ok(v) => v,
-        Err(_) => {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "The request body is not valid JSON.",
-            );
-        }
+    // `JSON.parse(rawBody)`, which refuses the byte order mark the parser before it read past.
+    let Ok(body) = serde_json::from_str::<Value>(&raw_text) else {
+        return json_err(StatusCode::BAD_REQUEST, HUNTRESS_INVALID_JSON_MESSAGE);
     };
 
     if !wf.is_enabled {
         return json_err(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Workflow is off; Huntress will retry once enabled.",
+            HUNTRESS_WORKFLOW_OFF_MESSAGE,
         );
     }
 
-    // Deduplicate Svix retries by message ID.
-    if let Some(msg_id) = message_id {
-        let dedup_key = format!("{}:{msg_id}", wf.id);
-        let is_first = state.seen_huntress_deliveries.lock().insert(dedup_key);
-        if !is_first {
-            return (
-                StatusCode::OK,
-                Json(json!({ "received": true, "duplicate": true })),
-            )
-                .into_response();
-        }
+    // Each delivery starts the workflow once: Huntress sends again what it is not sure arrived.
+    let delivery_key = format!("{}:{message_id}", wf.id);
+    let is_first = state
+        .seen_huntress_deliveries
+        .lock()
+        .insert(delivery_key.clone());
+    if !is_first {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "received": true,
+                "duplicate": true,
+                "message": HUNTRESS_DUPLICATE_MESSAGE
+            })),
+        )
+            .into_response();
     }
 
     if let Err(e) = state
@@ -1201,7 +1889,13 @@ async fn handle_huntress_webhook(
         })
         .await
     {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+        // Forgotten, so the delivery Huntress sends again starts the run (forgetDelivery).
+        state.seen_huntress_deliveries.lock().remove(&delivery_key);
+        let sentence = match e {
+            WorkflowError::BadData(sentence) => sentence,
+            _ => HUNTRESS_NOT_STARTED_MESSAGE.to_string(),
+        };
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &sentence);
     }
 
     (
@@ -1211,137 +1905,257 @@ async fn handle_huntress_webhook(
         .into_response()
 }
 
+/// How far from now a Standard Webhooks signature may be dated
+/// (`STANDARD_WEBHOOK_TOLERANCE_IN_SECONDS`).
+const STANDARD_WEBHOOK_TOLERANCE_SECS: i64 = 5 * 60;
+
+/// The longest signature header Node reads (`MAX_HEADER_LENGTH`).
+const STANDARD_WEBHOOK_MAX_HEADER_LENGTH: usize = 4096;
+
+/// Node's `StandardWebhookSignature.verify` of a Huntress request
+/// (Server/Utils/Webhook/StandardWebhookSignature.ts): the id of the message it verified,
+/// or the sentence that says why it is refused. Standard Webhooks only: a request signed
+/// any other way - with no id and no timestamp, which could be replayed for ever - is a
+/// request with no signature.
+fn verify_huntress_signature(
+    secret: &str,
+    headers: &HeaderMap,
+    body: &str,
+    now_secs: i64,
+) -> Result<String, &'static str> {
+    let id = standard_webhook_header(headers, ["svix-id", "webhook-id"]);
+    let timestamp = standard_webhook_header(headers, ["svix-timestamp", "webhook-timestamp"]);
+    let signature = standard_webhook_header(headers, ["svix-signature", "webhook-signature"]);
+    let (Some(id), Some(timestamp), Some(signature)) = (id, timestamp, signature) else {
+        return Err("The request has no webhook signature. Its svix-id, svix-timestamp and svix-signature headers are missing.");
+    };
+    // TIMESTAMP_PATTERN: /^[0-9]{1,15}$/, which any i64 holds.
+    if timestamp.len() > 15 || !timestamp.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("The request's signature timestamp is not a number of seconds.");
+    }
+    let signed_at: i64 = timestamp.parse().unwrap_or_default();
+    if (now_secs - signed_at).abs() > STANDARD_WEBHOOK_TOLERANCE_SECS {
+        return Err("The request was signed more than five minutes from now. Check that this server's clock is right; a replayed request is refused this way too.");
+    }
+    let Some(key) = decode_standard_webhook_secret(secret) else {
+        return Err("The saved signing secret is not a valid webhook secret.");
+    };
+    let expected = {
+        use base64::Engine as _;
+        let message = format!("{id}.{timestamp}.{body}");
+        base64::engine::general_purpose::STANDARD.encode(hmac_sha256(&key, message.as_bytes()))
+    };
+    for part in signature.split(' ') {
+        if let Some(("v1", presented)) = part.split_once(',') {
+            if presented.len() == expected.len()
+                && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
+            {
+                return Ok(id);
+            }
+        }
+    }
+    Err("The request's signature does not match the signing secret. Copy the endpoint's signing secret from Huntress again.")
+}
+
+/// Node's `readHeader`: the first of `names` the request sent, trimmed, that is not empty
+/// and not longer than [`STANDARD_WEBHOOK_MAX_HEADER_LENGTH`].
+fn standard_webhook_header(headers: &HeaderMap, names: [&str; 2]) -> Option<String> {
+    names.iter().find_map(|name| {
+        node_header_text(headers, name).filter(|text| {
+            !text.is_empty() && crate::js::utf16_len(text) <= STANDARD_WEBHOOK_MAX_HEADER_LENGTH
+        })
+    })
+}
+
+/// Node's `StandardWebhookSignature.decodeSecret`: the secret without its `whsec_`
+/// prefix, matching `/^[A-Za-z0-9+/]+={0,2}$/` within 1,024 characters, read as
+/// `Buffer.from(text, "base64")` reads it (padding optional, spare bits dropped), and
+/// 16 to 512 bytes long.
+fn decode_standard_webhook_secret(secret: &str) -> Option<Vec<u8>> {
+    let trimmed = crate::js::js_trim(secret);
+    let encoded = trimmed.strip_prefix("whsec_").unwrap_or(trimmed);
+    let digits = encoded.trim_end_matches('=');
+    let is_base64 = !digits.is_empty()
+        && encoded.len() - digits.len() <= 2
+        && encoded.len() <= 1024
+        && digits
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+    if !is_base64 {
+        return None;
+    }
+    let mut key = Vec::with_capacity(digits.len() * 3 / 4);
+    let (mut bits, mut bit_count) = (0u32, 0u32);
+    for digit in digits.bytes() {
+        let sextet = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        bits = (bits << 6) | u32::from(sextet);
+        bit_count += 6;
+        if bit_count >= 8 {
+            bit_count -= 8;
+            key.push((bits >> bit_count) as u8);
+            bits &= (1 << bit_count) - 1;
+        }
+    }
+    (16..=512).contains(&key.len()).then_some(key)
+}
+
+/// HMAC-SHA256 of `message` under `key` (any key length is one HMAC takes).
+fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
+    Hmac::<Sha256>::new_from_slice(key)
+        .map(|mut mac| {
+            mac.update(message);
+            mac.finalize().into_bytes().to_vec()
+        })
+        .unwrap_or_default()
+}
+
 // ============================================================================
 // 6. POST /workflow/incoming-email/trigger [cluster-key]
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IncomingEmailPayload {
-    secret_key: String,
-    email: Value,
+async fn handle_incoming_email_delivery(
+    State(state): State<Arc<WorkflowState>>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    answer(deliver_email(&state, raw_query.as_deref(), &headers, &raw_body).await)
 }
 
-async fn handle_incoming_email_trigger(
-    State(state): State<Arc<WorkflowState>>,
-    headers: HeaderMap,
-    Json(payload): Json<IncomingEmailPayload>,
-) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers) {
-        return resp;
-    }
+/// `{ "status": <IncomingEmailTriggerDeliveryStatus> }`.
+fn delivery_status(status: &str) -> Response {
+    (StatusCode::OK, Json(json!({ "status": status }))).into_response()
+}
 
-    let key = payload.secret_key.trim().to_ascii_lowercase();
-    let wf = match state.store.find_workflow_by_incoming_email_key(&key).await {
-        Ok(Some(w)) => w,
-        Ok(None) => {
-            return (StatusCode::OK, Json(json!({ "status": "NoWorkflow" }))).into_response()
-        }
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+/// `IncomingEmailWorkflowTrigger.deliverEmail`, at `INCOMING_EMAIL_TRIGGER_DELIVERY_PATH`:
+/// an address that cannot be a workflow's is no workflow, before the email is asked for.
+///
+/// Not ported: the run's values are the email as it came, where Node's are
+/// `IncomingEmailTrigger.getReturnValues` (its fields, normalized) with
+/// MonitorPayloadRedaction's redactions; here only the address's key is masked.
+async fn deliver_email(
+    state: &WorkflowState,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let body = parse_request_body(headers, raw_body, false)?;
+    verify_cluster_key(state, headers, raw_query)?;
+    let secret_key = match body.get("secretKey") {
+        Some(Value::String(key)) => crate::js::js_trim(key).to_lowercase(),
+        _ => String::new(),
     };
-
+    if !is_uuid(&secret_key) {
+        return Ok(delivery_status("NoWorkflow"));
+    }
+    let Some(email) = body.get("email").filter(|email| email.is_object()) else {
+        return Err(bad_request("The email to deliver is missing."));
+    };
+    let workflow = state
+        .store
+        .find_workflow_by_incoming_email_key(&secret_key)
+        .await
+        .map_err(error_answer)?;
+    let Some(wf) = workflow else {
+        return Ok(delivery_status("NoWorkflow"));
+    };
     if wf.trigger_id.as_deref() != Some("incoming-email") {
-        return (
-            StatusCode::OK,
-            Json(json!({ "status": "NotIncomingEmailTrigger" })),
-        )
-            .into_response();
+        return Ok(delivery_status("NotIncomingEmailTrigger"));
     }
     if wf.is_archived {
-        return (
-            StatusCode::OK,
-            Json(json!({ "status": "WorkflowArchived" })),
-        )
-            .into_response();
+        return Ok(delivery_status("WorkflowArchived"));
     }
     if !wf.is_enabled {
-        return (
-            StatusCode::OK,
-            Json(json!({ "status": "WorkflowDisabled" })),
-        )
-            .into_response();
+        return Ok(delivery_status("WorkflowDisabled"));
     }
 
-    // Mask the bearer email secret key everywhere inside the delivered payload.
-    let masked = crate::redaction::redact_secrets_from_json(&payload.email, &[key]);
-
-    if let Err(e) = state
-        .queue
-        .enqueue(QueuedWorkflowJob {
-            request: ExecuteWorkflowRequest {
-                workflow_id: wf.id,
-                workflow_log_id: None,
-                data: masked,
-                is_test_run: false,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: None,
-                caller_run_as: None,
-                timeout_ms: None,
-            },
-            delay_ms: 0,
-            idempotency_key: None,
-        })
-        .await
-    {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
-
-    (StatusCode::OK, Json(json!({ "status": "Scheduled" }))).into_response()
+    // The address's key is masked everywhere in what the run is handed.
+    let masked = crate::redaction::redact_secrets_from_json(email, &[secret_key]);
+    enqueue_run(state, run_request(wf.id, masked)).await?;
+    Ok(delivery_status("Scheduled"))
 }
 
 // ============================================================================
 // 7. POST /workflow/model/{projectId}/{modelId}/{type} [cluster-key]
 // ============================================================================
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ModelTriggerPayload {
-    #[serde(default)]
-    data: Map<String, Value>,
-    #[serde(default)]
-    is_part_of_create: bool,
+/// A record event as its route names it: `/workflow/model/<projectId>/<model>/<event>`.
+struct RecordEvent {
+    project_id: String,
+    model_id: String,
+    event: String,
 }
 
 async fn handle_model_trigger(
     State(state): State<Arc<WorkflowState>>,
-    Path((project_id, model_id, event_type)): Path<(String, String, String)>,
+    Path((project_id, model_id, event)): Path<(String, String, String)>,
+    OriginalUri(uri): OriginalUri,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<ModelTriggerPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers) {
-        return resp;
-    }
-
-    if !matches!(event_type.as_str(), "on-create" | "on-update" | "on-delete") {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            &format!("Unsupported model event type '{event_type}'."),
-        );
-    }
-
-    let Some(table) = pg_tables()
-        .iter()
-        .find(|t| pascal_case_to_dashes(t.table_name) == model_id)
-    else {
-        return json_err(
-            StatusCode::NOT_FOUND,
-            &format!("Unknown model '{model_id}'."),
-        );
+    let record_event = RecordEvent {
+        project_id,
+        model_id,
+        event,
     };
+    let uri = uri.to_string();
+    let triggered = model_trigger(
+        &state,
+        &record_event,
+        &uri,
+        raw_query.as_deref(),
+        &headers,
+        &raw_body,
+    );
+    answer(triggered.await)
+}
 
-    // CRITICAL SECURITY INVARIANT (#8914): Refuse private incidents, alerts, episodes,
-    // and anything belonging to one BEFORE fanning out to project-admin workflows!
-    let record_is_private_flag = payload
-        .data
-        .get("isPrivate")
+/// `OnTriggerBaseModel.init` and `initTrigger`. Node has a route for each table and event
+/// whose `enableWorkflowOn` gives it the trigger, and none for anything else, which its
+/// default route answers before any cluster key is asked for. It answers `Triggered`
+/// before it starts the runs, so a run that could not be started is only logged.
+///
+/// Unlike Node, a private incident, alert or episode - or a record of one - is refused
+/// here with a 403 before any workflow is asked about (#8914): Node leaves that to the
+/// service that reports the event and to the trigger step itself.
+async fn model_trigger(
+    state: &WorkflowState,
+    record_event: &RecordEvent,
+    uri: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let body = parse_request_body(headers, raw_body, false)?;
+    let event = record_event.event.as_str();
+    let table = match event {
+        "on-create" | "on-update" | "on-delete" => find_model_table(&record_event.model_id, event),
+        _ => None,
+    };
+    let Some(table) = table else {
+        return Err(json_err(
+            StatusCode::NOT_FOUND,
+            &format!("Page not found - {uri}"),
+        ));
+    };
+    verify_cluster_key(state, headers, raw_query)?;
+
+    let data = body.get("data");
+    let record_is_private_flag = data
+        .and_then(|data| data.get("isPrivate"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let record_id = payload.data.get("_id").and_then(Value::as_str);
-    let record_is_private_in_store = match record_id {
+    let record_is_private_in_store = match data
+        .and_then(|data| data.get("_id"))
+        .and_then(Value::as_str)
+    {
         Some(id) => {
             state
                 .model_store
@@ -1353,148 +2167,224 @@ async fn handle_model_trigger(
     if (record_is_private_flag && PRIVATE_RECORD_TABLES.contains(&table.table_name))
         || record_is_private_in_store
     {
-        return json_err(
+        return Err(json_err(
             StatusCode::FORBIDDEN,
             &workflow_private_record_refusal(table.singular_name),
-        );
+        ));
     }
 
-    // Fan out to both the specific trigger AND `{modelId}-on-create-or-update` on create/update.
-    let primary_trigger = format!("{model_id}-{event_type}");
-    let create_or_update_trigger = format!("{model_id}-on-create-or-update");
-    let mut trigger_ids = vec![primary_trigger];
-    let supports_cou = table.workflow_create
-        && table.workflow_update
-        && matches!(event_type.as_str(), "on-create" | "on-update");
-    if supports_cou {
-        trigger_ids.push(create_or_update_trigger.clone());
-    }
-
-    let workflows = match state
-        .store
-        .find_workflows_by_triggers(&project_id, &trigger_ids)
-        .await
-    {
-        Ok(w) => w,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let delivery = RecordDelivery {
+        create_or_update_trigger: (event != "on-delete"
+            && has_workflow_trigger(table, "on-create-or-update"))
+        .then(|| format!("{}-on-create-or-update", record_event.model_id)),
+        data,
+        is_part_of_create: body.get("isPartOfCreate") == Some(&Value::Bool(true)),
+        table,
     };
-
-    let mut triggered_count = 0usize;
-    for wf in workflows {
-        let is_cou =
-            supports_cou && wf.trigger_id.as_deref() == Some(create_or_update_trigger.as_str());
-        // Skip internal create-side updates for `on-create-or-update`.
-        if is_cou && event_type == "on-update" && payload.is_part_of_create {
-            continue;
-        }
-        // Filter `on-update` by watched `listen-on` columns & custom fields.
-        if event_type == "on-update" && !is_update_watched(&wf, &payload.data) {
-            continue;
-        }
-
-        let mut rv = Map::new();
-        rv.insert("data".to_string(), Value::Object(payload.data.clone()));
-        if is_cou {
-            rv.insert(
-                "what-happened".to_string(),
-                Value::String(if event_type == "on-create" {
-                    "created".to_string()
-                } else {
-                    "updated".to_string()
-                }),
-            );
-        }
-
-        if let Err(e) = state
-            .queue
-            .enqueue(QueuedWorkflowJob {
-                request: ExecuteWorkflowRequest {
-                    workflow_id: wf.id,
-                    workflow_log_id: None,
-                    data: Value::Object(rv),
-                    is_test_run: false,
-                    is_dry_run: false,
-                    call_chain: Vec::new(),
-                    run_only_component_id: None,
-                    pinned_step_outputs: BTreeMap::new(),
-                    resume_state: None,
-                    started_by_user_id: None,
-                    caller_run_as: None,
-                    timeout_ms: None,
-                },
-                delay_ms: 0,
-                idempotency_key: None,
-            })
-            .await
-        {
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-        }
-        triggered_count += 1;
-    }
-
-    (
-        StatusCode::OK,
-        Json(json!({
-            "status": "Triggered",
-            "triggeredCount": triggered_count
-        })),
-    )
-        .into_response()
+    start_record_runs(state, record_event, &delivery).await;
+    Ok((StatusCode::OK, Json(json!({ "status": "Triggered" }))).into_response())
 }
 
-fn is_update_watched(wf: &WorkflowDefinition, request_data: &Map<String, Value>) -> bool {
-    let misc = request_data.get("miscData").and_then(Value::as_object);
-    let heard_unwatched = misc
-        .and_then(|m| m.get("heardOnlyWhereWatched"))
-        .and_then(Value::as_bool)
-        != Some(true);
+/// What a record event hands the workflows it starts.
+struct RecordDelivery<'a> {
+    /// The table's `on-create-or-update` trigger, when it has one and the event is a
+    /// create or an update.
+    create_or_update_trigger: Option<String>,
+    /// `req.body.data`, as it came.
+    data: Option<&'a Value>,
+    /// `req.body.isPartOfCreate === true`: an update made while creating the record.
+    is_part_of_create: bool,
+    table: &'static PgTableDescriptor,
+}
 
-    let Some(listen_on_val) = wf.trigger_arguments.get("listen-on") else {
+/// The rest of `initTrigger`: every enabled workflow of the project on the event's trigger
+/// (or the table's create-or-update one) is started with `{ data }` - and `what-happened`
+/// for create-or-update - except a create-or-update workflow on an update made while
+/// creating, and an update its `listen-on` does not watch. Each run is queued even when
+/// another fails, as `Promise.all` starts them all; failures are logged.
+async fn start_record_runs(
+    state: &WorkflowState,
+    record_event: &RecordEvent,
+    delivery: &RecordDelivery<'_>,
+) {
+    let event = record_event.event.as_str();
+    let mut trigger_ids = vec![format!("{}-{event}", record_event.model_id)];
+    trigger_ids.extend(delivery.create_or_update_trigger.clone());
+    let workflows = match state
+        .store
+        .find_workflows_by_triggers(&record_event.project_id, &trigger_ids)
+        .await
+    {
+        Ok(workflows) => workflows,
+        Err(error) => {
+            tracing::error!(project_id = %record_event.project_id, %error, "Could not find the workflows a record event starts");
+            return;
+        }
+    };
+    for wf in workflows {
+        let is_create_or_update = delivery.create_or_update_trigger.is_some()
+            && wf.trigger_id == delivery.create_or_update_trigger;
+        if is_create_or_update && event == "on-update" && delivery.is_part_of_create {
+            continue;
+        }
+        if event == "on-update" && !is_update_watched(&wf, delivery.data, delivery.table) {
+            continue;
+        }
+        let mut values = Map::new();
+        if let Some(data) = delivery.data {
+            values.insert("data".to_string(), data.clone());
+        }
+        if is_create_or_update {
+            let what_happened = if event == "on-create" {
+                "created"
+            } else {
+                "updated"
+            };
+            values.insert("what-happened".to_string(), Value::from(what_happened));
+        }
+        let workflow_id = wf.id.clone();
+        if let Err(refusal) = enqueue_run(state, run_request(wf.id, Value::Object(values))).await {
+            tracing::error!(%workflow_id, status = %refusal.status(), "Could not start a workflow on a record event");
+        }
+    }
+}
+
+/// `OnTriggerBaseModel.isUpdateWatched`: whether an update is one the workflow listens for.
+/// An update is heard unless the service reported it as heard only where watched
+/// (`heardOnlyWhereWatched`), when the trigger names no columns or the update names no
+/// changes; otherwise it is heard when a column the trigger watches changed.
+fn is_update_watched(
+    wf: &WorkflowDefinition,
+    data: Option<&Value>,
+    table: &PgTableDescriptor,
+) -> bool {
+    // `requestData?.miscData || {}`
+    let misc = data
+        .and_then(|data| data.get("miscData"))
+        .filter(|misc| crate::js::is_truthy(misc))
+        .cloned()
+        .unwrap_or(json!({}));
+    let heard_unwatched = misc.get("heardOnlyWhereWatched") != Some(&Value::Bool(true));
+    let listen_on = wf.trigger_arguments.get("listen-on");
+    let Some(listen_on) = listen_on.filter(|listen_on| crate::js::is_truthy(listen_on)) else {
         return heard_unwatched;
     };
-    let listen_on_map = match listen_on_val {
-        Value::Object(m) => m.clone(),
-        Value::String(s) => match serde_json::from_str::<Map<String, Value>>(s) {
-            Ok(m) => m,
+    if js_object_keys(listen_on).is_empty() || js_object_keys(&misc).is_empty() {
+        return heard_unwatched;
+    }
+    let listen_on = match listen_on {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(parsed) => parsed,
             Err(_) => return false,
         },
-        _ => return heard_unwatched,
+        other => other.clone(),
     };
-
-    let watched_keys: Vec<&str> = listen_on_map
-        .iter()
-        .filter(|(_, v)| v == &&Value::Bool(true) || v.as_str() == Some("true"))
-        .map(|(k, _)| k.as_str())
-        .collect();
-    if watched_keys.is_empty() {
+    let updated: Vec<String> = misc
+        .get("updatedFields")
+        .filter(|fields| crate::js::is_truthy(fields))
+        .map(js_object_keys)
+        .unwrap_or_default();
+    if updated.is_empty() {
         return heard_unwatched;
     }
+    watched_columns(&listen_on, table).iter().any(|column| {
+        updated.contains(column) || is_watched_custom_field_updated(column, &updated, &misc)
+    })
+}
 
-    let Some(updated_fields) = misc
-        .and_then(|m| m.get("updatedFields"))
-        .and_then(Value::as_object)
-    else {
-        return heard_unwatched;
-    };
-    if updated_fields.is_empty() {
-        return heard_unwatched;
-    }
-
-    for key in watched_keys {
-        if updated_fields.contains_key(key) {
-            return true;
-        }
-        // Custom fields watched as `customFields.<name>`
-        if let Some(cf_name) = key.strip_prefix("customFields.") {
-            if updated_fields.contains_key("customFields") {
-                let changed_cf = misc
-                    .and_then(|m| m.get("updatedCustomFields"))
-                    .and_then(Value::as_array);
-                if changed_cf.is_none_or(|arr| arr.iter().any(|v| v.as_str() == Some(cf_name))) {
-                    return true;
-                }
+/// `getWatchedColumns` (Common/Types/Workflow/WatchedFields.ts): every key `listen-on`
+/// names - whatever its value - and, for a relation, the column holding its id, each once.
+fn watched_columns(listen_on: &Value, table: &PgTableDescriptor) -> Vec<String> {
+    let mut watched: Vec<String> = Vec::new();
+    for key in js_object_keys(listen_on) {
+        let id_column = table
+            .relations()
+            .iter()
+            .find(|relation| {
+                relation.property_name == key && relation.relation_type == "many-to-one"
+            })
+            .and_then(|relation| relation.join_column);
+        for column in std::iter::once(key.as_str()).chain(id_column) {
+            if !watched.iter().any(|seen| seen == column) {
+                watched.push(column.to_string());
             }
         }
     }
-    false
+    watched
+}
+
+/// `isWatchedCustomFieldUpdated`: a watched `customFields.<name>` changed when the custom
+/// fields did and the update names it among `updatedCustomFields` - or names no such list.
+fn is_watched_custom_field_updated(column: &str, updated: &[String], misc: &Value) -> bool {
+    let Some(name) = column
+        .strip_prefix("customFields.")
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    if !updated.iter().any(|field| field == "customFields") {
+        return false;
+    }
+    match misc.get("updatedCustomFields") {
+        Some(Value::Array(changed)) => changed.iter().any(|field| field.as_str() == Some(name)),
+        _ => true,
+    }
+}
+
+/// `Object.keys(value)`: an object's keys, the indices of a list or of a string's UTF-16
+/// units, and none for anything else.
+fn js_object_keys(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::Array(items) => (0..items.len()).map(|at| at.to_string()).collect(),
+        Value::String(text) => (0..crate::js::utf16_len(text))
+            .map(|at| at.to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Response.sendErrorResponse answers each exception with its ExceptionCode.
+    #[test]
+    fn store_and_queue_refusals_are_answered_with_nodes_statuses() {
+        let cases = [
+            (WorkflowError::BadData("a".into()), StatusCode::BAD_REQUEST),
+            (
+                WorkflowError::CyclicWorkflow("a".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                WorkflowError::PrivateRecordRefused("a".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                WorkflowError::NotAuthorized("a".into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (WorkflowError::NotFound("a".into()), StatusCode::NOT_FOUND),
+            (
+                WorkflowError::Timeout("a".into()),
+                StatusCode::REQUEST_TIMEOUT,
+            ),
+            (
+                WorkflowError::PayloadTooLarge("a".into()),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                WorkflowError::ServiceUnavailable("a".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                WorkflowError::Internal("a".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (error, status) in cases {
+            assert_eq!(error_answer(error).status(), status);
+        }
+    }
 }

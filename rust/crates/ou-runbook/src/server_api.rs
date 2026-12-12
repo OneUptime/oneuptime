@@ -4,8 +4,8 @@
 //! Resource AI Agent Ingress (`/resource-ai-agent-ingest/*`).
 
 use crate::engine::{
-    EngineError, ManualStepAction, RunbookExecutionEngine, RunnerConnectionStatus,
-    StartRunbookRequest,
+    EngineError, ManualStepAction, RunbookExecutionEngine, RunbookExecutionStatus,
+    RunnerConnectionStatus, StartRunbookRequest,
 };
 use crate::governance::{
     generate_webhook_secret_key, is_webhook_secret_key_shape, validate_runbook_inputs,
@@ -14,8 +14,8 @@ use crate::governance::{
 };
 use axum::{
     body::Bytes,
-    extract::{Path, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    extract::{ConnectInfo, FromRequestParts, Path, State},
+    http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Json, Router,
@@ -26,6 +26,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -45,8 +46,33 @@ pub const DEFAULT_WRONG_KEY_MAX_ATTEMPTS: usize = 5;
 pub const DEFAULT_WRONG_KEY_LOCKOUT_SECS: i64 = 300;
 /// Maximum bounded diagnostic log lines uploaded by a global Runner heartbeat.
 pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
+/// How long an online AI agent may send nothing before another registration
+/// takes its place, as a refused registration tells it (Node's
+/// `KUBERNETES_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS` and
+/// `RESOURCE_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS`).
+const AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS: u64 = 40;
+/// Reverse proxies assumed in front of the server (Node's `TRUSTED_PROXY_HOPS` default).
+pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
+/// Longest text read as an address (Node's `MAX_IP_CANDIDATE_LENGTH`, ClientIp.ts).
+const MAX_IP_CANDIDATE_LENGTH: usize = 64;
 /// Default `Retry-After` seconds when registration is refused due to live previous instance or AI agent.
 pub const REGISTRATION_REFUSAL_RETRY_AFTER_SECS: u64 = 30;
+
+/// What an operator route answers a caller with no credentials (Node's
+/// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+/// What a refused start says (Node's `RUNBOOK_RUN_REFUSED_MESSAGE`).
+const RUNBOOK_RUN_REFUSED_MESSAGE: &str =
+    "You do not have permission to start runbook executions in this project.";
+/// What a refused complete, skip or cancel says (`RUNBOOK_ADVANCE_REFUSED_MESSAGE`).
+const RUNBOOK_ADVANCE_REFUSED_MESSAGE: &str =
+    "You do not have permission to change runbook executions in this project.";
+/// What a refused read or reset of a webhook URL says (`RunbookTriggerAccess`).
+const RUNBOOK_WEBHOOK_URL_REFUSED_MESSAGE: &str = "You do not have permission to see or reset this runbook's webhook URL. It starts runs of the runbook, so it is shown only to people who may edit the runbook and run it.";
+/// What a runbook or run of another project is answered with (Node's
+/// `CommonAPI.assertResourceBelongsToProject`).
+const OTHER_PROJECT_MESSAGE: &str = "You are not authorized to access this project's data.";
 
 /// Payload fields forbidden on Resource AI Agent commands (credentials must stay local to agent).
 pub const RESOURCE_AGENT_CREDENTIAL_PAYLOAD_FIELDS: &[&str] = &[
@@ -220,6 +246,9 @@ pub struct ServerSecurityConfig {
     pub wrong_key_max_attempts: usize,
     /// Lockout duration in seconds.
     pub wrong_key_lockout_secs: i64,
+    /// Reverse proxies in front of the server that append to `X-Forwarded-For`
+    /// (Node's `TRUSTED_PROXY_HOPS`); `0` reads only the connection's peer.
+    pub trusted_proxy_hops: usize,
 }
 
 impl Default for ServerSecurityConfig {
@@ -230,6 +259,7 @@ impl Default for ServerSecurityConfig {
             webhook_max_active_runs: RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
             wrong_key_max_attempts: DEFAULT_WRONG_KEY_MAX_ATTEMPTS,
             wrong_key_lockout_secs: DEFAULT_WRONG_KEY_LOCKOUT_SECS,
+            trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
         }
     }
 }
@@ -282,12 +312,15 @@ impl WrongComponentKeyLimit {
 
 /// Sliding 1-minute rate limiter for webhooks (IP & per-runbook buckets).
 #[derive(Debug, Default)]
-struct SlidingMinuteLimiter {
+pub struct SlidingMinuteLimiter {
     buckets: RwLock<HashMap<String, VecDeque<DateTime<Utc>>>>,
 }
 
 impl SlidingMinuteLimiter {
-    fn try_consume(&self, key: &str, limit: usize, now: DateTime<Utc>) -> Result<(), u64> {
+    /// Counts a call against `key` at `now` when fewer than `limit` calls
+    /// were counted in the minute before it; otherwise answers the seconds
+    /// until the oldest of them leaves the window.
+    pub fn try_consume(&self, key: &str, limit: usize, now: DateTime<Utc>) -> Result<(), u64> {
         let cutoff = now - ChronoDuration::seconds(60);
         let mut guard = self.buckets.write();
         let queue = guard.entry(key.to_string()).or_default();
@@ -340,7 +373,7 @@ pub struct RunbookServerState {
     /// Legacy `/runbook-agent-ingest` agents observed (bounded to 1000).
     legacy_agents_seen: RwLock<HashSet<String>>,
     /// Webhook IP & per-runbook rate limiter.
-    webhook_limiter: SlidingMinuteLimiter,
+    pub webhook_limiter: SlidingMinuteLimiter,
     /// Brute-force lockout tracker for component keys.
     pub key_lockout: WrongComponentKeyLimit,
 }
@@ -438,20 +471,40 @@ impl RunbookServerState {
         self.legacy_agents_seen.read().clone()
     }
 
-    fn resolve_telemetry_ingest_project(&self, headers: &HeaderMap, body: &Value) -> Option<Uuid> {
-        let presented = headers
-            .get("x-oneuptime-token")
-            .or_else(|| headers.get("x-telemetry-ingest-key"))
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| body.get("telemetryIngestKey").and_then(Value::as_str))?;
-
-        let keys = self.telemetry_ingest_keys.read();
-        for rec in keys.iter() {
-            if timing_safe_equal(presented, &rec.key) {
-                return Some(rec.project_id);
-            }
-        }
-        None
+    /// The project whose telemetry ingestion key a registration presents,
+    /// as Node's `TelemetryIngest` middleware reads it: the first of
+    /// `x-oneuptime-token`, `x-oneuptime-service-token` and
+    /// `x-oneuptime-ingestion-key` that is not empty, and nothing else.
+    fn resolve_telemetry_ingest_project(&self, headers: &HeaderMap) -> Result<Uuid, Response> {
+        let presented = [
+            "x-oneuptime-token",
+            "x-oneuptime-service-token",
+            "x-oneuptime-ingestion-key",
+        ]
+        .iter()
+        .find_map(|name| {
+            headers
+                .get(*name)
+                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+                .filter(|value| !value.is_empty())
+        })
+        .ok_or_else(|| {
+            json_error(
+                StatusCode::UNAUTHORIZED,
+                "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+            )
+        })?;
+        self.telemetry_ingest_keys
+            .read()
+            .iter()
+            .find(|rec| timing_safe_equal(&presented, &rec.key))
+            .map(|rec| rec.project_id)
+            .ok_or_else(|| {
+                json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+                )
+            })
     }
 }
 
@@ -531,27 +584,33 @@ fn build_runner_ingest_router(is_legacy: bool) -> Router<Arc<RunbookServerState>
     Router::new()
         .route(
             "/heartbeat",
-            post(move |st, hdrs, body| handle_runner_heartbeat(st, hdrs, body, is_legacy)),
+            post(move |st, client, hdrs, body| {
+                handle_runner_heartbeat(st, client, hdrs, body, is_legacy)
+            }),
         )
         .route(
             "/claim-next-job",
-            post(move |st, hdrs, body| handle_runner_claim_next_job(st, hdrs, body, is_legacy)),
+            post(move |st, client, hdrs, body| {
+                handle_runner_claim_next_job(st, client, hdrs, body, is_legacy)
+            }),
         )
         .route(
             "/job/{jobId}/heartbeat",
-            post(move |st, path, hdrs, body| {
-                handle_runner_job_heartbeat(st, path, hdrs, body, is_legacy)
+            post(move |st, client, path, hdrs, body| {
+                handle_runner_job_heartbeat(st, client, path, hdrs, body, is_legacy)
             }),
         )
         .route(
             "/job/{jobId}/result",
-            post(move |st, path, hdrs, body| {
-                handle_runner_job_result(st, path, hdrs, body, is_legacy)
+            post(move |st, client, path, hdrs, body| {
+                handle_runner_job_result(st, client, path, hdrs, body, is_legacy)
             }),
         )
         .route(
             "/disconnect",
-            post(move |st, hdrs, body| handle_runner_disconnect(st, hdrs, body, is_legacy)),
+            post(move |st, client, hdrs, body| {
+                handle_runner_disconnect(st, client, hdrs, body, is_legacy)
+            }),
         )
         .route(
             "/register-kubernetes-agent",
@@ -575,18 +634,22 @@ fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, 
         .get("x-user-id")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "User authentication required."))?;
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED_MESSAGE))?;
 
     let project_id = headers
         .get("x-project-id")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Project context required."))?;
+        .ok_or_else(|| json_error(StatusCode::BAD_REQUEST, "Project ID is required"))?;
 
+    // The caller's runbook grants, as the gateway in front of this router
+    // computed them. A caller whose grants were not given holds none (Node
+    // asks RunbookExecutePermission and RunbookTriggerAccess of every
+    // caller), so a request that skipped the gateway can start nothing.
     let perms = headers
         .get("x-permissions")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("runbook:execute,runbook:manage-webhook");
+        .unwrap_or("");
 
     let can_execute = perms.split(',').any(|p| p.trim() == "runbook:execute");
     let can_manage_webhook = perms
@@ -601,15 +664,114 @@ fn extract_operator_principal(headers: &HeaderMap) -> Result<OperatorPrincipal, 
     })
 }
 
-fn extract_client_ip(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("127.0.0.1")
-        .to_string()
+/// The address a request is attributed to for rate limits and lockouts, or
+/// `None` when none can be established (Node's `resolveClientIp`).
+struct ClientAddress(Option<String>);
+
+impl ClientAddress {
+    /// What a rate limit counts the caller as: its address, lower-cased, or
+    /// `"unknown"` for every caller that cannot be placed (Node's
+    /// `RunbookWebhookRateLimit.getAddressKey`).
+    fn key(&self) -> String {
+        self.0
+            .as_deref()
+            .map_or_else(|| "unknown".to_string(), str::to_lowercase)
+    }
+}
+
+impl FromRequestParts<Arc<RunbookServerState>> for ClientAddress {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<RunbookServerState>,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|info| info.0.ip());
+        Ok(Self(resolve_client_ip(
+            &parts.headers,
+            peer,
+            state.security.trusted_proxy_hops,
+        )))
+    }
+}
+
+/// Node's `resolveClientIp` (ClientIp.ts). Every proxy appends the peer it
+/// accepted the connection from to `X-Forwarded-For`, so only the
+/// right-hand end is trustworthy: the entry `trusted_proxy_hops` in from the
+/// right is the caller, and one there that is no address is no caller (the
+/// entries left of it are whatever the caller sent). With fewer entries
+/// than proxies the request did not come through them, and the
+/// connection's own peer is the caller.
+fn resolve_client_ip(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    trusted_proxy_hops: usize,
+) -> Option<String> {
+    let peer = peer.and_then(|ip| normalize_ip_candidate(&ip.to_string()));
+    if trusted_proxy_hops == 0 {
+        return peer;
+    }
+    // Repeated headers join in wire order; an entry is never dropped, so a
+    // caller cannot slide its own value into the position read.
+    let raw = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+        .collect::<Vec<_>>()
+        .join(",");
+    let entries: Vec<&str> = if raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        raw.split(',').collect()
+    };
+    match entries.len().checked_sub(trusted_proxy_hops) {
+        Some(position) => entries
+            .get(position)
+            .and_then(|entry| normalize_ip_candidate(entry)),
+        None => peer,
+    }
+}
+
+/// Node's `normalizeIpCandidate`: one `X-Forwarded-For` entry or socket
+/// address as a bare IP literal (quotes, `[v6]:port`, `v4:port` and the
+/// `::ffff:` mapping of an IPv4 host taken off), or `None` for anything that
+/// is not an address, such as Nginx's `unknown`.
+fn normalize_ip_candidate(candidate: &str) -> Option<String> {
+    if candidate.is_empty() || candidate.len() > MAX_IP_CANDIDATE_LENGTH {
+        return None;
+    }
+    let trimmed = candidate.trim();
+    let unquoted = trimmed.strip_prefix('"').unwrap_or(trimmed);
+    let unquoted = unquoted.strip_suffix('"').unwrap_or(unquoted).trim();
+    let mut value = match unquoted
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+    {
+        Some((inside, "")) => inside,
+        Some((inside, port))
+            if port.strip_prefix(':').is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+            }) =>
+        {
+            inside
+        }
+        _ => unquoted,
+    };
+    if value.contains('.') && value.matches(':').count() == 1 {
+        value = value.split(':').next().unwrap_or(value);
+    }
+    if let Some(mapped) = value
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("::ffff:"))
+        .and_then(|_| value.get(7..))
+        .filter(|tail| tail.parse::<Ipv4Addr>().is_ok())
+    {
+        value = mapped;
+    }
+    value.parse::<IpAddr>().ok().map(|_| value.to_string())
 }
 
 fn json_error(status: StatusCode, message: &str) -> Response {
@@ -618,9 +780,8 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 
 fn json_error_with_retry_after(status: StatusCode, body: Value, retry_after_secs: u64) -> Response {
     let mut resp = (status, Json(body)).into_response();
-    if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
-        resp.headers_mut().insert(header::RETRY_AFTER, val);
-    }
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
     resp
 }
 
@@ -645,20 +806,38 @@ fn map_inputs_refusal(refusal: RunbookInputsRefusal) -> Response {
     }
 }
 
+/// What an operator route answers for an engine refusal, in Node's words
+/// where Node has them (RunbookAPI: "Runbook not found", "Runbook is
+/// disabled", "Runbook has no steps to run").
 fn map_engine_error(err: EngineError) -> Response {
     match err {
+        EngineError::ProjectMismatch => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, OTHER_PROJECT_MESSAGE)
+        }
+        EngineError::InvalidInputs(r) => map_inputs_refusal(r),
+        // A step action the run's state refuses (Node's BadDataException).
+        EngineError::Conflict(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
+        EngineError::QueueDispatchFailed(msg) => json_error(StatusCode::SERVICE_UNAVAILABLE, &msg),
+        // A run or step gone between its lookup and the engine's (a race),
+        // and a governance refusal, which no engine call these routes make
+        // returns, answer alike in the engine's words.
         EngineError::RunbookNotFound
         | EngineError::ExecutionNotFound
-        | EngineError::StepNotFound => json_error(StatusCode::NOT_FOUND, &err.to_string()),
-        EngineError::ProjectMismatch => json_error(StatusCode::FORBIDDEN, &err.to_string()),
-        EngineError::RunbookDisabled | EngineError::NoSteps => {
-            json_error(StatusCode::BAD_REQUEST, &err.to_string())
+        | EngineError::StepNotFound => json_error(StatusCode::NOT_FOUND, &as_sentence(&err)),
+        EngineError::RunbookDisabled | EngineError::NoSteps | EngineError::Governance(_) => {
+            json_error(StatusCode::BAD_REQUEST, &as_sentence(&err))
         }
-        EngineError::Conflict(msg) => json_error(StatusCode::CONFLICT, &msg),
-        EngineError::InvalidInputs(r) => map_inputs_refusal(r),
-        EngineError::QueueDispatchFailed(msg) => json_error(StatusCode::SERVICE_UNAVAILABLE, &msg),
-        EngineError::Governance(g) => json_error(StatusCode::BAD_REQUEST, &g.to_string()),
     }
+}
+
+/// The engine's message as a sentence ("runbook is disabled" becomes Node's
+/// "Runbook is disabled").
+fn as_sentence(err: &EngineError) -> String {
+    let message = err.to_string();
+    let mut chars = message.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 // ============================================================================
@@ -677,8 +856,8 @@ async fn handle_operator_run_runbook(
     };
     if !principal.can_execute {
         return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to execute runbooks.",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_RUN_REFUSED_MESSAGE,
         );
     }
 
@@ -737,7 +916,6 @@ async fn handle_operator_run_runbook(
             Json(json!({
                 "runbookExecutionId": exec.id,
                 "status": exec.status,
-                "version": exec.version,
             })),
         )
             .into_response(),
@@ -745,25 +923,29 @@ async fn handle_operator_run_runbook(
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManualStepRequest {
-    version: Option<u64>,
-    note: Option<String>,
+/// The text a step action carries in `field` (Node reads `notes` to
+/// complete and `reason` to skip), when it is text; a body that is not a
+/// JSON object carries none.
+fn step_action_note(body: &Bytes, field: &str) -> Option<String> {
+    serde_json::from_slice::<Value>(body)
+        .unwrap_or(Value::Null)
+        .get(field)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
 }
 
 async fn handle_complete_manual_step(
     State(state): State<Arc<RunbookServerState>>,
     Path((execution_id_str, step_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(req): Json<ManualStepRequest>,
+    body: Bytes,
 ) -> Response {
     handle_manual_step_action(
         state,
         execution_id_str,
         step_id,
         headers,
-        req,
+        step_action_note(&body, "notes"),
         ManualStepAction::Complete,
     )
     .await
@@ -773,25 +955,28 @@ async fn handle_skip_manual_step(
     State(state): State<Arc<RunbookServerState>>,
     Path((execution_id_str, step_id)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(req): Json<ManualStepRequest>,
+    body: Bytes,
 ) -> Response {
     handle_manual_step_action(
         state,
         execution_id_str,
         step_id,
         headers,
-        req,
+        step_action_note(&body, "reason"),
         ManualStepAction::Skip,
     )
     .await
 }
 
+/// Node's RunbookAPI `advanceStep`: no version is asked of the client (the
+/// run's own state guards the write), a run or step that is not there is
+/// one 404, and a refused action is a 400 (`map_engine_error`).
 async fn handle_manual_step_action(
     state: Arc<RunbookServerState>,
     execution_id_str: String,
     step_id: String,
     headers: HeaderMap,
-    req: ManualStepRequest,
+    note: Option<String>,
     action: ManualStepAction,
 ) -> Response {
     let principal = match extract_operator_principal(&headers) {
@@ -800,13 +985,26 @@ async fn handle_manual_step_action(
     };
     if !principal.can_execute {
         return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to advance runbook executions.",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_ADVANCE_REFUSED_MESSAGE,
         );
     }
     let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
     };
+    // Node looks the run and its step up before deciding anything: a run or
+    // a step of it that is not there is one 404, whatever state the run is
+    // in (another project's run is refused by the engine).
+    let is_known = state
+        .engine
+        .get_execution(execution_id)
+        .is_some_and(|exec| {
+            exec.project_id != principal.project_id
+                || exec.step_executions.iter().any(|s| s.step.id == step_id)
+        });
+    if !is_known {
+        return json_error(StatusCode::NOT_FOUND, "Step or execution not found");
+    }
 
     match state
         .engine
@@ -815,22 +1013,14 @@ async fn handle_manual_step_action(
             principal.project_id,
             &step_id,
             action,
-            req.version,
+            None,
             Some(principal.user_id),
-            req.note,
+            note,
             Utc::now(),
         )
         .await
     {
-        Ok(exec) => (
-            StatusCode::OK,
-            Json(json!({
-                "runbookExecutionId": exec.id,
-                "status": exec.status,
-                "version": exec.version,
-            })),
-        )
-            .into_response(),
+        Ok(_) => (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response(),
         Err(err) => map_engine_error(err),
     }
 }
@@ -846,28 +1036,34 @@ async fn handle_cancel_execution(
     };
     if !principal.can_execute {
         return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to cancel runbook executions.",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_ADVANCE_REFUSED_MESSAGE,
         );
     }
     let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
     };
 
+    // Node's cancelExecution answers the status the run is left in: a run
+    // that already ended (the engine's only conflict here) is left as it is.
     match state.engine.cancel_execution(
         execution_id,
         principal.project_id,
         Some(principal.user_id),
         Utc::now(),
     ) {
-        Ok(exec) => (
-            StatusCode::OK,
-            Json(json!({
-                "runbookExecutionId": exec.id,
-                "status": exec.status,
-            })),
-        )
-            .into_response(),
+        Ok(exec) => (StatusCode::OK, Json(json!({ "status": exec.status }))).into_response(),
+        Err(EngineError::Conflict(_)) => {
+            let status = state
+                .engine
+                .get_execution(execution_id)
+                .map_or(RunbookExecutionStatus::Cancelled, |exec| exec.status);
+            (StatusCode::OK, Json(json!({ "status": status }))).into_response()
+        }
+        Err(EngineError::ExecutionNotFound) => json_error(
+            StatusCode::NOT_FOUND,
+            "OneUptime could not find this runbook run. It may have been deleted.",
+        ),
         Err(err) => map_engine_error(err),
     }
 }
@@ -894,16 +1090,15 @@ async fn handle_webhook_get_refused() -> Response {
 /// 8. Start execution via `engine.start_execution`
 async fn handle_webhook_post(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     Path((runbook_id_str, secret_key)): Path<(String, String)>,
-    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let now = Utc::now();
-    let client_ip = extract_client_ip(&headers);
 
     // Step 1: IP rate-limit (even for wrong keys / missing runbooks).
     if let Err(retry_after) = state.webhook_limiter.try_consume(
-        &format!("ip:{client_ip}"),
+        &format!("ip:{}", client.key()),
         state.security.webhook_ip_per_minute,
         now,
     ) {
@@ -991,7 +1186,7 @@ async fn handle_webhook_post(
                 runbook_id: runbook.id,
                 project_id: runbook.project_id,
                 trigger_type: crate::engine::RunbookTriggerType::Webhook,
-                trigger_details: Some(format!("webhook:{client_ip}")),
+                trigger_details: client.0.as_deref().map(|ip| format!("webhook:{ip}")),
                 inputs_body: parsed_inputs,
                 raw_body_len: Some(body.len()),
                 incident_id: None,
@@ -1015,43 +1210,65 @@ async fn handle_webhook_post(
     }
 }
 
+/// Node's `RunbookWebhookAPI.assertMayManage`: an operator of the project, a
+/// runbook of that project (a bad id, a missing runbook and another
+/// project's are one 404, so the route says nothing of runbooks the caller
+/// cannot reach), and only then the grant to manage its webhook.
+fn authorize_webhook_key_route(
+    state: &RunbookServerState,
+    headers: &HeaderMap,
+    runbook_id_str: &str,
+) -> Result<(OperatorPrincipal, crate::engine::Runbook), Response> {
+    let principal = extract_operator_principal(headers)?;
+    let runbook = Uuid::parse_str(runbook_id_str)
+        .ok()
+        .and_then(|id| state.engine.get_runbook(id))
+        .filter(|rb| rb.project_id == principal.project_id)
+        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Runbook not found."))?;
+    if !principal.can_manage_webhook {
+        return Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            RUNBOOK_WEBHOOK_URL_REFUSED_MESSAGE,
+        ));
+    }
+    Ok((principal, runbook))
+}
+
+/// A webhook key route's answer, never cached.
+fn no_store_json(body: Value) -> Response {
+    let mut resp = (StatusCode::OK, Json(body)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
 async fn handle_read_webhook_secret(
     State(state): State<Arc<RunbookServerState>>,
     Path(runbook_id_str): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let principal = match extract_operator_principal(&headers) {
-        Ok(p) => p,
+    let mut rb = match authorize_webhook_key_route(&state, &headers, &runbook_id_str) {
+        Ok((_, rb)) => rb,
         Err(r) => return r,
     };
-    if !principal.can_manage_webhook {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to manage runbook webhook secrets.",
-        );
+    // Node's readSecretKey: only a key the server could have made is shown,
+    // and a webhook that is on always has a URL to show, so its key is made
+    // on the first read (RunbookService.ensureWebhookSecretKey). Made
+    // without an audit entry, as Node's is: nothing a caller sent changed.
+    let mut secret_key = rb
+        .webhook_secret_key
+        .clone()
+        .filter(|key| is_webhook_secret_key_shape(key));
+    if secret_key.is_none() && rb.is_webhook_enabled {
+        let key = generate_webhook_secret_key();
+        rb.webhook_secret_key = Some(key.clone());
+        state.engine.upsert_runbook(rb.clone());
+        secret_key = Some(key);
     }
-    let Ok(runbook_id) = Uuid::parse_str(&runbook_id_str) else {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid runbookId UUID.");
-    };
-    let Some(rb) = state.engine.get_runbook(runbook_id) else {
-        return json_error(StatusCode::NOT_FOUND, "Runbook not found.");
-    };
-    if rb.project_id != principal.project_id {
-        return json_error(StatusCode::FORBIDDEN, "Runbook belongs to another project.");
-    }
-
-    let mut resp = (
-        StatusCode::OK,
-        Json(json!({
-            "runbookId": rb.id,
-            "webhookSecretKey": rb.webhook_secret_key,
-            "isWebhookEnabled": rb.is_webhook_enabled,
-        })),
-    )
-        .into_response();
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
+    no_store_json(json!({
+        "secretKey": secret_key,
+        "isWebhookEnabled": rb.is_webhook_enabled,
+    }))
 }
 
 async fn handle_reset_webhook_secret(
@@ -1059,74 +1276,42 @@ async fn handle_reset_webhook_secret(
     Path(runbook_id_str): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let principal = match extract_operator_principal(&headers) {
-        Ok(p) => p,
+    let (principal, rb) = match authorize_webhook_key_route(&state, &headers, &runbook_id_str) {
+        Ok(found) => found,
         Err(r) => return r,
     };
-    if !principal.can_manage_webhook {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "Caller lacks permission to reset runbook webhook secrets.",
-        );
-    }
-    let Ok(runbook_id) = Uuid::parse_str(&runbook_id_str) else {
-        return json_error(StatusCode::BAD_REQUEST, "Invalid runbookId UUID.");
-    };
-
-    let fresh_key = generate_webhook_secret_key();
-    match state.engine.set_webhook_secret(
-        runbook_id,
-        principal.project_id,
-        fresh_key,
-        Some(principal.user_id),
-        Utc::now(),
-    ) {
-        Ok(key) => {
-            let mut resp = (
-                StatusCode::OK,
-                Json(json!({
-                    "runbookId": runbook_id,
-                    "webhookSecretKey": key,
-                })),
-            )
-                .into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            resp
-        }
-        Err(err) => map_engine_error(err),
-    }
+    state
+        .engine
+        .set_webhook_secret(
+            rb.id,
+            principal.project_id,
+            generate_webhook_secret_key(),
+            Some(principal.user_id),
+            Utc::now(),
+        )
+        .map_or_else(map_engine_error, |key| {
+            no_store_json(json!({ "secretKey": key }))
+        })
 }
 
 // ============================================================================
 // Runner Ingress (`/runner-ingest/*` & legacy `/runbook-agent-ingest/*`)
 // ============================================================================
 
-fn extract_agent_credentials(
+/// A credential a request presents, as Node's ingress middlewares read it:
+/// the body's field when the body names one (`body[field] ?? header`), else
+/// the header; only a non-empty string is a credential.
+fn presented_credential(
     headers: &HeaderMap,
     body: &Value,
-) -> (Option<String>, Option<String>) {
-    let id = body
-        .get("agentId")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            headers
-                .get("x-agent-id")
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned)
-        });
-    let key = body
-        .get("agentKey")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            headers
-                .get("x-agent-key")
-                .and_then(|v| v.to_str().ok())
-                .map(ToOwned::to_owned)
-        });
-    (id, key)
+    field: &str,
+    header_name: &str,
+) -> Option<String> {
+    let presented = match body.get(field) {
+        Some(value) if !value.is_null() => value.as_str(),
+        _ => headers.get(header_name).and_then(|v| v.to_str().ok()),
+    };
+    presented.filter(|s| !s.is_empty()).map(ToOwned::to_owned)
 }
 
 fn record_legacy_agent_if_needed(
@@ -1144,88 +1329,129 @@ fn record_legacy_agent_if_needed(
     }
 }
 
-/// Shared UUID + constant-time key + `WrongComponentKeyLimit` authentication helper.
-fn verify_component_credentials<T>(
+/// What a caller locked out for its wrong keys is told (Node's
+/// `WRONG_AGENT_KEYS_MESSAGE`, WrongComponentKeyLimit.ts).
+const WRONG_AGENT_KEYS_MESSAGE: &str = "This address has sent too many different wrong keys for this Runner, so its requests for this Runner are refused for now. Wait for the time in the Retry-After header, then send the key the Runner has in OneUptime.";
+
+fn wrong_agent_keys_refusal(retry_after_secs: u64) -> Response {
+    json_error_with_retry_after(
+        StatusCode::TOO_MANY_REQUESTS,
+        json!({ "message": WRONG_AGENT_KEYS_MESSAGE }),
+        retry_after_secs,
+    )
+}
+
+/// Node's `RunnerAuthorization.isAuthorizedAgent`: the Runner's id and key,
+/// each refused with a 400 that says what was wrong, and a caller that sent
+/// too many wrong keys for one Runner refused before its key is looked at
+/// (`WrongComponentKeyLimit`). An id no Runner has lets nothing in, so it is
+/// never counted.
+fn authenticate_runner(
     state: &RunbookServerState,
-    prefix: &str,
+    client: &ClientAddress,
     headers: &HeaderMap,
     body: &Value,
-    lookup: impl FnOnce(Uuid) -> Option<(String, T)>,
-) -> Result<T, Response> {
-    let now = Utc::now();
-    let ip = extract_client_ip(headers);
-    let (raw_id, raw_key) = extract_agent_credentials(headers, body);
-    let bucket = format!("{prefix}:{ip}:{}", raw_id.as_deref().unwrap_or("missing"));
-    if let Some(retry_after) = state.key_lockout.check_locked(&bucket, now) {
-        return Err(json_error_with_retry_after(
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "message": "Too many invalid credentials. Try again later." }),
-            retry_after,
-        ));
-    }
-
-    let Some(id) = raw_id.and_then(|s| Uuid::parse_str(&s).ok()) else {
+    is_legacy: bool,
+) -> Result<RegisteredRunner, Response> {
+    let raw_id = presented_credential(headers, body, "agentId", "x-agent-id");
+    record_legacy_agent_if_needed(state, is_legacy, raw_id.as_deref());
+    let key = presented_credential(headers, body, "agentKey", "x-agent-key");
+    let (Some(raw_id), Some(key)) = (raw_id, key) else {
         return Err(json_error(
-            StatusCode::UNAUTHORIZED,
-            "Invalid or missing agentId UUID.",
+            StatusCode::BAD_REQUEST,
+            "agentId or agentKey is missing",
         ));
     };
-    let Some(key) = raw_key.filter(|k| !k.is_empty()) else {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "Missing agentKey."));
+    let Ok(id) = Uuid::parse_str(&raw_id) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "agentId is not a valid identifier",
+        ));
     };
 
-    let found = lookup(id);
-    let expected = found.as_ref().map(|(k, _)| k.as_str()).unwrap_or("");
-    if !timing_safe_equal(&key, expected) || found.is_none() {
-        if let Some(retry_after) = state.key_lockout.record_failure(
+    let now = Utc::now();
+    let bucket = format!("runner:{}:{id}", client.key());
+    if let Some(retry_after) = state.key_lockout.check_locked(&bucket, now) {
+        return Err(wrong_agent_keys_refusal(retry_after));
+    }
+    let found = state.runners.read().get(&id).cloned();
+    match found {
+        Some(runner) if timing_safe_equal(&key, &runner.key) => {
+            state.key_lockout.record_success(&bucket);
+            Ok(runner)
+        }
+        Some(_) => match state.key_lockout.record_failure(
             &bucket,
             state.security.wrong_key_max_attempts,
             state.security.wrong_key_lockout_secs,
             now,
         ) {
-            return Err(json_error_with_retry_after(
-                StatusCode::TOO_MANY_REQUESTS,
-                json!({ "message": "Too many invalid credentials. Locked out." }),
-                retry_after,
-            ));
-        }
-        return Err(json_error(
-            StatusCode::UNAUTHORIZED,
-            "Invalid agentId or agentKey.",
-        ));
+            Some(retry_after) => Err(wrong_agent_keys_refusal(retry_after)),
+            None => Err(invalid_runner_credentials()),
+        },
+        None => Err(invalid_runner_credentials()),
     }
-
-    state.key_lockout.record_success(&bucket);
-    found
-        .map(|(_, rec)| rec)
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Invalid credentials."))
 }
 
-fn authenticate_runner(
-    state: &RunbookServerState,
+fn invalid_runner_credentials() -> Response {
+    json_error(StatusCode::BAD_REQUEST, "Invalid agentId or agentKey")
+}
+
+/// Node's `KubernetesAiAgentAuthorization` / `ResourceAiAgentAuthorization`:
+/// every failure is a 401 (the agent registers again on it), a missing pair
+/// saying so and anything else `invalid_message`. An agent's key is never
+/// counted: it holds a fresh random key, and a wrong one is answered alike
+/// however often it comes.
+fn authenticate_ai_agent<T>(
     headers: &HeaderMap,
     body: &Value,
-    is_legacy: bool,
-) -> Result<RegisteredRunner, Response> {
-    let (raw_id, _) = extract_agent_credentials(headers, body);
-    record_legacy_agent_if_needed(state, is_legacy, raw_id.as_deref());
-    verify_component_credentials(state, "runner", headers, body, |id| {
-        state
-            .runners
-            .read()
-            .get(&id)
-            .cloned()
-            .map(|r| (r.key.clone(), r))
-    })
+    invalid_message: &str,
+    lookup: impl FnOnce(Uuid) -> Option<(String, T)>,
+) -> Result<T, Response> {
+    let id = presented_credential(headers, body, "agentId", "x-agent-id");
+    let key = presented_credential(headers, body, "agentKey", "x-agent-key");
+    let (Some(id), Some(key)) = (id, key) else {
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "agentId and agentKey are required.",
+        ));
+    };
+    Uuid::parse_str(&id)
+        .ok()
+        .and_then(lookup)
+        .filter(|(expected, _)| timing_safe_equal(&key, expected))
+        .map(|(_, agent)| agent)
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, invalid_message))
 }
 
+/// What a Runner is told when a job is no longer its own (Node's RunnerIngress).
+const RUNNER_JOB_LOST_MESSAGE: &str =
+    "Job is no longer owned by this agent (lease expired or job terminated).";
+/// What an AI agent is told when a job is no longer its own (Node's
+/// KubernetesAiAgentIngress / ResourceAiAgentIngress).
+const AI_AGENT_JOB_LOST_MESSAGE: &str =
+    "This job is no longer this agent's (its lease expired or it already ended).";
+
+/// The job a lease route names. Node's AI agent ingresses refuse a malformed
+/// id with this 400 (`getJobId`); its Runner ingress hands it to Postgres,
+/// which refuses the cast with a 500, so the Runner routes answer as the AI
+/// agent routes do.
+fn parse_job_id(job_id_str: &str) -> Result<Uuid, Response> {
+    Uuid::parse_str(job_id_str)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "jobId is not a valid job id."))
+}
+
+/// Renews the caller's lease on a job. A job it does not hold (missing,
+/// another's, ended or its lease run out) is a 404 telling it to stop.
 fn job_heartbeat_response(
     engine: &RunbookExecutionEngine,
     job_id_str: &str,
     owner_id: Uuid,
+    lost_message: &str,
 ) -> Response {
-    let Ok(job_id) = Uuid::parse_str(job_id_str) else {
-        return json_error(StatusCode::NOT_FOUND, "Invalid jobId.");
+    let job_id = match parse_job_id(job_id_str) {
+        Ok(id) => id,
+        Err(refusal) => return refusal,
     };
     match engine.heartbeat_job(job_id, owner_id, Utc::now()) {
         Ok(None) => (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response(),
@@ -1234,13 +1460,12 @@ fn job_heartbeat_response(
             Json(json!({ "status": "ok", "stop": true, "reason": reason })),
         )
             .into_response(),
-        Err(_) => json_error(
-            StatusCode::NOT_FOUND,
-            "Job not found or lease was lost/reassigned.",
-        ),
+        Err(_) => json_error(StatusCode::NOT_FOUND, lost_message),
     }
 }
 
+/// Takes the caller's result for a job it holds. Node answers every result
+/// `{ accepted }`: one for a job the caller does not hold is not taken.
 async fn job_result_response(
     engine: &RunbookExecutionEngine,
     job_id_str: &str,
@@ -1248,177 +1473,227 @@ async fn job_result_response(
     owner_key: &str,
     body: &Value,
 ) -> Response {
-    let Ok(job_id) = Uuid::parse_str(job_id_str) else {
-        return json_error(StatusCode::NOT_FOUND, "Invalid jobId.");
+    let job_id = match parse_job_id(job_id_str) {
+        Ok(id) => id,
+        Err(refusal) => return refusal,
     };
     let result = parse_job_result_payload(body);
-    match engine
+    let accepted = engine
         .submit_job_result(job_id, owner_id, Some(owner_key), result, Utc::now())
         .await
-    {
-        Ok(accepted) => (StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response(),
-        Err(_) => json_error(StatusCode::NOT_FOUND, "Job not found."),
-    }
+        .unwrap_or(false);
+    (StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response()
 }
 
 async fn handle_runner_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
     let now = Utc::now();
 
+    // Node's RunnerIngress heartbeat: the release is `agentVersion` when it
+    // is a non-empty string, and host information is kept only when it is
+    // JSON's object kind (`typeof === "object"`, so an array too); otherwise
+    // what was known stays.
     let version = body
-        .get("version")
+        .get("agentVersion")
         .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
         .map(ToOwned::to_owned);
-    let host_info = body.get("hostInfo").cloned();
+    let host_info = body
+        .get("hostInfo")
+        .filter(|v| v.is_object() || v.is_array())
+        .cloned();
     let takes_code_fixes = body
         .get("takesCodeFixes")
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let updated_caps = {
-        let mut guard = state.runners.write();
-        if let Some(rec) = guard.get_mut(&runner.id) {
-            rec.last_alive = Some(now);
-            rec.connection_status = RunnerConnectionStatus::Connected;
-            if let Some(v) = version {
-                rec.version = Some(v);
-            }
-            if let Some(hi) = host_info {
-                rec.host_info = hi;
-            }
-            rec.takes_code_fixes = takes_code_fixes;
-
-            // Global runners may upload bounded diagnostic log lines.
-            if rec.is_global_runner {
-                if let Some(lines) = body.get("logLines").and_then(Value::as_array) {
-                    rec.diagnostic_log_lines = lines
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .take(MAX_GLOBAL_RUNNER_LOG_LINES)
-                        .map(ToOwned::to_owned)
-                        .collect();
-                }
-            }
-            (rec.capabilities, rec.is_global_runner)
-        } else {
-            (runner.capabilities, runner.is_global_runner)
+    state.runners.write().entry(runner.id).and_modify(|rec| {
+        rec.last_alive = Some(now);
+        rec.connection_status = RunnerConnectionStatus::Connected;
+        if let Some(v) = version {
+            rec.version = Some(v);
         }
-    };
+        if let Some(hi) = host_info {
+            rec.host_info = hi;
+        }
+        rec.takes_code_fixes = takes_code_fixes;
+
+        // Global runners may upload bounded diagnostic log lines.
+        if rec.is_global_runner {
+            if let Some(lines) = body.get("logLines").and_then(Value::as_array) {
+                rec.diagnostic_log_lines = lines
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(MAX_GLOBAL_RUNNER_LOG_LINES)
+                    .map(ToOwned::to_owned)
+                    .collect();
+            }
+        }
+    });
 
     state
         .engine
         .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Connected);
 
-    let (caps, is_global) = updated_caps;
-    let effective_caps = if is_global {
-        RunnerCapabilitySet {
-            can_run_runbooks: caps.can_run_runbooks,
-            can_run_code_fix_tasks: caps.can_run_code_fix_tasks,
-            // Global runners NEVER run AI commands on customer infrastructure.
-            can_run_ai_commands: false,
-        }
-    } else {
-        caps
-    };
-
-    let raised = if is_global {
-        state.raised_log_level.read().clone()
-    } else {
-        None
-    };
-
-    (
-        StatusCode::OK,
-        Json(json!({
+    // Answered from the Runner as it was authenticated, as Node's
+    // getHeartbeatAnswer answers from the authenticated row: a heartbeat
+    // changes neither its capabilities nor whether it is global.
+    let (caps, is_global) = (runner.capabilities, runner.is_global_runner);
+    // Node's getHeartbeatAnswer: a project's Runner is told its
+    // capabilities only; a global Runner that it is one, the step types
+    // global Runners run, that it never runs AI commands, and its log level
+    // while one is raised.
+    let answer = if is_global {
+        let mut answer = json!({
             "status": "ok",
-            "capabilities": effective_caps,
-            "isGlobalRunner": is_global,
+            "isGlobalRunner": true,
             "globalStepTypes": ["JavaScript"],
-            "raisedLogLevel": raised,
-        })),
-    )
-        .into_response()
+            "capabilities": RunnerCapabilitySet {
+                can_run_ai_commands: false,
+                ..caps
+            },
+        });
+        if let Some(level) = state.raised_log_level.read().clone() {
+            answer["raisedLogLevel"] = json!(level);
+        }
+        answer
+    } else {
+        json!({ "status": "ok", "capabilities": caps })
+    };
+    (StatusCode::OK, Json(answer)).into_response()
+}
+
+/// Every step type a Runner runs (Node's `RUNNER_EXECUTED_STEP_TYPES`).
+const RUNNER_EXECUTED_STEP_TYPES: [RunbookStepType; 6] = [
+    RunbookStepType::JavaScript,
+    RunbookStepType::Bash,
+    RunbookStepType::Ssh,
+    RunbookStepType::Kubernetes,
+    RunbookStepType::Kubectl,
+    RunbookStepType::McpProxy,
+];
+
+/// `RUNNER_EXECUTED_STEP_TYPES` as a refused claim names them.
+const RUNNER_EXECUTED_STEP_TYPE_NAMES: &str =
+    "JavaScript, Bash, SSH, Kubernetes, Kubectl, McpProxy";
+
+/// The kinds of work and the step types a claim may be served.
+type ClaimFilters = (Vec<RunnerJobOrigin>, Vec<RunbookStepType>);
+
+/// The kinds of work and the step types a claim may be served, as Node's
+/// `RunnerIngressAPI.claimNextJob` / `claimGlobalJob` decide them, or
+/// `None` when the Runner is to be served nothing.
+///
+/// The kinds of work come from the Runner's capabilities in OneUptime,
+/// never from the claim: revoking one stops that work on the next claim.
+/// The Runner may narrow its step types (`stepTypes`), and a claim naming
+/// anything else is refused. The Kubernetes agent chart's in-cluster
+/// Runner is served kubectl only, whatever it asks for: a shell in that pod
+/// would bypass the kubectl tier policy. A global Runner is served the
+/// steps global Runners run while it runs runbooks.
+fn claim_filters(
+    runner: &RegisteredRunner,
+    body: &Value,
+) -> Result<Option<ClaimFilters>, Response> {
+    let caps = runner.capabilities;
+    let (origins, step_types) = if runner.is_global_runner {
+        let requested = parse_requested_step_types(body.get("stepTypes"))?;
+        if !caps.can_run_runbooks {
+            return Ok(None);
+        }
+        let step_types = requested
+            .unwrap_or_else(|| vec![RunbookStepType::JavaScript])
+            .into_iter()
+            .filter(|step_type| step_type.is_global_runner_allowed())
+            .collect();
+        (vec![RunnerJobOrigin::Runbook], step_types)
+    } else {
+        let mut origins = Vec::new();
+        if caps.can_run_runbooks {
+            origins.push(RunnerJobOrigin::Runbook);
+        }
+        if caps.can_run_ai_commands {
+            origins.extend([
+                RunnerJobOrigin::AiRemediation,
+                RunnerJobOrigin::AiInvestigation,
+            ]);
+        }
+        if origins.is_empty() {
+            return Ok(None);
+        }
+        let mut step_types = parse_requested_step_types(body.get("stepTypes"))?
+            .unwrap_or_else(|| RUNNER_EXECUTED_STEP_TYPES.to_vec());
+        if runner.is_kubernetes_agent {
+            step_types.retain(|step_type| *step_type == RunbookStepType::Kubectl);
+        }
+        (origins, step_types)
+    };
+    Ok((!step_types.is_empty()).then_some((origins, step_types)))
+}
+
+/// Node's `RunnerIngressAPI.parseRequestedStepTypes`: no list is no
+/// narrowing; a list may name only runner step types, each once.
+fn parse_requested_step_types(
+    raw: Option<&Value>,
+) -> Result<Option<Vec<RunbookStepType>>, Response> {
+    let items = match raw {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(items)) => items,
+        Some(_) => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "stepTypes must be an array of runner step types.",
+            ))
+        }
+    };
+    let mut step_types = Vec::new();
+    for item in items {
+        let step_type = item
+            .as_str()
+            .and_then(|_| serde_json::from_value::<RunbookStepType>(item.clone()).ok())
+            .filter(|step_type| step_type.is_runner_side())
+            .ok_or_else(|| {
+                json_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!(
+                        "stepTypes may only name runner step types ({RUNNER_EXECUTED_STEP_TYPE_NAMES}); got {item}."
+                    ),
+                )
+            })?;
+        if !step_types.contains(&step_type) {
+            step_types.push(step_type);
+        }
+    }
+    Ok(Some(step_types))
 }
 
 async fn handle_runner_claim_next_job(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
     let now = Utc::now();
 
-    // Parse requested origins & stepTypes from runner, then INTERSECT with authoritative server caps!
-    let requested_origins: Vec<RunnerJobOrigin> = body
-        .get("allowedOrigins")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| serde_json::from_value::<RunnerJobOrigin>(v.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_else(|| vec![RunnerJobOrigin::Runbook]);
-
-    let allowed_origins: Vec<RunnerJobOrigin> = requested_origins
-        .into_iter()
-        .filter(|origin| match origin {
-            RunnerJobOrigin::Runbook => runner.capabilities.can_run_runbooks,
-            RunnerJobOrigin::AiRemediation | RunnerJobOrigin::AiInvestigation => {
-                !runner.is_global_runner && runner.capabilities.can_run_ai_commands
-            }
-        })
-        .collect();
-
-    if allowed_origins.is_empty() {
-        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
-    }
-
-    let requested_step_types: Vec<RunbookStepType> = body
-        .get("stepTypes")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| serde_json::from_value::<RunbookStepType>(v.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            vec![
-                RunbookStepType::JavaScript,
-                RunbookStepType::Bash,
-                RunbookStepType::Ssh,
-                RunbookStepType::Kubernetes,
-                RunbookStepType::Kubectl,
-                RunbookStepType::McpProxy,
-            ]
-        });
-
-    let allowed_step_types: Vec<RunbookStepType> = requested_step_types
-        .into_iter()
-        .filter(|st| {
-            if !st.is_runner_side() {
-                return false;
-            }
-            if runner.is_global_runner {
-                return st.is_global_runner_allowed();
-            }
-            if runner.is_kubernetes_agent && *st == RunbookStepType::McpProxy {
-                return false;
-            }
-            true
-        })
-        .collect();
+    let (allowed_origins, allowed_step_types) = match claim_filters(&runner, &body) {
+        Ok(Some(filters)) => filters,
+        Ok(None) => return (StatusCode::OK, Json(json!({ "job": null }))).into_response(),
+        Err(refusal) => return refusal,
+    };
 
     let features: HashSet<String> = body
         .get("features")
@@ -1571,26 +1846,33 @@ async fn handle_runner_claim_next_job(
 
 async fn handle_runner_job_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    job_heartbeat_response(&state.engine, &job_id_str, runner.id)
+    job_heartbeat_response(
+        &state.engine,
+        &job_id_str,
+        runner.id,
+        RUNNER_JOB_LOST_MESSAGE,
+    )
 }
 
 async fn handle_runner_job_result(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -1599,18 +1881,19 @@ async fn handle_runner_job_result(
 
 async fn handle_runner_disconnect(
     State(state): State<Arc<RunbookServerState>>,
+    client: ClientAddress,
     headers: HeaderMap,
     Json(body): Json<Value>,
     is_legacy: bool,
 ) -> Response {
-    let runner = match authenticate_runner(&state, &headers, &body, is_legacy) {
+    let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
     let now = Utc::now();
-    if let Some(rec) = state.runners.write().get_mut(&runner.id) {
+    state.runners.write().entry(runner.id).and_modify(|rec| {
         rec.connection_status = RunnerConnectionStatus::Disconnected;
-    }
+    });
     state
         .engine
         .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Disconnected);
@@ -1622,8 +1905,9 @@ async fn handle_register_kubernetes_agent(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    let project_id = match state.resolve_telemetry_ingest_project(&headers) {
+        Ok(project_id) => project_id,
+        Err(refusal) => return refusal,
     };
     let Some(cluster_name) = body
         .get("clusterName")
@@ -1633,10 +1917,14 @@ async fn handle_register_kubernetes_agent(
     else {
         return json_error(StatusCode::BAD_REQUEST, "clusterName is required.");
     };
-    let prev_key = body.get("previousRunnerKey").and_then(Value::as_str);
+    let prev_key = body
+        .get("previousRunnerKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty());
     let version = body
         .get("agentVersion")
         .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
         .map(ToOwned::to_owned);
 
     // Check if superseded by a live Kubernetes AI Agent for the same cluster.
@@ -1684,23 +1972,19 @@ async fn handle_register_kubernetes_agent(
             );
         }
         let new_key = generate_webhook_secret_key();
-        if let Some(slot) = state.runners.write().get_mut(&ex.id) {
+        state.runners.write().entry(ex.id).and_modify(|slot| {
             slot.key = new_key.clone();
-            slot.version = version;
+            if version.is_some() {
+                slot.version = version;
+            }
             slot.connection_status = RunnerConnectionStatus::Connected;
             slot.last_alive = Some(now);
-        }
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "agentId": ex.id,
-                "agentKey": new_key,
-                "clusterIdentifier": cluster_name,
-            })),
-        )
-            .into_response();
+        });
+        return kubernetes_agent_runner_identity(ex.id, &new_key, cluster_name, "already_bound");
     }
 
+    // It gives OneUptime AI kubectl access to its cluster, and never runs
+    // runbooks or code fixes (Node's KubernetesClusterAiAccessService).
     let runner_id = Uuid::new_v4();
     let runner_key = generate_webhook_secret_key();
     state.upsert_runner(RegisteredRunner {
@@ -1711,7 +1995,7 @@ async fn handle_register_kubernetes_agent(
         is_kubernetes_agent: true,
         cluster_identifier: Some(cluster_name.to_string()),
         capabilities: RunnerCapabilitySet {
-            can_run_runbooks: true,
+            can_run_runbooks: false,
             can_run_code_fix_tasks: false,
             can_run_ai_commands: true,
         },
@@ -1725,13 +2009,33 @@ async fn handle_register_kubernetes_agent(
     state
         .engine
         .record_runner_heartbeat(runner_id, now, RunnerConnectionStatus::Connected);
+    kubernetes_agent_runner_identity(runner_id, &runner_key, cluster_name, "first_bind")
+}
 
+/// What Node's `registerKubernetesAgentRunner` answers: the Runner's
+/// identity, its cluster's binding, and the capabilities it is told. The
+/// port keeps no cluster rows, so the cluster is known by its name and the
+/// in-cluster Runner is bound to it by that name: on its first registration
+/// (`first_bind`) and on every re-key after (`already_bound`).
+fn kubernetes_agent_runner_identity(
+    runner_id: Uuid,
+    runner_key: &str,
+    cluster_name: &str,
+    binding_state: &str,
+) -> Response {
     (
         StatusCode::OK,
         Json(json!({
-            "agentId": runner_id,
-            "agentKey": runner_key,
-            "clusterIdentifier": cluster_name,
+            "runnerId": runner_id,
+            "runnerKey": runner_key,
+            "clusterId": cluster_name,
+            "isBoundToCluster": true,
+            "bindingState": binding_state,
+            "capabilities": {
+                "canRunRunbooks": false,
+                "canRunCodeFixTasks": false,
+                "canRunAiCommands": true,
+            },
         })),
     )
         .into_response()
@@ -1746,14 +2050,53 @@ fn authenticate_k8s_ai_agent(
     headers: &HeaderMap,
     body: &Value,
 ) -> Result<RegisteredKubernetesAiAgent, Response> {
-    verify_component_credentials(state, "k8sai", headers, body, |id| {
-        state
-            .k8s_ai_agents
-            .read()
-            .get(&id)
-            .cloned()
-            .map(|a| (a.key.clone(), a))
-    })
+    authenticate_ai_agent(
+        headers,
+        body,
+        "This Kubernetes AI agent's id or key is not valid (the agent may have been reset or registered again). Register again.",
+        |id| {
+            state
+                .k8s_ai_agents
+                .read()
+                .get(&id)
+                .cloned()
+                .map(|a| (a.key.clone(), a))
+        },
+    )
+}
+
+/// Longest cluster name a Kubernetes AI agent may register with (Node's
+/// `MAX_KUBERNETES_AI_AGENT_CLUSTER_NAME_LENGTH`, `ColumnLength.ShortText`).
+const MAX_K8S_AI_AGENT_CLUSTER_NAME_LENGTH: usize = 100;
+
+/// Node's `KubernetesAiAgentService.getValidClusterName`: the trimmed name,
+/// or a 403 `cluster_name_invalid` refusal saying what to set on the chart.
+/// Nothing about it clears on its own, so it names no time to try again.
+fn valid_k8s_ai_agent_cluster_name(body: &Value) -> Result<&str, Response> {
+    let refusal = |message: String| {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "message": message, "reason": "cluster_name_invalid" })),
+        )
+            .into_response()
+    };
+    let cluster_name = body
+        .get("clusterName")
+        .and_then(Value::as_str)
+        .map_or("", str::trim);
+    if cluster_name.is_empty() {
+        return Err(refusal(
+            "The Kubernetes AI agent did not send a cluster name. Set clusterName on the kubernetes-agent chart.".to_string(),
+        ));
+    }
+    // A JavaScript string's length: UTF-16 code units.
+    let length = cluster_name.encode_utf16().count();
+    if length > MAX_K8S_AI_AGENT_CLUSTER_NAME_LENGTH {
+        return Err(refusal(format!(
+            "The cluster name is {length} characters long; the limit is {MAX_K8S_AI_AGENT_CLUSTER_NAME_LENGTH}. Set a shorter clusterName on the kubernetes-agent chart."
+        )));
+    }
+    Ok(cluster_name)
 }
 
 async fn handle_k8s_ai_register(
@@ -1761,18 +2104,23 @@ async fn handle_k8s_ai_register(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    let project_id = match state.resolve_telemetry_ingest_project(&headers) {
+        Ok(project_id) => project_id,
+        Err(refusal) => return refusal,
     };
-    let Some(cluster_name) = body
-        .get("clusterName")
+    let cluster_name = match valid_k8s_ai_agent_cluster_name(&body) {
+        Ok(cluster_name) => cluster_name,
+        Err(refusal) => return refusal,
+    };
+    let prev_key = body
+        .get("previousAgentKey")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error(StatusCode::BAD_REQUEST, "clusterName is required.");
-    };
-    let prev_key = body.get("previousAgentKey").and_then(Value::as_str);
+        .filter(|key| !key.is_empty());
+    let version = body
+        .get("agentVersion")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+        .map(ToOwned::to_owned);
     let now = Utc::now();
 
     let existing = state
@@ -1782,19 +2130,34 @@ async fn handle_k8s_ai_register(
         .find(|a| a.project_id == project_id && a.cluster_identifier == cluster_name)
         .cloned();
 
+    // Node's KubernetesAiAgentService.register: the cluster's agent is
+    // re-keyed in place, so the key it held stops letting anyone in; while
+    // it is online only a registration presenting that key is admitted.
     if let Some(ex) = existing {
         let continuity = prev_key.is_some_and(|pk| timing_safe_equal(pk, &ex.key));
         if ex.connection_status == RunnerConnectionStatus::Connected && !continuity {
             return json_error_with_retry_after(
                 StatusCode::FORBIDDEN,
                 json!({
-                    "message": "Previous Kubernetes AI agent instance is still online.",
+                    "message": format!(
+                        "Another Kubernetes AI agent for cluster \"{cluster_name}\" is online. If it is the pod this one replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a pod that was deleted with --force, OOM-killed or lost with its node); the agent retries on its own. If it lasts, make sure only one kubernetes-agent release uses clusterName \"{cluster_name}\"."
+                    ),
                     "reason": "previous_instance_online",
                     "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
                 }),
                 REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
             );
         }
+        let agent_key = generate_webhook_secret_key();
+        state.k8s_ai_agents.write().entry(ex.id).and_modify(|slot| {
+            slot.key = agent_key.clone();
+            slot.connection_status = RunnerConnectionStatus::Connected;
+            slot.last_alive = Some(now);
+            if version.is_some() {
+                slot.version = version;
+            }
+        });
+        return k8s_ai_agent_identity(ex.id, &agent_key, cluster_name);
     }
 
     let agent_id = Uuid::new_v4();
@@ -1806,12 +2169,12 @@ async fn handle_k8s_ai_register(
         key: agent_key.clone(),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
-        version: body
-            .get("agentVersion")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        version,
     });
+    k8s_ai_agent_identity(agent_id, &agent_key, cluster_name)
+}
 
+fn k8s_ai_agent_identity(agent_id: Uuid, agent_key: &str, cluster_name: &str) -> Response {
     (
         StatusCode::OK,
         Json(json!({
@@ -1832,10 +2195,14 @@ async fn handle_k8s_ai_heartbeat(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Some(slot) = state.k8s_ai_agents.write().get_mut(&agent.id) {
-        slot.last_alive = Some(Utc::now());
-        slot.connection_status = RunnerConnectionStatus::Connected;
-    }
+    state
+        .k8s_ai_agents
+        .write()
+        .entry(agent.id)
+        .and_modify(|slot| {
+            slot.last_alive = Some(Utc::now());
+            slot.connection_status = RunnerConnectionStatus::Connected;
+        });
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -1884,7 +2251,12 @@ async fn handle_k8s_ai_job_heartbeat(
         Ok(a) => a,
         Err(r) => return r,
     };
-    job_heartbeat_response(&state.engine, &job_id_str, agent.id)
+    job_heartbeat_response(
+        &state.engine,
+        &job_id_str,
+        agent.id,
+        AI_AGENT_JOB_LOST_MESSAGE,
+    )
 }
 
 async fn handle_k8s_ai_job_result(
@@ -1909,9 +2281,13 @@ async fn handle_k8s_ai_disconnect(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Some(slot) = state.k8s_ai_agents.write().get_mut(&agent.id) {
-        slot.connection_status = RunnerConnectionStatus::Disconnected;
-    }
+    state
+        .k8s_ai_agents
+        .write()
+        .entry(agent.id)
+        .and_modify(|slot| {
+            slot.connection_status = RunnerConnectionStatus::Disconnected;
+        });
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -1924,14 +2300,19 @@ fn authenticate_resource_ai_agent(
     headers: &HeaderMap,
     body: &Value,
 ) -> Result<RegisteredResourceAiAgent, Response> {
-    verify_component_credentials(state, "resai", headers, body, |id| {
-        state
-            .resource_ai_agents
-            .read()
-            .get(&id)
-            .cloned()
-            .map(|a| (a.key.clone(), a))
-    })
+    authenticate_ai_agent(
+        headers,
+        body,
+        "This resource AI agent's id or key is not valid (the agent may have been reset or registered again). Register again.",
+        |id| {
+            state
+                .resource_ai_agents
+                .read()
+                .get(&id)
+                .cloned()
+                .map(|a| (a.key.clone(), a))
+        },
+    )
 }
 
 async fn handle_resource_ai_register(
@@ -1939,8 +2320,9 @@ async fn handle_resource_ai_register(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    let Some(project_id) = state.resolve_telemetry_ingest_project(&headers, &body) else {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid telemetry ingestion key.");
+    let project_id = match state.resolve_telemetry_ingest_project(&headers) {
+        Ok(project_id) => project_id,
+        Err(refusal) => return refusal,
     };
     let Some(resource_type) = body
         .get("resourceType")
@@ -1964,6 +2346,62 @@ async fn handle_resource_ai_register(
         .unwrap_or(resource_identifier)
         .to_string();
 
+    let prev_key = body
+        .get("previousAgentKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty());
+    let version = body
+        .get("agentVersion")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+        .map(ToOwned::to_owned);
+    let now = Utc::now();
+
+    // Node's ResourceAiAgentService.register: one agent per resource,
+    // re-keyed in place, so the key it held stops letting anyone in; while
+    // it is online only a registration presenting that key is admitted.
+    let existing = state
+        .resource_ai_agents
+        .read()
+        .values()
+        .find(|a| {
+            a.project_id == project_id
+                && a.resource_type == resource_type
+                && a.resource_identifier == resource_identifier
+        })
+        .cloned();
+    if let Some(ex) = existing {
+        let continuity = prev_key.is_some_and(|pk| timing_safe_equal(pk, &ex.key));
+        if ex.connection_status == RunnerConnectionStatus::Connected && !continuity {
+            return json_error_with_retry_after(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "message": format!(
+                        "Another resource AI agent for the {resource_type} \"{resource_identifier}\" is online. If it is the one this agent replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a container that was removed with rm -f, killed or crashed); the agent retries on its own. If it lasts, make sure only one resource AI agent is installed for \"{resource_identifier}\"."
+                    ),
+                    "reason": "previous_instance_online",
+                    "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+                }),
+                REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+            );
+        }
+        let agent_key = generate_webhook_secret_key();
+        state
+            .resource_ai_agents
+            .write()
+            .entry(ex.id)
+            .and_modify(|slot| {
+                slot.key = agent_key.clone();
+                slot.resource_name = resource_name.clone();
+                slot.connection_status = RunnerConnectionStatus::Connected;
+                slot.last_alive = Some(now);
+                if version.is_some() {
+                    slot.version = version;
+                }
+            });
+        return resource_ai_agent_identity(ex.id, &agent_key, resource_identifier, &resource_name);
+    }
+
     let agent_id = Uuid::new_v4();
     let agent_key = generate_webhook_secret_key();
     state.upsert_resource_ai_agent(RegisteredResourceAiAgent {
@@ -1974,13 +2412,18 @@ async fn handle_resource_ai_register(
         resource_name: resource_name.clone(),
         key: agent_key.clone(),
         connection_status: RunnerConnectionStatus::Connected,
-        last_alive: Some(Utc::now()),
-        version: body
-            .get("agentVersion")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        last_alive: Some(now),
+        version,
     });
+    resource_ai_agent_identity(agent_id, &agent_key, resource_identifier, &resource_name)
+}
 
+fn resource_ai_agent_identity(
+    agent_id: Uuid,
+    agent_key: &str,
+    resource_identifier: &str,
+    resource_name: &str,
+) -> Response {
     (
         StatusCode::OK,
         Json(json!({
@@ -2002,10 +2445,14 @@ async fn handle_resource_ai_heartbeat(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Some(slot) = state.resource_ai_agents.write().get_mut(&agent.id) {
-        slot.last_alive = Some(Utc::now());
-        slot.connection_status = RunnerConnectionStatus::Connected;
-    }
+    state
+        .resource_ai_agents
+        .write()
+        .entry(agent.id)
+        .and_modify(|slot| {
+            slot.last_alive = Some(Utc::now());
+            slot.connection_status = RunnerConnectionStatus::Connected;
+        });
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -2040,10 +2487,7 @@ async fn handle_resource_ai_claim_next_job(
                     success: false,
                     output: String::new(),
                     exit_code: None,
-                    error_message: Some(
-                        "This command carries a credential, and a resource AI agent runs commands only with its own local credentials."
-                            .to_string(),
-                    ),
+                    error_message: Some(RESOURCE_AGENT_CREDENTIAL_REFUSAL.to_string()),
                 },
                 now,
             )
@@ -2078,7 +2522,12 @@ async fn handle_resource_ai_job_heartbeat(
         Ok(a) => a,
         Err(r) => return r,
     };
-    job_heartbeat_response(&state.engine, &job_id_str, agent.id)
+    job_heartbeat_response(
+        &state.engine,
+        &job_id_str,
+        agent.id,
+        AI_AGENT_JOB_LOST_MESSAGE,
+    )
 }
 
 async fn handle_resource_ai_job_result(
@@ -2103,9 +2552,13 @@ async fn handle_resource_ai_disconnect(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if let Some(slot) = state.resource_ai_agents.write().get_mut(&agent.id) {
-        slot.connection_status = RunnerConnectionStatus::Disconnected;
-    }
+    state
+        .resource_ai_agents
+        .write()
+        .entry(agent.id)
+        .and_modify(|slot| {
+            slot.connection_status = RunnerConnectionStatus::Disconnected;
+        });
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -2162,11 +2615,20 @@ fn parse_job_result_payload(body: &Value) -> RunnerJobResult {
     }
 }
 
+/// Why a resource command carrying a credential is failed instead of served
+/// (Node's `ResourceAiAgentIngressAPI.CREDENTIAL_REFUSAL`).
+const RESOURCE_AGENT_CREDENTIAL_REFUSAL: &str = "This command carries a credential, and a resource AI agent runs commands only with the credentials of its own environment. It was not run.";
+
+/// Node's `getClaimRefusal`: a credential field carries one unless it is
+/// absent, `null` or the empty string.
 fn payload_carries_credential_field(payload: &Value) -> bool {
     let Some(obj) = payload.as_object() else {
         return false;
     };
     RESOURCE_AGENT_CREDENTIAL_PAYLOAD_FIELDS
         .iter()
-        .any(|field| obj.get(*field).is_some_and(|v| !v.is_null()))
+        .any(|field| {
+            obj.get(*field)
+                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+        })
 }

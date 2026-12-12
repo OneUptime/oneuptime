@@ -9,26 +9,33 @@ use crate::code_agent::{
     RunnerSandboxConfig, SandboxRuntimeMode,
 };
 use crate::governance::{
-    build_runbook_input_env, evaluate_kubectl_argv, redact_secrets, CommandPolicy, KubectlPosture,
-    RunbookStepType, RunnerJobOrigin, RunnerJobResult,
+    build_runbook_input_env, evaluate_kubectl_argv, redact_runner_own_credentials,
+    redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
+    RunnerJobResult,
 };
 use crate::server_api::RunnerCapabilitySet;
 use async_trait::async_trait;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
-use parking_lot::RwLock;
+use ou_http_kit::{parse_retry_after, send_pinned_request, RetryConfig, SsrfPolicy};
+use parking_lot::{Mutex, RwLock};
+use rand::Rng as _;
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::os::unix::process::ExitStatusExt as _;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{watch, Semaphore};
@@ -38,6 +45,11 @@ use uuid::Uuid;
 // ============================================================================
 // Constants
 // ============================================================================
+
+/// The future the Runner's public async calls return. Boxed, their bodies
+/// are compiled once, in this crate, whichever crate awaits them (an
+/// `async fn`'s body is compiled into every crate that awaits it).
+pub type BoxedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Default Runner concurrency (`ONEUPTIME_RUNNER_CONCURRENCY`).
 pub const DEFAULT_RUNNER_CONCURRENCY: usize = 1;
@@ -51,10 +63,16 @@ pub const DEFAULT_JOB_HEARTBEAT_INTERVAL_MS: u64 = 10_000;
 pub const PRE_SPAWN_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
 /// Default metrics HTTP port (`PORT`).
 pub const DEFAULT_RUNNER_METRICS_PORT: u16 = 3875;
-/// Maximum output bytes captured from a `Bash` or `SSH` step (50 KiB).
-pub const MAX_BASH_OUTPUT_BYTES: usize = 50 * 1024;
-/// Maximum output bytes captured from a `Kubectl` step (1 MiB).
-pub const MAX_KUBECTL_OUTPUT_BYTES: usize = 1024 * 1024;
+/// Maximum output bytes kept from a `Bash`, `JavaScript`, `SSH` or MCP step
+/// (Node's `MAX_OUTPUT_BYTES`, Runner/Config.ts).
+pub const MAX_BASH_OUTPUT_BYTES: usize = 50_000;
+/// Maximum output bytes kept from a `Kubectl` step (Node's
+/// `MAX_KUBECTL_OUTPUT_BYTES`): `kubectl describe` and pod logs easily pass
+/// 50 KB.
+pub const MAX_KUBECTL_OUTPUT_BYTES: usize = 1_000_000;
+/// The end of a kubectl step's stderr that is kept, where kubectl says what
+/// went wrong (Node's `STDERR_MAX_BYTES`, KubectlExecutor.ts).
+const KUBECTL_STDERR_MAX_BYTES: usize = 8_000;
 /// Number of result submission attempts with exponential backoff (0.5s–8s).
 pub const RESULT_SUBMIT_MAX_ATTEMPTS: usize = 6;
 /// Initial result submission backoff delay (500ms).
@@ -128,7 +146,9 @@ pub struct RunnerConfig {
     pub mcp_stdio_allowlist: Vec<String>,
     /// Sandbox mode (`ONEUPTIME_RUNNER_SANDBOX_MODE`).
     pub sandbox_mode: SandboxRuntimeMode,
-    /// Kubectl security posture (`KUBECTL_ALLOW_*`, `RUNNER_POD_NAMESPACE`).
+    /// Kubectl security posture (`ONEUPTIME_KUBECTL_ALLOW_WRITES`,
+    /// `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`,
+    /// `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_RUNNER_POD_NAMESPACE`).
     pub kubectl_posture: KubectlPosture,
     /// Whether this Runner operates as a shared Global Runner.
     pub is_global_runner: bool,
@@ -136,6 +156,14 @@ pub struct RunnerConfig {
     pub is_kubernetes_agent_mode: bool,
     /// Cluster identifier in kubernetes-agent mode.
     pub cluster_identifier: Option<String>,
+    /// The version the Runner reports on its heartbeat (`APP_VERSION`, else
+    /// `1.0.0`, as Node's `RUNNER_VERSION`).
+    #[serde(default = "default_runner_version")]
+    pub runner_version: String,
+}
+
+fn default_runner_version() -> String {
+    "1.0.0".to_string()
 }
 
 impl RunnerConfig {
@@ -148,30 +176,33 @@ impl RunnerConfig {
             RunnerRuntimeError::Config(format!("invalid ONEUPTIME_URL `{oneuptime_url}`: {e}"))
         })?;
 
-        let concurrency = parse_usize_env(
+        // Node's minimums (Runner/Config.ts); a value below one is not
+        // raised to it but replaced by the default.
+        let concurrency = usize::try_from(parse_number_with_default(
             env,
             "ONEUPTIME_RUNNER_CONCURRENCY",
-            DEFAULT_RUNNER_CONCURRENCY,
-        )
-        .max(1);
-        let poll_interval_ms = parse_u64_env(
+            DEFAULT_RUNNER_CONCURRENCY as u64,
+            1,
+        ))
+        .unwrap_or(usize::MAX);
+        let poll_interval_ms = parse_number_with_default(
             env,
             "ONEUPTIME_RUNNER_POLL_INTERVAL_MS",
             DEFAULT_POLL_INTERVAL_MS,
-        )
-        .max(100);
-        let heartbeat_interval_ms = parse_u64_env(
+            1_000,
+        );
+        let heartbeat_interval_ms = parse_number_with_default(
             env,
             "ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS",
             DEFAULT_HEARTBEAT_INTERVAL_MS,
-        )
-        .max(1_000);
-        let job_heartbeat_interval_ms = parse_u64_env(
+            5_000,
+        );
+        let job_heartbeat_interval_ms = parse_number_with_default(
             env,
             "ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS",
             DEFAULT_JOB_HEARTBEAT_INTERVAL_MS,
-        )
-        .max(500);
+            1_000,
+        );
         let metrics_port = parse_u16_env(env, "PORT", DEFAULT_RUNNER_METRICS_PORT);
 
         let is_global_runner =
@@ -199,24 +230,33 @@ impl RunnerConfig {
             })
             .unwrap_or_default();
 
-        let allow_writes = parse_opt_bool_env(env, "KUBECTL_ALLOW_WRITES")
-            .or_else(|| parse_opt_bool_env(env, "ONEUPTIME_KUBECTL_ALLOW_WRITES"))
-            .unwrap_or(false);
-        let allow_node_operations = parse_opt_bool_env(env, "KUBECTL_ALLOW_NODE_OPERATIONS")
-            .or_else(|| parse_opt_bool_env(env, "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS"))
-            .unwrap_or(false);
-        let write_namespaces = env
-            .get_non_empty("KUBECTL_WRITE_NAMESPACES")
-            .or_else(|| env.get_non_empty("ONEUPTIME_KUBECTL_WRITE_NAMESPACES"))
-            .map(|s| {
-                s.split(',')
-                    .map(str::trim)
-                    .filter(|item| !item.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let runner_pod_namespace = env.get_non_empty("RUNNER_POD_NAMESPACE");
+        // Node's switches (Runner/Config.ts, the names from
+        // KubernetesClusterAiAccess.ts).
+        let allow_writes = parse_kubectl_switch(
+            env,
+            "ONEUPTIME_KUBECTL_ALLOW_WRITES",
+            is_kubernetes_agent_mode,
+        );
+        let allow_node_operations = parse_kubectl_switch(
+            env,
+            "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS",
+            is_kubernetes_agent_mode,
+        );
+        let mut write_namespaces: Vec<String> = Vec::new();
+        for part in env
+            .get("ONEUPTIME_KUBECTL_WRITE_NAMESPACES")
+            .unwrap_or_default()
+            .split(',')
+        {
+            let namespace = part.trim().to_lowercase();
+            if !namespace.is_empty() && !write_namespaces.contains(&namespace) {
+                write_namespaces.push(namespace);
+            }
+        }
+        let runner_pod_namespace = env
+            .get("ONEUPTIME_RUNNER_POD_NAMESPACE")
+            .map(|namespace| namespace.trim().to_lowercase())
+            .filter(|namespace| !namespace.is_empty());
 
         Ok(Self {
             oneuptime_url,
@@ -228,9 +268,15 @@ impl RunnerConfig {
             job_heartbeat_interval_ms,
             metrics_port,
             local_overrides: RunnerLocalCapabilityOverrides {
-                enable_runbooks: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_RUNBOOKS"),
-                enable_code_fixes: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_CODE_FIXES"),
-                enable_ai_commands: parse_opt_bool_env(env, "ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS"),
+                enable_runbooks: parse_capability_override(env, "ONEUPTIME_RUNNER_ENABLE_RUNBOOKS"),
+                enable_code_fixes: parse_capability_override(
+                    env,
+                    "ONEUPTIME_RUNNER_ENABLE_CODE_FIXES",
+                ),
+                enable_ai_commands: parse_capability_override(
+                    env,
+                    "ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS",
+                ),
             },
             mcp_stdio_allowlist,
             sandbox_mode,
@@ -243,6 +289,10 @@ impl RunnerConfig {
             is_global_runner,
             is_kubernetes_agent_mode,
             cluster_identifier: env.get_non_empty("KUBERNETES_CLUSTER_NAME"),
+            runner_version: env
+                .get("APP_VERSION")
+                .filter(|version| !version.is_empty())
+                .map_or_else(default_runner_version, str::to_string),
         })
     }
 
@@ -310,6 +360,34 @@ pub fn resolve_effective_capabilities(
     }
 }
 
+/// A local capability override, read as Node's `parseCapabilityOverride`
+/// (Runner/Config.ts): unset or empty says nothing; "false", "0", "no" and
+/// "off" (any case, surrounding whitespace ignored) turn the capability off;
+/// any other value leaves it on.
+fn parse_capability_override(env: &EnvSource, key: &str) -> Option<bool> {
+    let raw = env.get(key).filter(|value| !value.is_empty())?;
+    let spelling = raw.trim().to_ascii_lowercase();
+    Some(!["false", "0", "no", "off"].contains(&spelling.as_str()))
+}
+
+/// A kubectl security switch, read as Node's `parseKubectlSwitch`
+/// (Runner/Config.ts): set, it fails closed, and only "true" (any case,
+/// surrounding whitespace ignored) allows; unset or blank, an ordinary
+/// Runner allows (the credential's RBAC bounds what kubectl can do) and a
+/// kubernetes-agent Runner, whose chart always sets it, refuses.
+fn parse_kubectl_switch(env: &EnvSource, key: &str, is_kubernetes_agent_mode: bool) -> bool {
+    match env
+        .get(key)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => value.eq_ignore_ascii_case("true"),
+        None => !is_kubernetes_agent_mode,
+    }
+}
+
+/// A Rust-only switch (`ONEUPTIME_RUNNER_IS_GLOBAL`,
+/// `ONEUPTIME_KUBERNETES_AGENT_MODE`): "true", "1" or "yes" turn it on.
 fn parse_opt_bool_env(env: &EnvSource, key: &str) -> Option<bool> {
     let raw = env.get_non_empty(key)?;
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -319,16 +397,30 @@ fn parse_opt_bool_env(env: &EnvSource, key: &str) -> Option<bool> {
     }
 }
 
-fn parse_usize_env(env: &EnvSource, key: &str, default: usize) -> usize {
-    env.get_non_empty(key)
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(default)
-}
-
-fn parse_u64_env(env: &EnvSource, key: &str, default: u64) -> u64 {
-    env.get_non_empty(key)
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(default)
+/// A whole-number setting, read as Node's `NumberUtil.parseNumberWithDefault`
+/// (Common/Utils/Number.ts): the leading whole number JavaScript's
+/// `parseInt` finds after any leading whitespace (`2500ms` is 2500), or
+/// `default` when there is none or it is below `min`. Every `min` here is at
+/// least 1, so a negative number is always below it; one too large for a
+/// `u64` is read as `u64::MAX`.
+fn parse_number_with_default(env: &EnvSource, key: &str, default: u64, min: u64) -> u64 {
+    let text = env.get(key).unwrap_or_default().trim_start();
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let digits = unsigned
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or(unsigned, |end| &unsigned[..end]);
+    if digits.is_empty() || negative {
+        return default;
+    }
+    let value = digits.parse::<u64>().unwrap_or(u64::MAX);
+    if value < min {
+        default
+    } else {
+        value
+    }
 }
 
 fn parse_u16_env(env: &EnvSource, key: &str, default: u16) -> u16 {
@@ -394,14 +486,41 @@ fn default_job_timeout_ms() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerHeartbeatReply {
-    /// Server-granted capabilities.
-    pub capabilities: RunnerCapabilitySet,
+    /// Server-granted capabilities; `None` when the answer gives none, and
+    /// the Runner keeps the ones it has.
+    #[serde(default)]
+    pub capabilities: Option<RunnerCapabilitySet>,
     /// Whether server classifies this Runner as a Global Runner.
     #[serde(default)]
     pub is_global_runner: bool,
     /// Optional raised diagnostic log level for Global Runners.
     #[serde(default)]
     pub raised_log_level: Option<String>,
+}
+
+impl RunnerHeartbeatReply {
+    /// Reads a heartbeat answer as Node's `AgentClient.heartbeat`: each
+    /// capability on its own (runbooks unless `false`, the others only if
+    /// `true`), an answer that is not JSON as an empty one.
+    fn from_answer(answer: &Value) -> Self {
+        let capabilities = answer
+            .get("capabilities")
+            .filter(|granted| granted.is_object())
+            .map(|granted| RunnerCapabilitySet {
+                can_run_runbooks: granted.get("canRunRunbooks") != Some(&Value::Bool(false)),
+                can_run_code_fix_tasks: granted.get("canRunCodeFixTasks")
+                    == Some(&Value::Bool(true)),
+                can_run_ai_commands: granted.get("canRunAiCommands") == Some(&Value::Bool(true)),
+            });
+        Self {
+            capabilities,
+            is_global_runner: answer.get("isGlobalRunner") == Some(&Value::Bool(true)),
+            raised_log_level: answer
+                .get("raisedLogLevel")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }
+    }
 }
 
 /// Outcome of `POST /runner-ingest/job/:jobId/heartbeat`.
@@ -411,7 +530,8 @@ pub enum JobHeartbeatOutcome {
     Renewed,
     /// Server requested immediate stop (`stop: true`, e.g., kill switch or cancelled execution).
     Stop(String),
-    /// Server returned 404 (lease lost or job reassigned); Runner must abort immediately.
+    /// Server refused the heartbeat (any 4xx but 408/429: lease lapsed, job
+    /// ended or reassigned): the job is no longer this Runner's.
     LeaseLost,
 }
 
@@ -430,6 +550,44 @@ pub fn is_retryable_ingest_status(status: StatusCode) -> bool {
         || status == StatusCode::TOO_MANY_REQUESTS
 }
 
+/// A request to OneUptime that got no usable answer.
+fn ingest_error(err: reqwest::Error) -> RunnerRuntimeError {
+    RunnerRuntimeError::Ingest(err.to_string())
+}
+
+/// Why one attempt at delivering a result failed, and how long the server
+/// asked the Runner to wait before the next.
+#[derive(Debug)]
+struct DeliveryFailure {
+    message: String,
+    retry_after: Option<Duration>,
+}
+
+impl DeliveryFailure {
+    fn unanswered(err: reqwest::Error) -> Self {
+        Self {
+            message: err.to_string(),
+            retry_after: None,
+        }
+    }
+}
+
+/// The wait a retryable answer asks for, as Node's
+/// `parseRetryAfterFromResponse`: `retryAfterSeconds` in its body, else its
+/// `Retry-After` header (seconds or an HTTP date, at least one second and at
+/// most an hour, as `RetryAfter.parseSeconds`; the obsolete RFC 850 and
+/// asctime date forms are not read).
+fn retry_after_from(body: &Value, header: Option<&str>) -> Option<Duration> {
+    body.get("retryAfterSeconds")
+        .and_then(Value::as_f64)
+        .filter(|seconds| *seconds > 0.0)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .or_else(|| {
+            let wait = parse_retry_after(header?, Utc::now(), Duration::from_secs(3_600))?;
+            Some(wait.max(Duration::from_secs(1)))
+        })
+}
+
 /// HTTP client talking to `/runner-ingest/*` with same-server redirect protection.
 #[derive(Debug, Clone)]
 pub struct RunnerIngestClient {
@@ -443,14 +601,31 @@ pub struct RunnerIngestClient {
 
 impl RunnerIngestClient {
     /// Creates a new Runner ingest client targeting `{oneuptime_url}/runner-ingest/*`.
+    ///
+    /// The address must be http or https. Node's axios takes any address
+    /// and fails each request; refusing it here says so once, at start-up,
+    /// and leaves every endpoint built from it well-formed (`endpoint`).
     pub fn new(
         oneuptime_url: &str,
         runner_id: Uuid,
         runner_key: impl Into<String>,
     ) -> Result<Self, RunnerRuntimeError> {
-        let parsed = Url::parse(oneuptime_url).map_err(|e| {
-            RunnerRuntimeError::Config(format!("invalid ONEUPTIME_URL `{oneuptime_url}`: {e}"))
-        })?;
+        Self::with_key(oneuptime_url, runner_id, runner_key.into())
+    }
+
+    fn with_key(
+        oneuptime_url: &str,
+        runner_id: Uuid,
+        runner_key: String,
+    ) -> Result<Self, RunnerRuntimeError> {
+        let parsed = Url::parse(oneuptime_url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .ok_or_else(|| {
+                RunnerRuntimeError::Config(format!(
+                    "invalid ONEUPTIME_URL `{oneuptime_url}`: expected an http or https address"
+                ))
+            })?;
         let origin = parsed.clone();
         let redirect_policy = RedirectPolicy::custom(move |attempt| {
             if attempt.previous().len() >= 5 {
@@ -464,13 +639,13 @@ impl RunnerIngestClient {
         let http = reqwest::Client::builder()
             .redirect(redirect_policy)
             .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| RunnerRuntimeError::Ingest(format!("http client build: {e}")))?;
+            .build();
+        let http = http.map_err(ingest_error)?;
 
         Ok(Self {
             base_url: parsed,
             runner_id,
-            runner_key: runner_key.into(),
+            runner_key,
             http,
             result_base_delay_ms: RESULT_SUBMIT_BASE_DELAY_MS,
             result_max_delay_ms: RESULT_SUBMIT_MAX_DELAY_MS,
@@ -489,40 +664,60 @@ impl RunnerIngestClient {
         &self.runner_key
     }
 
+    /// `{ONEUPTIME_URL}/runner-ingest{route}`: appended to the address's own
+    /// path, as Node's `URL.addRoute` does, so a OneUptime served under a
+    /// path (`https://example.com/oneuptime`) is reached there.
+    fn endpoint(&self, route: &str) -> Url {
+        let mut url = self.base_url.clone();
+        let path = format!(
+            "{}/runner-ingest{route}",
+            self.base_url.path().trim_end_matches('/')
+        );
+        url.set_path(&path);
+        url
+    }
+
     fn auth_body(&self, extra: Value) -> Value {
         let mut map = Map::new();
         map.insert("agentId".to_string(), json!(self.runner_id.to_string()));
         map.insert("agentKey".to_string(), json!(self.runner_key));
-        if let Value::Object(obj) = extra {
-            for (k, v) in obj {
-                map.insert(k, v);
-            }
-        }
+        // Every caller hands an object; its keys follow the Runner's own.
+        map.extend(serde_json::from_value::<Map<String, Value>>(extra).unwrap_or_default());
         Value::Object(map)
     }
 
-    /// `POST /runner-ingest/heartbeat`
-    pub async fn heartbeat(
+    /// `POST /runner-ingest/heartbeat`: the Runner's version as
+    /// `agentVersion` (left out when empty), as Node's `AgentClient.heartbeat`.
+    pub fn heartbeat<'a>(
+        &'a self,
+        version: &'a str,
+        host_info: Value,
+        takes_code_fixes: bool,
+    ) -> BoxedFuture<'a, Result<RunnerHeartbeatReply, RunnerRuntimeError>> {
+        Box::pin(self.send_heartbeat(version, host_info, takes_code_fixes))
+    }
+
+    async fn send_heartbeat(
         &self,
         version: &str,
         host_info: Value,
         takes_code_fixes: bool,
     ) -> Result<RunnerHeartbeatReply, RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join("/runner-ingest/heartbeat")
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let url = self.endpoint("/heartbeat");
+        let mut body = json!({
+            "hostInfo": host_info,
+            "takesCodeFixes": takes_code_fixes,
+        });
+        if !version.is_empty() {
+            body["agentVersion"] = json!(version);
+        }
         let resp = self
             .http
             .post(url)
-            .json(&self.auth_body(json!({
-                "version": version,
-                "hostInfo": host_info,
-                "takesCodeFixes": takes_code_fixes,
-            })))
+            .json(&self.auth_body(body))
             .send()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+            .map_err(ingest_error)?;
 
         if !resp.status().is_success() {
             return Err(RunnerRuntimeError::Ingest(format!(
@@ -530,22 +725,27 @@ impl RunnerIngestClient {
                 resp.status().as_u16()
             )));
         }
-        resp.json::<RunnerHeartbeatReply>()
-            .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))
+        let answer: Value = resp.json().await.unwrap_or_default();
+        Ok(RunnerHeartbeatReply::from_answer(&answer))
     }
 
     /// `POST /runner-ingest/claim-next-job`
-    pub async fn claim_next_job(
+    pub fn claim_next_job<'a>(
+        &'a self,
+        allowed_origins: &'a [RunnerJobOrigin],
+        step_types: &'a [RunbookStepType],
+        cluster_identifier: Option<&'a str>,
+    ) -> BoxedFuture<'a, Result<Option<ClaimedRunnerJob>, RunnerRuntimeError>> {
+        Box::pin(self.send_claim(allowed_origins, step_types, cluster_identifier))
+    }
+
+    async fn send_claim(
         &self,
         allowed_origins: &[RunnerJobOrigin],
         step_types: &[RunbookStepType],
         cluster_identifier: Option<&str>,
     ) -> Result<Option<ClaimedRunnerJob>, RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join("/runner-ingest/claim-next-job")
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let url = self.endpoint("/claim-next-job");
         let resp = self
             .http
             .post(url)
@@ -557,18 +757,21 @@ impl RunnerIngestClient {
             })))
             .send()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+            .map_err(ingest_error)?;
 
-        if !resp.status().is_success() {
+        // As Node's `claimNextJob`: a status worth retrying says the server
+        // could not answer; any other refusal, or an answer without a job,
+        // means there is none.
+        if is_retryable_ingest_status(resp.status()) {
             return Err(RunnerRuntimeError::Ingest(format!(
                 "claim-next-job returned HTTP {}",
                 resp.status().as_u16()
             )));
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let body: Value = resp.json().await.unwrap_or_default();
         let Some(job_val) = body.get("job").filter(|v| !v.is_null()) else {
             return Ok(None);
         };
@@ -579,15 +782,20 @@ impl RunnerIngestClient {
 
     /// `POST /runner-ingest/job/{jobId}/heartbeat` with explicit per-call `timeout`
     /// (5s for pre-spawn check; 10s cadence for active lease renewal).
-    pub async fn heartbeat_job(
+    pub fn heartbeat_job(
+        &self,
+        job_id: Uuid,
+        timeout: Duration,
+    ) -> BoxedFuture<'_, Result<JobHeartbeatOutcome, RunnerRuntimeError>> {
+        Box::pin(self.send_job_heartbeat(job_id, timeout))
+    }
+
+    async fn send_job_heartbeat(
         &self,
         job_id: Uuid,
         timeout: Duration,
     ) -> Result<JobHeartbeatOutcome, RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join(&format!("/runner-ingest/job/{job_id}/heartbeat"))
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        let url = self.endpoint(&format!("/job/{job_id}/heartbeat"));
 
         let resp = self
             .http
@@ -596,21 +804,22 @@ impl RunnerIngestClient {
             .json(&self.auth_body(json!({})))
             .send()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+            .map_err(ingest_error)?;
 
-        if resp.status() == StatusCode::NOT_FOUND {
-            return Ok(JobHeartbeatOutcome::LeaseLost);
-        }
-        if !resp.status().is_success() {
+        // As Node's `AgentClient.jobHeartbeat`: a status worth retrying
+        // (5xx, 408, 429) says nothing about the lease; any other refusal
+        // means the job is no longer this Runner's.
+        if is_retryable_ingest_status(resp.status()) {
             return Err(RunnerRuntimeError::Ingest(format!(
                 "job heartbeat returned HTTP {}",
                 resp.status().as_u16()
             )));
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Ok(JobHeartbeatOutcome::LeaseLost);
+        }
+        // As Node's `jobHeartbeat`: an answer that is not JSON renews.
+        let body: Value = resp.json().await.unwrap_or_default();
         if body.get("stop").and_then(Value::as_bool) == Some(true) {
             let reason = body
                 .get("reason")
@@ -626,19 +835,43 @@ impl RunnerIngestClient {
         Ok(JobHeartbeatOutcome::Renewed)
     }
 
-    /// `POST /runner-ingest/job/{jobId}/result` with **6-attempt exponential backoff
-    /// (0.5s–8s)** capped at `lease_expires_at`.
-    pub async fn submit_job_result(
+    /// `POST /runner-ingest/job/{jobId}/result`, tried up to
+    /// `RESULT_SUBMIT_MAX_ATTEMPTS` times as Node's `deliverResult` tries it
+    /// (`deliver_job_result`), giving up once the next attempt would fall
+    /// after `lease_expires_at`. `Ok(false)`: the server will not take it.
+    pub fn submit_job_result<'a>(
+        &'a self,
+        job_id: Uuid,
+        result: &'a RunnerJobResult,
+        lease_expires_at: Option<DateTime<Utc>>,
+    ) -> BoxedFuture<'a, Result<bool, RunnerRuntimeError>> {
+        Box::pin(self.deliver_job_result(
+            job_id,
+            result,
+            Box::new(move |delay| {
+                lease_expires_at.is_none_or(|end| {
+                    chrono::Duration::from_std(delay)
+                        .ok()
+                        .and_then(|delay| Utc::now().checked_add_signed(delay))
+                        .is_some_and(|next_attempt| next_attempt < end)
+                })
+            }),
+        ))
+    }
+
+    /// Node's `deliverResult` (RunbookExecutor.ts): each failed attempt waits
+    /// the backoff, or as long as the server asked (`Retry-After`, or
+    /// `retryAfterSeconds` in its answer) plus up to half a second, and the
+    /// result is not sent again once `may_retry_after(wait)` says the lease
+    /// will not hold that long. A refusal that is not worth retrying counts
+    /// as the server not taking the result, as Node's `submitJobResult` does.
+    async fn deliver_job_result(
         &self,
         job_id: Uuid,
         result: &RunnerJobResult,
-        lease_expires_at: Option<DateTime<Utc>>,
+        may_retry_after: Box<dyn Fn(Duration) -> bool + Send + Sync + '_>,
     ) -> Result<bool, RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join(&format!("/runner-ingest/job/{job_id}/result"))
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
-
+        let url = self.endpoint(&format!("/job/{job_id}/result"));
         let payload = self.auth_body(json!({
             "success": result.success,
             "output": result.output,
@@ -646,56 +879,77 @@ impl RunnerIngestClient {
             "errorMessage": result.error_message,
         }));
 
-        let mut last_err = String::from("result submission failed");
-        for attempt in 0..RESULT_SUBMIT_MAX_ATTEMPTS {
-            match self.http.post(url.clone()).json(&payload).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-                    return Ok(body
-                        .get("accepted")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true));
-                }
-                Ok(resp) if is_retryable_ingest_status(resp.status()) => {
-                    last_err = format!("HTTP {}", resp.status().as_u16());
-                }
-                Ok(resp) => {
-                    return Err(RunnerRuntimeError::Ingest(format!(
-                        "non-retryable HTTP {} submitting job result",
-                        resp.status().as_u16()
-                    )));
-                }
-                Err(err) => {
-                    last_err = err.to_string();
-                }
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let failure = match self.send_job_result(&url, &payload).await {
+                Ok(accepted) => return Ok(accepted),
+                Err(failure) => failure,
+            };
+            if attempt >= RESULT_SUBMIT_MAX_ATTEMPTS {
+                return Err(RunnerRuntimeError::Ingest(format!(
+                    "result submission exhausted {attempt} attempts: {}",
+                    failure.message
+                )));
             }
-
-            if attempt + 1 >= RESULT_SUBMIT_MAX_ATTEMPTS {
-                break;
-            }
-            let mut delay =
-                result_submit_backoff(attempt, self.result_base_delay_ms, self.result_max_delay_ms);
-            if let Some(exp) = lease_expires_at {
-                let remaining = (exp - Utc::now()).to_std().unwrap_or(Duration::ZERO);
-                if remaining.is_zero() {
-                    break;
-                }
-                delay = delay.min(remaining);
+            let backoff = result_submit_backoff(
+                attempt - 1,
+                self.result_base_delay_ms,
+                self.result_max_delay_ms,
+            );
+            let delay =
+                failure.retry_after.map_or(backoff, |wait| {
+                    backoff.max(wait.saturating_add(Duration::from_millis(
+                        rand::thread_rng().gen_range(0..=500),
+                    )))
+                });
+            if !may_retry_after(delay) {
+                return Err(RunnerRuntimeError::Ingest(format!(
+                    "result submission stopped after attempt {attempt} ({}): the lease on the job ends before another attempt",
+                    failure.message
+                )));
             }
             tokio::time::sleep(delay).await;
         }
+    }
 
-        Err(RunnerRuntimeError::Ingest(format!(
-            "result submission exhausted {RESULT_SUBMIT_MAX_ATTEMPTS} attempts: {last_err}"
-        )))
+    /// One attempt at delivering a result: whether the server took it, or
+    /// why it should be tried again.
+    async fn send_job_result(&self, url: &Url, payload: &Value) -> Result<bool, DeliveryFailure> {
+        let resp = self
+            .http
+            .post(url.clone())
+            .json(payload)
+            .send()
+            .await
+            .map_err(DeliveryFailure::unanswered)?;
+        let status = resp.status();
+        if status.is_success() {
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            return Ok(body.get("accepted") != Some(&Value::Bool(false)));
+        }
+        if !is_retryable_ingest_status(status) {
+            return Ok(false);
+        }
+        let header = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+        Err(DeliveryFailure {
+            message: format!("HTTP {}", status.as_u16()),
+            retry_after: retry_after_from(&body, header.as_deref()),
+        })
     }
 
     /// `POST /runner-ingest/disconnect` on clean shutdown.
-    pub async fn disconnect(&self) -> Result<(), RunnerRuntimeError> {
-        let url = self
-            .base_url
-            .join("/runner-ingest/disconnect")
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+    pub fn disconnect(&self) -> BoxedFuture<'_, Result<(), RunnerRuntimeError>> {
+        Box::pin(self.send_disconnect())
+    }
+
+    async fn send_disconnect(&self) -> Result<(), RunnerRuntimeError> {
+        let url = self.endpoint("/disconnect");
         let resp = self
             .http
             .post(url)
@@ -703,7 +957,7 @@ impl RunnerIngestClient {
             .json(&self.auth_body(json!({})))
             .send()
             .await
-            .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
+            .map_err(ingest_error)?;
         if !resp.status().is_success() {
             return Err(RunnerRuntimeError::Ingest(format!(
                 "disconnect returned HTTP {}",
@@ -859,6 +1113,288 @@ pub fn verify_ssh_host_key_pin(
     ))
 }
 
+/// An environment's variables as Node's `process.env` reads them: a name or
+/// value that is not UTF-8 is decoded lossily (each bad byte becomes U+FFFD)
+/// where `std::env::vars()` would panic and take the Runner down.
+fn lossy_environment(vars: Vec<(OsString, OsString)>) -> BTreeMap<String, String> {
+    vars.into_iter()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A command's stdout or stderr, read the same way whichever it is.
+struct Pipe(Box<dyn AsyncRead + Unpin + Send>);
+
+impl From<tokio::process::ChildStdout> for Pipe {
+    fn from(pipe: tokio::process::ChildStdout) -> Self {
+        Self(Box::new(pipe))
+    }
+}
+
+impl From<tokio::process::ChildStderr> for Pipe {
+    fn from(pipe: tokio::process::ChildStderr) -> Self {
+        Self(Box::new(pipe))
+    }
+}
+
+/// How much of a stream a command's run keeps.
+#[derive(Debug, Clone, Copy)]
+enum Keep {
+    /// Its first this many bytes.
+    Head(usize),
+    /// Its last this many bytes.
+    Tail(usize),
+}
+
+/// What a command printed on one stream, as kept.
+#[derive(Debug, Default)]
+struct Captured {
+    /// The bytes kept, decoded as UTF-8 once the stream ended (a bad or cut
+    /// sequence as U+FFFD; Node decodes each chunk as it arrives, which can
+    /// split a character between two chunks into two).
+    text: String,
+    /// More was printed than was kept.
+    truncated: bool,
+}
+
+/// How a command the Runner ran for a step ended, as Node's host driver
+/// reports it (`executeSpawnedCommand`, Runner/Sandbox/RunnerSandboxDriver.ts).
+#[derive(Debug)]
+enum CommandRun {
+    /// It could not be started (Node's `spawnError`).
+    NotStarted(std::io::Error),
+    /// It ended, by itself or killed.
+    Ended {
+        /// What it printed on stdout.
+        stdout: Captured,
+        /// What it printed on stderr.
+        stderr: Captured,
+        /// Its exit code; `None` when a signal ended it.
+        exit_code: Option<i32>,
+        /// Its timeout ran out, or a SIGKILL ended it.
+        killed: bool,
+    },
+}
+
+/// Runs `command` as Node's host driver does: no stdin, in a process group
+/// of its own, killed with that whole group at `timeout_ms` (no timeout
+/// for 0), and once its output is closed whatever it left running in the
+/// group is killed too (`reapProcessGroupOnClose`). Each stream keeps what
+/// `stdout` and `stderr` say.
+async fn run_command(
+    mut command: Command,
+    timeout_ms: u64,
+    stdout: Keep,
+    stderr: Keep,
+) -> CommandRun {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => return CommandRun::NotStarted(err),
+    };
+    let group = child.id();
+    let stdout = tokio::spawn(read_stream(child.stdout.take().map(Pipe::from), stdout));
+    let stderr = tokio::spawn(read_stream(child.stderr.take().map(Pipe::from), stderr));
+    // Ended: exited, and both streams closed (Node's "close").
+    let closed = async move {
+        let status = child.wait().await.ok();
+        (
+            status,
+            stdout.await.unwrap_or_default(),
+            stderr.await.unwrap_or_default(),
+        )
+    };
+    tokio::pin!(closed);
+    let mut timed_out = false;
+    let (status, stdout, stderr) = if timeout_ms == 0 {
+        closed.await
+    } else {
+        tokio::select! {
+            ended = &mut closed => ended,
+            () = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
+                timed_out = true;
+                kill_process_group(group).await;
+                closed.await
+            }
+        }
+    };
+    kill_process_group(group).await;
+    CommandRun::Ended {
+        stdout,
+        stderr,
+        exit_code: status.and_then(|status| status.code()),
+        killed: timed_out || status.and_then(|status| status.signal()) == Some(9),
+    }
+}
+
+/// Node's message for a command that could not start: `spawn <program>
+/// <errno>`, with the errno names of the two ways a missing or unusable
+/// program fails; any other failure is described in the system's words.
+fn spawn_error(program: &str, err: &std::io::Error) -> String {
+    let reason = match err.kind() {
+        std::io::ErrorKind::NotFound => "ENOENT".to_string(),
+        std::io::ErrorKind::PermissionDenied => "EACCES".to_string(),
+        _ => err.to_string(),
+    };
+    format!("spawn {program} {reason}")
+}
+
+/// Reads `pipe` to its end, keeping what `keep` says.
+async fn read_stream(mut pipe: Option<Pipe>, keep: Keep) -> Captured {
+    let mut kept = Vec::new();
+    let mut total = 0usize;
+    let mut chunk = [0u8; 8_192];
+    while let Some(read) = read_chunk(&mut pipe, &mut chunk).await {
+        total += read;
+        match keep {
+            Keep::Head(max) => {
+                let room = max.saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..read.min(room)]);
+            }
+            Keep::Tail(max) => {
+                kept.extend_from_slice(&chunk[..read]);
+                if kept.len() > 2 * max {
+                    kept.drain(..kept.len() - max);
+                }
+            }
+        }
+    }
+    if let Keep::Tail(max) = keep {
+        kept.drain(..kept.len().saturating_sub(max));
+    }
+    Captured {
+        text: String::from_utf8_lossy(&kept).into_owned(),
+        truncated: total > kept.len(),
+    }
+}
+
+/// The next bytes `pipe` gives, into `chunk`: `None` once it has ended or
+/// failed. (A command's pipes are always there: `run_command` asks for both.)
+async fn read_chunk(pipe: &mut Option<Pipe>, chunk: &mut [u8]) -> Option<usize> {
+    let read = pipe.as_mut()?.0.read(chunk).await.ok()?;
+    (read > 0).then_some(read)
+}
+
+/// How a step's exit code reads in its result: the number, or `?` when a
+/// signal ended it (Node's `code ?? "?"`).
+fn exit_code_text(exit_code: Option<i32>) -> String {
+    match exit_code {
+        Some(code) => code.to_string(),
+        None => "?".to_string(),
+    }
+}
+
+/// A kubectl step's output, as Node's `formatKubectlOutput`
+/// (KubectlExecutor.ts): `[stdout]` then `[stderr]`. stderr (its end, where
+/// kubectl's error is) is never cut to make room; stdout gets what is left
+/// of `MAX_KUBECTL_OUTPUT_BYTES` and says so when it was cut. Node also
+/// marks stdout the capture cut; the capture keeps more than stdout's room
+/// here, so such stdout is always cut here too.
+fn format_kubectl_output(stdout: &str, stderr: &str, stderr_truncated: bool) -> String {
+    let mut sections = Vec::new();
+    let stderr_section = (!stderr.is_empty()).then(|| {
+        let marker = if stderr_truncated {
+            "... [earlier stderr truncated]\n"
+        } else {
+            ""
+        };
+        format!("[stderr]\n{marker}{stderr}")
+    });
+    if !stdout.is_empty() {
+        let room = MAX_KUBECTL_OUTPUT_BYTES
+            - stderr_section
+                .as_ref()
+                .map_or(0, |section| section.len() + 1)
+            - "[stdout]\n".len();
+        let section = match stdout.as_bytes().get(..room) {
+            Some(head) if head.len() < stdout.len() => {
+                let kept = String::from_utf8_lossy(head);
+                let follows = if stderr_section.is_some() {
+                    "; stderr follows"
+                } else {
+                    ""
+                };
+                format!(
+                    "[stdout]\n{kept}\n... [output truncated: stdout cut at {} bytes{follows}]",
+                    kept.len()
+                )
+            }
+            _ => format!("[stdout]\n{stdout}"),
+        };
+        sections.push(section);
+    }
+    sections.extend(stderr_section);
+    sections.join("\n")
+}
+
+/// kubectl's reason for a failure, as Node's `lastStderrLine`: the last
+/// stderr line with anything on it, trimmed, cut at 500 characters.
+fn last_stderr_line(stderr: &str) -> String {
+    let last = stderr
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default();
+    if last.chars().count() > 500 {
+        format!("{}...", last.chars().take(500).collect::<String>())
+    } else {
+        last.to_string()
+    }
+}
+
+/// Why a kubectl step was killed, as Node's `describeKill`: with no output
+/// at all, the API server is most likely out of reach.
+fn describe_kubectl_kill(timeout_in_ms: u64, produced_output: bool) -> String {
+    let killed = format!("Killed (timeout {timeout_in_ms}ms)");
+    if produced_output {
+        return killed;
+    }
+    format!("{killed}: kubectl produced no output at all, so the Kubernetes API server is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate.")
+}
+
+/// SIGKILLs every process of the group `group` leads, as Node's
+/// `process.kill(-pid, "SIGKILL")`. Sent with bash's own `kill`: the Runner
+/// runs no unsafe code to signal a group itself, and bash is what a step
+/// runs anyway. A group that is already gone is no error.
+async fn kill_process_group(group: Option<u32>) {
+    let Some(group) = group else { return };
+    let _ = Command::new("bash")
+        .arg("-c")
+        .arg("kill -s KILL -- \"-$1\" 2>/dev/null")
+        .arg("bash")
+        .arg(group.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+/// The environment variables holding the Runner's own credentials, besides
+/// the key it presents: the key it was started with and Node's
+/// `RUNNER_OWN_ENVIRONMENT_NAMES` (Runner/Utils/RunnerCredentialRedaction.ts).
+const RUNNER_OWN_CREDENTIAL_NAMES: &[&str] = &[
+    "ONEUPTIME_RUNNER_KEY",
+    "ONEUPTIME_INGESTION_KEY",
+    "ONEUPTIME_SECRET",
+];
+
+/// Node's `redactJobResult` then `redactRunnerCredentialsFromResult`
+/// (Runner/Services/RunbookExecutor.ts), on one text of a step's result.
+fn hide_step_secrets(text: &str, secret_values: &[String], credentials: &[String]) -> String {
+    redact_runner_own_credentials(&redact_secret_values(text, secret_values), credentials)
+}
+
 /// Step execution context passed to `RunnerStepExecutor`.
 #[derive(Debug)]
 pub struct RunnerStepExecutor {
@@ -895,116 +1431,164 @@ impl RunnerStepExecutor {
         }
     }
 
+    /// Why this Runner refuses `job` without running it, in Node's words
+    /// (`GlobalRunnerMode.getJobRefusal` and `prepareStep`,
+    /// RunbookExecutor.ts): a Global Runner runs only a runbook's own
+    /// JavaScript steps, never with a credential; no Runner runs a step
+    /// type the server runs itself.
+    fn refusal(&self, job: &ClaimedRunnerJob) -> Option<String> {
+        let step_type = serde_json::to_value(job.step_type)
+            .ok()
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        if self.config.is_global_runner {
+            if !job.step_type.is_global_runner_allowed() {
+                return Some(format!(
+                    "This is a global Runner: it runs JavaScript steps for every project, in a sandbox, and never {step_type} steps. Pick one of your own Runners for this step (Runbooks > Runners)."
+                ));
+            }
+            if job.origin != RunnerJobOrigin::Runbook {
+                return Some("This is a global Runner: it runs a runbook's own steps only, never commands composed by OneUptime AI.".to_string());
+            }
+            if job
+                .credential
+                .as_ref()
+                .is_some_and(|credential| !credential.is_null())
+            {
+                return Some("This is a global Runner: it is never handed a credential. Pick one of your own Runners for a step that needs one (Runbooks > Runners).".to_string());
+            }
+        }
+        (!job.step_type.is_runner_side()).then(|| format!("Unsupported step type: {step_type}"))
+    }
+
     /// Executes a claimed job and guarantees Runner-side secret redaction of output & error.
-    pub async fn execute(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        // Global runners may ONLY execute JavaScript Runbook steps.
-        if self.config.is_global_runner
-            && (!job.step_type.is_global_runner_allowed() || job.origin.is_ai_origin())
-        {
+    pub fn execute<'a>(&'a self, job: &'a ClaimedRunnerJob) -> BoxedFuture<'a, RunnerJobResult> {
+        Box::pin(self.execute_job(job))
+    }
+
+    async fn execute_job(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        if let Some(refusal) = self.refusal(job) {
             return RunnerJobResult {
                 success: false,
                 output: String::new(),
                 exit_code: None,
-                error_message: Some(format!(
-                    "Global Runner refused {:?} job of step type {:?}.",
-                    job.origin, job.step_type
-                )),
+                error_message: Some(refusal),
             };
         }
 
         let mut raw = match job.step_type {
             RunbookStepType::Bash => self.execute_bash(job).await,
             RunbookStepType::JavaScript => self.execute_javascript(job).await,
-            RunbookStepType::Kubectl | RunbookStepType::Kubernetes => {
-                self.execute_kubectl(job).await
-            }
             RunbookStepType::Ssh => self.execute_ssh(job).await,
             RunbookStepType::McpProxy => self.execute_mcp_proxy(job).await,
-            other => RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(format!(
-                    "Step type {other:?} is not executed by oneuptime-runner."
-                )),
-            },
+            // `refusal` leaves only runner-side step types; the rest run kubectl.
+            _ => self.execute_kubectl(job).await,
         };
 
-        // Runner-side pass of the double-redaction invariant (scrubs secretValues AND runnerKey).
-        raw.output = redact_secrets(&raw.output, &job.secret_values, Some(&self.runner_key));
+        // Runner-side pass of the double-redaction invariant, as Node's
+        // RunbookExecutor does it: the secret runbook variables the job was
+        // handed (redactJobResult), then the Runner's own credentials
+        // (redactRunnerCredentialsFromResult): the key it presents and the
+        // ones it was started with (RunnerCredentialRedaction).
+        let base = self.base_environment();
+        let credentials: Vec<String> = std::iter::once(self.runner_key.clone())
+            .chain(
+                RUNNER_OWN_CREDENTIAL_NAMES
+                    .iter()
+                    .filter_map(|name| base.get(*name).cloned()),
+            )
+            .collect();
+        raw.output = hide_step_secrets(&raw.output, &job.secret_values, &credentials);
         raw.error_message = raw
             .error_message
             .as_deref()
-            .map(|m| redact_secrets(m, &job.secret_values, Some(&self.runner_key)));
+            .map(|message| hide_step_secrets(message, &job.secret_values, &credentials));
         raw
     }
 
+    /// The environment a step's command starts from: the override, or the
+    /// Runner's own process environment.
+    fn base_environment(&self) -> BTreeMap<String, String> {
+        match &self.base_env_override {
+            Some(env) => env.clone(),
+            None => lossy_environment(std::env::vars_os().collect()),
+        }
+    }
+
+    /// Node's `runBash` (Runner/Utils/RunBash.ts): the script runs with
+    /// bash in its own process group, without the Runner's own settings;
+    /// its stdout and stderr are kept apart, each to `MAX_BASH_OUTPUT_BYTES`,
+    /// and reported as `[stdout]` then `[stderr]`; at its timeout (none for
+    /// 0) the whole group is killed.
     async fn execute_bash(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let base_env: BTreeMap<String, String> = self
-            .base_env_override
-            .clone()
-            .unwrap_or_else(|| std::env::vars().collect());
+        let base_env = self.base_environment();
         let mut clean_env = without_runner_own_environment(&base_env);
 
         // Inject runbook inputs strictly as `ONEUPTIME_INPUT_*` / `ONEUPTIME_INPUTS` / `ONEUPTIME_TRIGGER`
-        // — NEVER interpolated into script text.
-        let empty_map = Map::new();
-        let inputs_map = job.inputs.as_object().unwrap_or(&empty_map);
-        let input_env = build_runbook_input_env(inputs_map, job.trigger.as_deref());
-        clean_env.extend(input_env);
+        // — NEVER interpolated into script text. A job sent without inputs
+        // (one outside a run, such as an AI command) gets none of them, as
+        // Node's `getBashEnvironment`.
+        if !job.inputs.is_null() {
+            let empty_map = Map::new();
+            let inputs_map = job.inputs.as_object().unwrap_or(&empty_map);
+            clean_env.extend(build_runbook_input_env(inputs_map, job.trigger.as_deref()));
+        }
 
-        let mut cmd = Command::new("bash");
-        cmd.arg("-c")
+        let mut command = Command::new("bash");
+        command
+            .arg("-c")
             .arg(&job.script)
             .env_clear()
-            .envs(clean_env)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .envs(clean_env);
 
-        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
-        match cmd.spawn() {
-            Ok(child) => match tokio::time::timeout(timeout, child.wait_with_output()).await {
-                Ok(Ok(out)) => {
-                    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-                    if !out.stderr.is_empty() {
-                        if !combined.is_empty() && !combined.ends_with('\n') {
-                            combined.push('\n');
-                        }
-                        combined.push_str(&String::from_utf8_lossy(&out.stderr));
-                    }
-                    let truncated = truncate_bytes(&combined, MAX_BASH_OUTPUT_BYTES);
-                    let code = out.status.code();
-                    let success = out.status.success();
-                    RunnerJobResult {
-                        success,
-                        output: truncated,
-                        exit_code: code,
-                        error_message: if success {
-                            None
-                        } else {
-                            Some(format!("Bash step exited with code {:?}", code))
-                        },
-                    }
-                }
-                Ok(Err(e)) => RunnerJobResult {
+        let (stdout, stderr, exit_code, killed) = match run_command(
+            command,
+            job.timeout_in_ms,
+            Keep::Head(MAX_BASH_OUTPUT_BYTES),
+            Keep::Head(MAX_BASH_OUTPUT_BYTES),
+        )
+        .await
+        {
+            CommandRun::NotStarted(err) => {
+                return RunnerJobResult {
                     success: false,
                     output: String::new(),
                     exit_code: None,
-                    error_message: Some(format!("Bash wait error: {e}")),
-                },
-                Err(_) => RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some("Bash step timed out.".to_string()),
-                },
-            },
-            Err(e) => RunnerJobResult {
+                    error_message: Some(spawn_error("bash", &err)),
+                };
+            }
+            CommandRun::Ended {
+                stdout,
+                stderr,
+                exit_code,
+                killed,
+            } => (stdout.text, stderr.text, exit_code, killed),
+        };
+        let output = truncate_bytes(
+            &[("[stdout]", stdout), ("[stderr]", stderr)]
+                .iter()
+                .filter(|(_, text)| !text.is_empty())
+                .map(|(header, text)| format!("{header}\n{text}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            MAX_BASH_OUTPUT_BYTES,
+        );
+        if killed {
+            return RunnerJobResult {
                 success: false,
-                output: String::new(),
+                output,
                 exit_code: None,
-                error_message: Some(format!("Failed to spawn bash: {e}")),
-            },
+                error_message: Some(format!("Killed (timeout {}ms)", job.timeout_in_ms)),
+            };
+        }
+        let success = exit_code == Some(0);
+        RunnerJobResult {
+            success,
+            output,
+            exit_code,
+            error_message: (!success).then(|| format!("Exit code {}", exit_code_text(exit_code))),
         }
     }
 
@@ -1034,82 +1618,95 @@ impl RunnerStepExecutor {
         }
     }
 
+    /// Node's kubectl run (`KubectlExecutor.execute` and `spawnKubectl`,
+    /// Runner/Services/KubectlExecutor.ts): an argv of strings only, checked
+    /// before kubectl starts and never handed to a shell; kubectl killed at
+    /// the step's timeout (none for 0); its result in Node's words. Unlike
+    /// Node's, it runs with this host's kubeconfig: building one from the
+    /// step's credential is not ported.
     async fn execute_kubectl(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let args: Vec<String> = job
+        let failure = |message: String| RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message),
+        };
+        // A word that is not a string refuses the whole command: dropped,
+        // it would change what the command does.
+        let args: Option<Vec<String>> = job
             .payload
             .get("args")
             .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
+            .filter(|words| !words.is_empty())
+            .and_then(|words| {
+                words
+                    .iter()
+                    .map(|word| word.as_str().map(str::to_string))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
+        let Some(args) = args else {
+            return failure("Kubectl job arrived without an argv to run.".to_string());
+        };
 
         // Always validate argv via KubectlArgvGuard + KubectlPosture; NEVER invoke a shell.
         if let Err(err) = evaluate_kubectl_argv(&args, job.origin, &self.config.kubectl_posture) {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(err.to_string()),
-            };
+            return failure(err.to_string());
         }
 
-        let base_env: BTreeMap<String, String> = self
-            .base_env_override
-            .clone()
-            .unwrap_or_else(|| std::env::vars().collect());
-        let clean_env = without_runner_own_environment(&base_env);
-
-        let mut cmd = Command::new(&self.kubectl_binary);
-        cmd.args(&args)
+        let base_env = self.base_environment();
+        let mut command = Command::new(&self.kubectl_binary);
+        command
+            .args(&args)
             .env_clear()
-            .envs(clean_env)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .envs(without_runner_own_environment(&base_env));
 
-        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
-        match cmd.spawn() {
-            Ok(child) => match tokio::time::timeout(timeout, child.wait_with_output()).await {
-                Ok(Ok(out)) => {
-                    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-                    if !out.stderr.is_empty() {
-                        combined.push_str(&String::from_utf8_lossy(&out.stderr));
-                    }
-                    let truncated = truncate_bytes(&combined, MAX_KUBECTL_OUTPUT_BYTES);
-                    let success = out.status.success();
-                    RunnerJobResult {
-                        success,
-                        output: truncated,
-                        exit_code: out.status.code(),
-                        error_message: if success {
-                            None
-                        } else {
-                            Some(format!("kubectl exited with code {:?}", out.status.code()))
-                        },
-                    }
-                }
-                Ok(Err(e)) => RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(format!("kubectl wait error: {e}")),
-                },
-                Err(_) => RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some("kubectl step timed out.".to_string()),
-                },
-            },
-            Err(e) => RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(format!("Failed to spawn {}: {e}", self.kubectl_binary)),
-            },
+        let (stdout, stderr, exit_code, killed) = match run_command(
+            command,
+            job.timeout_in_ms,
+            Keep::Head(MAX_KUBECTL_OUTPUT_BYTES),
+            Keep::Tail(KUBECTL_STDERR_MAX_BYTES),
+        )
+        .await
+        {
+            CommandRun::NotStarted(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return failure("kubectl is not installed on this Runner. Use the oneuptime/runner image (which bundles kubectl) or install kubectl on the host.".to_string());
+            }
+            CommandRun::NotStarted(err) => return failure(spawn_error("kubectl", &err)),
+            CommandRun::Ended {
+                stdout,
+                stderr,
+                exit_code,
+                killed,
+            } => (stdout, stderr, exit_code, killed),
+        };
+        let stdout_text = stdout.text.replace('\0', "\u{FFFD}");
+        let stderr_text = stderr.text.replace('\0', "\u{FFFD}");
+        let output = format_kubectl_output(&stdout_text, &stderr_text, stderr.truncated);
+        if killed {
+            let produced_output = !stdout_text.trim().is_empty() || !stderr_text.trim().is_empty();
+            return RunnerJobResult {
+                output,
+                ..failure(describe_kubectl_kill(job.timeout_in_ms, produced_output))
+            };
+        }
+        if exit_code == Some(0) {
+            return RunnerJobResult {
+                success: true,
+                output,
+                exit_code,
+                error_message: None,
+            };
+        }
+        let reason = last_stderr_line(&stderr_text);
+        let message = format!("Exit code {}", exit_code_text(exit_code));
+        RunnerJobResult {
+            output,
+            exit_code,
+            ..failure(if reason.is_empty() {
+                message
+            } else {
+                format!("{message}: {reason}")
+            })
         }
     }
 
@@ -1405,94 +2002,211 @@ impl RunnerStepExecutor {
     }
 }
 
-/// Truncates `text` to at most `max_bytes` UTF-8 bytes on a clean char boundary.
+/// `text` cut to at most `max_bytes` bytes of UTF-8, with a line that says it
+/// was cut, as Node's `truncateToBytes` (Runner/Utils/OutputTruncation.ts):
+/// a character the cut splits is kept as U+FFFD, as Node decodes it.
 pub fn truncate_bytes(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
+    match text.as_bytes().get(..max_bytes) {
+        Some(kept) if kept.len() < text.len() => {
+            format!("{}\n... [output truncated]", String::from_utf8_lossy(kept))
+        }
+        _ => text.to_string(),
     }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n... [output truncated]", &text[..end])
 }
 
 // ============================================================================
-// Active Job Execution with Pre-Spawn Heartbeat & 10s Lease Renewal
+// Running a Claimed Job: Start, Lease Renewal and Result Delivery
 // ============================================================================
 
-/// Executes a claimed job with:
-/// 1. Pre-spawn heartbeat (`5s` timeout); aborts without spawning if `Stop` or `LeaseLost` (404).
-/// 2. Concurrent lease renewal every `job_heartbeat_interval` (default `10s`), immediately
-///    aborting step execution if the server replies `stop: true` or `404`.
-/// 3. Double-redacted result submission via 6-attempt exponential backoff capped at lease expiry.
-pub async fn run_claimed_job_lifecycle(
+/// Node's `JOB_LEASE_MS` (RunbookExecutor.ts): how long after the server last
+/// confirmed a job the Runner still counts it as its own.
+pub const JOB_LEASE_MS: u64 = 30_000;
+
+/// The result of a step the Runner did not start because the server said the
+/// job is no longer its own (Node's `NOT_RUN_LEASE_LOST_MESSAGE`).
+pub const NOT_RUN_LEASE_LOST_MESSAGE: &str = "The Runner did not run this step: when it was about to start it, the server answered that the job is no longer this Runner's (its lease lapsed and it was timed out, or it already ended).";
+
+/// The result of a step the Runner did not start because the server said to
+/// stop, followed by `: <reason>` (Node's `NOT_RUN_STOPPED_MESSAGE`).
+pub const NOT_RUN_STOPPED_MESSAGE: &str =
+    "The Runner did not run this step: when it was about to start it, OneUptime said to stop";
+
+/// What the Runner knows of its lease on a job, as Node's `JobLease`.
+#[derive(Debug)]
+struct JobLease {
+    /// Until when the server's last answer keeps the job this Runner's.
+    confirmed_until: Instant,
+    /// The server said the job is no longer this Runner's.
+    is_lost: bool,
+    /// The server said to stop (the first reason it gave).
+    stop_reason: Option<String>,
+}
+
+impl JobLease {
+    fn starting_now() -> Self {
+        Self {
+            confirmed_until: Instant::now() + Duration::from_millis(JOB_LEASE_MS),
+            is_lost: false,
+            stop_reason: None,
+        }
+    }
+
+    /// Records the answer to a job heartbeat sent at `sent_at`, as Node's
+    /// `noteStop`, `renewLease` and `markLeaseLost`: an answered heartbeat
+    /// keeps the job the Runner's for another `JOB_LEASE_MS` from then.
+    fn note(&mut self, outcome: JobHeartbeatOutcome, sent_at: Instant) {
+        match outcome {
+            JobHeartbeatOutcome::LeaseLost => {
+                self.is_lost = true;
+                return;
+            }
+            JobHeartbeatOutcome::Stop(reason) => {
+                self.stop_reason.get_or_insert(reason);
+            }
+            JobHeartbeatOutcome::Renewed => {}
+        }
+        self.confirmed_until = self
+            .confirmed_until
+            .max(sent_at + Duration::from_millis(JOB_LEASE_MS));
+    }
+
+    /// Whether the job is still the Runner's after waiting `delay`.
+    fn holds_after(&self, delay: Duration) -> bool {
+        !self.is_lost
+            && Instant::now()
+                .checked_add(delay)
+                .is_some_and(|next_attempt| next_attempt < self.confirmed_until)
+    }
+}
+
+/// Tells the server a step is starting (Node's `markStepStarting`, 5s
+/// timeout); returns why the step must not run, if the server's answers say
+/// so. A heartbeat that goes unanswered does not keep the step from running:
+/// the server may only be slow.
+async fn mark_step_starting(
+    client: &RunnerIngestClient,
+    job_id: Uuid,
+    lease: &Mutex<JobLease>,
+) -> Option<String> {
+    let sent_at = Instant::now();
+    match client
+        .heartbeat_job(
+            job_id,
+            Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS),
+        )
+        .await
+    {
+        Ok(JobHeartbeatOutcome::LeaseLost) => {
+            lease.lock().is_lost = true;
+            return Some(NOT_RUN_LEASE_LOST_MESSAGE.to_string());
+        }
+        Ok(outcome) => lease.lock().note(outcome, sent_at),
+        Err(_) => {}
+    }
+    lease
+        .lock()
+        .stop_reason
+        .as_ref()
+        .map(|reason| format!("{NOT_RUN_STOPPED_MESSAGE}: {reason}"))
+}
+
+/// Renews the lease every `every` while the step runs and its result is
+/// delivered, as Node's `renewLeaseInBackground` interval: each heartbeat is
+/// sent on its own, so a slow answer never holds up the next or the step,
+/// and none is sent once the job is lost. A stop the server asks for once
+/// the step has started is noted, never acted on: the step is left to
+/// finish and its result is reported.
+async fn renew_lease_in_background(
+    client: RunnerIngestClient,
+    job_id: Uuid,
+    every: Duration,
+    lease: Arc<Mutex<JobLease>>,
+) {
+    let mut ticker = tokio::time::interval(every.max(Duration::from_millis(1)));
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        if lease.lock().is_lost {
+            return;
+        }
+        let client = client.clone();
+        let lease = lease.clone();
+        tokio::spawn(async move {
+            let sent_at = Instant::now();
+            if let Ok(outcome) = client.heartbeat_job(job_id, Duration::from_secs(30)).await {
+                lease.lock().note(outcome, sent_at);
+            }
+        });
+    }
+}
+
+/// Runs a claimed job's step unless it is refused or not the Runner's to
+/// run (Node's `runStep`).
+async fn run_step(
+    client: &RunnerIngestClient,
+    executor: &RunnerStepExecutor,
+    job: &ClaimedRunnerJob,
+    lease: &Mutex<JobLease>,
+) -> RunnerJobResult {
+    // A step this Runner refuses is reported without asking the server,
+    // as Node's `prepareStep` refuses before `markStepStarting`.
+    let not_run = match executor.refusal(job) {
+        Some(refusal) => Some(refusal),
+        None => mark_step_starting(client, job.job_id, lease).await,
+    };
+    match not_run {
+        Some(message) => RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message),
+        },
+        None => executor.execute(job).await,
+    }
+}
+
+/// Runs a claimed job as Node's `Executor.executeAndReport` does: refuses
+/// it or tells the server it is starting (`run_step`), runs it to the end
+/// while the lease is renewed beside it (`renew_lease_in_background`), and
+/// delivers its double-redacted result while the lease holds
+/// (`deliver_job_result`). `Ok(false)`: the server did not take the result.
+pub fn run_claimed_job_lifecycle<'a>(
+    client: &'a RunnerIngestClient,
+    executor: &'a RunnerStepExecutor,
+    job: ClaimedRunnerJob,
+    job_heartbeat_interval: Duration,
+) -> BoxedFuture<'a, Result<bool, RunnerRuntimeError>> {
+    Box::pin(run_claimed_job(
+        client,
+        executor,
+        job,
+        job_heartbeat_interval,
+    ))
+}
+
+async fn run_claimed_job(
     client: &RunnerIngestClient,
     executor: &RunnerStepExecutor,
     job: ClaimedRunnerJob,
     job_heartbeat_interval: Duration,
 ) -> Result<bool, RunnerRuntimeError> {
-    // 1. Pre-spawn heartbeat check (5s timeout).
-    match client
-        .heartbeat_job(
+    let lease = Arc::new(Mutex::new(JobLease::starting_now()));
+    let renewals = tokio::spawn(renew_lease_in_background(
+        client.clone(),
+        job.job_id,
+        job_heartbeat_interval,
+        lease.clone(),
+    ));
+    let result = run_step(client, executor, &job, &lease).await;
+    let delivered = client
+        .deliver_job_result(
             job.job_id,
-            Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS),
+            &result,
+            Box::new(|delay| lease.lock().holds_after(delay)),
         )
-        .await?
-    {
-        JobHeartbeatOutcome::Renewed => {}
-        JobHeartbeatOutcome::LeaseLost => return Ok(false),
-        JobHeartbeatOutcome::Stop(reason) => {
-            let result = RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(reason),
-            };
-            return client
-                .submit_job_result(job.job_id, &result, job.lease_expires_at)
-                .await;
-        }
-    }
-
-    // 2. Race execution against periodic lease renewal.
-    let exec_fut = executor.execute(&job);
-    tokio::pin!(exec_fut);
-
-    let mut ticker = tokio::time::interval(job_heartbeat_interval);
-    ticker.tick().await; // consume immediate first tick
-
-    let final_result = loop {
-        tokio::select! {
-            res = &mut exec_fut => {
-                break res;
-            }
-            _ = ticker.tick() => {
-                match client.heartbeat_job(job.job_id, Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS)).await {
-                    Ok(JobHeartbeatOutcome::Renewed) => {}
-                    Ok(JobHeartbeatOutcome::LeaseLost) => {
-                        return Ok(false);
-                    }
-                    Ok(JobHeartbeatOutcome::Stop(reason)) => {
-                        break RunnerJobResult {
-                            success: false,
-                            output: String::new(),
-                            exit_code: None,
-                            error_message: Some(reason),
-                        };
-                    }
-                    Err(_) => {
-                        // Transient network blip during lease renewal: keep running until lease lost or next tick.
-                    }
-                }
-            }
-        }
-    };
-
-    // 3. Submit result with 6-attempt exponential backoff capped at lease expiry.
-    client
-        .submit_job_result(job.job_id, &final_result, job.lease_expires_at)
-        .await
+        .await;
+    renewals.abort();
+    delivered
 }
 
 // ============================================================================
@@ -1510,8 +2224,11 @@ pub struct RunnerMetricsState {
     pub completed_jobs: AtomicU64,
     /// Optional code-fix backend client for KEDA pending task count scraping.
     pub code_fix_client: Option<CodeFixBackendClient>,
-    /// 10s cache for KEDA queue size.
-    cached_queue_size: RwLock<Option<(u64, Instant)>>,
+    /// The queue size OneUptime last gave and until when it is kept (10s).
+    /// Held while OneUptime is asked, so requests that arrive meanwhile
+    /// wait for that answer instead of asking again (Node's
+    /// `inFlightQueueSizeFetch`).
+    cached_queue_size: tokio::sync::Mutex<Option<(u64, Instant)>>,
 }
 
 impl RunnerMetricsState {
@@ -1525,32 +2242,41 @@ impl RunnerMetricsState {
             active_jobs: AtomicU64::new(0),
             completed_jobs: AtomicU64::new(0),
             code_fix_client,
-            cached_queue_size: RwLock::new(None),
+            cached_queue_size: tokio::sync::Mutex::new(None),
         }
     }
 
-    /// Queries KEDA pending code-fix queue size (cached for 10s; returns `0` immediately
-    /// when `can_run_code_fix_tasks == false`).
-    pub async fn get_queue_size(&self) -> u64 {
+    /// The number of code-fix tasks waiting, which KEDA scales the code-fix
+    /// lane by, as Node's `/metrics/queue-size` (API/Metrics.ts): `0`,
+    /// without asking, when the Runner takes no code fixes (and the kept
+    /// count is forgotten); else the count OneUptime gave less than 10s ago,
+    /// or a fresh one, kept for 10s. A count OneUptime does not give is an
+    /// error, and nothing is kept.
+    pub fn get_queue_size(&self) -> BoxedFuture<'_, Result<u64, RunnerRuntimeError>> {
+        Box::pin(self.fetch_queue_size())
+    }
+
+    async fn fetch_queue_size(&self) -> Result<u64, RunnerRuntimeError> {
+        let mut cached = self.cached_queue_size.lock().await;
         if !self.capabilities.read().can_run_code_fix_tasks {
-            *self.cached_queue_size.write() = None;
-            return 0;
+            *cached = None;
+            return Ok(0);
         }
-        if let Some((val, expires)) = *self.cached_queue_size.read() {
-            if Instant::now() < expires {
-                return val;
-            }
+        if let Some((value, _)) = cached.filter(|(_, expires)| Instant::now() < *expires) {
+            return Ok(value);
         }
-        let fetched = if let Some(ref client) = self.code_fix_client {
-            client.get_pending_task_count().await.unwrap_or(0)
-        } else {
-            0
+        let fetched = match &self.code_fix_client {
+            Some(client) => client
+                .get_pending_task_count()
+                .await
+                .map_err(|err| RunnerRuntimeError::Ingest(err.to_string()))?,
+            None => 0,
         };
-        *self.cached_queue_size.write() = Some((
+        *cached = Some((
             fetched,
             Instant::now() + Duration::from_millis(QUEUE_SIZE_CACHE_TTL_MS),
         ));
-        fetched
+        Ok(fetched)
     }
 }
 
@@ -1566,8 +2292,13 @@ pub fn build_metrics_router(state: Arc<RunnerMetricsState>) -> Router {
 async fn handle_metrics_queue_size(
     State(state): State<Arc<RunnerMetricsState>>,
 ) -> impl IntoResponse {
-    let queue_size = state.get_queue_size().await;
-    (StatusCode::OK, Json(json!({ "queueSize": queue_size })))
+    match state.get_queue_size().await {
+        Ok(queue_size) => (StatusCode::OK, Json(json!({ "queueSize": queue_size }))),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": err.to_string() })),
+        ),
+    }
 }
 
 async fn handle_prometheus_metrics(
@@ -1575,12 +2306,16 @@ async fn handle_prometheus_metrics(
 ) -> impl IntoResponse {
     let active = state.active_jobs.load(Ordering::Relaxed);
     let completed = state.completed_jobs.load(Ordering::Relaxed);
-    let queue_size = state.get_queue_size().await;
-    let body = format!(
+    let mut body = format!(
         "# TYPE oneuptime_runner_active_jobs gauge\noneuptime_runner_active_jobs {active}\n\
-         # TYPE oneuptime_runner_jobs_completed_total counter\noneuptime_runner_jobs_completed_total {completed}\n\
-         # TYPE oneuptime_runner_code_fix_queue_size gauge\noneuptime_runner_code_fix_queue_size {queue_size}\n"
+         # TYPE oneuptime_runner_jobs_completed_total counter\noneuptime_runner_jobs_completed_total {completed}\n"
     );
+    // A queue size OneUptime does not give is left out, not reported as 0.
+    if let Ok(queue_size) = state.get_queue_size().await {
+        body.push_str(&format!(
+            "# TYPE oneuptime_runner_code_fix_queue_size gauge\noneuptime_runner_code_fix_queue_size {queue_size}\n"
+        ));
+    }
     (StatusCode::OK, body)
 }
 
@@ -1636,7 +2371,14 @@ impl RunnerRuntime {
 
     /// Runs the Runner loops and `/metrics` server until `shutdown_rx` signals `true`,
     /// then sends a clean `/runner-ingest/disconnect`.
-    pub async fn run_until(
+    pub fn run_until(
+        self,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> BoxedFuture<'static, Result<(), RunnerRuntimeError>> {
+        Box::pin(self.run_loops(shutdown_rx))
+    }
+
+    async fn run_loops(
         self,
         mut shutdown_rx: watch::Receiver<bool>,
     ) -> Result<(), RunnerRuntimeError> {
@@ -1667,8 +2409,15 @@ impl RunnerRuntime {
                     break;
                 }
                 _ = hb_interval.tick() => {
-                    if let Ok(reply) = self.ingest_client.heartbeat(
-                        env!("CARGO_PKG_VERSION"),
+                    // Capabilities the server gives replace the ones it gave
+                    // before; an answer without them leaves them (Node's
+                    // Heartbeat job).
+                    if let Ok(RunnerHeartbeatReply {
+                        capabilities: Some(granted),
+                        is_global_runner,
+                        ..
+                    }) = self.ingest_client.heartbeat(
+                        &self.config.runner_version,
                         json!({
                             "sandboxMode": self.config.sandbox_mode,
                             "isKubernetesAgentMode": self.config.is_kubernetes_agent_mode,
@@ -1676,9 +2425,9 @@ impl RunnerRuntime {
                         self.config.takes_code_fixes(),
                     ).await {
                         let effective = resolve_effective_capabilities(
-                            Some(reply.capabilities),
+                            Some(granted),
                             self.config.local_overrides,
-                            reply.is_global_runner || self.config.is_global_runner,
+                            is_global_runner || self.config.is_global_runner,
                             self.config.is_kubernetes_agent_mode,
                         );
                         *self.metrics.capabilities.write() = effective;

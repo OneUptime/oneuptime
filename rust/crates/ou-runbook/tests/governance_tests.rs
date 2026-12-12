@@ -260,8 +260,9 @@ fn command_policy_denylist_structural_guards_allowlist_and_ai_ssh() {
         );
     }
 
-    // Simple command matching operator glob allowlist is AutoApproved.
-    let allowlist = vec!["systemctl restart ?ginx*".to_string()];
+    // Simple command matching operator glob allowlist is AutoApproved
+    // (`*` is the allowlist's only wildcard, as in Node).
+    let allowlist = vec!["systemctl restart *ginx*".to_string()];
     assert_eq!(
         CommandPolicy::evaluate("systemctl restart nginx", &allowlist).verdict,
         CommandPolicyVerdict::AutoApproved

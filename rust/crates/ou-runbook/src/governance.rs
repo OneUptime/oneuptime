@@ -7,9 +7,11 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use parking_lot::RwLock;
 use rand::RngCore;
+use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::LazyLock;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -31,8 +33,9 @@ pub const MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR: usize = 30;
 /// Hourly ceiling per project for dry-run resource commands.
 pub const MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR: usize = 60;
 
-/// Maximum command length inspected by `CommandPolicy`.
-pub const MAX_COMMAND_LENGTH_CHARS: usize = 4_096;
+/// Longest command `CommandPolicy` reads, in UTF-16 units (Node's
+/// `MAX_COMMAND_LENGTH_CHARS`, AiRemediationCommandPolicyVerdict.ts).
+pub const MAX_COMMAND_LENGTH_CHARS: usize = 2_000;
 
 /// Maximum runbook inputs JSON body size in bytes (64 KiB).
 pub const RUNBOOK_INPUTS_MAX_BYTES: usize = 64 * 1024;
@@ -474,317 +477,94 @@ pub struct CommandPolicyResult {
 pub struct CommandPolicy;
 
 impl CommandPolicy {
-    /// Normalizes a command by stripping single/double quotes, collapsing whitespace, and lowercasing.
+    /// The command as Node's `normalizeForInspection` reads it: whitespace
+    /// runs collapsed to one space and trimmed, then the quotes and
+    /// backslashes bash itself would read away (`rm -r"f"`, `r\m -rf`)
+    /// removed, then lowercased.
     pub fn normalize(command: &str) -> String {
-        let mut out = String::with_capacity(command.len());
-        let mut prev_space = true;
-        for ch in command.chars() {
-            if ch == '\'' || ch == '"' {
-                continue;
-            }
-            if ch.is_whitespace() {
-                if !prev_space {
-                    out.push(' ');
-                    prev_space = true;
-                }
-            } else {
-                for lower in ch.to_lowercase() {
-                    out.push(lower);
-                }
-                prev_space = false;
-            }
-        }
-        if out.ends_with(' ') {
-            out.pop();
-        }
-        out
+        collapse_js_whitespace(command)
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\'' | '\\'))
+            .collect::<String>()
+            .to_lowercase()
     }
 
     /// Checks whether a command hits the hard denylist (refused everywhere).
+    ///
+    /// Node's `getDenyReason`: a command longer than
+    /// `MAX_COMMAND_LENGTH_CHARS` (counted in UTF-16 units, as JavaScript
+    /// counts a string's length) is refused unread; otherwise the first of
+    /// `DENY_RULES` that matches the normalized command names the reason.
     pub fn get_deny_reason(command: &str) -> Option<String> {
-        if command.trim().is_empty() {
-            return Some("empty command".to_string());
-        }
-        if command.chars().count() > MAX_COMMAND_LENGTH_CHARS {
+        if command.encode_utf16().count() > MAX_COMMAND_LENGTH_CHARS {
             return Some(format!(
-                "command exceeds maximum length of {MAX_COMMAND_LENGTH_CHARS} characters"
+                "a command longer than {MAX_COMMAND_LENGTH_CHARS} characters"
             ));
         }
-
-        let norm = Self::normalize(command);
-        let tokens: Vec<&str> = norm.split(' ').filter(|t| !t.is_empty()).collect();
-
-        // Fork bomb check
-        let compact: String = norm.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.contains(":(){") {
-            return Some("fork bomb".to_string());
-        }
-
-        // Redirect onto block device
-        if compact.contains(">/dev/sd")
-            || compact.contains(">/dev/nvme")
-            || compact.contains(">/dev/vd")
-            || compact.contains(">/dev/xvd")
-            || compact.contains(">/dev/hd")
-        {
-            return Some("redirecting output onto a block device".to_string());
-        }
-
-        // Credential files
-        if norm.contains("/etc/shadow") || norm.contains("/etc/sudoers") {
-            return Some("touching the system credential store".to_string());
-        }
-        if norm.contains(".ssh/id_") || norm.contains(".ssh/authorized_keys") {
-            return Some("touching SSH keys".to_string());
-        }
-        if norm.contains(".aws/credentials") || norm.contains(".kube/config") {
-            return Some("touching cloud credential files".to_string());
-        }
-
-        // Network download piped to shell
-        if (contains_word(&norm, "curl") || contains_word(&norm, "wget"))
-            && (norm.contains("| sh")
-                || norm.contains("| bash")
-                || norm.contains("| zsh")
-                || norm.contains("| dash")
-                || norm.contains("| ksh")
-                || norm.contains("|sh")
-                || norm.contains("|bash"))
-        {
-            return Some("piping a network download into a shell".to_string());
-        }
-        if (norm.contains("sh -c") || norm.contains("bash -c"))
-            && (norm.contains("$(curl")
-                || norm.contains("$(wget")
-                || norm.contains("$( curl")
-                || norm.contains("$( wget"))
-        {
-            return Some("executing a network download".to_string());
-        }
-
-        // Destructive SQL
-        if norm.contains("drop database")
-            || norm.contains("drop table")
-            || norm.contains("drop schema")
-            || norm.contains("truncate table")
-        {
-            return Some("destructive database statement".to_string());
-        }
-
-        // History tampering
-        if norm.contains("history -c") || norm.contains("unset histfile") {
-            return Some("shell history tampering".to_string());
-        }
-
-        // Firewall flush/disable
-        if norm.contains("nft flush ruleset") || norm.contains("ufw disable") {
-            return Some("flushing or disabling the firewall".to_string());
-        }
-
-        // Token-by-token command checks
-        for (i, &tok) in tokens.iter().enumerate() {
-            let cmd = tok.rsplit('/').next().unwrap_or(tok);
-            let rest = &tokens[i + 1..];
-
-            match cmd {
-                "rm" => {
-                    for &arg in rest {
-                        if is_command_sep_token(arg) {
-                            break;
-                        }
-                        if arg == "--force"
-                            || arg == "--recursive"
-                            || (arg.starts_with('-')
-                                && !arg.starts_with("--")
-                                && arg[1..].chars().any(|c| c == 'r' || c == 'f'))
-                        {
-                            return Some("recursive or forced file deletion".to_string());
-                        }
-                    }
-                }
-                c if c == "mkfs" || c.starts_with("mkfs.") => {
-                    return Some("filesystem/device destruction".to_string());
-                }
-                "wipefs" | "shred" | "blkdiscard" => {
-                    return Some("filesystem/device destruction".to_string());
-                }
-                "dd" => {
-                    if rest
-                        .iter()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .any(|t| t.starts_with("of=/dev/"))
-                    {
-                        return Some("writing directly to a block device".to_string());
-                    }
-                }
-                "fdisk" | "parted" | "sgdisk" | "cfdisk" => {
-                    return Some("disk partitioning".to_string());
-                }
-                "shutdown" | "reboot" | "halt" | "poweroff" => {
-                    return Some("host shutdown or reboot".to_string());
-                }
-                "init" => {
-                    if matches!(rest.first().copied(), Some("0" | "6")) {
-                        return Some("host shutdown or reboot".to_string());
-                    }
-                }
-                "systemctl" => {
-                    if matches!(
-                        rest.first().copied(),
-                        Some("poweroff" | "reboot" | "halt" | "kexec" | "suspend" | "hibernate")
-                    ) {
-                        return Some("host shutdown or reboot".to_string());
-                    }
-                }
-                "userdel" | "groupdel" | "deluser" => {
-                    return Some("deleting system users".to_string());
-                }
-                "chmod" => {
-                    let sub: Vec<&str> = rest
-                        .iter()
-                        .copied()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .collect();
-                    let touches_root = sub.contains(&"/");
-                    let has_777 = sub.contains(&"777");
-                    let has_recursive = sub.iter().any(|t| {
-                        *t == "-r"
-                            || *t == "--recursive"
-                            || (t.starts_with('-') && !t.starts_with("--") && t[1..].contains('r'))
-                    });
-                    if touches_root && (has_777 || has_recursive) {
-                        return Some(
-                            "recursive or world-writable permission change on /".to_string(),
-                        );
-                    }
-                }
-                "chown" => {
-                    let sub: Vec<&str> = rest
-                        .iter()
-                        .copied()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .collect();
-                    if sub.contains(&"/") && sub.iter().any(|t| *t == "-r" || *t == "--recursive") {
-                        return Some("recursive ownership change on /".to_string());
-                    }
-                }
-                "kill" => {
-                    let sub: Vec<&str> = rest
-                        .iter()
-                        .copied()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .collect();
-                    if sub.last().copied() == Some("1") {
-                        return Some("killing PID 1".to_string());
-                    }
-                }
-                "killall5" => {
-                    return Some("killing PID 1".to_string());
-                }
-                "iptables" => {
-                    if rest
-                        .iter()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .any(|t| *t == "-f" || *t == "--flush")
-                    {
-                        return Some("flushing or disabling the firewall".to_string());
-                    }
-                }
-                "crontab" => {
-                    if rest
-                        .iter()
-                        .take_while(|t| !is_command_sep_token(t))
-                        .any(|t| *t == "-r")
-                    {
-                        return Some("removing all cron jobs".to_string());
-                    }
-                }
-                "kubectl" if rest.first().copied() == Some("delete") => {
-                    if let Some(&res) = rest.get(1) {
-                        let res_kind = res.split('/').next().unwrap_or(res);
-                        if matches!(
-                            res_kind,
-                            "ns" | "namespace"
-                                | "namespaces"
-                                | "pv"
-                                | "persistentvolume"
-                                | "persistentvolumes"
-                                | "pvc"
-                                | "persistentvolumeclaim"
-                                | "persistentvolumeclaims"
-                                | "crd"
-                                | "customresourcedefinition"
-                                | "customresourcedefinitions"
-                        ) {
-                            return Some("deleting cluster-level Kubernetes resources".to_string());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        None
+        // JavaScript's `\b` knows only ASCII word characters: every other
+        // character reads as a non-word one, which this placeholder is.
+        let inspected: String = Self::normalize(command)
+            .chars()
+            .map(|c| if c.is_ascii() { c } else { '\u{1a}' })
+            .collect();
+        COMPILED_DENY_RULES
+            .iter()
+            .find(|(rule, _)| rule.is_match(inspected.as_str()))
+            .map(|(_, reason)| (*reason).to_string())
     }
 
-    /// Structural guard disqualifying compound/shell-metacharacter commands from auto-execution.
+    /// Why a command may not run unattended, or `None` when it is a single
+    /// simple command: Node's `AUTO_EXECUTION_STRUCTURAL_RULES`, checked in
+    /// its order on the raw command, so quoting hides none of them.
     pub fn auto_execution_disqualifier(command: &str) -> Option<&'static str> {
-        if command.contains('\n') || command.contains('\r') {
-            return Some("multi-line commands cannot auto-execute");
-        }
-        if command.contains(';') || command.contains("&&") || command.contains("||") {
-            return Some("chained commands cannot auto-execute");
-        }
-        if command.contains('|') {
-            return Some("piped commands cannot auto-execute");
-        }
-        if command.contains("$(") || command.contains('`') {
-            return Some("command substitution cannot auto-execute");
-        }
-        if command.contains('>') || command.contains('<') {
-            return Some("redirection cannot auto-execute");
-        }
-        if command.contains('&') {
-            return Some("background execution cannot auto-execute");
-        }
-        None
+        AUTO_EXECUTION_STRUCTURAL_RULES
+            .iter()
+            .find(|(found, _)| found.iter().any(|text| command.contains(text)))
+            .map(|(_, reason)| *reason)
     }
 
-    /// Evaluates a command against the hard denylist, structural guard, and optional glob allowlist.
+    /// Node's `evaluateCommand`: the hard denylist, then the structural
+    /// guard, then the operator allowlist; anything else waits for a human.
     pub fn evaluate(command: &str, allowlist: &[String]) -> CommandPolicyResult {
-        if let Some(reason) = Self::get_deny_reason(command) {
-            return CommandPolicyResult {
-                verdict: CommandPolicyVerdict::Denied,
-                reason,
-            };
-        }
-
-        if let Some(disqualifier) = Self::auto_execution_disqualifier(command) {
-            return CommandPolicyResult {
-                verdict: CommandPolicyVerdict::RequiresApproval,
-                reason: disqualifier.to_string(),
-            };
-        }
-
-        let trimmed = command.trim();
-        for pattern in allowlist {
-            let pat = pattern.trim();
-            if !pat.is_empty() && glob_match(pat, trimmed) {
-                return CommandPolicyResult {
-                    verdict: CommandPolicyVerdict::AutoApproved,
-                    reason: format!("matched operator allowlist pattern `{pat}`"),
-                };
-            }
-        }
-
-        CommandPolicyResult {
-            verdict: CommandPolicyVerdict::RequiresApproval,
-            reason: "command requires explicit operator approval".to_string(),
-        }
+        let (verdict, reason) = if collapse_js_whitespace(command).is_empty() {
+            (CommandPolicyVerdict::Denied, "Empty command.".to_string())
+        } else if command.encode_utf16().count() > MAX_COMMAND_LENGTH_CHARS {
+            (
+                CommandPolicyVerdict::Denied,
+                format!("Command exceeds the {MAX_COMMAND_LENGTH_CHARS}-character limit."),
+            )
+        } else if let Some(deny) = Self::get_deny_reason(command) {
+            (
+                CommandPolicyVerdict::Denied,
+                format!("Denied by the remediation command policy: {deny}. This command cannot run even with human approval."),
+            )
+        } else if let Some(structural) = Self::auto_execution_disqualifier(command) {
+            (
+                CommandPolicyVerdict::RequiresApproval,
+                format!("Requires human approval: {structural}."),
+            )
+        } else if matches_allowlist(command, allowlist) {
+            (
+                CommandPolicyVerdict::AutoApproved,
+                "Matched the rule's command allowlist.".to_string(),
+            )
+        } else {
+            (
+                CommandPolicyVerdict::RequiresApproval,
+                "Requires human approval: the command does not match the rule's command allowlist."
+                    .to_string(),
+            )
+        };
+        CommandPolicyResult { verdict, reason }
     }
 
     /// Enforces AI SSH command rules: raw multi-line scripts are ALWAYS refused on AI SSH,
     /// in addition to the standard `CommandPolicy` hard denylist.
+    ///
+    /// Node's Runner applies only the denylist to an AI SSH command
+    /// (RunbookExecutor.ts). Refusing a multi-line one too is deliberate:
+    /// OneUptime AI composes one command, and several lines are a script,
+    /// which Node refuses on AI SSH jobs in their `script` field already.
     pub fn validate_ai_ssh_command(
         command: &str,
         allowlist: &[String],
@@ -802,15 +582,183 @@ impl CommandPolicy {
     }
 }
 
-fn is_command_sep_token(tok: &str) -> bool {
-    matches!(tok, ";" | "&&" | "||" | "|")
+/// Node's `AUTO_EXECUTION_STRUCTURAL_RULES`: any of these in a command keeps
+/// it from running unattended.
+const AUTO_EXECUTION_STRUCTURAL_RULES: &[(&[&str], &str)] = &[
+    (&["\n", "\r"], "multi-line commands cannot auto-execute"),
+    (&[";"], "command chaining with \";\" cannot auto-execute"),
+    (
+        &["&"],
+        "command chaining or backgrounding with \"&\" cannot auto-execute",
+    ),
+    (&["|"], "pipes cannot auto-execute"),
+    (&["`", "$("], "command substitution cannot auto-execute"),
+    (&["$"], "shell variable expansion cannot auto-execute"),
+    (
+        &["(", ")", "{", "}"],
+        "subshells and brace expansion cannot auto-execute",
+    ),
+    (&["\\"], "shell escape backslashes cannot auto-execute"),
+    (&[">", "<"], "redirection cannot auto-execute"),
+];
+
+/// Node's `MAX_ALLOWLIST_PATTERNS`: patterns past these are not read.
+const MAX_ALLOWLIST_PATTERNS: usize = 100;
+/// Node's `MAX_ALLOWLIST_PATTERN_LENGTH` (UTF-16 units): a longer pattern is skipped.
+const MAX_ALLOWLIST_PATTERN_LENGTH: usize = 500;
+
+/// Node's `matchesAllowlist`: the first `MAX_ALLOWLIST_PATTERNS` patterns that
+/// are not blank, whitespace runs read as one space on both sides,
+/// whole-string and case-sensitive.
+fn matches_allowlist(command: &str, allowlist: &[String]) -> bool {
+    let command = collapse_js_whitespace(command);
+    allowlist
+        .iter()
+        .filter(|pattern| !collapse_js_whitespace(pattern).is_empty())
+        .take(MAX_ALLOWLIST_PATTERNS)
+        .filter(|pattern| pattern.encode_utf16().count() <= MAX_ALLOWLIST_PATTERN_LENGTH)
+        .any(|pattern| allowlist_glob_matches(&collapse_js_whitespace(pattern), &command))
 }
 
-fn contains_word(haystack: &str, word: &str) -> bool {
-    haystack
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-        .any(|w| w == word)
+/// Node's `globMatches`: `*` matches any run of characters and is a
+/// wildcard even where the text holds a `*`; every other character,
+/// `?` included, matches only itself. Backtracks to the last `*` only.
+fn allowlist_glob_matches(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut p, mut t) = (0usize, 0usize);
+    let mut last_wildcard: Option<usize> = None;
+    let mut match_after_wildcard = 0usize;
+    while t < text.len() {
+        if pattern.get(p) == Some(&'*') {
+            last_wildcard = Some(p);
+            match_after_wildcard = t;
+            p += 1;
+        } else if pattern.get(p) == Some(&text[t]) {
+            p += 1;
+            t += 1;
+        } else if let Some(wildcard) = last_wildcard {
+            p = wildcard + 1;
+            match_after_wildcard += 1;
+            t = match_after_wildcard;
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
 }
+
+/// JavaScript's `\s`: what Node's `collapseWhitespace` collapses and trims.
+fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// Node's `collapseWhitespace`: trimmed, each whitespace run one space.
+fn collapse_js_whitespace(text: &str) -> String {
+    text.split(is_js_whitespace)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Node's `DENY_RULES` (Common/Utils/AiRemediation/CommandPolicy.ts), rule
+/// for rule and in its order, matched against the normalized command.
+const DENY_RULES: &[(&str, &str)] = &[
+    (
+        r"\brm\s+(-[a-z]*\s+)*-[a-z]*[rf][a-z]*\b|\brm\s+(-[a-z]*\s+)*--force\b|\brm\s+(-[a-z]*\s+)*--recursive\b",
+        "recursive or forced file deletion",
+    ),
+    (
+        r"\bmkfs\b|\bwipefs\b|\bshred\b|\bblkdiscard\b",
+        "filesystem/device destruction",
+    ),
+    (
+        r"\bdd\b[^\n]*\bof=/dev/",
+        "writing directly to a block device",
+    ),
+    (r"\b(fdisk|parted|sgdisk|cfdisk)\b", "disk partitioning"),
+    (
+        r">\s*/dev/(sd|nvme|vd|xvd|hd)",
+        "redirecting output onto a block device",
+    ),
+    (
+        r"\b(shutdown|reboot|halt|poweroff)\b|\binit\s+[06]\b|\bsystemctl\s+(poweroff|reboot|halt|kexec|suspend|hibernate)\b",
+        "host shutdown or reboot",
+    ),
+    (r":\s*\(\s*\)\s*\{", "fork bomb"),
+    (
+        r"\b(curl|wget)\b[^\n]*\|\s*(ba|z|da|k)?sh\b",
+        "piping a network download into a shell",
+    ),
+    (
+        r"\b(ba|z|da|k)?sh\s+-c\s+[^\n]*\$\(\s*(curl|wget)\b",
+        "executing a network download",
+    ),
+    (
+        r"/etc/shadow\b|/etc/sudoers\b",
+        "touching the system credential store",
+    ),
+    (
+        r"\.ssh/(id_[a-z0-9]+|authorized_keys)\b",
+        "touching SSH keys",
+    ),
+    (
+        r"\.aws/credentials\b|\.kube/config\b",
+        "touching cloud credential files",
+    ),
+    (
+        r"\buserdel\b|\bgroupdel\b|\bdeluser\b",
+        "deleting system users",
+    ),
+    (
+        r"\bchmod\s+(-[a-z]+\s+)*777\s+/(\s|$)|\bchmod\s+(-[a-z]+\s+)*-r\b[^\n]*\s/(\s|$)",
+        "recursive or world-writable permission change on /",
+    ),
+    (
+        r"\bchown\b[^\n]*\s-r\b[^\n]*\s/(\s|$)",
+        "recursive ownership change on /",
+    ),
+    (
+        r"\bkill\s+(-9\s+|-kill\s+)?1(\s|$)|\bkillall5\b",
+        "killing PID 1",
+    ),
+    (
+        r"\biptables\s+(-[a-z]+\s+)*-f(\s|$)|\bnft\s+flush\s+ruleset\b|\bufw\s+disable\b",
+        "flushing or disabling the firewall",
+    ),
+    (r"\bcrontab\s+(-[a-z]+\s+)*-r\b", "removing all cron jobs"),
+    (
+        r"\bdrop\s+(database|table|schema)\b|\btruncate\s+table\b",
+        "destructive database statement",
+    ),
+    (
+        r"\bkubectl\s+delete\s+(ns|namespace|pv|persistentvolume|pvc|persistentvolumeclaim|crd|customresourcedefinition)s?\b",
+        "deleting cluster-level Kubernetes resources",
+    ),
+    (
+        r"\bhistory\s+-c\b|\bunset\s+histfile\b",
+        "shell history tampering",
+    ),
+];
+
+/// `DENY_RULES`, compiled once. Every rule compiles (each has a test that
+/// it refuses what it names).
+static COMPILED_DENY_RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    DENY_RULES
+        .iter()
+        .filter_map(|(pattern, reason)| Regex::new(pattern).ok().map(|rule| (rule, *reason)))
+        .collect()
+});
 
 /// Simple iterative glob matching (`*` matches 0+ chars, `?` matches 1 char).
 pub fn glob_match(pattern: &str, text: &str) -> bool {
@@ -977,24 +925,18 @@ impl KubectlArgvGuard {
         }
 
         if OBJECT_REPLACING_LONG_FLAGS.contains(&normalized.as_str()) {
-            return Some(format!(
-                "the --{name} flag is not allowed on this Runner (object-replacing override)"
-            ));
+            return Some(describe_object_replacing_flag(&format!("--{name}")));
         }
 
         if KUBECTL_DENIED_LONG_FLAGS.contains(&normalized.as_str()) || normalized.starts_with("as-")
         {
-            return Some(format!(
-                "the --{name} flag is not allowed on this Runner (host file/credential/identity/raw API protection)"
-            ));
+            return Some(describe_denied_flag(&format!("--{name}")));
         }
 
         if normalized == "output" {
             let value = eq.map_or(next, |idx| &stripped[idx + 1..]);
             if is_file_backed_output_format(value) {
-                return Some(format!(
-                    "the output format \"{value}\" reads a template file from the Runner's host; only inline output formats are allowed"
-                ));
+                return Some(describe_file_backed_output(value));
             }
         }
 
@@ -1003,39 +945,56 @@ impl KubectlArgvGuard {
 
     fn check_short_cluster(token: &str, next: &str, verb: Option<&str>) -> Option<String> {
         let body = token.strip_prefix('-').unwrap_or(token);
-        let chars: Vec<(usize, char)> = body.char_indices().collect();
-
-        for (pos, (byte_idx, ch)) in chars.iter().enumerate() {
-            if *ch == '=' {
+        for (byte_idx, ch) in body.char_indices() {
+            if ch == '=' {
                 break;
             }
-            if DENIED_SHORT_FLAGS.contains(ch) {
-                return Some(format!(
-                    "the -{ch} flag is not allowed on this Runner (host file/credential/verbosity protection)"
-                ));
+            if DENIED_SHORT_FLAGS.contains(&ch) {
+                return Some(describe_denied_flag(&format!("-{ch}")));
             }
-            if *ch == 'p' && verb == Some("patch") {
+            if ch == 'p' && verb == Some("patch") {
                 break;
             }
-            if VALUE_TAKING_SHORT_FLAGS.contains(ch) {
+            if VALUE_TAKING_SHORT_FLAGS.contains(&ch) {
                 let tail_start = byte_idx + ch.len_utf8();
                 let mut value = &body[tail_start..];
                 if let Some(after_eq) = value.strip_prefix('=') {
                     value = after_eq;
                 }
-                if value.is_empty() && pos == chars.len() - 1 {
+                // Node reads the next token whenever the flag holds no
+                // value itself, `-o=` as much as a trailing `-o`.
+                if value.is_empty() {
                     value = next;
                 }
-                if *ch == 'o' && is_file_backed_output_format(value) {
-                    return Some(format!(
-                        "the output format \"{value}\" reads a template file from the Runner's host; only inline output formats are allowed"
-                    ));
+                if ch == 'o' && is_file_backed_output_format(value) {
+                    return Some(describe_file_backed_output(value));
                 }
                 break;
             }
         }
         None
     }
+}
+
+/// Node's `describeDeniedFlag` (Runner/Utils/KubectlArgvGuard.ts).
+fn describe_denied_flag(flag: &str) -> String {
+    format!(
+        "the {flag} flag is not allowed on this Runner (OneUptime AI may only use the cluster access this Runner was given, and kubectl may never read or write files on the Runner's host, use another identity, or issue raw API requests)"
+    )
+}
+
+/// Node's `describeObjectReplacingFlag`.
+fn describe_object_replacing_flag(flag: &str) -> String {
+    format!(
+        "the {flag} flag is not allowed on this Runner (it replaces the object kubectl creates with whatever its value describes — any kind, in any namespace — so what the command changes cannot be known before it runs)"
+    )
+}
+
+/// Node's `describeFileBackedOutput`.
+fn describe_file_backed_output(value: &str) -> String {
+    format!(
+        "the output format \"{value}\" reads a template file from the Runner's host and echoes its contents; only inline output formats (json, yaml, wide, name, jsonpath=..., custom-columns=..., go-template=...) are allowed"
+    )
 }
 
 fn normalize_kubectl_long_flag(name: &str) -> String {
@@ -1104,6 +1063,18 @@ pub fn evaluate_kubectl_argv(
         return Err(GovernanceError::KubectlRefused(deny));
     }
 
+    // Node's KubectlPolicy: pflag keeps the LAST value of a repeated flag,
+    // so `-n web ... -n kube-system` runs in kube-system while a reader saw
+    // web first. A namespace set twice is refused outright.
+    let namespaces = kubectl_namespace_values(args);
+    if namespaces.len() > 1 {
+        let listed: Vec<String> = namespaces.iter().map(|ns| format!("\"{ns}\"")).collect();
+        return Err(GovernanceError::KubectlRefused(format!(
+            "the namespace is set more than once ({}); kubectl silently uses the last one, so set -n once",
+            listed.join(", ")
+        )));
+    }
+
     let tier = classify_kubectl_tier(&verb_lc, args)?;
 
     // AI Investigation is strictly read-only.
@@ -1135,25 +1106,33 @@ pub fn evaluate_kubectl_argv(
                     "kubectl writes are disabled (KUBECTL_ALLOW_WRITES=false)".to_string(),
                 ));
             }
-            let target_ns =
-                extract_kubectl_namespace(args).unwrap_or_else(|| "default".to_string());
-            if let Some(own_ns) = posture
+            // Node's KubectlWriteScope: namespaces compare trimmed and
+            // lower-case, and a write with no -n lands where kubectl puts it
+            // in-cluster, the Runner pod's own namespace.
+            let own_ns = posture
                 .runner_pod_namespace
                 .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if target_ns.eq_ignore_ascii_case(own_ns) {
-                    return Err(GovernanceError::KubectlRefused(format!(
-                        "writes to the Runner's own namespace `{own_ns}` (RUNNER_POD_NAMESPACE) are forbidden"
-                    )));
-                }
+                .map(normalize_kubectl_namespace)
+                .unwrap_or_default();
+            // `-n` as the last token, or a blank one, names none either.
+            let target_ns = namespaces
+                .first()
+                .map_or_else(|| own_ns.clone(), |ns| normalize_kubectl_namespace(ns));
+            if target_ns.is_empty() {
+                return Err(GovernanceError::KubectlRefused(
+                    "the command names no namespace and this Runner cannot tell which one it would change; name the namespace with -n <namespace>".to_string(),
+                ));
+            }
+            if target_ns == own_ns {
+                return Err(GovernanceError::KubectlRefused(format!(
+                    "writes to the Runner's own namespace `{own_ns}` (RUNNER_POD_NAMESPACE) are forbidden"
+                )));
             }
             if !posture.write_namespaces.is_empty()
                 && !posture
                     .write_namespaces
                     .iter()
-                    .any(|allowed| allowed.eq_ignore_ascii_case(&target_ns))
+                    .any(|allowed| normalize_kubectl_namespace(allowed) == target_ns)
             {
                 return Err(GovernanceError::KubectlRefused(format!(
                     "namespace `{target_ns}` is not in KUBECTL_WRITE_NAMESPACES"
@@ -1162,6 +1141,11 @@ pub fn evaluate_kubectl_argv(
             Ok(tier)
         }
     }
+}
+
+/// Node's `normalizeNamespace`: trimmed and lower-case.
+fn normalize_kubectl_namespace(namespace: &str) -> String {
+    namespace.trim().to_lowercase()
 }
 
 fn classify_kubectl_tier(
@@ -1205,33 +1189,40 @@ fn classify_kubectl_tier(
 }
 
 /// Extracts the target namespace from `-n <ns>`, `-n<ns>`, `-n=<ns>`, `--namespace <ns>`, or `--namespace=<ns>`.
+///
+/// The last one given, which is the one kubectl uses; `evaluate_kubectl_argv`
+/// refuses a namespace given twice.
 pub fn extract_kubectl_namespace(args: &[String]) -> Option<String> {
-    let mut i = 0;
-    while i < args.len() {
-        let tok = &args[i];
-        if tok == "-n" || tok == "--namespace" {
-            return args.get(i + 1).cloned();
+    kubectl_namespace_values(args).pop()
+}
+
+/// Every namespace value the argv gives, in order, up to a `--` (after which
+/// kubectl reads nothing as a flag). A `-n` or `--namespace` with nothing
+/// after it gives "".
+fn kubectl_namespace_values(args: &[String]) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut tokens = args.iter().take_while(|token| token.as_str() != "--");
+    while let Some(token) = tokens.next() {
+        if token == "-n" || token == "--namespace" {
+            values.push(tokens.next().cloned().unwrap_or_default());
+        } else if let Some(value) = token
+            .strip_prefix("--namespace=")
+            .or_else(|| token.strip_prefix("-n="))
+            .or_else(|| token.strip_prefix("-n"))
+        {
+            values.push(value.to_string());
         }
-        if let Some(rest) = tok.strip_prefix("--namespace=") {
-            return Some(rest.to_string());
-        }
-        if let Some(rest) = tok.strip_prefix("-n=") {
-            return Some(rest.to_string());
-        }
-        if let Some(rest) = tok.strip_prefix("-n") {
-            if !rest.is_empty() {
-                return Some(rest.to_string());
-            }
-        }
-        i += 1;
     }
-    None
+    values
 }
 
 // ============================================================================
 // Double-Redaction Secret Scrubber
 // ============================================================================
 
+/// Node's `MIN_SECRET_VALUE_LENGTH` (SecretRedactor.ts), in UTF-16 units as
+/// JavaScript counts: a shorter registered or environment value would
+/// shred unrelated output.
 const MIN_ENV_SECRET_LEN: usize = 8;
 
 const NON_SECRET_ENV_NAMES: &[&str] = &[
@@ -1239,35 +1230,105 @@ const NON_SECRET_ENV_NAMES: &[&str] = &[
     "USER", "LOGNAME", "TMPDIR", "NODE_ENV", "CI", "_",
 ];
 
+/// JavaScript's `\s`, as the body of a regex class.
+const JS_WHITESPACE_CLASS: &str =
+    r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+
+/// Node's `TOKEN_PATTERNS`, with JavaScript's ASCII-only `\b`.
+const TOKEN_PATTERNS: &[&str] = &[
+    // GitHub: ghp_ (PAT), gho_ (OAuth), ghu_/ghs_ (app user/server), ghr_ (refresh).
+    r"(?-u:\b)gh[pousr]_[A-Za-z0-9]{16,}(?-u:\b)",
+    // GitHub fine-grained PATs.
+    r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}(?-u:\b)",
+    // Slack.
+    r"(?-u:\b)xox[abposr]-[A-Za-z0-9-]{10,}(?-u:\b)",
+    // AWS access key ids.
+    r"(?-u:\b)(?:AKIA|ASIA)[A-Z0-9]{16}(?-u:\b)",
+    // Private key blocks.
+    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----",
+];
+
+/// `TOKEN_PATTERNS`, compiled once (each has a test that it hides what it names).
+static COMPILED_TOKEN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    TOKEN_PATTERNS
+        .iter()
+        .filter_map(|pattern| Regex::new(pattern).ok())
+        .collect()
+});
+
+/// Node's `URL_CREDENTIAL_PATTERN` without its lookahead, which
+/// `redact_url_credential` applies: `://user:password@`, the user holding
+/// no ':' and the password running to the first '@'.
+static URL_CREDENTIAL_PATTERN: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    Regex::new(&format!(
+        "://[^/{JS_WHITESPACE_CLASS}:@]+:[^@{JS_WHITESPACE_CLASS}/]+@"
+    ))
+    .into_iter()
+    .collect()
+});
+
+/// Node's `isStructurallyNotSecret`: a path (POSIX or Windows), a URL
+/// without userinfo, a number or a boolean is never a credential, and
+/// replacing one everywhere would shred the output it is found in.
 fn is_structurally_not_secret(value: &str) -> bool {
-    if value.starts_with('/')
-        || value.starts_with('~')
+    let bytes = value.as_bytes();
+    let path_shaped = value.starts_with(['/', '~'])
         || value.starts_with("./")
         || value.starts_with("../")
-    {
-        return true;
-    }
-    if let Some(scheme_end) = value.find("://") {
-        let scheme = &value[..scheme_end];
-        if !scheme.is_empty()
-            && scheme
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'));
+    let url_shaped = value.find("://").is_some_and(|end| {
+        value[..end].starts_with(|c: char| c.is_ascii_alphabetic())
+            && value[..end]
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
-            && !value.contains('@')
-        {
-            return true;
-        }
-    }
-    value.eq_ignore_ascii_case("true")
+    }) && !value.contains('@');
+    path_shaped
+        || url_shaped
+        || value.eq_ignore_ascii_case("true")
         || value.eq_ignore_ascii_case("false")
         || (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// A value's length as JavaScript counts it.
+fn utf16_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+/// The environment's values that may be credentials, each labelled with its
+/// variable's name (Node's filter in `SecretRedactor.redact`).
+fn environment_secrets(env: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    env.iter()
+        .filter(|(name, value)| {
+            utf16_len(value) >= MIN_ENV_SECRET_LEN
+                && !NON_SECRET_ENV_NAMES.contains(&name.as_str())
+                && !is_structurally_not_secret(value)
+        })
+        .map(|(name, value)| (value.clone(), name.clone()))
+        .collect()
+}
+
+/// This process's environment, read as Node reads `process.env`: a name or
+/// value that is not UTF-8 is decoded lossily.
+fn process_environment() -> BTreeMap<String, String> {
+    std::env::vars_os()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
 /// Scrubs all explicit `secret_values`, `runner_key`, optional environment secrets,
-/// URL userinfo credentials, and well-known secret token patterns from `text`.
+/// URL userinfo credentials, and well-known secret token patterns from `text`:
+/// the code-fix redactor (Node's SecretRedactor) without a registry.
 ///
-/// Called on BOTH the Runner side before transmission and the Server side before
-/// persisting `RunnerJob` results (double-redaction invariant).
+/// A runbook step's output is not redacted with this but with
+/// `redact_secret_values` and `redact_runner_own_credentials`, as in Node.
 pub fn redact_secrets(text: &str, secret_values: &[String], runner_key: Option<&str>) -> String {
     redact_secrets_with_env(text, secret_values, runner_key, None)
 }
@@ -1279,216 +1340,81 @@ pub fn redact_secrets_with_env(
     runner_key: Option<&str>,
     env: Option<&BTreeMap<String, String>>,
 ) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-
-    let mut entries: Vec<(String, String)> = Vec::new();
-    if let Some(rk) = runner_key.filter(|k| !k.is_empty()) {
-        entries.push((rk.to_string(), "runner-key".to_string()));
-    }
-    for s in secret_values {
-        if !s.is_empty() {
-            entries.push((s.clone(), "secret".to_string()));
-        }
-    }
+    let mut entries = labelled_secrets(runner_key, secret_values);
     if let Some(env_map) = env {
-        for (k, v) in env_map {
-            if v.len() >= MIN_ENV_SECRET_LEN
-                && !NON_SECRET_ENV_NAMES.contains(&k.as_str())
-                && !is_structurally_not_secret(v)
-            {
-                entries.push((v.clone(), k.clone()));
-            }
-        }
+        entries.extend(environment_secrets(env_map));
     }
+    redact_labelled(text, entries)
+}
 
-    // Longest values first so overlapping secrets never leave fragments behind.
-    entries.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+/// The Runner's key and a call's own secret values, labelled.
+///
+/// Node's SecretRedactor knows the Runner's key only as the environment's
+/// ONEUPTIME_RUNNER_KEY; a key issued at registration (kubernetes-agent
+/// mode) is in no environment, so it is named here whatever its length.
+fn labelled_secrets(runner_key: Option<&str>, secret_values: &[String]) -> Vec<(String, String)> {
+    runner_key
+        .into_iter()
+        .map(|key| (key.to_string(), "runner-key".to_string()))
+        .chain(
+            secret_values
+                .iter()
+                .map(|value| (value.clone(), "secret".to_string())),
+        )
+        .filter(|(value, _)| !value.is_empty())
+        .collect()
+}
 
+/// Node's `SecretRedactor.redact`: every value replaced by its label, longest
+/// first (so a secret holding another leaves no fragment behind), then the
+/// URL-credential pass, then the token patterns. The patterns come last so a
+/// known value is named in the output rather than reduced to `[redacted]`.
+fn redact_labelled(text: &str, mut entries: Vec<(String, String)>) -> String {
+    entries.sort_by_key(|(value, _)| std::cmp::Reverse(utf16_len(value)));
     let mut out = text.to_string();
-    for (val, label) in &entries {
-        if out.contains(val.as_str()) {
-            let replacement = format!("[redacted:{label}]");
-            out = out.replace(val.as_str(), &replacement);
-        }
+    for (value, label) in &entries {
+        out = out.replace(value.as_str(), &format!("[redacted:{label}]"));
     }
-
-    out = redact_url_userinfo_passwords(&out);
-    out = redact_known_token_shapes(&out);
-    out
-}
-
-/// Scrubs `://user:password@host` -> `://user:[redacted]@host`, preserving already-redacted markers.
-fn redact_url_userinfo_passwords(input: &str) -> String {
-    let mut result = String::with_capacity(input.len());
-    let mut rest = input;
-
-    while let Some(scheme_pos) = rest.find("://") {
-        let after_scheme = scheme_pos + 3;
-        result.push_str(&rest[..after_scheme]);
-        let tail = &rest[after_scheme..];
-
-        // Find end of authority (whitespace or '/' or end).
-        let auth_end = tail
-            .find(|c: char| c.is_whitespace() || c == '/')
-            .unwrap_or(tail.len());
-        let authority = &tail[..auth_end];
-
-        if let Some(at_pos) = authority.rfind('@') {
-            let userinfo = &authority[..at_pos];
-            if let Some(colon_pos) = userinfo.find(':') {
-                let user = &userinfo[..colon_pos];
-                let pass = &userinfo[colon_pos + 1..];
-                if !user.is_empty() && !pass.is_empty() && !pass.starts_with("[redacted") {
-                    result.push_str(user);
-                    result.push_str(":[redacted]");
-                    result.push_str(&authority[at_pos..]);
-                    rest = &tail[auth_end..];
-                    continue;
-                }
-            }
-        }
-
-        result.push_str(authority);
-        rest = &tail[auth_end..];
+    for pattern in URL_CREDENTIAL_PATTERN.iter() {
+        out = replace_matches(&out, pattern, redact_url_credential);
     }
-
-    result.push_str(rest);
-    result
-}
-
-/// Scrubs well-known credential token shapes (GitHub, Slack, AWS, private key headers).
-fn redact_known_token_shapes(input: &str) -> String {
-    let mut out = input.to_string();
-
-    // Private key headers
-    for marker in [
-        "-----BEGIN RSA PRIVATE KEY-----",
-        "-----BEGIN EC PRIVATE KEY-----",
-        "-----BEGIN DSA PRIVATE KEY-----",
-        "-----BEGIN OPENSSH PRIVATE KEY-----",
-        "-----BEGIN PGP PRIVATE KEY-----",
-        "-----BEGIN PRIVATE KEY-----",
-    ] {
-        if out.contains(marker) {
-            out = out.replace(marker, "[redacted]");
-        }
-    }
-
-    // Token prefix scanners
-    out = scrub_prefixed_tokens(&out, &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], 16, |b| {
-        b.is_ascii_alphanumeric()
-    });
-    out = scrub_prefixed_tokens(&out, &["github_pat_"], 20, |b| {
-        b.is_ascii_alphanumeric() || b == b'_'
-    });
-    out = scrub_prefixed_tokens(
-        &out,
-        &["xoxa-", "xoxb-", "xoxp-", "xoxo-", "xoxs-", "xoxr-"],
-        10,
-        |b| b.is_ascii_alphanumeric() || b == b'-',
-    );
-    out = scrub_exact_len_tokens(&out, &["AKIA", "ASIA"], 16, |b| {
-        b.is_ascii_uppercase() || b.is_ascii_digit()
-    });
-
-    out
-}
-
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn scrub_prefixed_tokens(
-    input: &str,
-    prefixes: &[&str],
-    min_body_len: usize,
-    valid_body: fn(u8) -> bool,
-) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let mut matched = false;
-        let at_word_start = i == 0 || !is_word_byte(bytes[i - 1]);
-        if at_word_start {
-            for prefix in prefixes {
-                if bytes[i..].starts_with(prefix.as_bytes()) {
-                    let body_start = i + prefix.len();
-                    let mut end = body_start;
-                    while end < bytes.len() && valid_body(bytes[end]) {
-                        end += 1;
-                    }
-                    let at_word_end = end == bytes.len() || !is_word_byte(bytes[end]);
-                    if end - body_start >= min_body_len && at_word_end {
-                        out.push_str("[redacted]");
-                        i = end;
-                        matched = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if !matched {
-            if let Some(ch) = input[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
+    for pattern in COMPILED_TOKEN_PATTERNS.iter() {
+        out = replace_matches(&out, pattern, |_| "[redacted]".to_string());
     }
     out
 }
 
-fn scrub_exact_len_tokens(
-    input: &str,
-    prefixes: &[&str],
-    exact_body_len: usize,
-    valid_body: fn(u8) -> bool,
-) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let mut matched = false;
-        let at_word_start = i == 0 || !is_word_byte(bytes[i - 1]);
-        if at_word_start {
-            for prefix in prefixes {
-                let total = prefix.len() + exact_body_len;
-                if bytes[i..].starts_with(prefix.as_bytes())
-                    && i + total <= bytes.len()
-                    && bytes[i + prefix.len()..i + total]
-                        .iter()
-                        .all(|&b| valid_body(b))
-                    && (i + total == bytes.len() || !is_word_byte(bytes[i + total]))
-                {
-                    out.push_str("[redacted]");
-                    i += total;
-                    matched = true;
-                    break;
-                }
-            }
-        }
-        if !matched {
-            if let Some(ch) = input[i..].chars().next() {
-                out.push(ch);
-                i += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
+/// `text` with every match of `pattern` replaced by what `replacement` makes of it.
+fn replace_matches(text: &str, pattern: &Regex, replacement: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for found in pattern.find_iter(text) {
+        out.push_str(&text[last..found.start()]);
+        out.push_str(&replacement(&text[found.range()]));
+        last = found.end();
     }
+    out.push_str(&text[last..]);
     out
+}
+
+/// `://user:password@` with the password replaced, unless it is already a
+/// `[redacted...]` marker (Node's lookahead): a label says which credential
+/// it was, and the anonymous marker would throw that away.
+fn redact_url_credential(found: &str) -> String {
+    // The user holds no ':', so the first one after "://" ends it.
+    let (prefix, password) = found.split_at(found[3..].find(':').map_or(3, |at| at + 4));
+    if password.starts_with("[redacted") {
+        found.to_string()
+    } else {
+        format!("{prefix}[redacted]@")
+    }
 }
 
 /// Stateful per-run secret redactor for Runners and `InHouseCodeAgent`.
 #[derive(Debug, Default)]
 pub struct SecretRedactor {
-    registered: RwLock<HashMap<String, String>>,
+    /// Registered values and their labels, in the order first registered.
+    registered: RwLock<Vec<(String, String)>>,
     runner_key: RwLock<Option<String>>,
 }
 
@@ -1504,11 +1430,16 @@ impl SecretRedactor {
     }
 
     /// Registers a secret value (e.g., repository access token) under `label`.
+    /// A value shorter than eight UTF-16 units is ignored, as in Node; one
+    /// registered again keeps its place and takes the new label.
     pub fn register(&self, value: &str, label: &str) {
-        if value.len() >= MIN_ENV_SECRET_LEN {
-            self.registered
-                .write()
-                .insert(value.to_string(), label.to_string());
+        if utf16_len(value) < MIN_ENV_SECRET_LEN {
+            return;
+        }
+        let mut registered = self.registered.write();
+        match registered.iter_mut().find(|(known, _)| known == value) {
+            Some(entry) => entry.1 = label.to_string(),
+            None => registered.push((value.to_string(), label.to_string())),
         }
     }
 
@@ -1517,28 +1448,125 @@ impl SecretRedactor {
         self.registered.write().clear();
     }
 
-    /// Redacts registered secrets, runner key, explicit values, and patterns from `text`.
+    /// Redacts registered secrets, runner key, explicit values, the values of
+    /// this process's environment that may be credentials (Node's
+    /// `SecretRedactor.redact` reads `process.env` the same way), and
+    /// patterns from `text`.
     pub fn redact(&self, text: &str, extra_secrets: &[String]) -> String {
-        if text.is_empty() {
-            return String::new();
-        }
-        let mut entries: Vec<(String, String)> = self
-            .registered
-            .read()
-            .iter()
-            .map(|(v, lbl)| (v.clone(), lbl.clone()))
-            .collect();
-        entries.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+        let mut entries = self.registered.read().clone();
+        entries.extend(labelled_secrets(
+            self.runner_key.read().as_deref(),
+            extra_secrets,
+        ));
+        entries.extend(environment_secrets(&process_environment()));
+        redact_labelled(text, entries)
+    }
+}
 
-        let mut out = text.to_string();
-        for (val, label) in &entries {
-            if out.contains(val.as_str()) {
-                out = out.replace(val.as_str(), &format!("[redacted:{label}]"));
+// ============================================================================
+// Secret Runbook Variables in a Step's Output (Node's SecretOutputRedaction)
+// ============================================================================
+
+/// Node's `REDACTED_SECRET_TEXT`: what a secret runbook variable, or one of
+/// the Runner's own credentials, becomes in a step's output.
+pub const REDACTED_SECRET_TEXT: &str = "[REDACTED]";
+
+/// Node's `MIN_REDACTED_SECRET_LENGTH`: a whole value shorter than this is
+/// not looked for (every output holds two or three characters somewhere).
+const MIN_REDACTED_SECRET_LENGTH: usize = 4;
+
+/// Node's `MIN_REDACTED_SECRET_PIECE_LENGTH`: a piece of a value of several
+/// lines shorter than this is not looked for.
+const MIN_REDACTED_SECRET_PIECE_LENGTH: usize = 24;
+
+/// Node's `MIN_REDACTED_RUNNER_CREDENTIAL_LENGTH` (RunnerCredentialRedaction.ts).
+const MIN_REDACTED_RUNNER_CREDENTIAL_LENGTH: usize = 8;
+
+/// Node's `isWhiteSpace` (SecretOutputRedaction.ts).
+fn is_secret_piece_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')
+}
+
+/// Node's `isOneWord`.
+fn is_one_word(text: &str) -> bool {
+    !text.is_empty() && !text.contains(is_secret_piece_whitespace)
+}
+
+/// Node's `isAddress`: an address names a server, it is not a secret.
+fn is_address(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Node's `withoutQuotes`.
+fn without_quotes(text: &str) -> &str {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| text.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(text)
+}
+
+/// Node's `getAssignedWord`: the word after a line's first ':' or '='
+/// ("token: eyJ...", "PASSWORD=..."), or "" when it has neither.
+fn assigned_word(line: &str) -> &str {
+    line.find([':', '=']).map_or("", |at| {
+        without_quotes(line[at + 1..].trim_matches(is_js_whitespace))
+    })
+}
+
+/// Node's `getSecretPieces`, added to `pieces` unless already there: the
+/// whole value, and for a value of several lines (a private key, a
+/// kubeconfig) each line that is one long word and each long word after a
+/// "name:" or "name=", addresses aside.
+fn add_secret_pieces(value: &str, pieces: &mut Vec<String>) {
+    let mut add = |piece: &str| {
+        if !pieces.iter().any(|known| known == piece) {
+            pieces.push(piece.to_string());
+        }
+    };
+    let whole = value.trim_matches(is_js_whitespace);
+    if utf16_len(whole) >= MIN_REDACTED_SECRET_LENGTH {
+        add(whole);
+    }
+    if whole.contains('\n') {
+        for raw_line in whole.split('\n') {
+            let line = raw_line.trim_matches(is_js_whitespace);
+            for piece in [line, assigned_word(line)] {
+                if utf16_len(piece) >= MIN_REDACTED_SECRET_PIECE_LENGTH
+                    && is_one_word(piece)
+                    && !is_address(piece)
+                {
+                    add(piece);
+                }
             }
         }
-        let rk = self.runner_key.read().clone();
-        redact_secrets(&out, extra_secrets, rk.as_deref())
     }
+}
+
+/// Node's `redactSecretValues`: `text` with every piece of every secret in
+/// `secret_values` replaced by `[REDACTED]`, longest first, so one secret
+/// holding another is never left half shown.
+pub fn redact_secret_values(text: &str, secret_values: &[String]) -> String {
+    let mut pieces = Vec::new();
+    for value in secret_values {
+        add_secret_pieces(value, &mut pieces);
+    }
+    pieces.sort_by_key(|piece| std::cmp::Reverse(utf16_len(piece)));
+    pieces.iter().fold(text.to_string(), |out, piece| {
+        out.replace(piece.as_str(), REDACTED_SECRET_TEXT)
+    })
+}
+
+/// Node's `redactRunnerOwnCredentials`: `text` with each of the Runner's own
+/// credentials (trimmed, at least eight UTF-16 units) redacted as a secret
+/// value is.
+pub fn redact_runner_own_credentials(text: &str, credentials: &[String]) -> String {
+    let values: Vec<String> = credentials
+        .iter()
+        .map(|credential| credential.trim_matches(is_js_whitespace).to_string())
+        .filter(|credential| utf16_len(credential) >= MIN_REDACTED_RUNNER_CREDENTIAL_LENGTH)
+        .collect();
+    redact_secret_values(text, &values)
 }
 
 // ============================================================================
@@ -1578,12 +1606,10 @@ pub fn validate_runbook_inputs(
         }
     }
 
-    let Some(val) = body else {
+    // Node's `readRunbookInputs`: no body, null and "" are all no inputs.
+    let Some(val) = body.filter(|val| !val.is_null() && val.as_str() != Some("")) else {
         return Ok(Map::new());
     };
-    if val.is_null() {
-        return Ok(Map::new());
-    }
     let Some(obj) = val.as_object() else {
         return Err(RunbookInputsRefusal::NotAnObject);
     };
@@ -1630,27 +1656,27 @@ pub fn validate_runbook_inputs(
     Ok(obj.clone())
 }
 
-/// Converts a top-level input key into `ONEUPTIME_INPUT_<UPPER_ALNUM_UNDERSCORE>`.
+/// Converts a top-level input key into `ONEUPTIME_INPUT_<UPPER_ALNUM_UNDERSCORE>`,
+/// as Node's `getRunbookInputVariableName` does: the name's length is
+/// counted in UTF-16 units, as JavaScript counts it, and the name is
+/// upper-cased with Unicode's full mapping (`ß` becomes `SS`) before every
+/// character but A-Z and 0-9 becomes `_`.
 pub fn runbook_input_variable_name(name: &str) -> Option<String> {
-    if name.is_empty() || name.len() > RUNBOOK_INPUT_MAX_NAME_LENGTH {
+    let length = name.encode_utf16().count();
+    if length == 0 || length > RUNBOOK_INPUT_MAX_NAME_LENGTH {
         return None;
     }
     let mut written = String::with_capacity(name.len());
     let mut has_alnum = false;
-    for ch in name.chars() {
-        let up = ch.to_ascii_uppercase();
-        if up.is_ascii_uppercase() || up.is_ascii_digit() {
+    for ch in name.to_uppercase().chars() {
+        if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
             has_alnum = true;
-            written.push(up);
+            written.push(ch);
         } else {
             written.push('_');
         }
     }
-    if has_alnum {
-        Some(format!("{RUNBOOK_INPUT_VARIABLE_PREFIX}{written}"))
-    } else {
-        None
-    }
+    has_alnum.then(|| format!("{RUNBOOK_INPUT_VARIABLE_PREFIX}{written}"))
 }
 
 /// Builds the safe `ONEUPTIME_INPUT_*`, `ONEUPTIME_INPUTS`, and `ONEUPTIME_TRIGGER`
@@ -1687,11 +1713,13 @@ pub fn build_runbook_input_env(
         count += 1;
     }
 
-    if let Ok(whole) = serde_json::to_string(inputs) {
-        if !whole.contains('\0') {
-            env.insert(RUNBOOK_INPUTS_VARIABLE.to_string(), whole);
-        }
-    }
+    // Node leaves ONEUPTIME_INPUTS out when its JSON holds a NUL, which JSON
+    // text never does (a NUL is written \u0000), and a map of JSON values
+    // always serializes: the whole object is always there.
+    env.insert(
+        RUNBOOK_INPUTS_VARIABLE.to_string(),
+        serde_json::to_string(inputs).unwrap_or_default(),
+    );
 
     if let Some(trig) = trigger {
         if !trig.contains('\0') {

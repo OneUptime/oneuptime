@@ -93,10 +93,10 @@ fn runner_config_parsing_and_narrow_only_capability_intersection(
     env.set("ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS", "true");
     env.set("ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST", "mcp-a, mcp-b");
     env.set("ONEUPTIME_RUNNER_SANDBOX_MODE", "gvisor");
-    env.set("KUBECTL_ALLOW_WRITES", "true");
-    env.set("KUBECTL_ALLOW_NODE_OPERATIONS", "true");
-    env.set("KUBECTL_WRITE_NAMESPACES", "payments,checkout");
-    env.set("RUNNER_POD_NAMESPACE", "oneuptime");
+    env.set("ONEUPTIME_KUBECTL_ALLOW_WRITES", "true");
+    env.set("ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS", "true");
+    env.set("ONEUPTIME_KUBECTL_WRITE_NAMESPACES", "payments,checkout");
+    env.set("ONEUPTIME_RUNNER_POD_NAMESPACE", "oneuptime");
     env.set("ONEUPTIME_RUNNER_IS_GLOBAL", "false");
     env.set("ONEUPTIME_KUBERNETES_AGENT_MODE", "false");
     env.set("KUBERNETES_CLUSTER_NAME", "prod-eks");
@@ -275,7 +275,7 @@ async fn step_executors_bash_js_kubectl_ssh_and_mcp_proxy() -> Result<(), Box<dy
     assert!(bash_res.output.contains("ik= "));
     assert!(bash_res.output.contains("safe=kept"));
     assert!(!bash_res.output.contains("my-job-secret-val"));
-    assert!(bash_res.output.contains("[redacted:secret]"));
+    assert!(bash_res.output.contains("sec=[REDACTED]"));
 
     // Bash 50 KiB output cap check
     let big_bash = ClaimedRunnerJob {
@@ -991,17 +991,13 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
             .await?,
         JobHeartbeatOutcome::Stop("kill-switch".to_string())
     );
-    // Pre-spawn Stop submits failure result (which here hits 400 non-retryable error)
-    assert!(run_claimed_job_lifecycle(
-        &err_client,
-        &exec,
-        base_job.clone(),
-        Duration::from_secs(5)
-    )
-    .await
-    .is_err());
+    // Pre-spawn Stop submits failure result, which a 400 refuses: not taken, as in Node
+    assert!(
+        !run_claimed_job_lifecycle(&err_client, &exec, base_job.clone(), Duration::from_secs(5))
+            .await?
+    );
 
-    // 4. Active mid-run lease-renewal Stop aborts a slow `sleep` job immediately!
+    // 4. A mid-run lease-renewal Stop lets the step finish and reports it, as in Node.
     let hb_calls = Arc::new(AtomicUsize::new(0));
     let hb_calls_c = hb_calls.clone();
     let mid_stop_app = Router::new()
@@ -1033,7 +1029,7 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
     let mid_client =
         RunnerIngestClient::new(&format!("http://{mid_addr}"), Uuid::new_v4(), "rk-mid")?;
     let slow_job = ClaimedRunnerJob {
-        script: "sleep 10".to_string(),
+        script: "sleep 0.3".to_string(),
         timeout_in_ms: 15_000,
         ..base_job.clone()
     };
@@ -1052,9 +1048,9 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
         },
         Some(cf_client),
     );
-    assert_eq!(ms.get_queue_size().await, 12);
+    assert_eq!(ms.get_queue_size().await?, 12);
     // Second call returns cached value immediately
-    assert_eq!(ms.get_queue_size().await, 12);
+    assert_eq!(ms.get_queue_size().await?, 12);
 
     mcp_srv.abort();
     Ok(())

@@ -106,101 +106,75 @@ impl WorkflowRunAs {
 pub struct WorkflowRunAsAuthority;
 
 impl WorkflowRunAsAuthority {
-    /// Default permission baseline held by `WorkflowRunAs::Default`.
-    pub fn default_permissions() -> BTreeSet<String> {
-        [
-            "ProjectAdmin",
-            "ReadProject",
-            "ReadIncident",
-            "EditIncident",
-            "ReadAlert",
-            "EditAlert",
-            "ReadMonitor",
-            "EditMonitor",
-            "RunWorkflow",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect()
-    }
-
-    /// Verifies that a parent workflow running as `caller` is permitted to start a child
-    /// workflow configured to run as `target` (non-escalation invariant).
+    /// Refuses a run of a workflow that runs as `caller` starting, with its
+    /// Run Workflow step, one that runs as `target`, as Node's
+    /// `WorkflowRunAsAuthority.assertMayStart` does: a child that runs as
+    /// Default is started by any workflow; a parent that runs as Default
+    /// starts no other child; a raised parent starts a raised child only when
+    /// its own permissions include the child's. Project Owner includes every
+    /// permission; a custom role includes those it holds, every member's
+    /// (`CurrentUser`, `UnAuthorizedSsoUser`, `ProjectUser`), and every one
+    /// when it holds Project Owner.
+    ///
+    /// Node also weighs the labels, scope and blocks of each permission row.
+    /// Custom roles here carry permission names only, so a permission held
+    /// for some labels counts as held for all.
     pub fn assert_may_start(
         caller: &WorkflowRunAs,
         target: &WorkflowRunAs,
+        child_name: Option<&str>,
     ) -> Result<(), WorkflowError> {
-        match (caller, target) {
-            // ProjectOwner dominates Default and any CustomRole.
-            (WorkflowRunAs::ProjectOwner, _) => Ok(()),
-            // Default can invoke Default, or a CustomRole whose permissions are a subset of Default.
-            (WorkflowRunAs::Default, WorkflowRunAs::Default) => Ok(()),
-            (WorkflowRunAs::Default, WorkflowRunAs::ProjectOwner) => {
-                Err(WorkflowError::NotAuthorized(
-                    "Child workflow requires ProjectOwner Run-As, which exceeds caller's Default authority."
-                        .to_string(),
-                ))
+        // What the child's permissions are: `None` for Project Owner, which
+        // has every one.
+        let needed = match target {
+            WorkflowRunAs::Default => return Ok(()),
+            WorkflowRunAs::ProjectOwner => None,
+            WorkflowRunAs::CustomRole { permissions, .. } => Some(permissions),
+        };
+        let allowed = match caller {
+            WorkflowRunAs::Default => false,
+            WorkflowRunAs::ProjectOwner => true,
+            WorkflowRunAs::CustomRole {
+                permissions: held, ..
+            } => {
+                held.contains(PROJECT_OWNER_PERMISSION)
+                    || needed.is_some_and(|needed| {
+                        needed.iter().all(|permission| {
+                            held.contains(permission)
+                                || MEMBER_PERMISSIONS.contains(&permission.as_str())
+                        })
+                    })
             }
-            (
-                WorkflowRunAs::Default,
-                WorkflowRunAs::CustomRole { permissions, .. },
-            ) => {
-                let baseline = Self::default_permissions();
-                if permissions.is_subset(&baseline) {
-                    Ok(())
-                } else {
-                    Err(WorkflowError::NotAuthorized(
-                        "Child workflow CustomRole permissions exceed caller's Default authority."
-                            .to_string(),
-                    ))
-                }
-            }
-            // CustomRole cannot escalate to ProjectOwner or to Default (unless it holds all Default perms).
-            (
-                WorkflowRunAs::CustomRole { .. },
-                WorkflowRunAs::ProjectOwner,
-            ) => Err(WorkflowError::NotAuthorized(
-                "CustomRole workflow cannot invoke a ProjectOwner child workflow.".to_string(),
-            )),
-            (
-                WorkflowRunAs::CustomRole {
-                    permissions: caller_perms,
-                    ..
-                },
-                WorkflowRunAs::Default,
-            ) => {
-                let baseline = Self::default_permissions();
-                if baseline.is_subset(caller_perms) {
-                    Ok(())
-                } else {
-                    Err(WorkflowError::NotAuthorized(
-                        "CustomRole workflow cannot escalate to Default Project Admin authority."
-                            .to_string(),
-                    ))
-                }
-            }
-            (
-                WorkflowRunAs::CustomRole {
-                    permissions: caller_perms,
-                    ..
-                },
-                WorkflowRunAs::CustomRole {
-                    permissions: target_perms,
-                    ..
-                },
-            ) => {
-                if target_perms.is_subset(caller_perms) {
-                    Ok(())
-                } else {
-                    Err(WorkflowError::NotAuthorized(
-                        "Child workflow CustomRole permissions exceed caller's CustomRole authority."
-                            .to_string(),
-                    ))
-                }
-            }
+        };
+        if allowed {
+            return Ok(());
         }
+        // `getWorkflowRunAsChildRefusedMessage`, with `describeWorkflowRunAs`
+        // for the child, which is never Default here.
+        let child = child_name.filter(|name| !name.is_empty()).map_or_else(
+            || "The workflow this step starts".to_string(),
+            |name| format!("\"{name}\""),
+        );
+        let runs_as = match target {
+            WorkflowRunAs::CustomRole {
+                role_name: Some(name),
+                ..
+            } if !name.is_empty() => format!("the custom role \"{name}\""),
+            WorkflowRunAs::CustomRole { .. } => "a custom role".to_string(),
+            _ => "Project Owner".to_string(),
+        };
+        Err(WorkflowError::BadData(format!(
+            "{child} runs as {runs_as}, which this workflow's own permissions don't include, so this workflow can't start it. Start it from a workflow that runs with the same permissions or more."
+        )))
     }
 }
+
+/// The permission that includes every other (`Permission.ProjectOwner`).
+const PROJECT_OWNER_PERMISSION: &str = "ProjectOwner";
+
+/// What every member of a project holds, a workflow's run included
+/// (`getDefaultUserTenantAccessPermission` with `ProjectUser`).
+const MEMBER_PERMISSIONS: [&str; 3] = ["CurrentUser", "UnAuthorizedSsoUser", "ProjectUser"];
 
 /// Type of a `WorkflowVariable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -251,9 +225,19 @@ impl WorkflowVariable {
         }
     }
 
-    /// Returns `true` if this is an OAuth 2.0 variable whose access token is missing,
-    /// expired, or expiring within `leeway_secs` seconds.
-    pub fn needs_oauth_refresh(&self, now: DateTime<Utc>, leeway_secs: i64) -> bool {
+    /// Whether this OAuth 2.0 variable's access token will not do and a new
+    /// one must be fetched (`!isOAuth2AccessTokenUsable`): there is none; it
+    /// expires within `leeway_secs` of `now`; or the identity provider gave
+    /// no expiry and it was not fetched (`last_refreshed_at`) at or after
+    /// `accept_refreshed_at_or_after`, the start of the run. A variable of
+    /// any other type has no token to fetch.
+    pub fn needs_oauth_refresh(
+        &self,
+        now: DateTime<Utc>,
+        leeway_secs: i64,
+        last_refreshed_at: Option<DateTime<Utc>>,
+        accept_refreshed_at_or_after: DateTime<Utc>,
+    ) -> bool {
         if self.variable_type != WorkflowVariableType::OAuth2 {
             return false;
         }
@@ -265,8 +249,8 @@ impl WorkflowVariable {
             return true;
         }
         match self.oauth_token_expires_at {
-            Some(exp) => exp <= now + chrono::Duration::seconds(leeway_secs),
-            None => false,
+            Some(exp) => exp - now <= chrono::Duration::seconds(leeway_secs),
+            None => last_refreshed_at.is_none_or(|at| at < accept_refreshed_at_or_after),
         }
     }
 }
@@ -323,10 +307,13 @@ impl WorkflowGraph {
     }
 
     /// Returns target node IDs connected to `(source_node_id, source_port_id)`.
+    /// An edge to a node the graph does not have leads nowhere, as in Node's
+    /// `makeRunStack`.
     pub fn outgoing_targets(&self, source_node_id: &str, source_port_id: &str) -> Vec<String> {
         self.edges
             .iter()
             .filter(|e| e.source_node_id == source_node_id && e.source_port_id == source_port_id)
+            .filter(|e| self.find_node(&e.target_node_id).is_some())
             .map(|e| e.target_node_id.clone())
             .collect()
     }
@@ -364,7 +351,8 @@ pub struct WorkflowDefinition {
     pub graph: WorkflowGraph,
 }
 
-/// Record of an error-port transition whose `error` output port had no outgoing edge.
+/// Record of an error-port transition whose `error` output port had no outgoing edge
+/// (`UnhandledStepFailure`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnhandledStepFailure {
@@ -372,8 +360,25 @@ pub struct UnhandledStepFailure {
     pub node_id: String,
     /// Component ID of the step.
     pub component_id: String,
-    /// Redacted error message.
-    pub message: String,
+    /// The title of the step's component ("Text to JSON"), as Node names it.
+    pub title: String,
+}
+
+impl UnhandledStepFailure {
+    /// The run log's line for steps that failed with nothing connected to
+    /// their Error output (`getUnhandledStepFailureLogLine`).
+    pub fn log_line(failures: &[Self]) -> String {
+        let steps = failures
+            .iter()
+            .map(|failure| format!("{} ({})", failure.node_id, failure.title))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if failures.len() == 1 {
+            format!("The run failed: step {steps} failed, and nothing is connected to its Error output. Its entry in Steps says why.")
+        } else {
+            format!("The run failed: steps {steps} failed, and nothing is connected to their Error outputs. Their entries in Steps say why.")
+        }
+    }
 }
 
 /// Structured trace record for one executed step.
@@ -406,7 +411,7 @@ pub struct WorkflowStepTraceEntry {
 /// **CRITICAL SECURITY INVARIANT:** This struct MUST NEVER contain workflow variables,
 /// secrets, or OAuth tokens — variables are always re-read fresh from storage on resume.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ResumeState {
     /// Remaining FIFO BFS queue of node IDs to execute upon wakeup.
     pub pending_stack: VecDeque<String>,
@@ -423,19 +428,18 @@ pub struct ResumeState {
 }
 
 impl ResumeState {
-    /// Serializes this `ResumeState` and enforces the hard `1 MiB` (`WORKFLOW_MAX_RESUME_DATA_BYTES`) cap.
+    /// Serializes this `ResumeState` and enforces the hard `1 MiB` (`WORKFLOW_MAX_RESUME_DATA_BYTES`) cap
+    /// on its JSON's size in bytes (`assertResumeDataWithinLimit`).
     pub fn to_bounded_json(&self, max_bytes: usize) -> Result<Value, WorkflowError> {
-        let serialized = serde_json::to_vec(self)
-            .map_err(|e| WorkflowError::Internal(format!("Failed to serialize resumeData: {e}")))?;
-        if serialized.len() > max_bytes {
+        // Text and JSON values only, so it always serializes.
+        let value = serde_json::to_value(self).unwrap_or_default();
+        let byte_length = value.to_string().len();
+        if byte_length > max_bytes {
             return Err(WorkflowError::BadData(format!(
-                "Workflow resume state is too large to suspend ({} bytes exceeds limit of {} bytes).",
-                serialized.len(),
-                max_bytes
+                "Workflow resume state is too large to suspend ({byte_length} bytes exceeds limit of {max_bytes} bytes). Reduce large outputs stored before the Sleep step."
             )));
         }
-        serde_json::from_slice(&serialized)
-            .map_err(|e| WorkflowError::Internal(format!("Failed to build resumeData JSON: {e}")))
+        Ok(value)
     }
 }
 
@@ -512,4 +516,102 @@ pub struct ExecuteWorkflowRequest {
     pub caller_run_as: Option<WorkflowRunAs>,
     /// Optional custom wall-clock timeout override in milliseconds.
     pub timeout_ms: Option<u64>,
+}
+
+#[cfg(test)]
+mod oauth_tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn oauth(token: Option<&str>, expires_at: Option<DateTime<Utc>>) -> WorkflowVariable {
+        WorkflowVariable {
+            id: "v1".to_string(),
+            project_id: "p1".to_string(),
+            workflow_id: Some("w1".to_string()),
+            name: "tok".to_string(),
+            content: "content".to_string(),
+            is_secret: true,
+            variable_type: WorkflowVariableType::OAuth2,
+            oauth_access_token: token.map(str::to_string),
+            oauth_client_secret: None,
+            oauth_refresh_token: None,
+            oauth_token_expires_at: expires_at,
+        }
+    }
+
+    #[test]
+    fn a_token_will_do_as_is_oauth2_access_token_usable_decides() {
+        let now = Utc::now();
+        let run_started_at = now - Duration::minutes(5);
+        let needs = |variable: &WorkflowVariable, last_refreshed_at: Option<DateTime<Utc>>| {
+            variable.needs_oauth_refresh(now, 60, last_refreshed_at, run_started_at)
+        };
+        let text = WorkflowVariable {
+            variable_type: WorkflowVariableType::Text,
+            ..oauth(None, None)
+        };
+        let in_an_hour = Some(now + Duration::hours(1));
+        let cases = [
+            ("not OAuth 2.0", needs(&text, None), false),
+            ("no token", needs(&oauth(None, in_an_hour), None), true),
+            (
+                "an empty token",
+                needs(&oauth(Some(""), in_an_hour), None),
+                true,
+            ),
+            (
+                "an hour left",
+                needs(&oauth(Some("t"), in_an_hour), None),
+                false,
+            ),
+            (
+                "61 s left",
+                needs(&oauth(Some("t"), Some(now + Duration::seconds(61))), None),
+                false,
+            ),
+            (
+                "60 s left",
+                needs(&oauth(Some("t"), Some(now + Duration::seconds(60))), None),
+                true,
+            ),
+            (
+                "expired",
+                needs(&oauth(Some("t"), Some(now - Duration::seconds(1))), None),
+                true,
+            ),
+            // No expiry: it will do once fetched at or after the run started.
+            (
+                "no expiry, fetched at no known time",
+                needs(&oauth(Some("t"), None), None),
+                true,
+            ),
+            (
+                "no expiry, fetched before the run",
+                needs(
+                    &oauth(Some("t"), None),
+                    Some(run_started_at - Duration::milliseconds(1)),
+                ),
+                true,
+            ),
+            (
+                "no expiry, fetched as the run started",
+                needs(&oauth(Some("t"), None), Some(run_started_at)),
+                false,
+            ),
+            (
+                "no expiry, fetched during the run",
+                needs(&oauth(Some("t"), None), Some(now)),
+                false,
+            ),
+        ];
+        let decided: Vec<(&str, bool)> = cases
+            .iter()
+            .map(|(case, needs, _)| (*case, *needs))
+            .collect();
+        let expected: Vec<(&str, bool)> = cases
+            .iter()
+            .map(|(case, _, expected)| (*case, *expected))
+            .collect();
+        assert_eq!(decided, expected);
+    }
 }

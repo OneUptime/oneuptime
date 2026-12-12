@@ -1,0 +1,491 @@
+//! The Runner ingress (`/runner-ingest/*`) against Node's
+//! `packages/App/FeatureSet/Runbook/API/RunnerIngress.ts`.
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+    Router,
+};
+use chrono::Utc;
+use http_body_util::BodyExt as _;
+use ou_runbook::{
+    build_router, AiCommandQuotaKind, InMemoryRunbookQueue, RegisteredRunner,
+    RunbookExecutionEngine, RunbookServerState, RunbookStepType, RunnerCapabilitySet,
+    RunnerConnectionStatus, RunnerJobOrigin,
+};
+use serde_json::{json, Value};
+use std::error::Error;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct Ingress {
+    app: Router,
+    state: Arc<RunbookServerState>,
+    engine: Arc<RunbookExecutionEngine>,
+    #[allow(dead_code)]
+    queue: Arc<InMemoryRunbookQueue>,
+    project_id: Uuid,
+}
+
+impl Ingress {
+    fn new() -> Self {
+        let (engine, queue) = RunbookExecutionEngine::in_memory();
+        let engine = Arc::new(engine);
+        let state = Arc::new(RunbookServerState::new(engine.clone()));
+        Self {
+            app: build_router(state.clone()),
+            state,
+            engine,
+            queue,
+            project_id: Uuid::new_v4(),
+        }
+    }
+
+    /// A Runner of this project (or a global one), with `capabilities`.
+    fn runner(&self, key: &str, is_global: bool, capabilities: RunnerCapabilitySet) -> Uuid {
+        self.add_runner(key, is_global, false, capabilities)
+    }
+
+    /// The in-cluster Runner the Kubernetes agent chart registers.
+    fn kubernetes_agent_runner(&self, key: &str) -> Uuid {
+        self.add_runner(key, false, true, caps(true, false, true))
+    }
+
+    fn add_runner(
+        &self,
+        key: &str,
+        is_global: bool,
+        is_kubernetes_agent: bool,
+        capabilities: RunnerCapabilitySet,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        self.state.upsert_runner(RegisteredRunner {
+            id,
+            project_id: if is_global {
+                None
+            } else {
+                Some(self.project_id)
+            },
+            key: key.to_string(),
+            is_global_runner: is_global,
+            is_kubernetes_agent,
+            cluster_identifier: None,
+            capabilities,
+            version: None,
+            host_info: json!({}),
+            takes_code_fixes: false,
+            connection_status: RunnerConnectionStatus::Disconnected,
+            last_alive: None,
+            diagnostic_log_lines: Vec::new(),
+        });
+        id
+    }
+
+    /// A job of `origin` and `step_type` waiting for `runner` (for any
+    /// global Runner when `None`).
+    fn job(
+        &self,
+        runner: Option<Uuid>,
+        origin: RunnerJobOrigin,
+        step_type: RunbookStepType,
+    ) -> Result<Uuid, Box<dyn Error>> {
+        let job = self.engine.enqueue_ai_job(
+            self.project_id,
+            origin,
+            step_type,
+            AiCommandQuotaKind::AiInvestigationKubectl,
+            "s1".to_string(),
+            String::new(),
+            json!({}),
+            runner,
+            None,
+            None,
+            None,
+            None,
+            30_000,
+            Utc::now(),
+        )?;
+        Ok(job.job_id)
+    }
+
+    /// What `/runner-ingest/claim-next-job` answers Runner `id` asking with `body`.
+    async fn claim(
+        &self,
+        id: Uuid,
+        key: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn Error>> {
+        self.post("/runner-ingest/claim-next-job", with_auth(id, key, body))
+            .await
+    }
+
+    async fn post(
+        &self,
+        uri: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, value))
+    }
+}
+
+/// `extra` with Runner `id`'s credentials.
+fn with_auth(id: Uuid, key: &str, extra: Value) -> Value {
+    let mut body = json!({ "agentId": id.to_string(), "agentKey": key });
+    if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        body.extend(extra.clone());
+    }
+    body
+}
+
+fn caps(runbooks: bool, code_fixes: bool, ai_commands: bool) -> RunnerCapabilitySet {
+    RunnerCapabilitySet {
+        can_run_runbooks: runbooks,
+        can_run_code_fix_tasks: code_fixes,
+        can_run_ai_commands: ai_commands,
+    }
+}
+
+#[tokio::test]
+async fn a_heartbeat_records_the_version_the_runner_sends_as_agent_version() -> TestResult {
+    let ingress = Ingress::new();
+    let id = ingress.runner("rk", false, caps(true, false, false));
+    let auth = |extra: Value| with_auth(id, "rk", extra);
+
+    let (status, _) = ingress
+        .post(
+            "/runner-ingest/heartbeat",
+            auth(json!({ "agentVersion": "18.8.0", "hostInfo": { "hostname": "runner-1" } })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let runner = ingress.state.get_runner(id).ok_or("runner gone")?;
+    assert_eq!(runner.version.as_deref(), Some("18.8.0"));
+    assert_eq!(runner.host_info, json!({ "hostname": "runner-1" }));
+    assert_eq!(runner.connection_status, RunnerConnectionStatus::Connected);
+    assert!(runner.last_alive.is_some());
+    assert_eq!(
+        ingress.engine.get_runner_status(id),
+        Some(RunnerConnectionStatus::Connected)
+    );
+
+    // `version` is not Node's field, an empty version is none, and host
+    // information that is not an object is not kept: what was known stays.
+    let (status, _) = ingress
+        .post(
+            "/runner-ingest/heartbeat",
+            auth(json!({ "version": "1.0.0", "hostInfo": "runner-2" })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = ingress
+        .post(
+            "/runner-ingest/heartbeat",
+            auth(json!({ "agentVersion": "" })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let runner = ingress.state.get_runner(id).ok_or("runner gone")?;
+    assert_eq!(runner.version.as_deref(), Some("18.8.0"));
+    assert_eq!(runner.host_info, json!({ "hostname": "runner-1" }));
+    Ok(())
+}
+
+const STEP_TYPES_NOT_A_LIST: &str = "stepTypes must be an array of runner step types.";
+
+fn not_a_runner_step_type(got: &str) -> String {
+    format!(
+        "stepTypes may only name runner step types (JavaScript, Bash, SSH, Kubernetes, Kubectl, McpProxy); got {got}."
+    )
+}
+
+#[tokio::test]
+async fn a_runner_is_served_the_work_its_capabilities_allow_not_what_it_asks() -> TestResult {
+    let ingress = Ingress::new();
+
+    // Runs AI commands only: served one without naming it.
+    let ai_only = ingress.runner("ai", false, caps(false, false, true));
+    let investigation = ingress.job(
+        Some(ai_only),
+        RunnerJobOrigin::AiInvestigation,
+        RunbookStepType::Kubectl,
+    )?;
+    let (status, body) = ingress.claim(ai_only, "ai", json!({})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["job"]["jobId"], json!(investigation));
+
+    // Runs runbooks only: an origins list naming AI work is not read.
+    let runbooks_only = ingress.runner("rb", false, caps(true, false, false));
+    let ai = ingress.job(
+        Some(runbooks_only),
+        RunnerJobOrigin::AiRemediation,
+        RunbookStepType::Kubectl,
+    )?;
+    let step = ingress.job(
+        Some(runbooks_only),
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Bash,
+    )?;
+    let (status, body) = ingress
+        .claim(
+            runbooks_only,
+            "rb",
+            json!({ "allowedOrigins": ["AiRemediation"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["job"]["jobId"], json!(step));
+    let (status, body) = ingress.claim(runbooks_only, "rb", json!({})).await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "job": null })));
+    assert!(ingress
+        .engine
+        .get_job(ai)
+        .is_some_and(|job| job.claimed_at.is_none()));
+
+    // Allowed nothing: no work, whatever the claim says.
+    let revoked = ingress.runner("off", false, caps(false, true, false));
+    let (status, body) = ingress
+        .claim(revoked, "off", json!({ "stepTypes": "Bash" }))
+        .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "job": null })));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_step_types_a_runner_asks_for_must_be_runner_step_types() -> TestResult {
+    let ingress = Ingress::new();
+    let id = ingress.runner("rk", false, caps(true, false, false));
+    let global = ingress.runner("gk", true, caps(true, false, false));
+    let bash = ingress.job(Some(id), RunnerJobOrigin::Runbook, RunbookStepType::Bash)?;
+
+    for (runner, key) in [(id, "rk"), (global, "gk")] {
+        for (step_types, message) in [
+            (json!("Bash"), STEP_TYPES_NOT_A_LIST.to_string()),
+            (json!({ "0": "Bash" }), STEP_TYPES_NOT_A_LIST.to_string()),
+            (
+                json!(["Bash", "Manual"]),
+                not_a_runner_step_type("\"Manual\""),
+            ),
+            (
+                json!(["ResourceCommand"]),
+                not_a_runner_step_type("\"ResourceCommand\""),
+            ),
+            (json!(["Bash", 7]), not_a_runner_step_type("7")),
+            (
+                json!([{ "type": "Bash" }]),
+                not_a_runner_step_type("{\"type\":\"Bash\"}"),
+            ),
+        ] {
+            let (status, body) = ingress
+                .claim(runner, key, json!({ "stepTypes": step_types }))
+                .await?;
+            assert_eq!(
+                (status, body),
+                (StatusCode::BAD_REQUEST, json!({ "message": message })),
+                "{step_types}"
+            );
+        }
+    }
+
+    // Asking for other types leaves the Bash step waiting; asking for none
+    // in particular, or for it more than once, is served it.
+    let (status, body) = ingress
+        .claim(id, "rk", json!({ "stepTypes": ["SSH", "Kubectl"] }))
+        .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "job": null })));
+    let (status, body) = ingress
+        .claim(id, "rk", json!({ "stepTypes": ["Bash", "Bash"] }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["job"]["jobId"], json!(bash));
+    let again = ingress.job(Some(id), RunnerJobOrigin::Runbook, RunbookStepType::Bash)?;
+    let (status, body) = ingress
+        .claim(id, "rk", json!({ "stepTypes": null }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["job"]["jobId"], json!(again));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_kubernetes_agent_runner_is_served_kubectl_only() -> TestResult {
+    let ingress = Ingress::new();
+    let agent = ingress.kubernetes_agent_runner("ka");
+    let bash = ingress.job(Some(agent), RunnerJobOrigin::Runbook, RunbookStepType::Bash)?;
+    let ssh = ingress.job(
+        Some(agent),
+        RunnerJobOrigin::AiRemediation,
+        RunbookStepType::Ssh,
+    )?;
+
+    // Never a shell, however old or misbuilt the binary asking.
+    let (status, body) = ingress.claim(agent, "ka", json!({})).await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "job": null })));
+    let (status, body) = ingress
+        .claim(agent, "ka", json!({ "stepTypes": ["Bash", "SSH"] }))
+        .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "job": null })));
+    for job in [bash, ssh] {
+        assert!(ingress
+            .engine
+            .get_job(job)
+            .is_some_and(|job| job.claimed_at.is_none()));
+    }
+
+    let kubectl = ingress.job(
+        Some(agent),
+        RunnerJobOrigin::AiInvestigation,
+        RunbookStepType::Kubectl,
+    )?;
+    let (status, body) = ingress.claim(agent, "ka", json!({})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["job"]["jobId"], json!(kubectl));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_global_runner_is_served_global_steps_while_it_runs_runbooks() -> TestResult {
+    let ingress = Ingress::new();
+    let paused = ingress.runner("gp", true, caps(false, true, false));
+    let global = ingress.runner("gk", true, caps(true, true, false));
+    let step = ingress.job(None, RunnerJobOrigin::Runbook, RunbookStepType::JavaScript)?;
+
+    let (status, body) = ingress.claim(paused, "gp", json!({})).await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "job": null })));
+    let (status, body) = ingress
+        .claim(global, "gk", json!({ "stepTypes": ["Bash"] }))
+        .await?;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "job": null })));
+    let (status, body) = ingress
+        .claim(global, "gk", json!({ "stepTypes": ["JavaScript", "Bash"] }))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["job"]["jobId"], json!(step));
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_runner_route_refuses_a_caller_it_cannot_authenticate() -> TestResult {
+    let ingress = Ingress::new();
+    let job = Uuid::new_v4();
+    for uri in [
+        "/runner-ingest/claim-next-job".to_string(),
+        format!("/runner-ingest/job/{job}/heartbeat"),
+        format!("/runner-ingest/job/{job}/result"),
+        "/runner-ingest/disconnect".to_string(),
+    ] {
+        let (status, body) = ingress.post(&uri, json!({})).await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::BAD_REQUEST,
+                json!({ "message": "agentId or agentKey is missing" })
+            ),
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_global_runner_keeps_the_log_lines_it_sent_last() -> TestResult {
+    let ingress = Ingress::new();
+    let id = ingress.runner("gk", true, caps(true, true, false));
+    let lines = |ingress: &Ingress| {
+        ingress
+            .state
+            .get_runner(id)
+            .map(|runner| runner.diagnostic_log_lines)
+    };
+    let (status, _) = ingress
+        .post(
+            "/runner-ingest/heartbeat",
+            with_auth(
+                id,
+                "gk",
+                json!({ "logLines": ["disk 91% full", 7, "retrying"] }),
+            ),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let sent = Some(vec!["disk 91% full".to_string(), "retrying".to_string()]);
+    assert_eq!(lines(&ingress), sent);
+    // A heartbeat that sends none leaves them.
+    let (status, _) = ingress
+        .post("/runner-ingest/heartbeat", with_auth(id, "gk", json!({})))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lines(&ingress), sent);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_legacy_route_remembers_at_most_a_thousand_callers() -> TestResult {
+    let ingress = Ingress::new();
+    for n in 0..1_001 {
+        let (status, _) = ingress
+            .post(
+                "/runbook-agent-ingest/heartbeat",
+                json!({ "agentId": format!("old-agent-{n}") }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let seen = ingress.state.legacy_agents_seen();
+    assert_eq!(seen.len(), 1_000);
+    assert!(!seen.contains("old-agent-1000"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_heartbeat_tells_a_runner_what_node_tells_it() -> TestResult {
+    let ingress = Ingress::new();
+    let project = ingress.runner("rk", false, caps(true, false, true));
+    let global = ingress.runner("gk", true, caps(true, true, true));
+    let heartbeat = |id: Uuid, key: &'static str| {
+        ingress.post("/runner-ingest/heartbeat", with_auth(id, key, json!({})))
+    };
+    let project_answer = json!({
+        "status": "ok",
+        "capabilities": { "canRunRunbooks": true, "canRunCodeFixTasks": false, "canRunAiCommands": true },
+    });
+
+    // A project's Runner: its capabilities, and nothing about global work.
+    let (status, body) = heartbeat(project, "rk").await?;
+    assert_eq!((status, body), (StatusCode::OK, project_answer.clone()));
+
+    // A global Runner: told it is one, what it runs, never AI commands, and
+    // a log level only while one is raised.
+    let mut global_answer = json!({
+        "status": "ok",
+        "isGlobalRunner": true,
+        "globalStepTypes": ["JavaScript"],
+        "capabilities": { "canRunRunbooks": true, "canRunCodeFixTasks": true, "canRunAiCommands": false },
+    });
+    let (status, body) = heartbeat(global, "gk").await?;
+    assert_eq!((status, body), (StatusCode::OK, global_answer.clone()));
+    ingress
+        .state
+        .set_raised_log_level(Some("debug".to_string()));
+    global_answer["raisedLogLevel"] = json!("debug");
+    let (status, body) = heartbeat(global, "gk").await?;
+    assert_eq!((status, body), (StatusCode::OK, global_answer));
+    let (status, body) = heartbeat(project, "rk").await?;
+    assert_eq!((status, body), (StatusCode::OK, project_answer));
+    Ok(())
+}

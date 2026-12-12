@@ -1,0 +1,825 @@
+//! The operator routes of `/runbook/*` (start a run, complete or skip a step,
+//! cancel a run, read or reset a webhook key) against Node's
+//! `packages/App/FeatureSet/Runbook/API/Runbook.ts` and `RunbookWebhook.ts`.
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+    Router,
+};
+use chrono::Utc;
+use http_body_util::BodyExt as _;
+use ou_runbook::{
+    build_router, ExternalMcpServerConfig, InMemoryRunbookQueue, RegisteredRunner, Runbook,
+    RunbookExecutionEngine, RunbookExecutionStatus, RunbookServerState, RunbookStep,
+    RunbookStepExecutionStatus, RunbookStepType, RunnerCapabilitySet, RunnerConnectionStatus,
+};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn step(id: &str, step_type: RunbookStepType) -> RunbookStep {
+    RunbookStep {
+        id: id.to_string(),
+        name: format!("step-{id}"),
+        step_type,
+        script: String::new(),
+        payload: json!({}),
+        runner_id: None,
+        resource_ai_agent_id: None,
+        cluster_identifier: None,
+        resource_identifier: None,
+        external_mcp_server_id: None,
+        secret_variable_names: Vec::new(),
+        claim_timeout_ms: None,
+        timeout_in_ms: 30_000,
+        continue_on_error: false,
+    }
+}
+
+fn runbook(project_id: Uuid, steps: Vec<RunbookStep>) -> Runbook {
+    Runbook {
+        id: Uuid::new_v4(),
+        project_id,
+        name: "Restart the API".to_string(),
+        is_enabled: true,
+        is_webhook_enabled: true,
+        webhook_secret_key: None,
+        steps,
+        next_scheduled_run_at: None,
+        schedule_interval_secs: None,
+    }
+}
+
+struct Operator {
+    app: Router,
+    engine: Arc<RunbookExecutionEngine>,
+    queue: Arc<InMemoryRunbookQueue>,
+    project_id: Uuid,
+    user_id: String,
+}
+
+impl Operator {
+    fn new() -> Self {
+        let (engine, queue) = RunbookExecutionEngine::in_memory();
+        let engine = Arc::new(engine);
+        let app = build_router(Arc::new(RunbookServerState::new(engine.clone())));
+        Self {
+            app,
+            engine,
+            queue,
+            project_id: Uuid::new_v4(),
+            user_id: Uuid::new_v4().to_string(),
+        }
+    }
+
+    /// A caller of this project holding `permissions`, or no `x-permissions`
+    /// header at all when `None`.
+    async fn post(
+        &self,
+        uri: &str,
+        permissions: Option<&str>,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let project = self.project_id.to_string();
+        let mut headers = vec![
+            ("x-user-id", self.user_id.as_str()),
+            ("x-project-id", project.as_str()),
+        ];
+        if let Some(permissions) = permissions {
+            headers.push(("x-permissions", permissions));
+        }
+        send(&self.app, uri, &headers, body).await
+    }
+}
+
+const EXECUTE: &str = "runbook:execute";
+
+impl Operator {
+    /// A run of a runbook of `steps`, started by this operator and taken as
+    /// far as it goes on its own (to its first manual step).
+    async fn started_run(
+        &self,
+        steps: Vec<RunbookStep>,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let rb = runbook(self.project_id, steps);
+        let rb_id = rb.id;
+        self.engine.upsert_runbook(rb);
+        let (status, body) = self
+            .post(&format!("/runbook/run/{rb_id}"), Some(EXECUTE), json!({}))
+            .await?;
+        if status != StatusCode::OK {
+            return Err(format!("run answered {status}: {body}").into());
+        }
+        let id = Uuid::parse_str(body["runbookExecutionId"].as_str().ok_or("no run id")?)?;
+        self.engine.run_execution(id, Utc::now()).await?;
+        Ok(id)
+    }
+}
+
+async fn send(
+    app: &Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Value,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(serde_json::to_vec(&body)?))?)
+        .await?;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok((status, value))
+}
+
+#[tokio::test]
+async fn a_caller_whose_permissions_are_not_given_may_do_nothing() -> TestResult {
+    let operator = Operator::new();
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let rb_id = rb.id;
+    operator.engine.upsert_runbook(rb);
+
+    // Without an x-permissions header the caller holds no permission: no run
+    // starts, and nothing else moves (Node asks RunbookExecutePermission).
+    let (status, _) = operator
+        .post(&format!("/runbook/run/{rb_id}"), None, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(operator.queue.snapshot().is_empty());
+    assert!(operator.engine.audit_logs().is_empty());
+
+    let execution_id = Uuid::new_v4();
+    for uri in [
+        format!("/runbook/execution/{execution_id}/step/s1/complete"),
+        format!("/runbook/execution/{execution_id}/step/s1/skip"),
+        format!("/runbook/execution/{execution_id}/cancel"),
+        format!("/runbook/webhook-secret/{rb_id}"),
+        format!("/runbook/webhook-secret/{rb_id}/reset"),
+    ] {
+        let (status, _) = operator.post(&uri, None, json!({})).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+    }
+    let stored = operator.engine.get_runbook(rb_id).ok_or("runbook gone")?;
+    assert_eq!(stored.webhook_secret_key, None);
+    Ok(())
+}
+
+const RUN_REFUSED: &str = "You do not have permission to start runbook executions in this project.";
+const ADVANCE_REFUSED: &str =
+    "You do not have permission to change runbook executions in this project.";
+const WEBHOOK_URL_REFUSED: &str = "You do not have permission to see or reset this runbook's webhook URL. It starts runs of the runbook, so it is shown only to people who may edit the runbook and run it.";
+const OTHER_PROJECT: &str = "You are not authorized to access this project's data.";
+
+#[tokio::test]
+async fn an_operator_is_refused_in_nodes_words() -> TestResult {
+    let operator = Operator::new();
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let rb_id = rb.id;
+    operator.engine.upsert_runbook(rb);
+    let all = Some("runbook:execute,runbook:manage-webhook");
+
+    // Who are you, before may you: 401, then a project, then the grant.
+    let project = operator.project_id.to_string();
+    let (status, body) = send(
+        &operator.app,
+        &format!("/runbook/run/{rb_id}"),
+        &[("x-project-id", project.as_str())],
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        body["message"],
+        "Authentication required. Please sign in to access this resource."
+    );
+    let (status, body) = send(
+        &operator.app,
+        &format!("/runbook/run/{rb_id}"),
+        &[("x-user-id", operator.user_id.as_str())],
+        json!({}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], "Project ID is required");
+
+    // A grant the route does not take is refused with 422 and what it needs.
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/run/{rb_id}"),
+            Some("runbook:manage-webhook"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body["message"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!(RUN_REFUSED))
+    );
+    let execution_id = Uuid::new_v4();
+    for uri in [
+        format!("/runbook/execution/{execution_id}/step/s1/complete"),
+        format!("/runbook/execution/{execution_id}/step/s1/skip"),
+        format!("/runbook/execution/{execution_id}/cancel"),
+    ] {
+        let (status, body) = operator
+            .post(&uri, Some("runbook:manage-webhook"), json!({}))
+            .await?;
+        assert_eq!(
+            (status, body["message"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(ADVANCE_REFUSED)),
+            "{uri}"
+        );
+    }
+
+    // Another project's runbook and run: 422, as Node's
+    // assertResourceBelongsToProject answers.
+    let foreign = runbook(Uuid::new_v4(), vec![step("s1", RunbookStepType::Manual)]);
+    let foreign_id = foreign.id;
+    operator.engine.upsert_runbook(foreign.clone());
+    let (status, body) = operator
+        .post(&format!("/runbook/run/{foreign_id}"), all, json!({}))
+        .await?;
+    assert_eq!(
+        (status, body["message"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!(OTHER_PROJECT))
+    );
+    let foreign_run = operator
+        .engine
+        .start_execution(
+            ou_runbook::StartRunbookRequest {
+                runbook_id: foreign_id,
+                project_id: foreign.project_id,
+                trigger_type: ou_runbook::RunbookTriggerType::Manual,
+                trigger_details: None,
+                inputs_body: None,
+                raw_body_len: None,
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                triggered_by_user_id: None,
+            },
+            chrono::Utc::now(),
+        )
+        .await?;
+    for uri in [
+        format!("/runbook/execution/{}/cancel", foreign_run.id),
+        format!("/runbook/execution/{}/step/s1/complete", foreign_run.id),
+    ] {
+        let (status, body) = operator.post(&uri, all, json!({})).await?;
+        assert_eq!(
+            (status, body["message"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(OTHER_PROJECT)),
+            "{uri}"
+        );
+    }
+
+    // The webhook key routes say nothing of runbooks the caller cannot
+    // reach: a bad id, a missing runbook and another project's are one 404,
+    // and only then is the grant asked.
+    for id in [
+        "not-a-uuid".to_string(),
+        Uuid::new_v4().to_string(),
+        foreign_id.to_string(),
+    ] {
+        for uri in [
+            format!("/runbook/webhook-secret/{id}"),
+            format!("/runbook/webhook-secret/{id}/reset"),
+        ] {
+            let (status, body) = operator.post(&uri, Some("none"), json!({})).await?;
+            assert_eq!(
+                (status, body["message"].clone()),
+                (StatusCode::NOT_FOUND, json!("Runbook not found.")),
+                "{uri}"
+            );
+        }
+    }
+    for uri in [
+        format!("/runbook/webhook-secret/{rb_id}"),
+        format!("/runbook/webhook-secret/{rb_id}/reset"),
+    ] {
+        let (status, body) = operator
+            .post(&uri, Some("runbook:execute"), json!({}))
+            .await?;
+        assert_eq!(
+            (status, body["message"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(WEBHOOK_URL_REFUSED)),
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_webhook_key_routes_answer_as_node_does() -> TestResult {
+    let operator = Operator::new();
+    let manage = Some("runbook:manage-webhook");
+
+    // A webhook that is on always has a URL to show: the key is made on the
+    // first read, and the next read shows the same one.
+    let on = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let on_id = on.id;
+    operator.engine.upsert_runbook(on);
+    let (status, first) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{on_id}"),
+            manage,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let key = first["secretKey"].as_str().ok_or("no key")?.to_string();
+    assert!(ou_runbook::is_webhook_secret_key_shape(&key), "{key}");
+    assert_eq!(first, json!({ "secretKey": key, "isWebhookEnabled": true }));
+    let stored = operator.engine.get_runbook(on_id).ok_or("gone")?;
+    assert_eq!(stored.webhook_secret_key.as_deref(), Some(key.as_str()));
+    let (_, again) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{on_id}"),
+            manage,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(again["secretKey"], json!(key));
+
+    // A webhook that is off shows no key, makes none, and never shows one
+    // the server could not have made.
+    let mut off = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    off.is_webhook_enabled = false;
+    off.webhook_secret_key = Some("not-a-key".to_string());
+    let off_id = off.id;
+    operator.engine.upsert_runbook(off);
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{off_id}"),
+            manage,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "secretKey": null, "isWebhookEnabled": false })
+    );
+    let stored = operator.engine.get_runbook(off_id).ok_or("gone")?;
+    assert_eq!(stored.webhook_secret_key.as_deref(), Some("not-a-key"));
+
+    // A reset answers the new key alone, and the old one stops working.
+    let (status, reset) = operator
+        .post(
+            &format!("/runbook/webhook-secret/{on_id}/reset"),
+            manage,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let fresh = reset["secretKey"].as_str().ok_or("no key")?.to_string();
+    assert_ne!(fresh, key);
+    assert_eq!(reset, json!({ "secretKey": fresh }));
+    let stored = operator.engine.get_runbook(on_id).ok_or("gone")?;
+    assert_eq!(stored.webhook_secret_key.as_deref(), Some(fresh.as_str()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_run_answers_the_status_it_is_left_in() -> TestResult {
+    let operator = Operator::new();
+    let mut on_runner = step("bash", RunbookStepType::Bash);
+    on_runner.runner_id = Some(Uuid::new_v4());
+    let run = operator
+        .started_run(vec![step("look", RunbookStepType::Manual), on_runner])
+        .await?;
+    let cancel = format!("/runbook/execution/{run}/cancel");
+
+    let (status, body) = operator.post(&cancel, Some(EXECUTE), json!({})).await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "status": "Cancelled" }))
+    );
+    let cancelled = operator.engine.get_execution(run).ok_or("run gone")?;
+    assert_eq!(cancelled.status, RunbookExecutionStatus::Cancelled);
+
+    // A run that already ended is left as it is, and says so.
+    let (status, body) = operator.post(&cancel, Some(EXECUTE), json!({})).await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "status": "Cancelled" }))
+    );
+    let finished = operator
+        .started_run(vec![step("js", RunbookStepType::HttpRequest)])
+        .await?;
+    let ended = operator.engine.get_execution(finished).ok_or("run gone")?;
+    assert!(ended.status.is_terminal());
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/execution/{finished}/cancel"),
+            Some(EXECUTE),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "status": ended.status }))
+    );
+    assert_eq!(
+        operator
+            .engine
+            .get_execution(finished)
+            .map(|e| (e.status, e.version)),
+        Some((ended.status, ended.version))
+    );
+
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/execution/{}/cancel", Uuid::new_v4()),
+            Some(EXECUTE),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::NOT_FOUND,
+            json!({ "message": "OneUptime could not find this runbook run. It may have been deleted." })
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_is_completed_or_skipped_as_node_does() -> TestResult {
+    let operator = Operator::new();
+    let run = operator
+        .started_run(vec![
+            step("check", RunbookStepType::Manual),
+            step("approve", RunbookStepType::Manual),
+        ])
+        .await?;
+    let action =
+        |step_id: &str, action: &str| format!("/runbook/execution/{run}/step/{step_id}/{action}");
+    let ok = (StatusCode::OK, json!({ "status": "ok" }));
+
+    // Complete reads `notes`; no version is asked of the client.
+    let (status, body) = operator
+        .post(
+            &action("check", "complete"),
+            Some(EXECUTE),
+            json!({ "notes": "dashboards are green", "note": "not read", "version": 999 }),
+        )
+        .await?;
+    assert_eq!((status, body), ok);
+    let resumed = operator.engine.get_execution(run).ok_or("run gone")?;
+    // Handed back to the queue, as a run waiting to be picked up.
+    assert_eq!(resumed.status, RunbookExecutionStatus::Scheduled);
+    assert_eq!(
+        resumed.step_executions[0].status,
+        RunbookStepExecutionStatus::Completed
+    );
+    assert_eq!(
+        resumed.step_executions[0].note.as_deref(),
+        Some("dashboards are green")
+    );
+
+    // A step that is not waiting is refused as Node refuses a step action.
+    let (status, body) = operator
+        .post(&action("check", "complete"), Some(EXECUTE), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["message"].is_string());
+
+    // Skip reads `reason`.
+    operator.engine.run_execution(run, Utc::now()).await?;
+    let (status, body) = operator
+        .post(
+            &action("approve", "skip"),
+            Some(EXECUTE),
+            json!({ "reason": "not needed tonight", "notes": "not read" }),
+        )
+        .await?;
+    assert_eq!((status, body), ok);
+    let skipped = operator.engine.get_execution(run).ok_or("run gone")?;
+    assert_eq!(
+        skipped.step_executions[1].status,
+        RunbookStepExecutionStatus::Skipped
+    );
+    assert_eq!(
+        skipped.step_executions[1].note.as_deref(),
+        Some("not needed tonight")
+    );
+
+    // Only text is a note, and no body at all is no note.
+    let quiet = operator
+        .started_run(vec![
+            step("a", RunbookStepType::Manual),
+            step("b", RunbookStepType::Manual),
+        ])
+        .await?;
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/execution/{quiet}/step/a/complete"),
+            Some(EXECUTE),
+            json!({ "notes": 42 }),
+        )
+        .await?;
+    assert_eq!((status, body), ok);
+    operator.engine.run_execution(quiet, Utc::now()).await?;
+    let project = operator.project_id.to_string();
+    let response = operator
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/runbook/execution/{quiet}/step/b/skip"))
+                .header("x-user-id", operator.user_id.as_str())
+                .header("x-project-id", project.as_str())
+                .header("x-permissions", EXECUTE)
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let notes = operator
+        .engine
+        .get_execution(quiet)
+        .ok_or("run gone")?
+        .step_executions
+        .iter()
+        .map(|s| s.note.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(notes, vec![None, None]);
+
+    // A step or a run that is not there.
+    for uri in [
+        action("nope", "complete"),
+        format!("/runbook/execution/{}/step/check/skip", Uuid::new_v4()),
+    ] {
+        let (status, body) = operator.post(&uri, Some(EXECUTE), json!({})).await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::NOT_FOUND,
+                json!({ "message": "Step or execution not found" })
+            ),
+            "{uri}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_is_started_or_refused_in_nodes_words() -> TestResult {
+    let operator = Operator::new();
+    let refused = |status: StatusCode, message: &str| (status, json!({ "message": message }));
+
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/run/{}", Uuid::new_v4()),
+            Some(EXECUTE),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        refused(StatusCode::NOT_FOUND, "Runbook not found")
+    );
+
+    let mut disabled = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    disabled.is_enabled = false;
+    let empty = runbook(operator.project_id, Vec::new());
+    for (rb, message) in [
+        (disabled, "Runbook is disabled"),
+        (empty, "Runbook has no steps to run"),
+    ] {
+        let rb_id = rb.id;
+        operator.engine.upsert_runbook(rb);
+        let (status, body) = operator
+            .post(&format!("/runbook/run/{rb_id}"), Some(EXECUTE), json!({}))
+            .await?;
+        assert_eq!((status, body), refused(StatusCode::BAD_REQUEST, message));
+    }
+
+    // Started: the run and its status, linked to the records it names.
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let rb_id = rb.id;
+    operator.engine.upsert_runbook(rb);
+    let (alert, maintenance) = (Uuid::new_v4(), Uuid::new_v4());
+    operator
+        .engine
+        .register_linked_record(alert, operator.project_id);
+    operator
+        .engine
+        .register_linked_record(maintenance, operator.project_id);
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/run/{rb_id}"),
+            Some(EXECUTE),
+            json!({
+                "alertId": alert.to_string(),
+                "scheduledMaintenanceId": maintenance.to_string(),
+                "inputs": { "host": "web-01" },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let fields = body.as_object().ok_or("no object")?;
+    assert_eq!(fields.len(), 2, "{body}");
+    let run = Uuid::parse_str(body["runbookExecutionId"].as_str().ok_or("no run id")?)?;
+    let execution = operator.engine.get_execution(run).ok_or("run not stored")?;
+    assert_eq!(body["status"], json!(execution.status));
+    assert_eq!(
+        (execution.alert_id, execution.scheduled_maintenance_id),
+        (Some(alert), Some(maintenance))
+    );
+
+    // No body is no inputs; a body that is not JSON is refused.
+    let project = operator.project_id.to_string();
+    for (raw, expected) in [
+        (Vec::new(), StatusCode::OK),
+        (b"{not json".to_vec(), StatusCode::BAD_REQUEST),
+        (vec![b' '; 70 * 1024], StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let response = operator
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/runbook/run/{rb_id}"))
+                    .header("x-user-id", operator.user_id.as_str())
+                    .header("x-project-id", project.as_str())
+                    .header("x-permissions", EXECUTE)
+                    .body(Body::from(raw))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected);
+    }
+    let (status, _) = operator
+        .post("/runbook/run/not-a-runbook", Some(EXECUTE), json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_action_or_a_cancel_needs_a_signed_in_caller_and_a_run_id() -> TestResult {
+    let operator = Operator::new();
+    let project = operator.project_id.to_string();
+    let run = Uuid::new_v4();
+    for uri in [
+        format!("/runbook/execution/{run}/step/s1/complete"),
+        format!("/runbook/execution/{run}/cancel"),
+    ] {
+        let (status, body) = send(
+            &operator.app,
+            &uri,
+            &[
+                ("x-project-id", project.as_str()),
+                ("x-permissions", EXECUTE),
+            ],
+            json!({}),
+        )
+        .await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::UNAUTHORIZED,
+                json!({ "message": "Authentication required. Please sign in to access this resource." })
+            ),
+            "{uri}"
+        );
+    }
+    let (status, _) = operator
+        .post(
+            "/runbook/execution/run-7/step/s1/skip",
+            Some(EXECUTE),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Inputs the runbook may not take are refused in their own words.
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let rb_id = rb.id;
+    operator.engine.upsert_runbook(rb);
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/run/{rb_id}"),
+            Some(EXECUTE),
+            json!({ "inputs": { "host": "web\u{0}01" } }),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": "A value in the request body contains a NUL character." })
+        )
+    );
+    Ok(())
+}
+
+/// A Runner proxying an External MCP Server call is handed the server's
+/// endpoint and headers only for a server of the job's own project, and
+/// told to hide every header value it was handed.
+#[tokio::test]
+async fn an_mcp_proxy_step_is_handed_its_own_projects_server_only() -> TestResult {
+    let operator = Operator::new();
+    let state = Arc::new(RunbookServerState::new(operator.engine.clone()));
+    let app = build_router(state.clone());
+    let runner_id = Uuid::new_v4();
+    state.upsert_runner(RegisteredRunner {
+        id: runner_id,
+        project_id: Some(operator.project_id),
+        key: "rk".to_string(),
+        is_global_runner: false,
+        is_kubernetes_agent: false,
+        cluster_identifier: None,
+        capabilities: RunnerCapabilitySet::default(),
+        version: None,
+        host_info: json!({}),
+        takes_code_fixes: false,
+        connection_status: RunnerConnectionStatus::Connected,
+        last_alive: None,
+        diagnostic_log_lines: Vec::new(),
+    });
+    let server = |project_id: Uuid| ExternalMcpServerConfig {
+        id: Uuid::new_v4(),
+        project_id,
+        endpoint: "https://mcp.internal/sse".to_string(),
+        transport: "sse".to_string(),
+        headers: HashMap::from([
+            ("Authorization".to_string(), "Bearer t-1".to_string()),
+            ("X-Unset".to_string(), String::new()),
+        ]),
+    };
+    let own = server(operator.project_id);
+    let foreign = server(Uuid::new_v4());
+    let (own_id, foreign_id) = (own.id, foreign.id);
+    state.upsert_external_mcp_server(own);
+    state.upsert_external_mcp_server(foreign);
+
+    for (server_id, handed) in [
+        (Some(own_id), true),
+        (Some(foreign_id), false),
+        (Some(Uuid::new_v4()), false),
+        (None, false),
+    ] {
+        let mut proxy = step("mcp", RunbookStepType::McpProxy);
+        proxy.runner_id = Some(runner_id);
+        proxy.external_mcp_server_id = server_id;
+        operator.started_run(vec![proxy]).await?;
+        let (status, body) = send(
+            &app,
+            "/runner-ingest/claim-next-job",
+            &[],
+            json!({ "agentId": runner_id.to_string(), "agentKey": "rk", "features": ["mcp-proxy"] }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let job = &body["job"];
+        assert_eq!(job["stepType"], "McpProxy", "{server_id:?}");
+        if handed {
+            assert_eq!(job["credential"]["endpoint"], "https://mcp.internal/sse");
+            assert_eq!(job["secretValues"], json!(["Bearer t-1"]));
+        } else {
+            assert_eq!(job["credential"], Value::Null, "{server_id:?}");
+            assert_eq!(job["secretValues"], json!([]), "{server_id:?}");
+        }
+    }
+    Ok(())
+}

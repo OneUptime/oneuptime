@@ -43,6 +43,7 @@ fn setup_state() -> (
             user_id: "user-1".to_string(),
             project_id: "proj-1".to_string(),
             can_run_workflows: true,
+            can_edit_workflows: true,
             can_read_logs: true,
         },
     );
@@ -52,6 +53,7 @@ fn setup_state() -> (
             user_id: "user-2".to_string(),
             project_id: "proj-1".to_string(),
             can_run_workflows: false,
+            can_edit_workflows: false,
             can_read_logs: true,
         },
     );
@@ -99,52 +101,53 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
     let (state, store, queue, models) = setup_state();
     let app = build_router(Arc::clone(&state));
 
-    let mut sched_wf = make_wf("wf-sched", "schedule");
+    let mut sched_wf = make_wf("00000000-0000-4000-8000-00000000005c", "schedule");
     sched_wf
         .trigger_arguments
         .insert("schedule".to_string(), json!("*/5 * * * *"));
     store.upsert_workflow(sched_wf);
 
-    let inc_wf = make_wf("wf-inc", "incident-on-create");
+    let inc_wf = make_wf("00000000-0000-4000-8000-0000000000ec", "incident-on-create");
     store.upsert_workflow(inc_wf);
 
-    // 1. POST /workflow/update/{workflowId} requires valid ClusterKey
+    // 1. POST /workflow/update/{workflowId} requires valid ClusterKey (Node's
+    // ClusterKeyAuthorization refuses with a 400, BadDataException)
     let no_ck = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/update/wf-sched")
+                .uri("/workflow/update/00000000-0000-4000-8000-00000000005c")
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(no_ck.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(no_ck.status(), StatusCode::BAD_REQUEST);
 
     let bad_ck = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/update/wf-sched")
+                .uri("/workflow/update/00000000-0000-4000-8000-00000000005c")
                 .header(CLUSTER_KEY_HEADER, "wrong-key")
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(bad_ck.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(bad_ck.status(), StatusCode::BAD_REQUEST);
 
     let ok_upd = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/update/wf-sched")
+                .uri("/workflow/update/00000000-0000-4000-8000-00000000005c")
                 .header(CLUSTER_KEY_HEADER, encoded_ck()?)
                 .body(Body::empty())?,
         )
         .await?;
     assert_eq!(ok_upd.status(), StatusCode::OK);
     assert_eq!(
-        state.reconciled_schedule("wf-sched"),
+        state.reconciled_schedule("00000000-0000-4000-8000-00000000005c"),
         Some(Some("*/5 * * * *".to_string()))
     );
 
@@ -154,8 +157,9 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::GET)
-                .uri("/workflow/manual/run/wf-sched")
+                .uri("/workflow/manual/run/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
+                .header("tenantid", "proj-1")
                 .body(Body::empty())?,
         )
         .await?;
@@ -167,7 +171,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/manual/run/wf-sched")
+                .uri("/workflow/manual/run/00000000-0000-4000-8000-00000000005c")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"data":{}}"#))?,
         )
@@ -179,20 +183,21 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/manual/run/wf-sched")
+                .uri("/workflow/manual/run/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
+                .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"data":{}}"#))?,
         )
         .await?;
-    assert_eq!(viewer_refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(viewer_refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     let manual_ok = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/manual/run/wf-sched")
+                .uri("/workflow/manual/run/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
                 .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
@@ -201,7 +206,8 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .await?;
     assert_eq!(manual_ok.status(), StatusCode::OK);
     let q_job = queue.pop_front().ok_or("missing manual job")?;
-    assert!(q_job.request.is_test_run);
+    // The workflow is on, so this is a run, not a test run (QueueWorkflow: isTestRun = !isEnabled).
+    assert!(!q_job.request.is_test_run);
     assert!(q_job.request.is_dry_run);
     assert_eq!(q_job.request.data["x"], json!(1));
 
@@ -211,7 +217,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .save_log(WorkflowLogRecord {
             id: "log-prev-1".to_string(),
             project_id: "proj-1".to_string(),
-            workflow_id: "wf-sched".to_string(),
+            workflow_id: "00000000-0000-4000-8000-00000000005c".to_string(),
             workflow_status: WorkflowStatus::Success,
             logs: String::new(),
             step_trace: vec![WorkflowStepTraceEntry {
@@ -246,6 +252,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::POST)
                 .uri("/workflow/manual/run-again/log-prev-1")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
+                .header("tenantid", "proj-1")
                 .body(Body::empty())?,
         )
         .await?;
@@ -259,8 +266,9 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/run-step/wf-sched")
+                .uri("/workflow/run-step/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
+                .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     r#"{"componentId":"step-2","pinnedStepOutputs":{"t1":{"val":7}}}"#,
@@ -281,8 +289,9 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/step-samples/wf-sched")
+                .uri("/workflow/step-samples/00000000-0000-4000-8000-00000000005c")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
+                .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"componentIds":["t1"]}"#))?,
         )
@@ -315,8 +324,9 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/run-records/wf-inc")
+                .uri("/workflow/run-records/00000000-0000-4000-8000-0000000000ec")
                 .header(header::AUTHORIZATION, "Bearer tok-runner")
+                .header("tenantid", "proj-1")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(r#"{"search":"outage"}"#))?,
         )
@@ -337,6 +347,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::GET)
                 .uri("/workflow/model-schema/Incident?access=write")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
+                .header("tenantid", "proj-1")
                 .body(Body::empty())?,
         )
         .await?;
@@ -352,10 +363,11 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .method(Method::GET)
                 .uri("/workflow/model-schema/NoSuchTable")
                 .header(header::AUTHORIZATION, "Bearer tok-viewer")
+                .header("tenantid", "proj-1")
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(missing_schema.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing_schema.status(), StatusCode::BAD_REQUEST);
 
     Ok(())
 }
@@ -535,7 +547,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
     let (state, store, queue, models) = setup_state();
     let app = build_router(Arc::clone(&state));
 
-    // 1. Huntress signed webhook (both /workflow/huntress-webhook/{k} and legacy /api/huntress/webhook/{k})
+    // 1. Huntress signed webhook (both /workflow/huntress/{k} and legacy /api/huntress/webhook/{k})
     let raw_key = [9u8; 32];
     let whsec = format!("whsec_{}", STANDARD.encode(raw_key));
     let mut h_wf = make_wf("wf-h", "huntress-incident-report");
@@ -556,7 +568,8 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/huntress-webhook/sec-wf-h")
+                .uri("/workflow/huntress/sec-wf-h")
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("svix-id", "msg_abc")
                 .header("svix-timestamp", now_ts.to_string())
                 .header("svix-signature", "v1,AAAA")
@@ -571,7 +584,8 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/huntress-webhook/sec-wf-h")
+                .uri("/workflow/huntress/sec-wf-h")
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("svix-id", "msg_abc")
                 .header("svix-timestamp", now_ts.to_string())
                 .header("svix-signature", sig_hdr.clone())
@@ -589,6 +603,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/huntress/webhook/sec-wf-h")
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("svix-id", "msg_abc")
                 .header("svix-timestamp", now_ts.to_string())
                 .header("svix-signature", sig_hdr)
@@ -599,7 +614,8 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
     assert_eq!(read_json(dup_h).await?["duplicate"], json!(true));
     assert!(queue.queued_jobs().is_empty());
 
-    // Direct sha256=<hex> Huntress signature also supported
+    // A bare sha256=<hex> signature (no id, no timestamp) is no Standard Webhooks
+    // signature, which is all Node's Huntress handler takes.
     let mut h_sha = make_wf("wf-h-sha", "huntress-incident-report");
     h_sha.webhook_signing_secret = Some("plain-hmac-secret".to_string());
     store.upsert_workflow(h_sha);
@@ -610,25 +626,28 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/huntress/webhook/sec-wf-h-sha")
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("x-huntress-signature", sha_sig)
                 .body(Body::from(raw_payload.as_slice()))?,
         )
         .await?;
-    assert_eq!(ok_sha.status(), StatusCode::OK);
-    let _ = queue.pop_front();
+    assert_eq!(ok_sha.status(), StatusCode::UNAUTHORIZED);
+    assert!(queue.queued_jobs().is_empty());
 
-    // 2. POST /workflow/incoming-email/trigger [ClusterKey] masks bearer key in payload!
-    store.upsert_workflow(make_wf("wf-mail", "incoming-email"));
+    // 2. POST /workflow/incoming-email/deliver [ClusterKey] masks bearer key in payload!
+    let mut mail = make_wf("wf-mail", "incoming-email");
+    mail.incoming_email_secret_key = Some("0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6".to_string());
+    store.upsert_workflow(mail);
     let email_resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
-                .uri("/workflow/incoming-email/trigger")
+                .uri("/workflow/incoming-email/deliver")
                 .header(CLUSTER_KEY_HEADER, encoded_ck()?)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"secretKey":"email-sec-wf-mail","email":{"to":"workflow-email-sec-wf-mail@in.oneuptime.com","subject":"Disk Full"}}"#,
+                    r#"{"secretKey":"0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6","email":{"to":"workflow-0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6@in.oneuptime.com","subject":"Disk Full"}}"#,
                 ))?,
         )
         .await?;
@@ -638,7 +657,7 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         .request
         .data
         .to_string()
-        .contains("email-sec-wf-mail"));
+        .contains("0e3f6a2c-1b2d-4c5e-8f90-a1b2c3d4e5f6"));
     assert!(mail_job.request.data["to"]
         .as_str()
         .is_some_and(|s| s.contains("[REDACTED]")));
@@ -698,7 +717,12 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         )
         .await?;
     assert_eq!(pub_create.status(), StatusCode::OK);
-    assert_eq!(read_json(pub_create).await?["triggeredCount"], json!(2));
+    // Node answers Triggered before it starts the runs, so it says nothing of them.
+    assert_eq!(
+        read_json(pub_create).await?,
+        json!({ "status": "Triggered" })
+    );
+    assert_eq!(queue.queued_jobs().len(), 2);
     let j1 = queue.pop_front().ok_or("j1")?;
     let j2 = queue.pop_front().ok_or("j2")?;
     let cou_job = if j1.request.workflow_id == "wf-inc-cou" {
@@ -722,7 +746,11 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
                 ))?,
         )
         .await?;
-    assert_eq!(read_json(unwatched_upd).await?["triggeredCount"], json!(0));
+    assert_eq!(
+        read_json(unwatched_upd).await?["status"],
+        json!("Triggered")
+    );
+    assert!(queue.queued_jobs().is_empty());
 
     let watched_cf_upd = app
         .clone()
@@ -737,7 +765,11 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
                 ))?,
         )
         .await?;
-    assert_eq!(read_json(watched_cf_upd).await?["triggeredCount"], json!(1));
+    assert_eq!(
+        read_json(watched_cf_upd).await?["status"],
+        json!("Triggered")
+    );
+    assert_eq!(queue.queued_jobs().len(), 1);
     let cf_job = queue.pop_front().ok_or("cf_job")?;
     assert_eq!(cf_job.request.data["what-happened"], json!("updated"));
 

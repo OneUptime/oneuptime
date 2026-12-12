@@ -9,8 +9,11 @@ use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::future::Future;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,6 +58,10 @@ pub const DEFAULT_KATA_RUNTIME: &str = "kata-runtime";
 /// Refusal message when `host` mode is attempted on a Global Runner.
 pub const UNSANDBOXED_GLOBAL_RUNNER_REFUSAL: &str =
     "Refused: un-sandboxed host command execution is not permitted on a Global Runner. Configure a container or microVM sandbox driver (docker, podman, gvisor, or kata).";
+
+/// A future made and boxed in this crate. A public `async fn` awaited from several crates
+/// is compiled into each of them; one returning this is compiled here, once.
+pub type BoxedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Loop detector threshold for identical failing tool calls.
 pub const REPEATED_FAILURE_LIMIT: usize = 3;
@@ -143,6 +150,20 @@ pub fn without_runner_own_environment(base: &BTreeMap<String, String>) -> BTreeM
         .collect()
 }
 
+/// The Runner's own environment, as Node's `process.env` reads it (text that is not
+/// UTF-8 read as such): what a code-fix command's environment is taken from, as Node's
+/// `getCodeFixCommandEnvironment` takes it, the sandbox leaving out what it may not have.
+fn runner_environment() -> BTreeMap<String, String> {
+    std::env::vars_os()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
 /// Builds the sanitized environment for code-fix commands (strips Runner own env
 /// plus `GIT_ASKPASS` and `ONEUPTIME_GIT_ACCESS_TOKEN`, sets `CI=true`).
 pub fn code_fix_command_environment(base: &BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -159,13 +180,81 @@ pub fn code_fix_command_environment(base: &BTreeMap<String, String>) -> BTreeMap
 // Same-Server Redirect Verification & Backend API Client (13+ Endpoints)
 // ============================================================================
 
-/// Returns `true` ONLY if `target` has the exact same scheme, host, and effective port as `origin`.
+/// Whether a redirect from `origin` to `target` stays on the server the request was
+/// sent to, as Node's `isRedirectOnSameServer` (Common/Utils/SameServerRedirect.ts)
+/// decides: both are http(s) addresses, `target` names no user, the host is the same,
+/// and so are the scheme and port - or http moved to https from the default port to
+/// the default port, the redirect a TLS front door answers plain HTTP with.
+///
+/// `Url` keeps a host lower-case and leaves a scheme's default port out, as the URLs
+/// Node compares do.
 pub fn is_same_server_redirect(origin: &Url, target: &Url) -> bool {
-    origin.scheme().eq_ignore_ascii_case(target.scheme())
-        && origin.host_str().map(str::to_ascii_lowercase)
-            == target.host_str().map(str::to_ascii_lowercase)
-        && origin.port_or_known_default() == target.port_or_known_default()
+    if !is_server_address(origin)
+        || !is_server_address(target)
+        || names_a_user(target)
+        || origin.host_str() != target.host_str()
+    {
+        return false;
+    }
+    if origin.scheme() == target.scheme() {
+        return origin.port() == target.port();
+    }
+    origin.scheme() == "http"
+        && target.scheme() == "https"
+        && origin.port().is_none()
+        && target.port().is_none()
 }
+
+/// An http or https address (`Url` gives every such address a host).
+fn is_server_address(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+/// An address naming a user: never where a request carrying a key may be redirected.
+fn names_a_user(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
+/// The backend error for a step talking to OneUptime that failed: `context`, then what
+/// failed. One place builds them all, whatever failed.
+fn backend_failure<E: std::fmt::Display>(
+    context: impl std::fmt::Display,
+) -> impl FnOnce(E) -> CodeAgentError {
+    move |error| CodeAgentError::BackendError(format!("{context}: {error}"))
+}
+
+/// Why a request failed. One a redirect ended says why the redirect was not followed,
+/// in the redirect policy's words, as Node's error does (reqwest's own text names only
+/// the address the redirect came from); any other says what reqwest says.
+fn request_failure_text(error: reqwest::Error) -> String {
+    match std::error::Error::source(&error) {
+        Some(reason) if error.is_redirect() => reason.to_string(),
+        _ => error.to_string(),
+    }
+}
+
+/// Node's `RedirectOffServerError` message (Common/Utils/SameServerRedirect.ts): where
+/// the request was sent and where the redirect pointed, each by its origin alone, as a
+/// redirect's path or query can carry anything. A request is only ever sent to an
+/// http(s) address, whose origin can always be named.
+fn redirect_off_server_message(from: &Url, to: &Url) -> String {
+    let from = from.origin().ascii_serialization();
+    match to.origin() {
+        to @ url::Origin::Tuple(..) => {
+            let to = to.ascii_serialization();
+            format!(
+                "The request to {from} was redirected to {to}, another server, so it was not sent on: a request that carries a key follows redirects only on the server it was sent to. If the server is at {to}, set its address to that."
+            )
+        }
+        url::Origin::Opaque(_) => format!(
+            "The request to {from} was redirected to an address that could not be read, so it was not sent on: a request that carries a key follows redirects only on the server it was sent to."
+        ),
+    }
+}
+
+/// The most redirects a request to OneUptime follows: as many as Node's HTTP client
+/// (follow-redirects, under axios) follows by default.
+pub const MAX_FOLLOWED_REDIRECTS: usize = 21;
 
 /// Client for all 13+ OneUptime `/api/ai-agent*` backend endpoints.
 ///
@@ -186,28 +275,39 @@ impl CodeFixBackendClient {
         agent_id: impl Into<String>,
         agent_key: impl Into<String>,
     ) -> Result<Self, CodeAgentError> {
-        let parsed = Url::parse(base_url)
-            .map_err(|e| CodeAgentError::BackendError(format!("invalid URL: {e}")))?;
+        Self::connect(base_url, agent_id.into(), agent_key.into())
+    }
+
+    // One function whatever types `new` is called with, so every client shares one
+    // redirect policy.
+    fn connect(
+        base_url: &str,
+        agent_id: String,
+        agent_key: String,
+    ) -> Result<Self, CodeAgentError> {
+        let parsed = Url::parse(base_url).map_err(backend_failure("invalid URL"))?;
         let origin_for_redirect = parsed.clone();
         let redirect_policy = RedirectPolicy::custom(move |attempt| {
-            if attempt.previous().len() >= 5 {
-                attempt.error("too many redirects")
+            // `previous` holds the address first asked for and each one redirected to.
+            if attempt.previous().len() > MAX_FOLLOWED_REDIRECTS {
+                attempt.error("Maximum number of redirects exceeded")
             } else if is_same_server_redirect(&origin_for_redirect, attempt.url()) {
                 attempt.follow()
             } else {
-                attempt.error("refused cross-server redirect")
+                let refusal = redirect_off_server_message(&origin_for_redirect, attempt.url());
+                attempt.error(refusal)
             }
         });
         let http = reqwest::Client::builder()
             .redirect(redirect_policy)
             .timeout(Duration::from_secs(60))
             .build()
-            .map_err(|e| CodeAgentError::BackendError(format!("http client build failed: {e}")))?;
+            .map_err(backend_failure("http client build failed"))?;
 
         Ok(Self {
             base_url: parsed,
-            agent_id: agent_id.into(),
-            agent_key: agent_key.into(),
+            agent_id,
+            agent_key,
             http,
         })
     }
@@ -230,17 +330,22 @@ impl CodeFixBackendClient {
         map
     }
 
+    /// `route` under the OneUptime address, where Node's `URL.addRoute` puts it: after
+    /// the address's own path (a OneUptime served under a prefix), one slash between.
+    fn endpoint(&self, route: &str) -> Url {
+        let mut url = self.base_url.clone();
+        let path = url.path();
+        let joined = format!("{}{route}", path.strip_suffix('/').unwrap_or(path));
+        url.set_path(&joined);
+        url
+    }
+
     async fn post_endpoint(&self, route: &str, extra: Value) -> Result<Value, CodeAgentError> {
         let mut body = self.default_auth_envelope();
-        if let Value::Object(extra_map) = extra {
-            for (k, v) in extra_map {
-                body.insert(k, v);
-            }
-        }
-        let target = self
-            .base_url
-            .join(route)
-            .map_err(|e| CodeAgentError::BackendError(format!("invalid route `{route}`: {e}")))?;
+        // Every caller's fields are an object; they go after the credentials, as Node's
+        // `{...getDefaultRequestBody(), ...}` puts them.
+        body.extend(extra.as_object().cloned().unwrap_or_default());
+        let target = self.endpoint(route);
 
         let resp = self
             .http
@@ -248,14 +353,17 @@ impl CodeFixBackendClient {
             .json(&Value::Object(body))
             .send()
             .await
-            .map_err(|e| CodeAgentError::BackendError(format!("POST {route} failed: {e}")))?;
+            .map_err(request_failure_text)
+            .map_err(backend_failure(format!("POST {route} failed")))?;
 
         let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|e| {
-            CodeAgentError::BackendError(format!("reading response from {route}: {e}"))
-        })?;
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(backend_failure(format!("reading response from {route}")))?;
 
-        if !status.is_success() {
+        // Node's BackendAPI reads an answer only when it is a 200 (HTTPResponse.isSuccess).
+        if status != reqwest::StatusCode::OK {
             let msg = redact_secrets(&String::from_utf8_lossy(&bytes), &[], Some(&self.agent_key));
             return Err(CodeAgentError::BackendError(format!(
                 "POST {route} returned HTTP {}: {msg}",
@@ -264,7 +372,7 @@ impl CodeFixBackendClient {
         }
 
         serde_json::from_slice(&bytes)
-            .map_err(|e| CodeAgentError::BackendError(format!("invalid JSON from {route}: {e}")))
+            .map_err(backend_failure(format!("invalid JSON from {route}")))
     }
 
     /// 1. `POST /api/ai-agent/alive`
@@ -365,8 +473,7 @@ impl CodeFixBackendClient {
         &self,
         req: &OpenPullRequestRequest,
     ) -> Result<Value, CodeAgentError> {
-        let payload = serde_json::to_value(req)
-            .map_err(|e| CodeAgentError::BackendError(format!("serialize PR request: {e}")))?;
+        let payload = serde_json::to_value(req).map_err(backend_failure("serialize PR request"))?;
         self.post_endpoint("/api/ai-agent-data/open-pull-request", payload)
             .await
     }
@@ -424,9 +531,7 @@ impl CodeFixBackendClient {
                 }),
             )
             .await?;
-        serde_json::from_value(val).map_err(|e| {
-            CodeAgentError::BackendError(format!("invalid llm-completion response: {e}"))
-        })
+        serde_json::from_value(val).map_err(backend_failure("invalid llm-completion response"))
     }
 
     /// Server-executed read-only production telemetry tool catalog: `POST /api/ai-agent-data/get-telemetry-tools`.
@@ -461,14 +566,56 @@ impl CodeFixBackendClient {
         let val = self
             .post_endpoint("/api/ai-agent-task/get-pending-task-count", json!({}))
             .await?;
-        if let Some(n) = val.get("count").and_then(Value::as_u64) {
-            return Ok(n);
-        }
-        if let Some(s) = val.get("count").and_then(Value::as_str) {
-            return Ok(s.parse::<u64>().unwrap_or(0));
-        }
-        Ok(0)
+        Ok(read_pending_task_count(val.get("count")))
     }
+}
+
+/// The pending-task count in the server's answer.
+///
+/// Node's server sends it as a PositiveNumber (`{"_type":"PositiveNumber","value":n}`,
+/// AIAgentTaskAPI.ts). Node's Runner hands that object on to KEDA as it came
+/// (API/Metrics.ts), and KEDA reads no number from an object; here its value is the
+/// count, the number KEDA scales on. A count written as text is read as Node reads it,
+/// with JavaScript's parseInt (its leading digits). A count below 0 or not a whole
+/// number, which Node would pass on, is no number of tasks, so it reads as 0, as does
+/// no count at all.
+fn read_pending_task_count(count: Option<&Value>) -> u64 {
+    match count {
+        Some(Value::Object(wrapper))
+            if wrapper.get("_type").and_then(Value::as_str) == Some("PositiveNumber") =>
+        {
+            read_pending_task_count(wrapper.get("value"))
+        }
+        Some(Value::Number(number)) => number.as_u64().unwrap_or(0),
+        Some(Value::String(text)) => parse_int_count(text),
+        _ => 0,
+    }
+}
+
+/// JavaScript's `parseInt(text, 10)` for a count: white space, an optional sign, then
+/// the digits up to the first that is not one. No digits, or a minus sign, read as 0.
+fn parse_int_count(text: &str) -> u64 {
+    let unsigned = text.trim_start_matches(is_js_whitespace);
+    let digits = unsigned.strip_prefix('+').unwrap_or(unsigned);
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end].parse().unwrap_or(0)
+}
+
+/// JavaScript's white space (`\s`, which parseInt and `trim` skip).
+fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// Request payload for server-mediated PR opening (`/api/ai-agent-data/open-pull-request`).
@@ -919,7 +1066,12 @@ pub struct CodeAgentWorkspaceGuard {
 impl CodeAgentWorkspaceGuard {
     /// Creates a guard anchored to `workspace_root` (canonicalized immediately).
     pub fn new(workspace_root: impl AsRef<Path>) -> Result<Self, CodeAgentError> {
-        let canonical = fs::canonicalize(workspace_root.as_ref()).map_err(|e| {
+        Self::at(workspace_root.as_ref())
+    }
+
+    // One function whatever type `new` is called with.
+    fn at(workspace_root: &Path) -> Result<Self, CodeAgentError> {
+        let canonical = fs::canonicalize(workspace_root).map_err(|e| {
             CodeAgentError::WorkspaceRefused(format!("invalid workspace root: {e}"))
         })?;
         Ok(Self { root: canonical })
@@ -990,38 +1142,28 @@ impl CodeAgentWorkspaceGuard {
     /// Resolves a directory entry for `delete_file` / `move_file`: resolves symlinks in parent
     /// directories, does NOT follow a final symlink component, refuses root and `.git`.
     pub fn resolve_entry(&self, requested_path: &str) -> Result<WorkspaceTarget, CodeAgentError> {
-        let lexical = self.resolve_lexical(requested_path)?;
-        if lexical == self.root {
+        let mut parts = self.parts_below_root(requested_path)?;
+        let Some(file_name) = parts.pop() else {
             return Err(CodeAgentError::WorkspaceRefused(format!(
                 "Cannot delete or move the workspace root itself: {requested_path}"
             )));
-        }
-        let parent = lexical.parent().ok_or_else(|| {
-            CodeAgentError::WorkspaceRefused(format!("Invalid entry path: {requested_path}"))
-        })?;
-        let file_name = lexical.file_name().ok_or_else(|| {
-            CodeAgentError::WorkspaceRefused(format!("Missing file name: {requested_path}"))
-        })?;
-
-        let parent_rel = parent
-            .strip_prefix(&self.root)
-            .map_err(|_| CodeAgentError::WorkspaceRefused("Path outside root".to_string()))?;
-        let parent_str = if parent_rel.as_os_str().is_empty() {
+        };
+        let parent_str = if parts.is_empty() {
             ".".to_string()
         } else {
-            parent_rel.to_string_lossy().into_owned()
+            parts
+                .iter()
+                .collect::<PathBuf>()
+                .to_string_lossy()
+                .into_owned()
         };
+        // The parent, resolved, is inside the workspace, and so is a name in it.
         let parent_target = self.resolve_real_target(&parent_str)?;
         let abs = parent_target.absolute_path.join(file_name);
-        if !is_within(&self.root, &abs) {
-            return Err(CodeAgentError::WorkspaceRefused(format!(
-                "Refused: {requested_path} leads outside the workspace"
-            )));
-        }
         let rel = abs
             .strip_prefix(&self.root)
             .map(Path::to_path_buf)
-            .map_err(|_| CodeAgentError::WorkspaceRefused("Path outside root".to_string()))?;
+            .unwrap_or_default();
         if is_in_git_metadata(&rel) {
             return Err(CodeAgentError::WorkspaceRefused(format!(
                 "Refused: {requested_path} is inside repository git metadata (.git)"
@@ -1031,6 +1173,17 @@ impl CodeAgentWorkspaceGuard {
             absolute_path: abs,
             relative_path: rel,
         })
+    }
+
+    /// The names a path inside the workspace goes through below its root (none for the
+    /// root itself), refusing one outside it. `resolve_lexical` keeps a path inside the
+    /// root and leaves no `.` or `..` in it.
+    fn parts_below_root(&self, requested_path: &str) -> Result<Vec<OsString>, CodeAgentError> {
+        let lexical = self.resolve_lexical(requested_path)?;
+        Ok(lexical
+            .strip_prefix(&self.root)
+            .map(|rel| rel.iter().map(OsStr::to_os_string).collect())
+            .unwrap_or_default())
     }
 
     /// Checks a shell command before `run_command` to block mutating `git` subcommands.
@@ -1043,15 +1196,22 @@ impl CodeAgentWorkspaceGuard {
             let Some(&first) = tokens.first() else {
                 continue;
             };
-            let bin = first.rsplit('/').next().unwrap_or(first);
+            // `git`, `/usr/bin/git` and `"git"` alike: Node strips one quote from each
+            // end of the executable's name before reading its last path segment. It
+            // compares the name case-sensitively; refusing `GIT` too is deliberate, as on
+            // a case-insensitive file system (macOS, Windows) it runs git.
+            let unquoted = first.strip_prefix(['"', '\'']).unwrap_or(first);
+            let unquoted = unquoted.strip_suffix(['"', '\'']).unwrap_or(unquoted);
+            let bin = unquoted.rsplit('/').next().unwrap_or(unquoted);
             if !bin.eq_ignore_ascii_case("git") {
                 continue;
             }
             if let Some(sub) = extract_git_subcommand(&tokens[1..]) {
                 let sub_lc = sub.to_ascii_lowercase();
                 if REFUSED_GIT_SUBCOMMANDS.contains(&sub_lc.as_str()) {
+                    // Node's words, which tell the model what to do instead.
                     return Err(CodeAgentError::WorkspaceRefused(format!(
-                        "Refused mutating git subcommand `git {sub_lc}`: the Runner pipeline owns git state."
+                        "Refused: `git {sub_lc}` is not available to you. The surrounding pipeline owns this repository's git state — it created the branch, and it stages, commits and pushes your changes once you are done. Running git yourself would hide your work from it. Change files with edit_file, write_file, delete_file and move_file and leave git alone; read-only git (status, diff, log, show, grep) is allowed."
                     )));
                 }
             }
@@ -1060,56 +1220,35 @@ impl CodeAgentWorkspaceGuard {
     }
 
     fn resolve_real_target(&self, requested_path: &str) -> Result<WorkspaceTarget, CodeAgentError> {
-        let lexical = self.resolve_lexical(requested_path)?;
-        let rel = lexical
-            .strip_prefix(&self.root)
-            .map_err(|_| CodeAgentError::WorkspaceRefused("Path outside root".to_string()))?;
-
+        let parts = self.parts_below_root(requested_path)?;
+        // Each step stays inside the workspace: a name joined to a directory in it, or
+        // a symlink resolved and checked to be in it.
         let mut current = self.root.clone();
-        let parts: Vec<_> = rel.components().collect();
-        for (idx, comp) in parts.iter().enumerate() {
-            let Component::Normal(seg) = comp else {
-                continue;
-            };
+        for (idx, seg) in parts.iter().enumerate() {
             let next = current.join(seg);
             match fs::symlink_metadata(&next) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        let resolved = fs::canonicalize(&next).map_err(|_| {
-                            CodeAgentError::WorkspaceRefused(format!(
-                                "Refused: {requested_path} follows a broken or escaping symlink"
-                            ))
-                        })?;
-                        if !is_within(&self.root, &resolved) {
-                            return Err(CodeAgentError::WorkspaceRefused(format!(
-                                "Refused: {requested_path} leads outside the workspace (through a symlink)"
-                            )));
-                        }
-                        current = resolved;
-                    } else {
-                        current = next;
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let resolved = fs::canonicalize(&next).map_err(|_| {
+                        CodeAgentError::WorkspaceRefused(format!(
+                            "Refused: {requested_path} follows a broken or escaping symlink"
+                        ))
+                    })?;
+                    if !is_within(&self.root, &resolved) {
+                        return Err(CodeAgentError::WorkspaceRefused(format!(
+                            "Refused: {requested_path} leads outside the workspace (through a symlink)"
+                        )));
                     }
+                    current = resolved;
                 }
+                Ok(_) => current = next,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // Component does not exist yet (e.g., new file to write): append remaining text.
+                    // Not there yet (a new file to write): the rest of the path as given.
                     current = next;
-                    for rem in &parts[idx + 1..] {
-                        if let Component::Normal(rseg) = rem {
-                            current.push(rseg);
-                        }
-                    }
+                    current.extend(&parts[idx + 1..]);
                     break;
                 }
-                Err(e) => {
-                    return Err(CodeAgentError::Io(e.to_string()));
-                }
+                Err(e) => return Err(io_error(e)),
             }
-        }
-
-        if !is_within(&self.root, &current) {
-            return Err(CodeAgentError::WorkspaceRefused(format!(
-                "Refused: {requested_path} leads outside the workspace"
-            )));
         }
 
         let relative_path = match current.strip_prefix(&self.root) {
@@ -1124,17 +1263,14 @@ impl CodeAgentWorkspaceGuard {
     }
 }
 
+/// `path` (always absolute here) with each `..` taking off the name before it.
 fn normalize_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(seg) => out.push(seg),
+        if comp == Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(comp);
         }
     }
     out
@@ -1145,10 +1281,8 @@ fn is_within(root: &Path, candidate: &Path) -> bool {
 }
 
 fn is_in_git_metadata(rel: &Path) -> bool {
-    rel.components().any(|c| match c {
-        Component::Normal(s) => s.to_string_lossy().eq_ignore_ascii_case(".git"),
-        _ => false,
-    })
+    rel.iter()
+        .any(|part| part.to_string_lossy().eq_ignore_ascii_case(".git"))
 }
 
 fn split_shell_segments(command: &str) -> Vec<&str> {
@@ -1543,28 +1677,15 @@ impl RunnerSandboxDriver {
         caller_env: &BTreeMap<String, String>,
         container_name: &str,
     ) -> Result<(String, Vec<String>), CodeAgentError> {
-        if self.config.mode == SandboxRuntimeMode::Host {
+        // Host mode runs no engine, and no container.
+        let Some(engine) = self.engine() else {
             return Err(CodeAgentError::SandboxRefused(
                 UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
             ));
-        }
+        };
 
         let host_ws = Self::validate_workspace_mount(workspace_dir)?;
         Self::validate_non_root_user(&self.config.user)?;
-
-        let engine = self
-            .config
-            .engine_binary
-            .clone()
-            .or_else(|| {
-                self.config
-                    .mode
-                    .default_engine_binary()
-                    .map(ToOwned::to_owned)
-            })
-            .ok_or_else(|| {
-                CodeAgentError::SandboxRefused("no container engine configured".to_string())
-            })?;
 
         let mut args = vec![
             "run".to_string(),
@@ -1645,32 +1766,24 @@ impl RunnerSandboxDriver {
     }
 
     /// Verifies sandbox posture & runtime availability at Runner startup (fail-closed).
-    pub async fn verify(&self) -> Result<String, CodeAgentError> {
-        if self.config.mode == SandboxRuntimeMode::Host {
+    pub fn verify(&self) -> BoxedFuture<'_, Result<String, CodeAgentError>> {
+        Box::pin(self.verify_posture())
+    }
+
+    async fn verify_posture(&self) -> Result<String, CodeAgentError> {
+        // Host mode runs no engine.
+        let Some(engine) = self.engine() else {
             if self.config.require_isolated_sandbox {
                 return Err(CodeAgentError::SandboxRefused(
                     UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
                 ));
             }
             return Ok("host (self-hosted project runner)".to_string());
-        }
+        };
 
         Self::validate_non_root_user(&self.config.user)?;
-        let engine = self
-            .config
-            .engine_binary
-            .clone()
-            .or_else(|| {
-                self.config
-                    .mode
-                    .default_engine_binary()
-                    .map(ToOwned::to_owned)
-            })
-            .ok_or_else(|| {
-                CodeAgentError::SandboxRefused("no container engine binary".to_string())
-            })?;
 
-        let out = Command::new(&engine)
+        let out = engine_command(&engine)
             .arg("--version")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1692,9 +1805,31 @@ impl RunnerSandboxDriver {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// The container engine to run: the one configured, or the mode's own; none in host
+    /// mode, which runs no engine.
+    fn engine(&self) -> Option<String> {
+        self.config.mode.default_engine_binary().map(|default| {
+            self.config
+                .engine_binary
+                .clone()
+                .unwrap_or_else(|| default.to_string())
+        })
+    }
+
     /// Executes a shell command in the configured sandbox (host for self-hosted project runners,
     /// container for isolated modes) with timeout kill and secret redaction.
-    pub async fn execute(
+    pub fn execute<'a>(
+        &'a self,
+        workspace_dir: &'a Path,
+        command: &'a str,
+        caller_env: &'a BTreeMap<String, String>,
+        timeout: Duration,
+        redactor: &'a SecretRedactor,
+    ) -> BoxedFuture<'a, Result<SandboxExecutionResult, CodeAgentError>> {
+        Box::pin(self.execute_command(workspace_dir, command, caller_env, timeout, redactor))
+    }
+
+    async fn execute_command(
         &self,
         workspace_dir: &Path,
         command: &str,
@@ -1714,22 +1849,33 @@ impl RunnerSandboxDriver {
                 .arg(command)
                 .current_dir(workspace_dir)
                 .env_clear()
-                .envs(env)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            return run_command_with_timeout(cmd, timeout, redactor).await;
+                .envs(env);
+            return run_command_with_timeout(cmd, timeout, redactor, None).await;
         }
 
         let container_name = format!("ou-sandbox-{}", Uuid::new_v4().simple());
         let (engine, args) =
             self.build_container_argv(workspace_dir, command, caller_env, &container_name)?;
 
-        let mut cmd = Command::new(&engine);
-        cmd.args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        run_command_with_timeout(cmd, timeout, redactor).await
+        let mut cmd = engine_command(&engine);
+        cmd.args(&args);
+        let mut removal = engine_command(&engine);
+        removal.args(["rm", "-f", &container_name]);
+        run_command_with_timeout(cmd, timeout, redactor, Some(removal)).await
     }
+}
+
+/// A container engine command, run as Node runs one: without the Runner's own settings
+/// in its environment (`withoutRunnerOwnEnvironment(process.env)`), which the engine,
+/// its plugins and credential helpers have no use for.
+fn engine_command(engine: &str) -> Command {
+    let mut cmd = Command::new(engine);
+    for (name, _) in std::env::vars_os() {
+        if is_runner_own_env_name(&name.to_string_lossy()) {
+            cmd.env_remove(name);
+        }
+    }
+    cmd
 }
 
 fn format_cpus(cpus: f64) -> String {
@@ -1740,37 +1886,115 @@ fn format_cpus(cpus: f64) -> String {
     }
 }
 
+/// How long the output of a command that has exited may still arrive (Node's
+/// `AGENT_COMMAND_OUTPUT_DRAIN_GRACE_MS`). The end of a test run can still be in the pipe
+/// when the command exits; a program the command left running holds the pipe open, so
+/// past this the command is done with what has arrived.
+const COMMAND_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// How long removing the container of a command out of time may take (Node's
+/// `CONTAINER_REMOVE_TIMEOUT_MS`).
+const CONTAINER_REMOVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs `cmd` for at most `timeout`, as Node's `executeSpawnedCommand` runs a command:
+/// with no input, in a process group of its own, its output (stdout and stderr in the
+/// order they arrived) redacted. A command out of time is killed with everything it
+/// started and its container removed (`removal`), and what it printed until then kept.
 async fn run_command_with_timeout(
     mut cmd: Command,
     timeout: Duration,
     redactor: &SecretRedactor,
+    removal: Option<Command>,
 ) -> Result<SandboxExecutionResult, CodeAgentError> {
-    let child = cmd
-        .spawn()
-        .map_err(|e| CodeAgentError::Io(format!("failed to spawn command: {e}")))?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd.spawn().map_err(io_failure("failed to spawn command"))?;
+    let (sender, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(forward_output(child.stdout.take(), sender.clone()));
+    tokio::spawn(forward_output(child.stderr.take(), sender));
 
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => {
-            let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
-            if !out.stderr.is_empty() {
-                if !combined.is_empty() && !combined.ends_with('\n') {
-                    combined.push('\n');
-                }
-                combined.push_str(&String::from_utf8_lossy(&out.stderr));
-            }
-            Ok(SandboxExecutionResult {
-                exit_code: out.status.code(),
-                output: redactor.redact(&combined, &[]),
-                timed_out: false,
-            })
+    let mut output = Vec::new();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let exit = loop {
+        tokio::select! {
+            Some(chunk) = arrived.recv() => output.extend(chunk),
+            status = child.wait() => break Some(status.map_err(io_failure("command wait error"))?),
+            () = tokio::time::sleep_until(deadline) => break None,
         }
-        Ok(Err(e)) => Err(CodeAgentError::Io(format!("command wait error: {e}"))),
-        Err(_) => Ok(SandboxExecutionResult {
-            exit_code: None,
-            output: "Command timed out.".to_string(),
-            timed_out: true,
-        }),
+    };
+    if exit.is_none() {
+        kill_process_group(&mut child).await;
+        if let Some(removal) = removal {
+            remove_container(removal).await;
+        }
     }
+
+    // What is still on its way.
+    let grace = tokio::time::sleep(COMMAND_OUTPUT_DRAIN_GRACE);
+    tokio::pin!(grace);
+    while let Some(chunk) = tokio::select! {
+        chunk = arrived.recv() => chunk,
+        () = &mut grace => None,
+    } {
+        output.extend(chunk);
+    }
+
+    Ok(SandboxExecutionResult {
+        exit_code: exit.and_then(|status| status.code()),
+        output: redactor.redact(&String::from_utf8_lossy(&output), &[]),
+        timed_out: exit.is_none(),
+    })
+}
+
+/// The I/O error for a step running a command that failed: `context`, then what failed.
+fn io_failure(context: &'static str) -> impl FnOnce(std::io::Error) -> CodeAgentError {
+    move |error| CodeAgentError::Io(format!("{context}: {error}"))
+}
+
+/// Sends on what `pipe` carries as it arrives. Once the command is done with, nobody
+/// takes it: it is read on and let go, so a program the command left running is not cut
+/// off mid-write (Node reads on and drops it too).
+async fn forward_output(
+    pipe: Option<impl tokio::io::AsyncRead + Unpin>,
+    sender: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+) {
+    let Some(mut pipe) = pipe else { return };
+    let mut chunk = vec![0u8; 8192];
+    while let Ok(read @ 1..) = tokio::io::AsyncReadExt::read(&mut pipe, &mut chunk).await {
+        let _ = sender.send(chunk[..read].to_vec());
+    }
+}
+
+/// Kills a command and everything it started, as Node does: they share its process
+/// group, whose id is the command's own. With no way to signal a group without
+/// `unsafe`, the `kill` program sends the signal.
+async fn kill_process_group(child: &mut tokio::process::Child) {
+    // A command not yet reaped has an id; were it gone, `kill` would find no group.
+    let group = child.id().map(|pid| format!("-{pid}")).unwrap_or_default();
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    // The command itself, whatever became of its group, and reaped.
+    let _ = child.kill().await;
+}
+
+/// Removes a container: `--rm` removes one whose command ends, not one whose engine
+/// process was killed.
+async fn remove_container(mut removal: Command) {
+    removal
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let _ = tokio::time::timeout(CONTAINER_REMOVE_TIMEOUT, removal.status()).await;
 }
 
 // ============================================================================
@@ -1817,13 +2041,29 @@ pub fn fingerprint_text(text: &str) -> String {
     format!("{:x}{:x}:{}", h2, h1, text.encode_utf16().count())
 }
 
-/// Canonicalizes a JSON value with sorted object keys so equivalent arguments hash identically.
+/// A tool call's arguments written one way however the model wrote them, as Node's
+/// `canonicalArguments` writes them: arguments sent as JSON text are read as JSON, so
+/// `{"b":1,"a":2}` and `{ "a": 2, "b": 1 }` are one call, and other text is compared
+/// trimmed.
+pub fn canonical_arguments(value: &Value) -> String {
+    match value {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            serde_json::from_str::<Value>(trimmed)
+                .map_or_else(|_| trimmed.to_string(), |parsed| canonical_json(&parsed))
+        }
+        other => canonical_json(other),
+    }
+}
+
+/// A JSON value written with its object keys sorted, so equal values are written alike
+/// (Node's `stableStringify`).
+///
+/// A number is written as it was read. Two spellings of one number (`1` and `1.0`),
+/// equal to JavaScript, are two calls here; the arguments come from OneUptime as
+/// JavaScript wrote them, which spells each number one way, so they never meet.
 pub fn canonical_json(val: &Value) -> String {
     match val {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()),
         Value::Array(items) => {
             let inner: Vec<String> = items.iter().map(canonical_json).collect();
             format!("[{}]", inner.join(","))
@@ -1833,13 +2073,12 @@ pub fn canonical_json(val: &Value) -> String {
             keys.sort();
             let pairs: Vec<String> = keys
                 .into_iter()
-                .map(|k| {
-                    let k_json = serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string());
-                    format!("{k_json}:{}", canonical_json(&map[k]))
-                })
+                .map(|k| format!("{}:{}", Value::from(k.as_str()), canonical_json(&map[k])))
                 .collect();
             format!("{{{}}}", pairs.join(","))
         }
+        // null, a boolean, a number or a string: as JSON writes it.
+        scalar => scalar.to_string(),
     }
 }
 
@@ -1850,6 +2089,10 @@ pub struct AgentLoopDetector {
     failure_counts: HashMap<String, usize>,
     rounds_without_progress: usize,
     nudged_this_streak: bool,
+    // A call failed the same way REPEATED_FAILURE_LIMIT times: the run is stuck, whatever
+    // it learns after, so every round with calls stops it from then on (Node's
+    // `repeatedFailure`).
+    repeated_failure: bool,
     stop_reason: Option<String>,
 }
 
@@ -1859,9 +2102,18 @@ impl AgentLoopDetector {
         Self::default()
     }
 
-    /// Returns the human-readable stop reason once `Stop` has been triggered.
+    /// Why the detector stopped the run, once it has, in Node's words (`describeStop`).
     pub fn stop_reason(&self) -> Option<&str> {
         self.stop_reason.as_deref()
+    }
+
+    /// What the model is told when it should change course (Node's
+    /// `getNudgeInstruction`).
+    pub fn nudge_instruction(&self) -> String {
+        format!(
+            "Your last {} rounds of tool calls returned only results you had already seen. Do not repeat them: try a different approach, or answer with what you have.",
+            self.rounds_without_progress
+        )
     }
 
     /// Evaluates one round of tool calls and returns `Continue`, `Nudge`, or `Stop`.
@@ -1875,7 +2127,7 @@ impl AgentLoopDetector {
             let key = format!(
                 "{}\0{}\0{}",
                 call.name,
-                fingerprint_text(&canonical_json(&call.arguments)),
+                fingerprint_text(&canonical_arguments(&call.arguments)),
                 fingerprint_text(&call.output)
             );
             if self.seen_results.insert(key.clone()) {
@@ -1884,14 +2136,18 @@ impl AgentLoopDetector {
             if call.is_error {
                 let count = self.failure_counts.entry(key).or_insert(0);
                 *count += 1;
-                if *count >= REPEATED_FAILURE_LIMIT {
+                if *count >= REPEATED_FAILURE_LIMIT && !self.repeated_failure {
+                    self.repeated_failure = true;
                     self.stop_reason = Some(format!(
-                        "tool `{}` failed identically {} times",
+                        "{} failed the same way {} times with the same arguments",
                         call.name, *count
                     ));
-                    return AgentLoopVerdict::Stop;
                 }
             }
+        }
+
+        if self.repeated_failure {
+            return AgentLoopVerdict::Stop;
         }
 
         if made_progress {
@@ -1903,7 +2159,7 @@ impl AgentLoopDetector {
         self.rounds_without_progress += 1;
         if self.rounds_without_progress >= NO_PROGRESS_ROUNDS_BEFORE_STOP {
             self.stop_reason = Some(format!(
-                "{} consecutive rounds without new progress",
+                "{} rounds of tool calls in a row returned nothing new",
                 self.rounds_without_progress
             ));
             return AgentLoopVerdict::Stop;
@@ -2188,21 +2444,38 @@ pub struct BuildVerificationReport {
 
 /// Runs repository setup, build, and test verification commands through `RunnerSandboxDriver`.
 #[allow(clippy::too_many_arguments)]
-pub async fn run_build_verification(
+pub fn run_build_verification<'a>(
+    driver: &'a RunnerSandboxDriver,
+    workspace_dir: &'a Path,
+    setup_cmd: Option<&'a str>,
+    build_cmd: Option<&'a str>,
+    test_cmd: Option<&'a str>,
+    caller_env: &'a BTreeMap<String, String>,
+    timeout: Duration,
+    redactor: &'a SecretRedactor,
+) -> BoxedFuture<'a, Result<BuildVerificationReport, CodeAgentError>> {
+    Box::pin(verify_build(
+        driver,
+        workspace_dir,
+        [
+            ("setup", setup_cmd),
+            ("build", build_cmd),
+            ("test", test_cmd),
+        ],
+        caller_env,
+        timeout,
+        redactor,
+    ))
+}
+
+async fn verify_build(
     driver: &RunnerSandboxDriver,
     workspace_dir: &Path,
-    setup_cmd: Option<&str>,
-    build_cmd: Option<&str>,
-    test_cmd: Option<&str>,
+    stages: [(&str, Option<&str>); 3],
     caller_env: &BTreeMap<String, String>,
     timeout: Duration,
     redactor: &SecretRedactor,
 ) -> Result<BuildVerificationReport, CodeAgentError> {
-    let stages = [
-        ("setup", setup_cmd),
-        ("build", build_cmd),
-        ("test", test_cmd),
-    ];
     let mut combined = String::new();
     for (stage, cmd_opt) in stages {
         let Some(cmd) = cmd_opt.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -2397,6 +2670,12 @@ impl WorkspaceToolRuntime {
         }
     }
 
+    /// How long each command the model runs may take: 30 seconds unless set here.
+    pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
+        self.command_timeout = timeout;
+        self
+    }
+
     /// Returns any question posed via `ask_question`.
     pub fn asked_question(&self) -> Option<&str> {
         self.asked_question.as_deref()
@@ -2413,7 +2692,17 @@ impl WorkspaceToolRuntime {
     }
 
     /// Executes one workspace tool call and returns `(output, is_error, is_command_exit_code)`.
-    pub async fn execute_tool(
+    pub fn execute_tool<'a>(
+        &'a mut self,
+        name: &'a str,
+        args: &'a Value,
+        allows_ask_question: bool,
+        repro: &'a mut ReproductionStateMachine,
+    ) -> BoxedFuture<'a, (String, bool)> {
+        Box::pin(self.run_tool(name, args, allows_ask_question, repro))
+    }
+
+    async fn run_tool(
         &mut self,
         name: &str,
         args: &Value,
@@ -2471,7 +2760,7 @@ impl WorkspaceToolRuntime {
     fn tool_read_file(&self, args: &Value) -> Result<String, CodeAgentError> {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_for_read(path)?;
-        fs::read_to_string(&target.absolute_path).map_err(|e| CodeAgentError::Io(e.to_string()))
+        fs::read_to_string(&target.absolute_path).map_err(io_error)
     }
 
     fn tool_write_file(
@@ -2487,10 +2776,10 @@ impl WorkspaceToolRuntime {
             )));
         }
         let target = self.guard.resolve_for_write(path)?;
-        if let Some(parent) = target.absolute_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| CodeAgentError::Io(e.to_string()))?;
-        }
-        fs::write(&target.absolute_path, content).map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        // A file written is never the root, so it has a parent.
+        fs::create_dir_all(target.absolute_path.parent().unwrap_or(self.guard.root()))
+            .map_err(io_error)?;
+        fs::write(&target.absolute_path, content).map_err(io_error)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(rel.clone());
         repro.record_source_edit();
@@ -2506,16 +2795,14 @@ impl WorkspaceToolRuntime {
         let target_text = req_str(args, "old_text")?;
         let replacement = req_str(args, "new_text")?;
         let target = self.guard.resolve_for_write(path)?;
-        let existing = fs::read_to_string(&target.absolute_path)
-            .map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        let existing = fs::read_to_string(&target.absolute_path).map_err(io_error)?;
         if !existing.contains(target_text) {
             return Err(CodeAgentError::WorkspaceRefused(format!(
                 "old_text not found in {path}"
             )));
         }
         let updated = existing.replacen(target_text, replacement, 1);
-        fs::write(&target.absolute_path, &updated)
-            .map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        fs::write(&target.absolute_path, &updated).map_err(io_error)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(rel.clone());
         repro.record_source_edit();
@@ -2529,7 +2816,7 @@ impl WorkspaceToolRuntime {
     ) -> Result<String, CodeAgentError> {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_entry(path)?;
-        fs::remove_file(&target.absolute_path).map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        fs::remove_file(&target.absolute_path).map_err(io_error)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(rel.clone());
         repro.record_source_edit();
@@ -2545,11 +2832,10 @@ impl WorkspaceToolRuntime {
         let to = req_str(args, "to")?;
         let src = self.guard.resolve_entry(from)?;
         let dst = self.guard.resolve_entry(to)?;
-        if let Some(parent) = dst.absolute_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| CodeAgentError::Io(e.to_string()))?;
-        }
-        fs::rename(&src.absolute_path, &dst.absolute_path)
-            .map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        // An entry moved to is never the root, so it has a parent.
+        fs::create_dir_all(dst.absolute_path.parent().unwrap_or(self.guard.root()))
+            .map_err(io_error)?;
+        fs::rename(&src.absolute_path, &dst.absolute_path).map_err(io_error)?;
         let dst_rel = dst.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(dst_rel.clone());
         repro.record_source_edit();
@@ -2563,10 +2849,8 @@ impl WorkspaceToolRuntime {
         let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
         let target = self.guard.resolve_for_read(path)?;
         let mut entries = Vec::new();
-        for entry in
-            fs::read_dir(&target.absolute_path).map_err(|e| CodeAgentError::Io(e.to_string()))?
-        {
-            let entry = entry.map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        for entry in fs::read_dir(&target.absolute_path).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if name != ".git" {
                 entries.push(name);
@@ -2630,12 +2914,8 @@ impl WorkspaceToolRuntime {
             .unwrap_or_default();
 
         let mut cmd = Command::new("git");
-        cmd.arg(sub)
-            .args(&extra)
-            .current_dir(self.guard.root())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let res = run_command_with_timeout(cmd, self.command_timeout, &self.redactor).await?;
+        cmd.arg(sub).args(&extra).current_dir(self.guard.root());
+        let res = run_command_with_timeout(cmd, self.command_timeout, &self.redactor, None).await?;
         Ok(res.output)
     }
 
@@ -2690,7 +2970,7 @@ impl WorkspaceToolRuntime {
             .execute(
                 self.guard.root(),
                 command,
-                &BTreeMap::new(),
+                &runner_environment(),
                 self.command_timeout,
                 &self.redactor,
             )
@@ -2707,14 +2987,45 @@ impl WorkspaceToolRuntime {
         });
         repro.record_command(command, res.exit_code, res.timed_out, snapshots);
 
-        let code = res.exit_code.unwrap_or(-1);
-        let text = format!("exitCode={code}\n{}", res.output);
-        if res.timed_out || code != 0 {
-            Err(CodeAgentError::WorkspaceRefused(text))
+        // As Node answers: a command's exit code, or its running out of time, is a result
+        // the model reads with the output, not a failure of the tool.
+        let header = if res.timed_out {
+            // Node lets the model ask for longer (`timeout_seconds`, up to the project's
+            // Time Limit per Command) and says how; here every command gets the one
+            // limit, so the model is told what Node tells a command that had the longest
+            // it may have, and nothing of settings this Runner does not read.
+            format!(
+                "Command timed out after {}, the longest a command may run here. Run a smaller part of it, such as one test file or one package.",
+                describe_command_timeout(self.command_timeout)
+            )
         } else {
-            Ok(text)
-        }
+            let code = res
+                .exit_code
+                .map_or_else(|| "unknown".to_string(), |code| code.to_string());
+            format!("Exit code: {code}")
+        };
+        Ok(format!("{header}\n{}", res.output.trim())
+            .trim()
+            .to_string())
     }
+}
+
+/// A command's time limit as the model reads it, as Node's `describeAgentCommandTimeout`
+/// writes it: "2 minutes", "90 seconds", "1 second".
+pub fn describe_command_timeout(timeout: Duration) -> String {
+    let seconds = timeout.as_secs_f64().round() as u64;
+    let (count, unit) = if seconds >= 60 && seconds.is_multiple_of(60) {
+        (seconds / 60, "minute")
+    } else {
+        (seconds, "second")
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{plural}")
+}
+
+/// A workspace file operation that failed, as the model is told of it.
+fn io_error(error: std::io::Error) -> CodeAgentError {
+    CodeAgentError::Io(error.to_string())
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, CodeAgentError> {
@@ -2723,29 +3034,23 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, CodeAgentError> {
         .ok_or_else(|| CodeAgentError::WorkspaceRefused(format!("missing string argument `{key}`")))
 }
 
-fn walk_files_in_workspace(root: &Path, dir: &Path, visitor: &mut impl FnMut(&Path)) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+/// Hands `visitor` each file under `dir`, by its path below `root`. `.git`, a symlink, a
+/// special file, a directory that cannot be read and an entry gone before it is looked
+/// at are all passed over.
+fn walk_files_in_workspace(root: &Path, dir: &Path, visitor: &mut dyn FnMut(&Path)) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(".git")
+        {
+            continue;
+        }
         let path = entry.path();
-        if let Some(name) = path.file_name() {
-            if name.to_string_lossy().eq_ignore_ascii_case(".git") {
-                continue;
-            }
-        }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            walk_files_in_workspace(root, &path, visitor);
-        } else if meta.is_file() {
-            if let Ok(rel) = path.strip_prefix(root) {
-                visitor(rel);
-            }
+        match fs::symlink_metadata(&path).map(|meta| meta.file_type()) {
+            Ok(kind) if kind.is_dir() => walk_files_in_workspace(root, &path, visitor),
+            Ok(kind) if kind.is_file() => visitor(path.strip_prefix(root).unwrap_or(&path)),
+            _ => {}
         }
     }
 }
@@ -2812,17 +3117,31 @@ impl InHouseCodeAgent {
     }
 
     /// Runs a full server-mediated code-fix session inside `workspace_dir`.
-    pub async fn run(
+    pub fn run<'a>(
+        &'a self,
+        ctx: &'a CodeFixTaskContext,
+        workspace_dir: &'a Path,
+        head_branch: &'a str,
+        open_pr_when_changed: bool,
+    ) -> BoxedFuture<'a, Result<CodeAgentRunOutcome, CodeAgentError>> {
+        Box::pin(self.run_session(ctx, workspace_dir, head_branch, open_pr_when_changed))
+    }
+
+    async fn run_session(
         &self,
         ctx: &CodeFixTaskContext,
         workspace_dir: &Path,
         head_branch: &str,
         open_pr_when_changed: bool,
     ) -> Result<CodeAgentRunOutcome, CodeAgentError> {
+        // The registry has a handler for every task type.
         let handler = self
             .registry
             .get(ctx.task_type)
-            .ok_or_else(|| CodeAgentError::UnknownTaskType(format!("{:?}", ctx.task_type)))?;
+            .ok_or(CodeAgentError::UnknownTaskType(format!(
+                "{:?}",
+                ctx.task_type
+            )))?;
 
         let guard = CodeAgentWorkspaceGuard::new(workspace_dir)?;
         let mut tools_rt =
@@ -2937,7 +3256,7 @@ impl InHouseCodeAgent {
                 AgentLoopVerdict::Nudge => {
                     messages.push(LlmMessage {
                         role: "user".to_string(),
-                        content: "You have repeated tool calls without making new progress. Change approach or conclude with what you have.".to_string(),
+                        content: detector.nudge_instruction(),
                         tool_calls: Vec::new(),
                         tool_call_id: None,
                     });
@@ -2963,7 +3282,7 @@ impl InHouseCodeAgent {
                     ctx.setup_command.as_deref(),
                     ctx.build_command.as_deref(),
                     ctx.test_command.as_deref(),
-                    &BTreeMap::new(),
+                    &runner_environment(),
                     Duration::from_secs(60),
                     &self.redactor,
                 )

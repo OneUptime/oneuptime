@@ -1,0 +1,1469 @@
+//! How the engine starts, runs and ends a workflow, held to Node's
+//! `RunWorkflow` where the Rust engine follows it.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_workflow::engine::{
+    DRY_RUN_STARTED_LINE, MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE,
+    RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
+    WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE, WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE,
+    WORKFLOW_TURNED_OFF_MESSAGE,
+};
+use ou_workflow::{
+    default_dns_lookup, ApprovalStore, ChildWorkflowInvoker, ComponentRegistry,
+    ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore, InMemoryWorkflowQueue,
+    InMemoryWorkflowStore, IntegrationBackend, RecordingIntegrationBackend, ResumeState,
+    WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError, WorkflowGraph,
+    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStore,
+    WorkflowVariable,
+};
+use ou_workflow::{
+    PgWorkflowQueue, QueuedWorkflowJob, TimeoutJobsSweeper, WorkflowQueue, WORKFLOW_QUEUE_NAME,
+};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
+    WorkflowNode {
+        id: id.to_string(),
+        component_id: component_id.to_string(),
+        is_trigger: component_id == "manual",
+        arguments: args.as_object().cloned().unwrap_or_default(),
+        title: None,
+    }
+}
+
+fn edge(from: &str, port: &str, to: &str) -> WorkflowEdge {
+    WorkflowEdge {
+        source_node_id: from.to_string(),
+        source_port_id: port.to_string(),
+        target_node_id: to.to_string(),
+    }
+}
+
+fn workflow(id: &str, nodes: Vec<WorkflowNode>, edges: Vec<WorkflowEdge>) -> WorkflowDefinition {
+    WorkflowDefinition {
+        id: id.to_string(),
+        project_id: "project".to_string(),
+        name: id.to_string(),
+        is_enabled: true,
+        is_archived: false,
+        trigger_id: Some("manual".to_string()),
+        trigger_arguments: Map::new(),
+        webhook_secret_key: None,
+        webhook_signing_secret: None,
+        incoming_email_secret_key: None,
+        run_as: WorkflowRunAs::Default,
+        graph: WorkflowGraph { nodes, edges },
+    }
+}
+
+fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
+    ExecuteWorkflowRequest {
+        workflow_id: workflow_id.to_string(),
+        workflow_log_id: None,
+        data: json!({}),
+        is_test_run: false,
+        is_dry_run: false,
+        call_chain: Vec::new(),
+        run_only_component_id: None,
+        pinned_step_outputs: BTreeMap::new(),
+        resume_state: None,
+        started_by_user_id: None,
+        caller_run_as: None,
+        timeout_ms: None,
+    }
+}
+
+fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) -> WorkflowLogRecord {
+    let now = Utc::now();
+    WorkflowLogRecord {
+        id: id.to_string(),
+        project_id: "project".to_string(),
+        workflow_id: workflow_id.to_string(),
+        workflow_status: status,
+        logs: String::new(),
+        step_trace: Vec::new(),
+        trigger_values: json!({}),
+        resume_data: None,
+        resume_at: None,
+        created_at: now,
+        started_at: None,
+        updated_at: now,
+        completed_at: None,
+        started_by_user_id: None,
+        run_as: WorkflowRunAs::Default,
+        is_test_run: false,
+        is_dry_run: false,
+    }
+}
+
+fn engine_with(workflows: Vec<WorkflowDefinition>) -> (WorkflowEngine, Arc<InMemoryWorkflowStore>) {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    for definition in workflows {
+        store.upsert_workflow(definition);
+    }
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, queue as _);
+    (engine, store)
+}
+
+/// The steps a run took, in order.
+fn steps(log: &WorkflowLogRecord) -> Vec<&str> {
+    log.step_trace
+        .iter()
+        .map(|entry| entry.node_id.as_str())
+        .collect()
+}
+
+/// An integration backend that takes its time.
+#[derive(Debug)]
+struct SlowBackend(Duration);
+
+#[async_trait]
+impl IntegrationBackend for SlowBackend {
+    async fn execute_integration(
+        &self,
+        _component_id: &str,
+        _project_id: &str,
+        _args: &Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
+        tokio::time::sleep(self.0).await;
+        Ok(json!({}))
+    }
+}
+
+/// The in-memory store, made to take its time reading variables (so a run's
+/// time can run out before its first step), or to report a stuck run that is
+/// gone by the time the sweeper comes to end it.
+#[derive(Debug, Default)]
+struct TestStore {
+    inner: InMemoryWorkflowStore,
+    variables_delay: Duration,
+    gone_stuck_run: Option<String>,
+}
+
+#[async_trait]
+impl WorkflowStore for TestStore {
+    async fn get_workflow(&self, id: &str) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        self.inner.get_workflow(id).await
+    }
+    async fn find_workflow_by_webhook_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        self.inner.find_workflow_by_webhook_key(key).await
+    }
+    async fn find_workflow_by_incoming_email_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        self.inner.find_workflow_by_incoming_email_key(key).await
+    }
+    async fn find_workflows_by_triggers(
+        &self,
+        project_id: &str,
+        trigger_ids: &[String],
+    ) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        self.inner
+            .find_workflows_by_triggers(project_id, trigger_ids)
+            .await
+    }
+    async fn list_variables(
+        &self,
+        project_id: &str,
+        workflow_id: &str,
+    ) -> Result<Vec<WorkflowVariable>, WorkflowError> {
+        tokio::time::sleep(self.variables_delay).await;
+        self.inner.list_variables(project_id, workflow_id).await
+    }
+    async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError> {
+        self.inner.save_log(log).await
+    }
+    async fn get_log(&self, id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError> {
+        self.inner.get_log(id).await
+    }
+    async fn list_logs_for_workflow(
+        &self,
+        workflow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<WorkflowLogRecord>, WorkflowError> {
+        self.inner.list_logs_for_workflow(workflow_id, limit).await
+    }
+    async fn find_stuck_log_ids(
+        &self,
+        status: WorkflowStatus,
+        cutoff: DateTime<Utc>,
+        after_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, WorkflowError> {
+        let mut ids = self
+            .inner
+            .find_stuck_log_ids(status, cutoff, after_id, limit)
+            .await?;
+        if let Some(gone) = self.gone_stuck_run.clone().filter(|_| after_id.is_none()) {
+            ids.insert(0, gone);
+        }
+        Ok(ids)
+    }
+    async fn mark_timed_out_atomic(
+        &self,
+        log_id: &str,
+        expected_status: WorkflowStatus,
+        log_line: &str,
+        clear_resume_state: bool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, WorkflowError> {
+        self.inner
+            .mark_timed_out_atomic(log_id, expected_status, log_line, clear_resume_state, now)
+            .await
+    }
+}
+
+#[derive(Debug)]
+struct NoChildren;
+
+#[async_trait]
+impl ChildWorkflowInvoker for NoChildren {
+    async fn invoke_child(&self, _id: &str, _payload: Value) -> Result<(), WorkflowError> {
+        Err(WorkflowError::BadData(
+            "no child workflows here".to_string(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn runs_that_end_early_say_why_as_node_does() -> TestResult {
+    let trigger = || node("t", "manual", json!({}));
+    let (engine, store) = engine_with(vec![
+        // Node reads every step's component before the run starts, so a
+        // step it does not know stops the run before any step runs, even
+        // one the run would never reach.
+        workflow(
+            "unknown",
+            vec![
+                trigger(),
+                node("l", "log", json!({ "text": "ran" })),
+                node("x", "no-such-step", json!({})),
+            ],
+            vec![edge("t", "out", "l")],
+        ),
+        // An edge to a step that is not there leads nowhere.
+        workflow(
+            "dangling",
+            vec![trigger(), node("l", "log", json!({ "value": "ran" }))],
+            vec![edge("t", "out", "ghost"), edge("t", "out", "l")],
+        ),
+        workflow(
+            "cycle",
+            vec![
+                trigger(),
+                node("a", "log", json!({ "text": "a" })),
+                node("b", "log", json!({ "text": "b" })),
+            ],
+            vec![
+                edge("t", "out", "a"),
+                edge("a", "out", "b"),
+                edge("b", "out", "a"),
+            ],
+        ),
+    ]);
+    let mut ended = Vec::new();
+    for id in ["unknown", "dangling", "cycle"] {
+        let log = engine.execute(request(id)).await?;
+        ended.push((
+            log.workflow_status,
+            log.logs.lines().last().map(str::to_string),
+        ));
+    }
+    // A run waking up to a step that was taken out while it slept.
+    let mut waiting = log_record("slept", "dangling", WorkflowStatus::Waiting);
+    waiting.resume_data = serde_json::to_value(ResumeState {
+        pending_stack: VecDeque::from(["ghost".to_string()]),
+        ..ResumeState::default()
+    })
+    .ok();
+    store.save_log(waiting).await?;
+    let mut resume = request("dangling");
+    resume.workflow_log_id = Some("slept".to_string());
+    let log = engine.execute(resume).await?;
+    ended.push((
+        log.workflow_status,
+        log.logs.lines().last().map(str::to_string),
+    ));
+    let unknown = engine.execute(request("unknown")).await?;
+    assert_eq!(
+        (unknown.logs.as_str(), steps(&unknown).len()),
+        ("Metadata not found for no-such-step", 0)
+    );
+    // A run waking up finds it the same way, and does not go on.
+    let mut waiting = log_record("waiting", "unknown", WorkflowStatus::Waiting);
+    waiting.resume_data = serde_json::to_value(ResumeState {
+        pending_stack: VecDeque::from(["l".to_string()]),
+        ..ResumeState::default()
+    })
+    .ok();
+    store.save_log(waiting).await?;
+    let mut resume = request("unknown");
+    resume.workflow_log_id = Some("waiting".to_string());
+    let woken = engine.execute(resume).await?;
+    assert_eq!(
+        (
+            woken.workflow_status,
+            woken.logs.as_str(),
+            steps(&woken).len()
+        ),
+        (
+            WorkflowStatus::Error,
+            "Metadata not found for no-such-step",
+            0
+        )
+    );
+    assert!(woken.resume_data.is_none() && woken.completed_at.is_some());
+    let line = |text: &str| (WorkflowStatus::Error, Some(text.to_string()));
+    assert_eq!(
+        ended,
+        [
+            line("Metadata not found for no-such-step"),
+            (WorkflowStatus::Success, Some("ran".to_string())),
+            line("Cyclic Workflow Detected. Cannot execute a when it has already been executed."),
+            line("Component with ID ghost not found."),
+        ]
+    );
+
+    // The registry refuses a component it does not have in the same words.
+    let mut logs = Vec::new();
+    let policy = ou_http_kit::SsrfPolicy::default();
+    let runner = ou_sandbox::SandboxRunner::new();
+    let mut ctx = ComponentRunContext {
+        project_id: "project",
+        workflow_id: "unknown",
+        workflow_log_id: "log",
+        node_id: "x",
+        started_by_user_id: None,
+        remaining_workflow_ms: 1_000,
+        script_timeout_ms: 1_000,
+        now: Utc::now(),
+        ssrf_policy: &policy,
+        dns_lookup: default_dns_lookup(),
+        sandbox_http_bridge: None,
+        sandbox_runner: &runner,
+        model_store: Arc::new(InMemoryBaseModelStore::default()),
+        approval_store: Arc::new(ApprovalStore::default()),
+        integration_backend: Arc::new(RecordingIntegrationBackend::default()),
+        child_invoker: Arc::new(NoChildren),
+        logs: &mut logs,
+    };
+    let refused = ComponentRegistry::default()
+        .execute("no-such-step", &Map::new(), &mut ctx)
+        .await
+        .map_err(|err| err.to_string());
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("Component no-such-step not found")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_out_of_time_says_so_as_node_does() -> TestResult {
+    let timed_out = |ms: u64| {
+        [
+            format!("Workflow execution time was more than {ms}ms and workflow timed-out."),
+            "Workflow Timed out.".to_string(),
+        ]
+    };
+
+    // Out of time before the first step.
+    let store = Arc::new(TestStore {
+        variables_delay: Duration::from_millis(50),
+        ..TestStore::default()
+    });
+    store.inner.upsert_workflow(workflow(
+        "slow-start",
+        vec![node("t", "manual", json!({}))],
+        Vec::new(),
+    ));
+    let engine = WorkflowEngine::in_memory(
+        Arc::clone(&store) as _,
+        Arc::new(InMemoryWorkflowQueue::default()) as _,
+    );
+    let mut slow_start = request("slow-start");
+    slow_start.timeout_ms = Some(5);
+    let log = engine.execute(slow_start).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Timeout);
+    assert_eq!(log.logs.lines().collect::<Vec<_>>(), timed_out(5));
+    assert!(log.step_trace.is_empty());
+
+    // Out of time during a step.
+    let (mut engine, _) = engine_with(vec![workflow(
+        "slow-step",
+        vec![
+            node("t", "manual", json!({})),
+            node("mail", "send-email", json!({ "to": "a@example.com" })),
+        ],
+        vec![edge("t", "out", "mail")],
+    )]);
+    engine.integration_backend = Arc::new(SlowBackend(Duration::from_millis(400)));
+    let mut slow_step = request("slow-step");
+    slow_step.timeout_ms = Some(200);
+    let log = engine.execute(slow_step).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Timeout);
+    assert!(log.logs.ends_with(&timed_out(200).join("\n")));
+    assert_eq!(steps(&log), ["t"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn steps_failing_with_nothing_on_their_error_output_fail_the_run() -> TestResult {
+    let bad_json = |id: &str| node(id, "text-to-json", json!({ "text": "{not json" }));
+    let mut titled = bad_json("one");
+    titled.title = Some("Read the payload".to_string());
+    let (engine, _) = engine_with(vec![
+        workflow(
+            "single",
+            vec![node("t", "manual", json!({})), titled],
+            vec![edge("t", "out", "one")],
+        ),
+        workflow(
+            "both",
+            vec![
+                node("t", "manual", json!({})),
+                bad_json("one"),
+                bad_json("two"),
+            ],
+            vec![edge("t", "out", "one"), edge("t", "out", "two")],
+        ),
+    ]);
+    let single = engine.execute(request("single")).await?;
+    let both = engine.execute(request("both")).await?;
+    let ended = [&single, &both].map(|log| (log.workflow_status, log.logs.lines().last()));
+    assert_eq!(
+        ended,
+        [
+            (
+                WorkflowStatus::Error,
+                // Named by its component, whatever the step is called.
+                Some("The run failed: step one (Text to JSON) failed, and nothing is connected to its Error output. Its entry in Steps says why.")
+            ),
+            (
+                WorkflowStatus::Error,
+                Some("The run failed: steps one (Text to JSON), two (Text to JSON) failed, and nothing is connected to their Error outputs. Their entries in Steps say why.")
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn archived_and_turned_off_workflows_are_stopped_in_their_logs() -> TestResult {
+    let mut archived = workflow("archived", vec![node("t", "manual", json!({}))], Vec::new());
+    archived.is_archived = true;
+    let mut off = workflow(
+        "off",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "text": "ran" })),
+        ],
+        vec![edge("t", "out", "l")],
+    );
+    off.is_enabled = false;
+    let (engine, store) = engine_with(vec![archived, off]);
+
+    let waiting = |id: &str, workflow_id: &str, is_test_run: bool| {
+        let mut log = log_record(id, workflow_id, WorkflowStatus::Waiting);
+        log.logs = "Earlier line".to_string();
+        let state = ResumeState {
+            pending_stack: VecDeque::from(["l".to_string()]),
+            executed_components: vec!["t".to_string()],
+            ..ResumeState::default()
+        };
+        log.resume_data = serde_json::to_value(state).ok();
+        log.resume_at = Some(Utc::now());
+        log.is_test_run = is_test_run;
+        log
+    };
+    store
+        .save_log(log_record("queued", "archived", WorkflowStatus::Scheduled))
+        .await?;
+    store
+        .save_log(waiting("sleeping", "archived", false))
+        .await?;
+    store.save_log(waiting("paused", "off", false)).await?;
+    store.save_log(waiting("tested", "off", true)).await?;
+
+    let mut stopped = Vec::new();
+    for (log_id, workflow_id) in [
+        ("queued", "archived"),
+        ("sleeping", "archived"),
+        ("paused", "off"),
+    ] {
+        let mut run = request(workflow_id);
+        run.workflow_log_id = Some(log_id.to_string());
+        let log = engine.execute(run).await?;
+        assert!(log.completed_at.is_some() && log.resume_data.is_none() && log.resume_at.is_none());
+        assert_eq!(
+            store.get_log(log_id).await?.map(|kept| kept.logs),
+            Some(log.logs.clone())
+        );
+        stopped.push((log.workflow_status, log.logs));
+    }
+    let error = |logs: String| (WorkflowStatus::Error, logs);
+    assert_eq!(
+        stopped,
+        [
+            error(WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE.to_string()),
+            error(format!(
+                "Earlier line\n{WORKFLOW_ARCHIVED_WHILE_WAITING_MESSAGE}"
+            )),
+            error(format!(
+                "Earlier line\n{WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE}"
+            )),
+        ]
+    );
+
+    // A person's test run of a workflow that is turned off carries on.
+    let mut tested = request("off");
+    tested.workflow_log_id = Some("tested".to_string());
+    let log = engine.execute(tested).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["l"])
+    );
+
+    // Without a log there is nothing to write the reason in.
+    let refusals = [
+        engine.execute(request("archived")).await,
+        engine.execute(request("off")).await,
+        engine.execute(request("nowhere")).await,
+    ]
+    .map(|result| {
+        result
+            .map(|log| log.workflow_status)
+            .map_err(|err| err.to_string())
+    });
+    assert_eq!(
+        refusals,
+        [
+            Err(WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE.to_string()),
+            Err(WORKFLOW_TURNED_OFF_MESSAGE.to_string()),
+            Err("Workflow not found".to_string()),
+        ]
+    );
+    let mut test_run = request("off");
+    test_run.is_test_run = true;
+    let log = engine.execute(test_run).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "l"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_two_branches_lead_to_runs_once() -> TestResult {
+    // Node queues a step only if it is not waiting in the queue already, so
+    // when both branches lead to "c", it runs once.
+    let log_step = |id: &str| node(id, "log", json!({ "text": id }));
+    let (engine, _) = engine_with(vec![
+        workflow(
+            "diamond",
+            vec![
+                node("t", "manual", json!({})),
+                log_step("a"),
+                log_step("b"),
+                log_step("c"),
+            ],
+            vec![
+                edge("t", "out", "a"),
+                edge("t", "out", "b"),
+                edge("a", "out", "c"),
+                edge("b", "out", "c"),
+            ],
+        ),
+        workflow(
+            "diamond-with-sleep",
+            vec![
+                node("t", "manual", json!({})),
+                log_step("a"),
+                node("s", "sleep", json!({ "seconds": 1 })),
+                log_step("c"),
+            ],
+            vec![
+                edge("t", "out", "a"),
+                edge("t", "out", "s"),
+                edge("a", "out", "c"),
+                edge("s", "out", "c"),
+            ],
+        ),
+    ]);
+    let log = engine.execute(request("diamond")).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "a", "b", "c"])
+    );
+
+    // The same when the second branch sleeps first.
+    let waiting = engine.execute(request("diamond-with-sleep")).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    let mut resume = request("diamond-with-sleep");
+    resume.workflow_log_id = Some(waiting.id.clone());
+    let log = engine.execute(resume).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "a", "s", "c"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> TestResult {
+    let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+    let jobs = ou_jobs::PgJobQueue::new(db.connect().await?);
+    let queue = PgWorkflowQueue::new(jobs.clone());
+    let mut run = request("queued");
+    run.data = json!({ "from": "webhook" });
+    let job = QueuedWorkflowJob {
+        request: run,
+        delay_ms: 0,
+        idempotency_key: Some("run-1".to_string()),
+    };
+
+    // Without the queue's table the job cannot be written, and says so.
+    let refused = queue
+        .enqueue(job.clone())
+        .await
+        .map_err(|err| err.to_string());
+    let reason = refused.err().unwrap_or_default();
+    assert!(
+        reason.starts_with("Failed to enqueue workflow job: "),
+        "{reason}"
+    );
+
+    jobs.ensure_schema().await?;
+    queue.enqueue(job.clone()).await?;
+    // The same key again while the first waits: still one job.
+    queue.enqueue(job.clone()).await?;
+    let lease = Duration::from_secs(30);
+    let claimed = jobs
+        .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
+        .await?;
+    let claimed = claimed.map(|claimed| (claimed.payload, claimed.max_attempts));
+    assert_eq!(claimed, Some((serde_json::to_value(&job.request)?, 1)));
+    let next = jobs
+        .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
+        .await?;
+    assert!(next.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stuck_runs_end_as_node_ends_them() -> TestResult {
+    let now = Utc::now();
+    let minutes_ago = |minutes: i64| now - chrono::Duration::minutes(minutes);
+    let stuck = |id: &str, status: WorkflowStatus, minutes: i64| {
+        let mut log = log_record(id, "wf", status);
+        log.logs = "Earlier line".to_string();
+        log.created_at = minutes_ago(minutes);
+        log.updated_at = minutes_ago(minutes);
+        if status == WorkflowStatus::Waiting {
+            log.resume_data = Some(json!({ "pendingStack": ["next"] }));
+            log.resume_at = Some(minutes_ago(minutes));
+        }
+        log
+    };
+    let store = InMemoryWorkflowStore::default();
+    for log in [
+        stuck("scheduled-6", WorkflowStatus::Scheduled, 6),
+        stuck("scheduled-2", WorkflowStatus::Scheduled, 2),
+        // Node gives a run 10 minutes past its resume time.
+        stuck("waiting-11", WorkflowStatus::Waiting, 11),
+        stuck("waiting-12", WorkflowStatus::Waiting, 12),
+        stuck("waiting-6", WorkflowStatus::Waiting, 6),
+        stuck("running-15", WorkflowStatus::Running, 15),
+        stuck("running-1", WorkflowStatus::Running, 1),
+        stuck("done", WorkflowStatus::Success, 60),
+    ] {
+        store.save_log(log).await?;
+    }
+    let sweeper = TimeoutJobsSweeper {
+        batch_size: 1,
+        ..TimeoutJobsSweeper::default()
+    };
+    let report = sweeper.run_once(&store, now).await?;
+    assert_eq!(
+        (
+            report.scheduled_timed_out,
+            report.waiting_timed_out,
+            report.running_timed_out
+        ),
+        (1, 2, 1)
+    );
+    let mut ended = Vec::new();
+    for id in ["scheduled-6", "waiting-11", "running-15"] {
+        let log = store.get_log(id).await?.ok_or("log missing")?;
+        let last_line = log.logs.lines().last().map(str::to_string);
+        ended.push((
+            log.workflow_status,
+            last_line,
+            log.completed_at,
+            log.resume_at.is_some(),
+        ));
+    }
+    let line = |text: &str| Some(text.to_string());
+    assert_eq!(
+        ended,
+        [
+            // A run that never started gets no completion time.
+            (
+                WorkflowStatus::Error,
+                line("Workflow was not picked up by the runner and has timed out."),
+                None,
+                false
+            ),
+            (
+                WorkflowStatus::Error,
+                line("Workflow was waiting to resume but the resume job was not picked up in time. Marking as failed."),
+                Some(now),
+                false
+            ),
+            (
+                WorkflowStatus::Error,
+                line("Workflow execution timed out because the worker stopped before completing it."),
+                Some(now),
+                false
+            ),
+        ]
+    );
+    let mut untouched = Vec::new();
+    for id in ["scheduled-2", "waiting-6", "running-1", "done"] {
+        untouched.push(store.get_log(id).await?.map(|log| log.workflow_status));
+    }
+    assert_eq!(
+        untouched,
+        [
+            Some(WorkflowStatus::Scheduled),
+            Some(WorkflowStatus::Waiting),
+            Some(WorkflowStatus::Running),
+            Some(WorkflowStatus::Success),
+        ]
+    );
+
+    // A run that moved on, or is gone, is left alone.
+    let missed = [
+        store
+            .mark_timed_out_atomic("done", WorkflowStatus::Running, "x", true, now)
+            .await?,
+        store
+            .mark_timed_out_atomic("gone", WorkflowStatus::Running, "x", true, now)
+            .await?,
+    ];
+    assert_eq!(missed, [false, false]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stale_resume_job_leaves_the_run_alone_as_node_does() -> TestResult {
+    let steps_of = |id: &str| {
+        workflow(
+            id,
+            vec![
+                node("t", "manual", json!({})),
+                node("l", "log", json!({ "text": "ran" })),
+            ],
+            vec![edge("t", "out", "l")],
+        )
+    };
+    let mut archived = steps_of("archived");
+    archived.is_archived = true;
+    let (engine, store) = engine_with(vec![steps_of("wf"), archived]);
+    let ended = |id: &str, workflow_id: &str, status: WorkflowStatus| {
+        let mut log = log_record(id, workflow_id, status);
+        log.logs = "Earlier line".to_string();
+        log
+    };
+    let runs = [
+        ended("finished", "wf", WorkflowStatus::Success),
+        ended("failed", "wf", WorkflowStatus::Error),
+        ended("timed-out", "wf", WorkflowStatus::Timeout),
+        ended("running", "wf", WorkflowStatus::Running),
+        ended("archived-finished", "archived", WorkflowStatus::Success),
+    ];
+    for run in &runs {
+        store.save_log(run.clone()).await?;
+    }
+    // Each resume job finds its run already gone on, and leaves it be.
+    for run in &runs {
+        let mut resume = request(&run.workflow_id);
+        resume.workflow_log_id = Some(run.id.clone());
+        let log = engine.execute(resume).await?;
+        let kept = store.get_log(&run.id).await?.ok_or("log missing")?;
+        assert_eq!(
+            [
+                (log.workflow_status, log.logs, log.step_trace.len()),
+                (kept.workflow_status, kept.logs, kept.step_trace.len()),
+            ],
+            [
+                (run.workflow_status, run.logs.clone(), 0),
+                (run.workflow_status, run.logs.clone(), 0),
+            ],
+            "{}",
+            run.id
+        );
+    }
+
+    // A run still waiting whose state is gone cannot go on: it fails, saying so.
+    store
+        .save_log(ended("lost", "wf", WorkflowStatus::Waiting))
+        .await?;
+    let mut resume = request("wf");
+    resume.workflow_log_id = Some("lost".to_string());
+    let log = engine.execute(resume).await?;
+    assert_eq!(
+        (log.workflow_status, log.logs.as_str(), log.step_trace.len()),
+        (
+            WorkflowStatus::Error,
+            format!("Earlier line\n{RESUME_STATE_NOT_FOUND_MESSAGE}").as_str(),
+            0
+        )
+    );
+    assert!(log.completed_at.is_some());
+    assert_eq!(
+        store.get_log("lost").await?.map(|kept| kept.logs),
+        Some(log.logs)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_with_no_step_to_start_from_fails_as_node_does() -> TestResult {
+    let log_step = || node("l", "log", json!({ "value": "ran" }));
+    let (engine, _) = engine_with(vec![
+        workflow("no-trigger", vec![log_step()], Vec::new()),
+        workflow("empty", Vec::new(), Vec::new()),
+        workflow(
+            "wf",
+            vec![node("t", "manual", json!({})), log_step()],
+            vec![edge("t", "out", "l")],
+        ),
+    ]);
+    let mut ended = Vec::new();
+    for (workflow_id, only) in [
+        ("no-trigger", None),
+        ("empty", None),
+        ("wf", Some("ghost")),
+        // A test of one step needs no trigger.
+        ("no-trigger", Some("l")),
+    ] {
+        let mut run = request(workflow_id);
+        run.run_only_component_id = only.map(str::to_string);
+        let log = engine.execute(run).await?;
+        let ran: Vec<String> = steps(&log).into_iter().map(str::to_string).collect();
+        ended.push((log.workflow_status, log.logs, ran));
+    }
+    let failed = |text: &str| (WorkflowStatus::Error, text.to_string(), Vec::new());
+    assert_eq!(
+        ended,
+        [
+            failed(NO_STEPS_TO_RUN_MESSAGE),
+            failed(NO_STEPS_TO_RUN_MESSAGE),
+            failed("Cannot run step ghost: there is no step with that id in this workflow."),
+            (
+                WorkflowStatus::Success,
+                "Value: \nran".to_string(),
+                vec!["l".to_string()]
+            ),
+        ]
+    );
+    Ok(())
+}
+
+fn text_variable(name: &str, workflow_id: Option<&str>, content: &str) -> WorkflowVariable {
+    WorkflowVariable {
+        id: name.to_string(),
+        project_id: "project".to_string(),
+        workflow_id: workflow_id.map(str::to_string),
+        name: name.to_string(),
+        content: content.to_string(),
+        is_secret: false,
+        variable_type: Default::default(),
+        oauth_access_token: None,
+        oauth_client_secret: None,
+        oauth_refresh_token: None,
+        oauth_token_expires_at: None,
+    }
+}
+
+#[tokio::test]
+async fn a_triggers_values_are_never_read_as_templates() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node(
+                "t",
+                "manual",
+                json!({ "kept": "{{local.variables.token}}", "note": "configured" }),
+            ),
+            node(
+                "l",
+                "log",
+                json!({
+                    "value": "{{local.components.t.returnValues.note}} / {{local.components.t.returnValues.kept}}"
+                }),
+            ),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    store.upsert_variable(text_variable("token", Some("wf"), "abc"));
+    let mut logged = Vec::new();
+    for data in [
+        json!({ "note": "{{local.variables.token}}" }),
+        json!("text"),
+    ] {
+        let mut run = request("wf");
+        run.data = data;
+        let log = engine.execute(run).await?;
+        logged.push((log.workflow_status, log.logs));
+    }
+    assert_eq!(
+        logged,
+        [
+            // What came in is passed on as it came, over the trigger's own value.
+            (
+                WorkflowStatus::Success,
+                "Value: \n{{local.variables.token}} / abc".to_string()
+            ),
+            // Values that are not an object add nothing.
+            (
+                WorkflowStatus::Success,
+                "Value: \nconfigured / abc".to_string()
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinned_step_outputs_are_read_as_node_reads_them() -> TestResult {
+    let (engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "l",
+                "log",
+                json!({
+                    "value": "{{local.components.up.returnValues.name}}|{{local.components.list.returnValues}}"
+                }),
+            ),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    let mut logged = Vec::new();
+    for only in [Some("l"), None] {
+        let mut run = request("wf");
+        run.run_only_component_id = only.map(str::to_string);
+        // Only an object is taken as a step's outputs.
+        run.pinned_step_outputs = BTreeMap::from([
+            ("up".to_string(), json!({ "name": "Ada" })),
+            ("list".to_string(), json!(["x"])),
+        ]);
+        let log = engine.execute(run).await?;
+        logged.push((log.workflow_status, log.logs));
+    }
+    // A run of the whole workflow reads them too; the list is not there to read.
+    let expected = (
+        WorkflowStatus::Success,
+        "Using pinned upstream outputs for steps: up.\nValue: \nAda|{{local.components.list.returnValues}}"
+            .to_string(),
+    );
+    assert_eq!(logged, [expected.clone(), expected]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_test_of_one_failing_step_fails_the_run_as_node_does() -> TestResult {
+    let (engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("j", "text-to-json", json!({ "text": "{not json" })),
+            node("l", "log", json!({ "value": "handled" })),
+        ],
+        vec![edge("t", "out", "j"), edge("j", "error", "l")],
+    )]);
+    // The whole workflow handles the failure on the step's Error output.
+    let whole = engine.execute(request("wf")).await?;
+    // Tested alone, the step has nothing after it, so nothing handles it.
+    let mut one = request("wf");
+    one.run_only_component_id = Some("j".to_string());
+    let alone = engine.execute(one).await?;
+    assert_eq!(
+        [&whole, &alone].map(|log| (log.workflow_status, steps(log), log.logs.lines().last())),
+        [
+            (WorkflowStatus::Success, vec!["t", "j", "l"], Some("handled")),
+            (
+                WorkflowStatus::Error,
+                vec!["j"],
+                Some("The run failed: step j (Text to JSON) failed, and nothing is connected to its Error output. Its entry in Steps says why.")
+            ),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sleep_with_nothing_after_it_does_not_suspend_the_run() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(workflow(
+        "last",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5 })),
+        ],
+        vec![edge("t", "out", "s")],
+    ));
+    store.upsert_workflow(workflow(
+        "middle",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5 })),
+            node("l", "log", json!({ "value": "after" })),
+        ],
+        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+    ));
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+
+    let last = engine.execute(request("last")).await?;
+    // Tested alone, the step has nothing after it either.
+    let mut one = request("middle");
+    one.run_only_component_id = Some("s".to_string());
+    let alone = engine.execute(one).await?;
+    for log in [&last, &alone] {
+        assert_eq!(log.workflow_status, WorkflowStatus::Success);
+        assert!(log.completed_at.is_some() && log.resume_data.is_none() && log.resume_at.is_none());
+    }
+    assert_eq!((steps(&last), steps(&alone)), (vec!["t", "s"], vec!["s"]));
+    assert!(queue.queued_jobs().is_empty());
+
+    // With a step after it, the run sleeps until it is due.
+    let middle = engine.execute(request("middle")).await?;
+    assert_eq!(
+        (
+            middle.workflow_status,
+            steps(&middle),
+            queue.queued_jobs().len()
+        ),
+        (WorkflowStatus::Waiting, vec!["t", "s"], 1)
+    );
+    Ok(())
+}
+
+/// Each built-in component's title, as Node's component metadata has it.
+const NODE_TITLES: [(&str, &str); 44] = [
+    ("webhook", "Webhook"),
+    ("incoming-email", "Incoming Email"),
+    ("huntress-incident-report", "Huntress Incident Report"),
+    ("schedule", "Schedule"),
+    ("manual", "Manual"),
+    ("if-else", "If / Else"),
+    ("switch", "Switch / Case"),
+    ("for-each", "For Each (Loop)"),
+    ("sleep", "Sleep"),
+    ("request-approval", "Request Approval"),
+    ("workflow-run", "Execute Workflow"),
+    ("runbook-run", "Run Runbook"),
+    ("log", "Log"),
+    ("api-get", "API Get (JSON)"),
+    ("api-get-by-id", "API Get By ID (JSON)"),
+    ("api-post", "API Post (JSON)"),
+    ("api-put", "API Put (JSON)"),
+    ("api-patch", "API Patch (JSON)"),
+    ("api-delete", "API Delete (JSON)"),
+    ("javascript", "Run Custom JavaScript"),
+    ("javascript-check", "Check With JavaScript"),
+    ("send-email", "Send Email"),
+    ("slack-send-message-to-channel", "Send Message to Slack"),
+    ("discord-send-message-to-channel", "Send Message to Discord"),
+    (
+        "microsoft-teams-send-message-to-channel",
+        "Send Message to Teams",
+    ),
+    ("telegram-send-message-to-chat", "Send Message to Telegram"),
+    ("irc-send-message-to-channel", "Send Message to IRC"),
+    (
+        "mattermost-send-message-to-channel",
+        "Send Message to Mattermost",
+    ),
+    ("page-users", "Page Users"),
+    ("page-team", "Page a Team"),
+    ("page-on-call", "Page Whoever Is On Call"),
+    ("page-on-call-policy", "Page an On-Call Policy"),
+    ("json-to-text", "JSON to Text"),
+    ("text-to-json", "Text to JSON"),
+    ("merge-json", "Merge JSON"),
+    ("transform-data", "Transform Data"),
+    ("ai-generate-text", "Generate Text with AI"),
+    ("verify-production-health", "Verify Production Health"),
+    ("get-files-from-markdown", "Get Files From Markdown"),
+    ("get-attachments-from-record", "Get Attachments From Record"),
+    ("incident-from-another-tool", "Incident From Another Tool"),
+    ("alert-from-another-tool", "Alert From Another Tool"),
+    ("openstack-propose-fix", "Propose an OpenStack fix"),
+    ("zabbix-update-problem", "Update Zabbix Problem"),
+];
+
+#[test]
+fn components_carry_nodes_titles() {
+    let registry = ComponentRegistry::default();
+    let titles: Vec<(&str, &str)> = NODE_TITLES
+        .iter()
+        .map(|(id, _)| {
+            let title = registry.get(id).map_or("", |desc| desc.title.as_str());
+            (*id, title)
+        })
+        .collect();
+    assert_eq!(titles, NODE_TITLES);
+    // The registry holds them and a step for each record table, once each.
+    let ids: std::collections::BTreeSet<&str> =
+        registry.all().map(|desc| desc.id.as_str()).collect();
+    assert_eq!(ids.len(), registry.len());
+    assert!(NODE_TITLES.iter().all(|(id, _)| ids.contains(id)));
+    assert!(ids.contains("incident-create-one") && registry.len() > NODE_TITLES.len());
+}
+
+#[tokio::test]
+async fn a_dry_run_skips_side_effects_as_node_does() -> TestResult {
+    let (engine, _) = engine_with(vec![workflow(
+        "dry",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "post",
+                "api-post",
+                json!({ "url": "https://example.com/hook", "request-headers": "{\"Authorization\": \"Bearer x\"}" }),
+            ),
+            node(
+                "said",
+                "log",
+                json!({ "value": "{{local.components.post.returnValues.simulatedMessage}}" }),
+            ),
+            node(
+                "check",
+                "javascript-check",
+                json!({ "code": "return false;" }),
+            ),
+            node("checked", "log", json!({ "value": "yes" })),
+            node(
+                "md",
+                "get-files-from-markdown",
+                json!({ "markdown": "[a](https://example.com/a.txt)" }),
+            ),
+        ],
+        vec![
+            edge("t", "out", "post"),
+            edge("post", "success", "said"),
+            edge("t", "out", "check"),
+            edge("check", "yes", "checked"),
+            edge("t", "out", "md"),
+        ],
+    )]);
+    let mut run = request("dry");
+    run.is_dry_run = true;
+    let log = engine.execute(run).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Success);
+    // Steps that change nothing run; the rest are said and skipped, going on
+    // by their Success or Out port, else their first port that is not Error.
+    assert_eq!(steps(&log), ["t", "post", "check", "md", "said", "checked"]);
+    let lines: Vec<&str> = log.logs.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            DRY_RUN_STARTED_LINE,
+            "[Dry run] Would execute API Post (JSON) (post) — skipped external side effect in dry-run mode.",
+            "[Dry run] Would execute Check With JavaScript (check) — skipped external side effect in dry-run mode.",
+            "[Dry run] Would execute Get Files From Markdown (md) — skipped external side effect in dry-run mode.",
+            "Value: ",
+            "[Dry run] Would execute API Post (JSON) (post)",
+            "Value: ",
+            "yes",
+        ]
+    );
+    let post = log
+        .step_trace
+        .iter()
+        .find(|entry| entry.node_id == "post")
+        .ok_or("no post step")?;
+    assert_eq!(
+        post.return_values,
+        json!({
+            "dryRun": true,
+            "simulatedMessage": "[Dry run] Would execute API Post (JSON) (post)",
+            "resolvedArguments": { "url": "https://example.com/hook", "request-headers": "[REDACTED]" },
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_resumes_from_what_its_state_holds() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "value": "after" })),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    let mut resumed = Vec::new();
+    // State with only some of its parts, and state that is not state at all.
+    for (id, state) in [
+        ("partial", json!({ "pendingStack": ["l"] })),
+        ("unreadable", json!("not a state")),
+    ] {
+        let mut waiting = log_record(id, "wf", WorkflowStatus::Waiting);
+        waiting.resume_data = Some(state);
+        store.save_log(waiting).await?;
+        let mut resume = request("wf");
+        resume.workflow_log_id = Some(id.to_string());
+        let log = engine.execute(resume).await?;
+        let ran: Vec<String> = steps(&log).into_iter().map(str::to_string).collect();
+        resumed.push((log.workflow_status, ran));
+    }
+    // Neither starts the run again from its trigger.
+    assert_eq!(
+        resumed,
+        [
+            (WorkflowStatus::Success, vec!["l".to_string()]),
+            (WorkflowStatus::Success, Vec::new()),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_keeps_what_it_started_with_as_node_does() -> TestResult {
+    let (engine, _) = engine_with(vec![workflow(
+        "wf",
+        vec![node("t", "manual", json!({}))],
+        Vec::new(),
+    )]);
+    // JSON of exactly the most kept, and of one more: `{"v":"…"}` is 8 more.
+    let at_most = "é".repeat(MAX_TRIGGER_VALUES_LENGTH - 8);
+    let too_long = "é".repeat(MAX_TRIGGER_VALUES_LENGTH - 7);
+    let mut kept = Vec::new();
+    for (data, only) in [
+        (json!({ "a": 1 }), None),
+        (json!({ "v": at_most }), None),
+        (json!({ "v": too_long }), None),
+        // `returnValues || {}`
+        (Value::Null, None),
+        (json!(0), None),
+        // A test of one step keeps nothing.
+        (json!({ "a": 1 }), Some("t")),
+    ] {
+        let mut run = request("wf");
+        run.data = data;
+        run.run_only_component_id = only.map(str::to_string);
+        let log = engine.execute(run).await?;
+        kept.push(log.trigger_values.as_object().map(|values| values.len()));
+    }
+    assert_eq!(kept, [Some(1), Some(1), None, Some(0), Some(0), None]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_says_when_it_suspends_as_node_does() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5 })),
+            node("l", "log", json!({ "value": "after" })),
+        ],
+        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+    ));
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    let sleeping = [
+        "Workflow will sleep for 5000ms and then continue to the next step.",
+        "Workflow suspended for 5000ms. It will resume automatically.",
+    ];
+
+    let log = engine.execute(request("wf")).await?;
+    assert_eq!(log.workflow_status, WorkflowStatus::Waiting);
+    assert_eq!(log.logs.lines().collect::<Vec<_>>(), sleeping);
+
+    // A state too large to keep fails the run instead, saying why after it.
+    engine.config.max_resume_data_bytes = 10;
+    let log = engine.execute(request("wf")).await?;
+    let lines: Vec<&str> = log.logs.lines().collect();
+    assert_eq!(log.workflow_status, WorkflowStatus::Error);
+    assert_eq!(lines[..2], sleeping);
+    let refusal = lines.get(2).copied().unwrap_or_default();
+    assert!(
+        refusal.starts_with("Workflow resume state is too large to suspend (")
+            && refusal.ends_with(" bytes exceeds limit of 10 bytes). Reduce large outputs stored before the Sleep step."),
+        "{refusal}"
+    );
+    assert!(log.resume_data.is_none() && log.completed_at.is_some());
+    // Only the first run waits to wake up.
+    assert_eq!(queue.queued_jobs().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_in_memory_store_keeps_schedules_and_lists_runs_newest_first() -> TestResult {
+    let store = InMemoryWorkflowStore::default();
+    store.set_reconciled_schedule("wf", Some("*/5 * * * *".to_string()));
+    store.set_reconciled_schedule("off", None);
+    assert_eq!(
+        ["wf", "off", "never"].map(|id| store.reconciled_schedule(id)),
+        [Some(Some("*/5 * * * *".to_string())), Some(None), None]
+    );
+
+    let now = Utc::now();
+    for (id, workflow_id, minutes_ago) in [
+        ("a", "wf", 3),
+        ("b", "wf", 1),
+        ("c", "wf", 2),
+        ("x", "other", 0),
+    ] {
+        let mut log = log_record(id, workflow_id, WorkflowStatus::Success);
+        log.created_at = now - chrono::Duration::minutes(minutes_ago);
+        store.save_log(log).await?;
+    }
+    let listed = store.list_logs_for_workflow("wf", 2).await?;
+    let ids: Vec<&str> = listed.iter().map(|log| log.id.as_str()).collect();
+    assert_eq!(ids, ["b", "c"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_reads_global_variables_unless_its_run_as_withholds_them() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "l",
+                "log",
+                json!({ "value": "{{global.variables.region}}/{{local.variables.team}}" }),
+            ),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    store.upsert_variable(text_variable("region", None, "eu"));
+    store.upsert_variable(text_variable("team", Some("wf"), "ops"));
+    let log = engine.execute(request("wf")).await?;
+    assert_eq!(log.logs, "Value: \neu/ops");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resumed_run_still_reads_a_step_taken_out_while_it_slept() -> TestResult {
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node(
+                "l",
+                "log",
+                json!({ "value": "{{local.components.gone.returnValues.a}}" }),
+            ),
+        ],
+        vec![edge("t", "out", "l")],
+    )]);
+    let mut waiting = log_record("waiting", "wf", WorkflowStatus::Waiting);
+    waiting.resume_data = serde_json::to_value(ResumeState {
+        pending_stack: VecDeque::from(["l".to_string()]),
+        executed_components: vec!["t".to_string(), "gone".to_string()],
+        component_return_values: BTreeMap::from([
+            ("t".to_string(), json!({})),
+            ("gone".to_string(), json!({ "a": 1 })),
+        ]),
+        ..ResumeState::default()
+    })
+    .ok();
+    store.save_log(waiting).await?;
+    let mut resume = request("wf");
+    resume.workflow_log_id = Some("waiting".to_string());
+    let log = engine.execute(resume).await?;
+    assert_eq!(
+        (log.workflow_status, log.logs.as_str()),
+        (WorkflowStatus::Success, "Value: \n1")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_steps_trace_notes_the_values_that_came_through_empty() -> TestResult {
+    let nothing = "{{local.components.t.returnValues.nothing}}";
+    let (engine, store) = engine_with(vec![workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("s", "sleep", json!({ "seconds": 5, "note": nothing })),
+            node("l", "log", json!({ "value": nothing })),
+        ],
+        vec![edge("t", "out", "s"), edge("s", "out", "l")],
+    )]);
+    // The run starts with `nothing` holding no value.
+    let mut run = request("wf");
+    run.data = json!({ "nothing": null });
+    let waiting = engine.execute(run).await?;
+    assert_eq!(waiting.workflow_status, WorkflowStatus::Waiting);
+    let mut resume = request("wf");
+    resume.workflow_log_id = Some(waiting.id.clone());
+    let done = engine.execute(resume).await?;
+    assert_eq!(done.workflow_status, WorkflowStatus::Success);
+    let kept = store.get_log(&waiting.id).await?.ok_or("log missing")?;
+    let warnings: Vec<(&str, &str, Vec<String>)> = kept
+        .step_trace
+        .iter()
+        .map(|entry| {
+            (
+                entry.node_id.as_str(),
+                entry.status.as_str(),
+                entry.warnings.clone(),
+            )
+        })
+        .collect();
+    let empty = vec!["Empty value: local.components.t.returnValues.nothing".to_string()];
+    assert_eq!(
+        warnings,
+        [
+            ("t", "Success", Vec::new()),
+            ("s", "Waiting", empty.clone()),
+            ("l", "Success", empty),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sweeper_leaves_a_run_that_moved_on_before_it_came() -> TestResult {
+    let store = TestStore {
+        gone_stuck_run: Some("gone".to_string()),
+        ..TestStore::default()
+    };
+    let now = Utc::now();
+    let mut stuck = log_record("stuck", "wf", WorkflowStatus::Running);
+    stuck.updated_at = now - chrono::Duration::minutes(30);
+    store.save_log(stuck).await?;
+    // One page holds both, so the sweep reads no second page.
+    let report = TimeoutJobsSweeper::default().run_once(&store, now).await?;
+    assert_eq!(report.running_timed_out, 1);
+    assert_eq!(
+        store.get_log("stuck").await?.map(|log| log.workflow_status),
+        Some(WorkflowStatus::Error)
+    );
+    assert_eq!(store.get_log("gone").await?.map(|log| log.id), None);
+    Ok(())
+}

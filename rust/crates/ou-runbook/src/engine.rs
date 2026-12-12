@@ -3,14 +3,14 @@
 //! and recovery sweepers (`ou-runbook::engine`).
 
 use crate::governance::{
-    redact_secrets, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
+    redact_secret_values, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
     GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -31,8 +31,16 @@ pub const DEFAULT_CLAIM_TIMEOUT_MS: u64 = 120_000;
 pub const MIN_CLAIM_TIMEOUT_MS: u64 = 1_000;
 /// Maximum allowed Runner claim timeout (1 hour).
 pub const MAX_CLAIM_TIMEOUT_MS: u64 = 3_600_000;
-/// Default Runner step execution timeout (5 minutes).
-pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 300_000;
+/// Default step execution timeout (30 seconds), Node's
+/// `DEFAULT_STEP_EXECUTION_TIMEOUT_IN_MS` (RunbookStepTimeout.ts).
+pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 30_000;
+/// Shortest step execution timeout (1 second).
+pub const MIN_STEP_TIMEOUT_MS: u64 = 1_000;
+/// Longest step execution timeout (1 hour).
+pub const MAX_STEP_TIMEOUT_MS: u64 = 3_600_000;
+/// Longest a global Runner runs a step (5 minutes), Node's
+/// `GLOBAL_RUNNER_MAX_EXECUTION_TIMEOUT_IN_MS` (GlobalRunnerWork.ts).
+pub const GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS: u64 = 300_000;
 /// Default Runner alive window before `Runner:UpdateLiveStatus` marks it disconnected (2 minutes).
 pub const RUNNER_ALIVE_WINDOW_MS: i64 = 120_000;
 /// Grace window before `Runbook:RequeueLostScheduledRuns` requeues an unstarted `Scheduled` run.
@@ -40,11 +48,32 @@ pub const SCHEDULED_LOST_WINDOW_MS: i64 = 300_000;
 /// Logical queue name on `ou-jobs` for Runbook execution & delayed check-backs.
 pub const RUNBOOK_QUEUE_NAME: &str = "Runbook";
 
+/// Why an AI command is failed at claim: OneUptime AI was turned off for
+/// its project after it was queued (Node's `AI_COMMANDS_OFF_CLAIM_MESSAGE`,
+/// AiCommandKillSwitch.ts).
+const AI_COMMANDS_OFF_CLAIM_MESSAGE: &str = "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
+
+/// Why an agent holding an AI command is told to stop: OneUptime AI was
+/// turned off for its project meanwhile (Node's
+/// `AI_COMMANDS_OFF_STOP_MESSAGE`, AiCommandKillSwitch.ts).
+const AI_COMMANDS_OFF_STOP_MESSAGE: &str =
+    "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.";
+
 /// Clamps a configured claim timeout into `1s..=1h`.
 pub fn clamp_claim_timeout_ms(raw_ms: Option<u64>) -> u64 {
     raw_ms
         .unwrap_or(DEFAULT_CLAIM_TIMEOUT_MS)
         .clamp(MIN_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS)
+}
+
+/// The execution timeout a step runs with, as Node's
+/// `resolveStepExecutionTimeoutInMs`: zero is no timeout, so the default
+/// applies; anything else is held to `1s..=1h`.
+pub fn resolve_step_timeout_ms(raw_ms: u64) -> u64 {
+    if raw_ms == 0 {
+        return DEFAULT_STEP_TIMEOUT_MS;
+    }
+    raw_ms.clamp(MIN_STEP_TIMEOUT_MS, MAX_STEP_TIMEOUT_MS)
 }
 
 // ============================================================================
@@ -447,7 +476,10 @@ impl PgRunbookQueueDispatcher {
         );
         enq.delay = job.delay;
         enq.idempotency_key = job.idempotency_key.clone();
-        enq.max_attempts = 3;
+        // Tried once, as Node's `attempts: 1` (RunbookExecutionJob.ts) and the
+        // Runbook queue's no-retry policy: the execution is queued again by
+        // its Runner's result, its next look or the stuck-execution sweep.
+        enq.max_attempts = 1;
         enq
     }
 }
@@ -505,16 +537,140 @@ impl RunbookQueueDispatcher for InMemoryRunbookQueue {
 }
 
 /// Worker-side executor for `HttpRequest` and `AI` runbook steps.
+///
+/// Each returns what Node's step executors return (`StepRunResult`): whether
+/// the step succeeded, its output and, for a failure, why - a failed HTTP
+/// step keeps the response it got as its output.
 #[async_trait]
 pub trait WorkerStepExecutor: Send + Sync + std::fmt::Debug {
     /// Executes an SSRF-guarded HTTP request step.
-    async fn execute_http_step(&self, step: &RunbookStep) -> Result<String, String>;
+    async fn execute_http_step(&self, step: &RunbookStep) -> RunnerJobResult;
     /// Executes an agentic AI step.
     async fn execute_ai_step(
         &self,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
-    ) -> Result<String, String>;
+    ) -> RunnerJobResult;
+}
+
+/// The most of an answer an HTTP step reads (10 MiB), Node's
+/// `HTTP_STEP_MAX_RESPONSE_BYTES` (StepExecutors.ts).
+pub const HTTP_STEP_MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+
+/// What a step's output keeps (50 000 bytes), Node's `MAX_OUTPUT_BYTES`
+/// (StepExecutors.ts).
+pub const MAX_STEP_OUTPUT_BYTES: usize = 50_000;
+
+/// Node's `truncate` (StepExecutors.ts): the first `MAX_STEP_OUTPUT_BYTES`
+/// bytes, a character they cut in two read as U+FFFD as Node's decoder
+/// reads it, and a note that the rest was cut.
+pub fn truncate_step_output(text: &str) -> String {
+    if text.len() <= MAX_STEP_OUTPUT_BYTES {
+        return text.to_string();
+    }
+    format!(
+        "{}\n... [output truncated]",
+        String::from_utf8_lossy(&text.as_bytes()[..MAX_STEP_OUTPUT_BYTES])
+    )
+}
+
+/// A step header's value as axios sends it (AxiosHeaders): text as
+/// written, a number or `true` as its text, a list as one header line per
+/// item, an object as JavaScript writes one; `null` and `false` are not
+/// sent.
+fn header_values(value: &Value) -> Vec<String> {
+    match value {
+        Value::Null | Value::Bool(false) => Vec::new(),
+        Value::String(text) => vec![text.clone()],
+        Value::Array(items) => items.iter().flat_map(header_values).collect(),
+        Value::Object(_) => vec!["[object Object]".to_string()],
+        Value::Bool(true) | Value::Number(_) => vec![value.to_string()],
+    }
+}
+
+/// A step that failed before it produced any output.
+fn failed_step_result(error_message: String) -> RunnerJobResult {
+    RunnerJobResult {
+        success: false,
+        output: String::new(),
+        exit_code: None,
+        error_message: Some(error_message),
+    }
+}
+
+/// Repeated response headers whose later copies Node's http module drops
+/// (`matchKnownFields`, lib/_http_incoming.js).
+const SINGLE_VALUE_RESPONSE_HEADERS: &[&str] = &[
+    "content-type",
+    "content-length",
+    "user-agent",
+    "referer",
+    "host",
+    "authorization",
+    "proxy-authorization",
+    "if-modified-since",
+    "if-unmodified-since",
+    "from",
+    "location",
+    "max-forwards",
+    "retry-after",
+    "etag",
+    "last-modified",
+    "server",
+    "age",
+    "expires",
+];
+
+/// The response headers as Node's `JSON.stringify(response.headers, null, 2)`
+/// writes them: in the order they came, a value read as Latin-1, cookies to
+/// be set as a list, and a repeated header as Node's http module folds it.
+fn describe_response_headers(headers: &HeaderMap) -> String {
+    let json_text = |text: &str| Value::String(text.to_string()).to_string();
+    let entries: Vec<String> = headers
+        .keys()
+        .map(|name| {
+            let values: Vec<String> = headers
+                .get_all(name)
+                .iter()
+                .map(|value| {
+                    value
+                        .as_bytes()
+                        .iter()
+                        .map(|&byte| char::from(byte))
+                        .collect()
+                })
+                .collect();
+            let value_json = match name.as_str() {
+                "set-cookie" => {
+                    let items: Vec<String> = values.iter().map(|v| json_text(v)).collect();
+                    format!("[\n    {}\n  ]", items.join(",\n    "))
+                }
+                single if SINGLE_VALUE_RESPONSE_HEADERS.contains(&single) => {
+                    json_text(values.first().map(String::as_str).unwrap_or_default())
+                }
+                "cookie" => json_text(&values.join("; ")),
+                _ => json_text(&values.join(", ")),
+            };
+            format!("  {}: {value_json}", json_text(name.as_str()))
+        })
+        .collect();
+    if entries.is_empty() {
+        return "{}".to_string();
+    }
+    format!("{{\n{}\n}}", entries.join(",\n"))
+}
+
+/// The response body as axios hands it to Node's step: text that parses as
+/// JSON is parsed - a JSON string is the text it holds, anything else is
+/// laid out with two-space indents as `JSON.stringify(data, null, 2)` does
+/// (serde_json writes an object's keys sorted, where JavaScript keeps the
+/// server's order) - and any other text is as it came.
+fn describe_response_body(body: &str) -> String {
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::String(text)) => text,
+        Ok(parsed) => serde_json::to_string_pretty(&parsed).unwrap_or_default(),
+        Err(_) => body.to_string(),
+    }
 }
 
 /// Default worker-side executor using `ou-http-kit` with strict SSRF & DNS-pinning.
@@ -526,64 +682,113 @@ pub struct DefaultWorkerStepExecutor {
     pub fixed_ips: Option<Vec<IpAddr>>,
 }
 
-#[async_trait]
-impl WorkerStepExecutor for DefaultWorkerStepExecutor {
-    async fn execute_http_step(&self, step: &RunbookStep) -> Result<String, String> {
+impl DefaultWorkerStepExecutor {
+    /// Why an HTTP step's host name did not resolve, as Node's EgressGuard
+    /// says it: the resolver's reason only where private networks are open
+    /// to steps (a self-hosted install, whose operator runs the network);
+    /// elsewhere the same words for every failure, so the answer cannot be
+    /// used to map internal names. The resolver's own words are this
+    /// host's, not Node's.
+    fn unresolvable_host_message(&self, host: &str, err: &std::io::Error) -> String {
+        if self.ssrf_policy.allow_private_networks && !self.ssrf_policy.opaque_errors {
+            format!("Could not resolve runbook http step host {host}: {err}")
+        } else {
+            format!("Runbook HTTP step host {host} could not be reached.")
+        }
+    }
+
+    /// Node's `runHttpStep`: the request the step describes, sent once with
+    /// redirects refused, and what came back. `Err` is a step that failed
+    /// before any answer: a target the guard refused, or no answer at all.
+    async fn send_http_step(&self, step: &RunbookStep) -> Result<RunnerJobResult, String> {
+        // The target as Node's EgressGuard.assertUrlAllowed reads it, in its
+        // words for the label "Runbook HTTP step".
         let url_str = step
             .payload
             .get("url")
             .and_then(Value::as_str)
-            .ok_or_else(|| "HttpRequest step requires payload.url".to_string())?;
+            .unwrap_or_default();
+        if url_str.is_empty() {
+            return Err("Runbook HTTP step URL is required.".to_string());
+        }
+        let parsed = url::Url::parse(url_str)
+            .map_err(|_| format!("Invalid runbook http step URL: {url_str}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(format!(
+                "Runbook HTTP step URL must use http or https (got {}).",
+                parsed.scheme()
+            ));
+        }
+        // The method as axios sends it: upper-cased, GET when unset.
         let method_str = step
             .payload
             .get("method")
             .and_then(Value::as_str)
-            .unwrap_or("GET");
+            .unwrap_or("GET")
+            .to_uppercase();
         let method = Method::from_bytes(method_str.as_bytes())
-            .map_err(|e| format!("invalid HTTP method `{method_str}`: {e}"))?;
+            .map_err(|_| format!("Method must be a valid HTTP token [\"{method_str}\"]"))?;
 
-        let parsed = url::Url::parse(url_str).map_err(|e| format!("invalid URL: {e}"))?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| "URL missing host".to_string())?;
-        let port = parsed.port_or_known_default().unwrap_or(80);
-
-        let ips: Vec<IpAddr> = if let Some(ref fixed) = self.fixed_ips {
-            fixed.clone()
-        } else if let Ok(ip) = host.parse::<IpAddr>() {
-            vec![ip]
-        } else {
-            tokio::net::lookup_host((host, port))
-                .await
-                .map_err(|e| format!("DNS resolution failed: {e}"))?
-                .map(|sa| sa.ip())
-                .collect()
+        let ips: Vec<IpAddr> = match (&self.fixed_ips, parsed.host()) {
+            (Some(fixed), _) => fixed.clone(),
+            (None, Some(url::Host::Domain(domain))) => {
+                let port = parsed.port_or_known_default().unwrap_or(80);
+                tokio::net::lookup_host((domain, port))
+                    .await
+                    .map_err(|err| self.unresolvable_host_message(domain, &err))?
+                    .map(|sa| sa.ip())
+                    .collect()
+            }
+            // An address is checked by the SSRF policy as written. An http(s)
+            // URL always has a host - the parser refuses one without - so
+            // Node's "Runbook HTTP step host is required." cannot arise here.
+            (None, _) => Vec::new(),
         };
 
+        // The step's headers as axios sends them; a name or a value Node's
+        // http module will not send fails the step, in its words.
         let mut headers = HeaderMap::new();
-        if let Some(hdr_obj) = step.payload.get("headers").and_then(Value::as_object) {
-            for (k, v) in hdr_obj {
-                if let (Ok(hn), Some(vs)) = (HeaderName::from_bytes(k.as_bytes()), v.as_str()) {
-                    if let Ok(hv) = HeaderValue::from_str(vs) {
-                        headers.insert(hn, hv);
-                    }
-                }
+        let step_headers = step.payload.get("headers").and_then(Value::as_object);
+        for (name, value) in step_headers.into_iter().flatten() {
+            let values = header_values(value);
+            if values.is_empty() {
+                continue;
+            }
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| format!("Header name must be a valid HTTP token [\"{name}\"]"))?;
+            // A later header of the same name replaces an earlier one.
+            headers.remove(&header_name);
+            for text in values {
+                let header_value = HeaderValue::from_str(&text)
+                    .map_err(|_| format!("Invalid character in header content [\"{name}\"]"))?;
+                headers.append(header_name.clone(), header_value);
             }
         }
 
-        let body = step
-            .payload
-            .get("body")
-            .and_then(Value::as_str)
-            .map(|s| bytes::Bytes::from(s.to_owned()));
+        // Node parses a body that is JSON, and axios sends an object or an
+        // array as application/json unless the step names a content type.
+        // The text goes as written rather than re-serialized, so its key
+        // order stays the author's.
+        let body = step.payload.get("body").and_then(Value::as_str);
+        let is_json_payload = body
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .is_some_and(|parsed| parsed.is_object() || parsed.is_array());
+        if is_json_payload && !headers.contains_key(http::header::CONTENT_TYPE) {
+            headers.insert(
+                http::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+        }
+        let body = body.map(|text| bytes::Bytes::from(text.to_owned()));
 
         let retry = RetryConfig {
             max_attempts: 1,
-            request_timeout: Duration::from_millis(step.timeout_in_ms.clamp(1_000, 60_000)),
+            request_timeout: Duration::from_millis(resolve_step_timeout_ms(step.timeout_in_ms)),
+            max_response_bytes: HTTP_STEP_MAX_RESPONSE_BYTES,
             ..RetryConfig::default()
         };
 
-        let resp = send_pinned_request(
+        let resp = match send_pinned_request(
             &self.ssrf_policy,
             &retry,
             method,
@@ -593,39 +798,71 @@ impl WorkerStepExecutor for DefaultWorkerStepExecutor {
             body,
         )
         .await
-        .map_err(|e| format!("SSRF-guarded HTTP step failed: {e}"))?;
+        {
+            Ok(resp) => resp,
+            // ResponseTooLarge.getMessage(HTTP_STEP_MAX_RESPONSE_BYTES).
+            Err(HttpClientError::ResponseTooLarge { .. }) => {
+                return Err("The answer was larger than 10\u{a0}MB, so it was not read.".to_string())
+            }
+            // The client's own words, which are not axios's.
+            Err(err) => return Err(err.to_string()),
+        };
 
-        let text = String::from_utf8_lossy(&resp.body).into_owned();
-        if resp.status.is_success() {
-            Ok(json!({
-                "status": resp.status.as_u16(),
-                "body": text,
-            })
-            .to_string())
-        } else {
-            Err(format!("HTTP {} response: {text}", resp.status.as_u16()))
-        }
+        // The status line carries the status's standard reason phrase, where
+        // Node shows the one the server sent: the client keeps no other.
+        let output = truncate_step_output(&format!(
+            "Status: {} {}\nHeaders: {}\nBody: {}",
+            resp.status.as_u16(),
+            resp.status.canonical_reason().unwrap_or_default(),
+            describe_response_headers(&resp.headers),
+            describe_response_body(&String::from_utf8_lossy(&resp.body)),
+        ));
+        let status = resp.status.as_u16();
+        Ok(RunnerJobResult {
+            success: (200..400).contains(&status),
+            output,
+            exit_code: None,
+            error_message: (!(200..400).contains(&status)).then(|| format!("HTTP {status}")),
+        })
+    }
+}
+
+#[async_trait]
+impl WorkerStepExecutor for DefaultWorkerStepExecutor {
+    async fn execute_http_step(&self, step: &RunbookStep) -> RunnerJobResult {
+        self.send_http_step(step)
+            .await
+            .unwrap_or_else(failed_step_result)
     }
 
     async fn execute_ai_step(
         &self,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
-    ) -> Result<String, String> {
+    ) -> RunnerJobResult {
         let prompt = step
             .payload
             .get("prompt")
             .and_then(Value::as_str)
             .unwrap_or("");
+        // AIStepExecutor.runAiStep's words for a step with no prompt.
         if prompt.trim().is_empty() {
-            return Err("AI step requires non-empty payload.prompt".to_string());
+            return failed_step_result(
+                "AI step has no prompt configured. Edit the step and describe what the AI should do."
+                    .to_string(),
+            );
         }
-        Ok(json!({
-            "status": "completed",
-            "prompt": prompt,
-            "inputKeys": inputs.keys().collect::<Vec<_>>(),
-        })
-        .to_string())
+        RunnerJobResult {
+            success: true,
+            output: json!({
+                "status": "completed",
+                "prompt": prompt,
+                "inputKeys": inputs.keys().collect::<Vec<_>>(),
+            })
+            .to_string(),
+            exit_code: None,
+            error_message: None,
+        }
     }
 }
 
@@ -647,6 +884,9 @@ pub struct RunbookExecutionEngine {
     audit_logs: RwLock<Vec<RunbookAuditEntry>>,
     /// Runner liveness tracking for `Runner:UpdateLiveStatus`.
     runner_heartbeats: RwLock<HashMap<Uuid, (DateTime<Utc>, RunnerConnectionStatus)>>,
+    /// The agent that claimed each job (Node's `RunnerJob.assignedAgentId`):
+    /// the only one whose heartbeats and result the job takes.
+    job_claimers: RwLock<HashMap<Uuid, Uuid>>,
     /// AI command kill switch.
     pub kill_switch: Arc<AiCommandKillSwitch>,
     /// Per-project hourly AI command ceilings.
@@ -671,6 +911,7 @@ impl RunbookExecutionEngine {
             project_secrets: RwLock::new(HashMap::new()),
             audit_logs: RwLock::new(Vec::new()),
             runner_heartbeats: RwLock::new(HashMap::new()),
+            job_claimers: RwLock::new(HashMap::new()),
             kill_switch: Arc::new(AiCommandKillSwitch::new()),
             ai_quotas: Arc::new(HourlyAiQuotaTracker::new()),
             queue,
@@ -966,6 +1207,11 @@ impl RunbookExecutionEngine {
     /// Executes worker-side steps directly and parks runner-side / resource-agent steps
     /// in `WaitingOnRunner` with `next_look_at` + `stuck_after` + delayed check-back job
     /// instead of holding a worker slot.
+    ///
+    /// The loop is Node's `RunRunbook.runExecution`: settled steps are walked
+    /// past, each other step runs (or its job is looked at), and the first
+    /// step that fails and may not fails the run, which then says which step
+    /// failed and why (`markExecutionFailed`).
     pub async fn run_execution(
         &self,
         execution_id: Uuid,
@@ -988,176 +1234,84 @@ impl RunbookExecutionEngine {
         exec.status = RunbookExecutionStatus::Running;
         exec.stuck_after = Some(now + ChronoDuration::minutes(10));
 
-        let step_count = exec.step_executions.len();
-        for idx in 0..step_count {
-            let step_status = exec.step_executions[idx].status;
-            if matches!(
-                step_status,
-                RunbookStepExecutionStatus::Completed | RunbookStepExecutionStatus::Skipped
-            ) {
-                continue;
-            }
-            if step_status == RunbookStepExecutionStatus::Failed {
-                if exec.step_executions[idx].step.continue_on_error {
-                    continue;
-                }
-                exec.status = RunbookExecutionStatus::Failed;
-                exec.completed_at = Some(now);
-                exec.next_look_at = None;
-                exec.stuck_after = None;
-                exec.version += 1;
-                self.executions.write().insert(exec.id, exec.clone());
-                return Ok(exec);
-            }
-
+        for idx in 0..exec.step_executions.len() {
             let step = exec.step_executions[idx].step.clone();
-            match step.step_type {
-                RunbookStepType::Manual => {
-                    exec.step_executions[idx].status =
-                        RunbookStepExecutionStatus::WaitingForManualStep;
-                    if exec.step_executions[idx].started_at.is_none() {
+            // A settled step is walked past; a failed one, like one that
+            // fails now, is weighed below.
+            if !matches!(
+                exec.step_executions[idx].status,
+                RunbookStepExecutionStatus::Completed
+                    | RunbookStepExecutionStatus::Skipped
+                    | RunbookStepExecutionStatus::Failed
+            ) {
+                let result = match step.step_type {
+                    RunbookStepType::Manual => {
+                        exec.step_executions[idx].status =
+                            RunbookStepExecutionStatus::WaitingForManualStep;
+                        if exec.step_executions[idx].started_at.is_none() {
+                            exec.step_executions[idx].started_at = Some(now);
+                        }
+                        exec.status = RunbookExecutionStatus::WaitingForManualStep;
+                        exec.next_look_at = None;
+                        exec.stuck_after = None;
+                        exec.version += 1;
+                        self.executions.write().insert(exec.id, exec.clone());
+                        return Ok(exec);
+                    }
+                    RunbookStepType::HttpRequest | RunbookStepType::Ai => {
+                        exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
                         exec.step_executions[idx].started_at = Some(now);
-                    }
-                    exec.status = RunbookExecutionStatus::WaitingForManualStep;
-                    exec.next_look_at = None;
-                    exec.stuck_after = None;
-                    exec.version += 1;
-                    self.executions.write().insert(exec.id, exec.clone());
-                    return Ok(exec);
-                }
-                RunbookStepType::HttpRequest => {
-                    exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
-                    exec.step_executions[idx].started_at = Some(now);
-                    match self.worker_executor.execute_http_step(&step).await {
-                        Ok(out) => {
-                            exec.step_executions[idx].status =
-                                RunbookStepExecutionStatus::Completed;
-                            exec.step_executions[idx].output = Some(out);
-                            exec.step_executions[idx].completed_at = Some(now);
+                        let result = if step.step_type == RunbookStepType::HttpRequest {
+                            self.worker_executor.execute_http_step(&step).await
+                        } else {
+                            self.worker_executor
+                                .execute_ai_step(&step, &exec.inputs)
+                                .await
+                        };
+                        // A run cancelled while its step ran keeps its end:
+                        // the result is not recorded and nothing more runs
+                        // (runExecution's hasReachedTerminalState).
+                        if let Some(ended) = self.ended_execution(execution_id) {
+                            return Ok(ended);
                         }
-                        Err(err) => {
-                            exec.step_executions[idx].status = RunbookStepExecutionStatus::Failed;
-                            exec.step_executions[idx].error_message = Some(err.clone());
-                            exec.step_executions[idx].completed_at = Some(now);
-                            if !step.continue_on_error {
-                                exec.status = RunbookExecutionStatus::Failed;
-                                exec.status_message = Some(err);
-                                exec.completed_at = Some(now);
-                                exec.next_look_at = None;
-                                exec.stuck_after = None;
-                                exec.version += 1;
-                                self.executions.write().insert(exec.id, exec.clone());
-                                return Ok(exec);
-                            }
-                        }
+                        result
                     }
-                }
-                RunbookStepType::Ai => {
-                    exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
-                    exec.step_executions[idx].started_at = Some(now);
-                    match self
-                        .worker_executor
-                        .execute_ai_step(&step, &exec.inputs)
-                        .await
+                    // A script step with nothing to run is done at once,
+                    // sending nothing (dispatchToAgent's isNoOp).
+                    RunbookStepType::JavaScript | RunbookStepType::Bash
+                        if step.script.is_empty() =>
                     {
-                        Ok(out) => {
-                            exec.step_executions[idx].status =
-                                RunbookStepExecutionStatus::Completed;
-                            exec.step_executions[idx].output = Some(out);
-                            exec.step_executions[idx].completed_at = Some(now);
-                        }
-                        Err(err) => {
-                            exec.step_executions[idx].status = RunbookStepExecutionStatus::Failed;
-                            exec.step_executions[idx].error_message = Some(err.clone());
-                            exec.step_executions[idx].completed_at = Some(now);
-                            if !step.continue_on_error {
-                                exec.status = RunbookExecutionStatus::Failed;
-                                exec.status_message = Some(err);
-                                exec.completed_at = Some(now);
-                                exec.next_look_at = None;
-                                exec.stuck_after = None;
-                                exec.version += 1;
-                                self.executions.write().insert(exec.id, exec.clone());
-                                return Ok(exec);
-                            }
+                        RunnerJobResult {
+                            success: true,
+                            output: String::new(),
+                            exit_code: None,
+                            error_message: None,
                         }
                     }
-                }
-                step_type if step_type.is_runner_side() || step_type.is_resource_agent_side() => {
-                    if let Some(job_id) = exec.step_executions[idx].runner_job_id {
-                        let job = self.jobs.read().get(&job_id).cloned();
-                        match job {
-                            Some(j) if j.status.is_terminal() => {
-                                let res = j.result.unwrap_or(RunnerJobResult {
-                                    success: j.status == RunnerJobStatus::Completed,
-                                    output: String::new(),
-                                    exit_code: None,
-                                    error_message: Some(format!("job ended in {:?}", j.status)),
-                                });
-                                exec.step_executions[idx].output = Some(res.output);
-                                exec.step_executions[idx].exit_code = res.exit_code;
-                                exec.step_executions[idx].error_message = res.error_message.clone();
-                                exec.step_executions[idx].completed_at = Some(now);
-
-                                if res.success && j.status == RunnerJobStatus::Completed {
-                                    exec.step_executions[idx].status =
-                                        RunbookStepExecutionStatus::Completed;
-                                    continue;
-                                }
-                                exec.step_executions[idx].status =
-                                    RunbookStepExecutionStatus::Failed;
-                                if !step.continue_on_error {
-                                    exec.status = RunbookExecutionStatus::Failed;
-                                    exec.status_message = res.error_message;
-                                    exec.completed_at = Some(now);
-                                    exec.next_look_at = None;
-                                    exec.stuck_after = None;
-                                    exec.version += 1;
-                                    self.executions.write().insert(exec.id, exec.clone());
-                                    return Ok(exec);
-                                }
-                                continue;
-                            }
-                            Some(j) if j.status == RunnerJobStatus::Pending => {
-                                // Check if claim timeout elapsed.
-                                if let Some(look_at) = exec.next_look_at {
-                                    if now >= look_at {
-                                        let msg = "Runner did not claim this step before the claim timeout expired.".to_string();
-                                        if let Some(slot) = self.jobs.write().get_mut(&job_id) {
-                                            slot.status = RunnerJobStatus::TimedOut;
-                                            slot.result = Some(RunnerJobResult {
-                                                success: false,
-                                                output: String::new(),
-                                                exit_code: None,
-                                                error_message: Some(msg.clone()),
-                                            });
-                                        }
-                                        exec.step_executions[idx].status =
-                                            RunbookStepExecutionStatus::Failed;
-                                        exec.step_executions[idx].error_message = Some(msg.clone());
-                                        exec.step_executions[idx].completed_at = Some(now);
-                                        if !step.continue_on_error {
-                                            exec.status = RunbookExecutionStatus::Failed;
-                                            exec.status_message = Some(msg);
-                                            exec.completed_at = Some(now);
-                                            exec.next_look_at = None;
-                                            exec.stuck_after = None;
-                                            exec.version += 1;
-                                            self.executions.write().insert(exec.id, exec.clone());
-                                            return Ok(exec);
-                                        }
-                                        continue;
-                                    }
-                                }
+                    RunbookStepType::JavaScript
+                    | RunbookStepType::Bash
+                    | RunbookStepType::Ssh
+                    | RunbookStepType::Kubernetes
+                    | RunbookStepType::Kubectl
+                    | RunbookStepType::McpProxy
+                    | RunbookStepType::ResourceCommand => {
+                        let claim_timeout_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
+                        match self.look_at_step_job(
+                            exec.step_executions[idx].runner_job_id,
+                            exec.next_look_at,
+                            claim_timeout_ms,
+                            now,
+                        ) {
+                            StepJobLook::Finished(result) => result,
+                            StepJobLook::Unclaimed => {
                                 // Still within claim window: remain parked without blocking.
                                 exec.status = RunbookExecutionStatus::WaitingOnRunner;
                                 exec.version += 1;
                                 self.executions.write().insert(exec.id, exec.clone());
                                 return Ok(exec);
                             }
-                            Some(_) => {
+                            StepJobLook::Held => {
                                 // Claimed or Running: re-schedule check-back and stay parked.
-                                let check_delay = Duration::from_millis(JOB_LEASE_MS);
                                 exec.status = RunbookExecutionStatus::WaitingOnRunner;
                                 exec.next_look_at =
                                     Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
@@ -1167,7 +1321,7 @@ impl RunbookExecutionEngine {
                                     .queue
                                     .enqueue(QueuedRunbookJob {
                                         runbook_execution_id: exec.id,
-                                        delay: check_delay,
+                                        delay: Duration::from_millis(JOB_LEASE_MS),
                                         idempotency_key: Some(format!(
                                             "runbook-check-{}-{}",
                                             exec.id, exec.version
@@ -1177,99 +1331,152 @@ impl RunbookExecutionEngine {
                                     .await;
                                 return Ok(exec);
                             }
-                            None => {
-                                let msg = "Associated RunnerJob disappeared.".to_string();
-                                exec.step_executions[idx].status =
-                                    RunbookStepExecutionStatus::Failed;
-                                exec.step_executions[idx].error_message = Some(msg.clone());
-                                exec.step_executions[idx].completed_at = Some(now);
-                                if !step.continue_on_error {
-                                    exec.status = RunbookExecutionStatus::Failed;
-                                    exec.status_message = Some(msg);
-                                    exec.completed_at = Some(now);
-                                    exec.next_look_at = None;
-                                    exec.stuck_after = None;
-                                    exec.version += 1;
-                                    self.executions.write().insert(exec.id, exec.clone());
-                                    return Ok(exec);
-                                }
-                                continue;
+                            StepJobLook::Send => {
+                                return Ok(self
+                                    .send_step_job(exec, idx, claim_timeout_ms, now)
+                                    .await);
                             }
                         }
                     }
-
-                    // Park execution non-blockingly (#12161) by creating a Pending RunnerJob
-                    // and scheduling a delayed check-back job on the `Runbook` queue.
-                    let claim_timeout_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
-                    let job = RunnerJob {
-                        job_id: Uuid::new_v4(),
-                        project_id: exec.project_id,
-                        runbook_execution_id: Some(exec.id),
-                        runner_id: step.runner_id,
-                        kubernetes_ai_agent_id: None,
-                        resource_ai_agent_id: step.resource_ai_agent_id,
-                        cluster_identifier: step.cluster_identifier.clone(),
-                        resource_identifier: step.resource_identifier.clone(),
-                        origin: RunnerJobOrigin::Runbook,
-                        step_id: step.id.clone(),
-                        step_type: step.step_type,
-                        status: RunnerJobStatus::Pending,
-                        script: step.script.clone(),
-                        payload: step.payload.clone(),
-                        secret_variable_names: step.secret_variable_names.clone(),
-                        external_mcp_server_id: step.external_mcp_server_id,
-                        inputs: Value::Object(exec.inputs.clone()),
-                        trigger: Some(exec.trigger_type.as_str().to_string()),
-                        timeout_in_ms: step.timeout_in_ms,
-                        created_at: now,
-                        claimed_at: None,
-                        lease_expires_at: None,
-                        resolved_secret_values: Vec::new(),
-                        result: None,
-                    };
-                    let job_id = job.job_id;
-                    self.jobs.write().insert(job_id, job);
-
-                    let next_look_at = now + ChronoDuration::milliseconds(claim_timeout_ms as i64);
-                    let stuck_after = now
-                        + ChronoDuration::milliseconds(
-                            (claim_timeout_ms
-                                .saturating_add(step.timeout_in_ms)
-                                .saturating_add(60_000)) as i64,
-                        );
-
-                    exec.step_executions[idx].status = RunbookStepExecutionStatus::WaitingOnRunner;
-                    exec.step_executions[idx].runner_job_id = Some(job_id);
-                    exec.step_executions[idx].started_at = Some(now);
-                    exec.status = RunbookExecutionStatus::WaitingOnRunner;
-                    exec.next_look_at = Some(next_look_at);
-                    exec.stuck_after = Some(stuck_after);
-                    exec.version += 1;
-                    self.executions.write().insert(exec.id, exec.clone());
-
-                    let _ = self
-                        .queue
-                        .enqueue(QueuedRunbookJob {
-                            runbook_execution_id: exec.id,
-                            delay: Duration::from_millis(claim_timeout_ms),
-                            idempotency_key: Some(format!("runbook-park-{job_id}")),
-                            enqueued_at: now,
-                        })
-                        .await;
-                    return Ok(exec);
-                }
-                _ => {}
+                };
+                record_step_result(&mut exec.step_executions[idx], result, now);
+            }
+            if exec.step_executions[idx].status == RunbookStepExecutionStatus::Failed
+                && !step.continue_on_error
+            {
+                break;
             }
         }
 
-        // All steps completed (or skipped/continued).
-        exec.status = RunbookExecutionStatus::Completed;
+        // Node's markExecutionFailed, or markExecutionCompleted when every
+        // step is settled.
+        if let Some(reason) = failure_reason(&exec) {
+            exec.status = RunbookExecutionStatus::Failed;
+            exec.status_message = Some(reason);
+        } else {
+            exec.status = RunbookExecutionStatus::Completed;
+        }
         exec.completed_at = Some(now);
         exec.next_look_at = None;
         exec.stuck_after = None;
         exec.version += 1;
         self.executions.write().insert(exec.id, exec.clone());
         Ok(exec)
+    }
+
+    /// The run as stored, if it has ended.
+    fn ended_execution(&self, execution_id: Uuid) -> Option<RunbookExecution> {
+        self.executions
+            .read()
+            .get(&execution_id)
+            .filter(|exec| exec.status.is_terminal())
+            .cloned()
+    }
+
+    /// What the job a runner-side step sent says now (#12161), as Node's
+    /// dispatchToAgent reads the job a step already has. No job - none sent
+    /// yet, or its record gone, where Node finds no latest job for the step
+    /// - means one is to be sent.
+    fn look_at_step_job(
+        &self,
+        job_id: Option<Uuid>,
+        claim_deadline: Option<DateTime<Utc>>,
+        claim_timeout_ms: u64,
+        now: DateTime<Utc>,
+    ) -> StepJobLook {
+        let mut jobs = self.jobs.write();
+        let Some(job) = job_id.and_then(|id| jobs.get_mut(&id)) else {
+            return StepJobLook::Send;
+        };
+        if job.status.is_terminal() {
+            return StepJobLook::Finished(step_result_of_job(job));
+        }
+        if job.status != RunnerJobStatus::Pending {
+            return StepJobLook::Held;
+        }
+        if !claim_deadline.is_some_and(|deadline| now >= deadline) {
+            return StepJobLook::Unclaimed;
+        }
+        let msg = unclaimed_step_message(job, claim_timeout_ms);
+        job.status = RunnerJobStatus::TimedOut;
+        job.result = Some(failed_step_result(msg.clone()));
+        StepJobLook::Finished(failed_step_result(msg))
+    }
+
+    /// Parks the run on a new job for its runner-side step (#12161): a
+    /// Pending `RunnerJob` and a delayed check-back on the `Runbook` queue.
+    async fn send_step_job(
+        &self,
+        mut exec: RunbookExecution,
+        idx: usize,
+        claim_timeout_ms: u64,
+        now: DateTime<Utc>,
+    ) -> RunbookExecution {
+        let step = &exec.step_executions[idx].step;
+        // A job no Runner of the project's own is named for goes to the
+        // global Runners, which run a step for five minutes at most (Node's
+        // clampGlobalRunnerExecutionTimeoutInMs).
+        let step_timeout_ms = if runs_on_global_runner(step.runner_id, step.step_type) {
+            resolve_step_timeout_ms(step.timeout_in_ms).min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
+        } else {
+            resolve_step_timeout_ms(step.timeout_in_ms)
+        };
+        let job = RunnerJob {
+            job_id: Uuid::new_v4(),
+            project_id: exec.project_id,
+            runbook_execution_id: Some(exec.id),
+            runner_id: step.runner_id,
+            kubernetes_ai_agent_id: None,
+            resource_ai_agent_id: step.resource_ai_agent_id,
+            cluster_identifier: step.cluster_identifier.clone(),
+            resource_identifier: step.resource_identifier.clone(),
+            origin: RunnerJobOrigin::Runbook,
+            step_id: step.id.clone(),
+            step_type: step.step_type,
+            status: RunnerJobStatus::Pending,
+            script: step.script.clone(),
+            payload: step.payload.clone(),
+            secret_variable_names: step.secret_variable_names.clone(),
+            external_mcp_server_id: step.external_mcp_server_id,
+            inputs: Value::Object(exec.inputs.clone()),
+            trigger: Some(exec.trigger_type.as_str().to_string()),
+            timeout_in_ms: step_timeout_ms,
+            created_at: now,
+            claimed_at: None,
+            lease_expires_at: None,
+            resolved_secret_values: Vec::new(),
+            result: None,
+        };
+        let job_id = job.job_id;
+        self.jobs.write().insert(job_id, job);
+
+        let next_look_at = now + ChronoDuration::milliseconds(claim_timeout_ms as i64);
+        let stuck_after = now
+            + ChronoDuration::milliseconds(
+                (claim_timeout_ms
+                    .saturating_add(step_timeout_ms)
+                    .saturating_add(60_000)) as i64,
+            );
+
+        exec.step_executions[idx].status = RunbookStepExecutionStatus::WaitingOnRunner;
+        exec.step_executions[idx].runner_job_id = Some(job_id);
+        exec.step_executions[idx].started_at = Some(now);
+        exec.status = RunbookExecutionStatus::WaitingOnRunner;
+        exec.next_look_at = Some(next_look_at);
+        exec.stuck_after = Some(stuck_after);
+        exec.version += 1;
+        self.executions.write().insert(exec.id, exec.clone());
+
+        let _ = self
+            .queue
+            .enqueue(QueuedRunbookJob {
+                runbook_execution_id: exec.id,
+                delay: Duration::from_millis(claim_timeout_ms),
+                idempotency_key: Some(format!("runbook-park-{job_id}")),
+                enqueued_at: now,
+            })
+            .await;
+        exec
     }
 
     /// Optimistic CAS transition for operator Complete / Skip on a `WaitingForManualStep`
@@ -1333,7 +1540,9 @@ impl RunbookExecutionEngine {
             };
             step_state.note = note.clone();
             step_state.completed_at = Some(now);
-            exec.status = RunbookExecutionStatus::Running;
+            // Handed back to the queue: Scheduled until a worker picks it up
+            // (Node's advanceStep), so a lost resume job is requeued.
+            exec.status = RunbookExecutionStatus::Scheduled;
             exec.version += 1;
             (snapshot, exec.clone())
         };
@@ -1383,7 +1592,7 @@ impl RunbookExecutionEngine {
         actor_user_id: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
-        let updated = {
+        let (updated, cancelled_jobs) = {
             let mut guard = self.executions.write();
             let exec = guard
                 .get_mut(&execution_id)
@@ -1403,10 +1612,10 @@ impl RunbookExecutionEngine {
             exec.stuck_after = None;
             exec.status_message = Some("Execution cancelled by operator.".to_string());
             exec.version += 1;
-            exec.clone()
+            // Its jobs are cancelled before the run's lock is let go, so no
+            // agent finds a cancelled run whose job it may still run.
+            (exec.clone(), self.cancel_jobs_for_execution(execution_id))
         };
-
-        let cancelled_jobs = self.cancel_jobs_for_execution(execution_id);
 
         self.record_audit(RunbookAuditEntry {
             timestamp: now,
@@ -1456,8 +1665,8 @@ impl RunbookExecutionEngine {
         let mut guard = self.jobs.write();
 
         // Pick oldest Pending job matching targeting, origin, step type, and cluster.
-        let mut candidates: Vec<(DateTime<Utc>, Uuid)> = guard
-            .values()
+        let mut candidates: Vec<&mut RunnerJob> = guard
+            .values_mut()
             .filter(|j| {
                 if j.status != RunnerJobStatus::Pending {
                     return false;
@@ -1477,6 +1686,9 @@ impl RunbookExecutionEngine {
                 } else if j.runner_id != Some(runner_id) {
                     return false;
                 }
+                // Not yet Node's: a kubectl job with no cluster goes to any
+                // Runner that asks, and one of another cluster is left for
+                // the next; Node fails both at claim (RunnerIngress).
                 if j.step_type == RunbookStepType::Kubectl {
                     if let Some(job_cluster) = j.cluster_identifier.as_deref() {
                         if cluster_identifier != Some(job_cluster) {
@@ -1486,32 +1698,19 @@ impl RunbookExecutionEngine {
                 }
                 true
             })
-            .map(|j| (j.created_at, j.job_id))
             .collect();
 
-        candidates.sort_by_key(|(ts, id)| (*ts, *id));
+        candidates.sort_by_key(|j| (j.created_at, j.job_id));
 
-        for (_, job_id) in candidates {
-            let Some(job) = guard.get_mut(&job_id) else {
-                continue;
-            };
-            // Enforce AI command kill switch at claim time.
-            if let Err(GovernanceError::KillSwitchActive(msg)) =
-                self.kill_switch.check_allowed(job.project_id, job.origin)
-            {
-                job.status = RunnerJobStatus::Cancelled;
-                job.result = Some(RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(msg),
-                });
+        for job in candidates {
+            if self.refuse_claim_if_ai_off(job) {
                 continue;
             }
 
             job.status = RunnerJobStatus::Claimed;
             job.claimed_at = Some(now);
             job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
+            self.job_claimers.write().insert(job.job_id, runner_id);
 
             let resolved = self.resolve_secrets_for_claim(job, is_kubernetes_agent);
             job.resolved_secret_values = resolved.secret_values.clone();
@@ -1531,8 +1730,8 @@ impl RunbookExecutionEngine {
         now: DateTime<Utc>,
     ) -> Option<RunnerJob> {
         let mut guard = self.jobs.write();
-        let mut candidates: Vec<(DateTime<Utc>, Uuid)> = guard
-            .values()
+        let mut candidates: Vec<&mut RunnerJob> = guard
+            .values_mut()
             .filter(|j| {
                 if j.status != RunnerJobStatus::Pending {
                     return false;
@@ -1547,34 +1746,58 @@ impl RunbookExecutionEngine {
                         && j.resource_identifier.as_deref() == Some(expected_identifier)
                 }
             })
-            .map(|j| (j.created_at, j.job_id))
             .collect();
-        candidates.sort_by_key(|(ts, id)| (*ts, *id));
+        candidates.sort_by_key(|j| (j.created_at, j.job_id));
 
-        for (_, job_id) in candidates {
-            let Some(job) = guard.get_mut(&job_id) else {
-                continue;
-            };
-            if let Err(GovernanceError::KillSwitchActive(msg)) =
-                self.kill_switch.check_allowed(job.project_id, job.origin)
-            {
-                job.status = RunnerJobStatus::Cancelled;
-                job.result = Some(RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(msg),
-                });
+        for job in candidates {
+            if self.refuse_claim_if_ai_off(job) {
                 continue;
             }
             job.status = RunnerJobStatus::Claimed;
             job.claimed_at = Some(now);
             job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
+            self.job_claimers.write().insert(job.job_id, agent_id);
             // AI agents NEVER receive project secrets.
             job.resolved_secret_values.clear();
             return Some(job.clone());
         }
         None
+    }
+
+    /// Whether `agent_id` holds the job: the agent that claimed it, as
+    /// Node's `assignedAgentId`. A job no agent has claimed yet is held to
+    /// the agent it was meant for - which, for one with no Runner of a
+    /// project's own, is any.
+    fn holds_job(&self, job: &RunnerJob, agent_id: Uuid) -> bool {
+        match self.job_claimers.read().get(&job.job_id) {
+            Some(claimer) => *claimer == agent_id,
+            None => {
+                job.runner_id == Some(agent_id)
+                    || job.kubernetes_ai_agent_id == Some(agent_id)
+                    || job.resource_ai_agent_id == Some(agent_id)
+                    || job.runner_id.is_none()
+            }
+        }
+    }
+
+    /// The AI command kill switch, read as a job leaves OneUptime (Node's
+    /// `AiCommandKillSwitch.getClaimRefusal`): an AI command whose project
+    /// turned OneUptime AI off since it was queued is failed with why -
+    /// never left pending to be claimed again, never served - and the claim
+    /// looks at the next job. Returns whether the job was refused.
+    fn refuse_claim_if_ai_off(&self, job: &mut RunnerJob) -> bool {
+        if self
+            .kill_switch
+            .check_allowed(job.project_id, job.origin)
+            .is_ok()
+        {
+            return false;
+        }
+        job.status = RunnerJobStatus::Failed;
+        job.result = Some(failed_step_result(
+            AI_COMMANDS_OFF_CLAIM_MESSAGE.to_string(),
+        ));
+        true
     }
 
     /// Resolves ephemeral runbook secrets ONLY at claim time.
@@ -1596,6 +1819,10 @@ impl RunbookExecutionEngine {
             };
         }
 
+        // Not yet Node's (RunbookJobVariables): its variables are written
+        // `{{global.variables.X}}` / `{{local.variables.X}}`, and a step that
+        // names one it may not have is failed at claim, not handed over
+        // with the placeholder left in.
         let secrets_map = self.project_secrets.read();
         let mut resolved_pairs: Vec<(String, String)> = Vec::new();
         for name in &job.secret_variable_names {
@@ -1625,9 +1852,10 @@ impl RunbookExecutionEngine {
     }
 
     /// Renews a claimed/running job's 30s lease.
-    /// Returns `Ok(Some(stop_reason))` if the AI kill switch tripped or the parent execution
-    /// was cancelled; returns `Err(EngineError::ExecutionNotFound)` if the job is missing,
-    /// belongs to another agent, is terminal, or its lease already expired (caller responds `404`).
+    /// Returns `Ok(Some(stop_reason))` if the AI kill switch tripped; returns
+    /// `Err(EngineError::ExecutionNotFound)` if the job is missing, belongs to another agent,
+    /// is terminal - cancelled with its run, say - or its lease already expired (caller
+    /// responds `404`).
     pub fn heartbeat_job(
         &self,
         job_id: Uuid,
@@ -1639,40 +1867,32 @@ impl RunbookExecutionEngine {
             .get_mut(&job_id)
             .ok_or(EngineError::ExecutionNotFound)?;
 
-        let owns = job.runner_id == Some(owner_id)
-            || job.kubernetes_ai_agent_id == Some(owner_id)
-            || job.resource_ai_agent_id == Some(owner_id)
-            || job.runner_id.is_none();
-        if !owns || job.status.is_terminal() || job.status == RunnerJobStatus::Pending {
+        if !self.holds_job(job, owner_id)
+            || job.status.is_terminal()
+            || job.status == RunnerJobStatus::Pending
+        {
             return Err(EngineError::ExecutionNotFound);
         }
-        if let Some(exp) = job.lease_expires_at {
-            if now > exp {
-                job.status = RunnerJobStatus::TimedOut;
-                return Err(EngineError::ExecutionNotFound);
-            }
+        if job
+            .lease_expires_at
+            .is_some_and(|expires_at| now > expires_at)
+        {
+            job.status = RunnerJobStatus::TimedOut;
+            return Err(EngineError::ExecutionNotFound);
         }
 
         job.status = RunnerJobStatus::Running;
         job.lease_expires_at = Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
 
-        // Check AI kill switch
-        if let Err(GovernanceError::KillSwitchActive(reason)) =
-            self.kill_switch.check_allowed(job.project_id, job.origin)
-        {
-            return Ok(Some(reason));
-        }
-
-        // Check parent runbook cancellation
-        if let Some(exec_id) = job.runbook_execution_id {
-            if let Some(exec) = self.executions.read().get(&exec_id) {
-                if exec.status == RunbookExecutionStatus::Cancelled {
-                    return Ok(Some("Runbook execution was cancelled.".to_string()));
-                }
-            }
-        }
-
-        Ok(None)
+        // The AI command kill switch, read again while the agent holds the
+        // job (Node's AiCommandKillSwitch.getStopReason). A cancelled run
+        // needs no check of its own: its jobs are cancelled with it, so
+        // their heartbeats are refused.
+        Ok(self
+            .kill_switch
+            .check_allowed(job.project_id, job.origin)
+            .err()
+            .map(|_| AI_COMMANDS_OFF_STOP_MESSAGE.to_string()))
     }
 
     /// Records a job's terminal result with server-side double-redaction of `secret_values`
@@ -1691,23 +1911,28 @@ impl RunbookExecutionEngine {
             let job = guard
                 .get_mut(&job_id)
                 .ok_or(EngineError::ExecutionNotFound)?;
-            let owns = job.runner_id == Some(owner_id)
-                || job.kubernetes_ai_agent_id == Some(owner_id)
-                || job.resource_ai_agent_id == Some(owner_id)
-                || job.runner_id.is_none();
-            if !owns {
+            if !self.holds_job(job, owner_id) {
                 return Err(EngineError::ExecutionNotFound);
             }
             if job.status.is_terminal() || job.status == RunnerJobStatus::Pending {
                 return Ok(false);
             }
 
-            // Server-side second pass of double-redaction invariant.
-            result.output = redact_secrets(&result.output, &job.resolved_secret_values, runner_key);
+            // Server-side second pass of double-redaction invariant, as
+            // Node's RunnerIngress.submitJobResult and RunnerJobService
+            // .submitResult do it: the secrets the job was handed and the
+            // Runner key the result is sent with, hidden by redactSecretValues.
+            let hidden: Vec<String> = job
+                .resolved_secret_values
+                .iter()
+                .cloned()
+                .chain(runner_key.map(str::to_string))
+                .collect();
+            result.output = redact_secret_values(&storable_text(&result.output), &hidden);
             result.error_message = result
                 .error_message
                 .as_deref()
-                .map(|m| redact_secrets(m, &job.resolved_secret_values, runner_key));
+                .map(|m| redact_secret_values(&storable_text(m), &hidden));
 
             job.status = if result.success {
                 RunnerJobStatus::Completed
@@ -1773,11 +1998,12 @@ impl RunbookExecutionEngine {
                 )
                 .await
             {
-                if let Some(rb) = self.runbooks.write().get_mut(&rb_id) {
+                // The runbook it just started from: runbooks are never removed.
+                self.runbooks.write().entry(rb_id).and_modify(|rb| {
                     rb.next_scheduled_run_at = interval_secs
                         .filter(|&s| s > 0)
                         .map(|s| now + ChronoDuration::seconds(s));
-                }
+                });
                 summary.affected_count += 1;
                 summary.affected_ids.push(exec.id);
             }
@@ -1871,6 +2097,123 @@ impl RunbookExecutionEngine {
     }
 }
 
+/// What the job a runner-side step sent says when its run looks at it.
+#[derive(Debug)]
+enum StepJobLook {
+    /// No job to look at: one is to be sent.
+    Send,
+    /// The job ended, or its claim window did: the step's result.
+    Finished(RunnerJobResult),
+    /// No Runner has claimed it, and its claim window is still open.
+    Unclaimed,
+    /// A Runner holds it.
+    Held,
+}
+
+/// Whether a step's job waits for the global Runners: no Runner of the
+/// project's own is named for it, and its type is one they run.
+fn runs_on_global_runner(runner_id: Option<Uuid>, step_type: RunbookStepType) -> bool {
+    runner_id.is_none() && step_type.is_global_runner_allowed()
+}
+
+/// Why a runbook step's job timed out with no one to claim it, in the
+/// words of Node's `describeRunnerJobTimeout` (RunnerJobService.ts, kind
+/// "unclaimed"): for the global Runners, for an MCP proxy request (its
+/// claim window in whole seconds, at least one), or for the project's own
+/// runbook agent.
+fn unclaimed_step_message(job: &RunnerJob, claim_timeout_ms: u64) -> String {
+    if runs_on_global_runner(job.runner_id, job.step_type) {
+        "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step.".to_string()
+    } else if job.step_type == RunbookStepType::McpProxy {
+        format!(
+            "The project's Runner did not pick up this MCP proxy request within {}s — it may be offline, restarting or busy with other work.",
+            (claim_timeout_ms.saturating_add(500) / 1000).max(1)
+        )
+    } else {
+        "No runbook agent picked up this step before the wait window expired. The agent may be offline — check that it is running and reachable, then try again.".to_string()
+    }
+}
+
+/// Records what a step came back with, as Node's runExecution does.
+fn record_step_result(
+    state: &mut RunbookStepExecutionState,
+    result: RunnerJobResult,
+    now: DateTime<Utc>,
+) {
+    state.status = if result.success {
+        RunbookStepExecutionStatus::Completed
+    } else {
+        RunbookStepExecutionStatus::Failed
+    };
+    state.output = Some(result.output);
+    state.exit_code = result.exit_code;
+    state.error_message = result.error_message;
+    state.completed_at = Some(now);
+}
+
+/// A finished job's result as the step records it, Node's `toStepResult`
+/// (StepExecutors.ts): the job succeeded or it did not, its output keeps
+/// its first 50 000 bytes, and a failure says why - the Runner's error,
+/// else the exit code, else the status the job ended in.
+fn step_result_of_job(job: &RunnerJob) -> RunnerJobResult {
+    let reported = job.result.clone().unwrap_or(RunnerJobResult {
+        success: false,
+        output: String::new(),
+        exit_code: None,
+        error_message: None,
+    });
+    let success = job.status == RunnerJobStatus::Completed;
+    let error_message = (!success).then(|| {
+        reported
+            .error_message
+            .filter(|message| !message.is_empty())
+            .unwrap_or_else(|| match reported.exit_code {
+                Some(code) => format!("Exit code {code}"),
+                None => format!("Step ended with status {:?}", job.status),
+            })
+    });
+    RunnerJobResult {
+        success,
+        output: truncate_step_output(&reported.output),
+        exit_code: reported.exit_code,
+        error_message,
+    }
+}
+
+/// Longest failure reason a run keeps, in UTF-16 units: Node's
+/// `ColumnLength.LongText`, the failure reason column's varchar(500).
+const FAILURE_REASON_MAX_UTF16_UNITS: usize = 500;
+
+/// Node's `truncateLongText` (TruncateColumnValue.ts): at most 500 UTF-16
+/// units, a character the cut would split in two left out whole.
+fn truncate_long_text(text: &str) -> String {
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= FAILURE_REASON_MAX_UTF16_UNITS
+        })
+        .collect()
+}
+
+/// Why a run failed, as Node's markExecutionFailed says it: the first step
+/// that failed and was not allowed to, and its error; `None` when there is
+/// no such step.
+fn failure_reason(exec: &RunbookExecution) -> Option<String> {
+    exec.step_executions
+        .iter()
+        .find(|state| {
+            state.status == RunbookStepExecutionStatus::Failed && !state.step.continue_on_error
+        })
+        .map(|state| {
+            truncate_long_text(&format!(
+                "Step \"{}\" failed: {}",
+                state.step.name,
+                state.error_message.as_deref().unwrap_or("unknown error")
+            ))
+        })
+}
+
 fn substitute_json_strings(val: &mut Value, needle: &str, replacement: &str) {
     match val {
         Value::String(s) => {
@@ -1890,4 +2233,12 @@ fn substitute_json_strings(val: &mut Value, needle: &str, replacement: &str) {
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
+}
+
+/// Node's `RunnerJobService.toStorableText`: a NUL a Runner reports (a
+/// rotated log, a binary a script wrote) becomes U+FFFD, for every origin,
+/// before anything else reads the text. Node's other unstorable character,
+/// a lone surrogate, cannot be in a Rust string.
+fn storable_text(text: &str) -> String {
+    text.replace('\0', "\u{FFFD}")
 }

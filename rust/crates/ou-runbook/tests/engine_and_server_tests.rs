@@ -98,6 +98,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
             webhook_max_active_runs: 2,
             wrong_key_max_attempts: 3,
             wrong_key_lockout_secs: 60,
+            ..ServerSecurityConfig::default()
         },
     ));
     let app = build_router(state.clone());
@@ -312,6 +313,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
     let auth_hdrs = [
         ("x-user-id", uid_str.as_str()),
         ("x-project-id", pid_str.as_str()),
+        ("x-permissions", "runbook:execute,runbook:manage-webhook"),
     ];
     let (st_sec, hdrs_sec, body_sec) = send_req(
         &app,
@@ -328,7 +330,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
-    assert_eq!(body_sec["webhookSecretKey"], secret);
+    assert_eq!(body_sec["secretKey"], secret);
 
     let (st_reset, hdrs_reset, body_reset) = send_req(
         &app,
@@ -345,7 +347,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
-    let new_secret = body_reset["webhookSecretKey"]
+    let new_secret = body_reset["secretKey"]
         .as_str()
         .ok_or("new secret")?
         .to_string();
@@ -362,7 +364,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
     .await?;
     assert_eq!(st_old, StatusCode::NOT_FOUND);
 
-    // Missing permission -> 403
+    // Missing permission -> 422
     let (st_no_perm, _, _) = send_req(
         &app,
         Method::POST,
@@ -375,7 +377,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
         Vec::new(),
     )
     .await?;
-    assert_eq!(st_no_perm, StatusCode::FORBIDDEN);
+    assert_eq!(st_no_perm, StatusCode::UNPROCESSABLE_ENTITY);
     Ok(())
 }
 
@@ -474,6 +476,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let op_hdrs = [
         ("x-user-id", uid_s.as_str()),
         ("x-project-id", pid_s.as_str()),
+        ("x-permissions", "runbook:execute,runbook:manage-webhook"),
         ("content-type", "application/json"),
     ];
     let (st_foreign, _, _) = send_req(
@@ -484,7 +487,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         serde_json::to_vec(&json!({ "incidentId": inc_foreign.to_string() }))?,
     )
     .await?;
-    assert_eq!(st_foreign, StatusCode::FORBIDDEN);
+    assert_eq!(st_foreign, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Valid operator start with same-project linked incident succeeds!
     let (st_start, _, body_start) = send_req(
@@ -514,17 +517,6 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         RunbookStepExecutionStatus::WaitingForManualStep
     );
     let paused_version = exec.version;
-
-    // Optimistic CAS: wrong version returns 409 Conflict!
-    let (st_cas, _, _) = send_req(
-        &app,
-        Method::POST,
-        &format!("/runbook/execution/{exec_id}/step/manual/complete"),
-        &op_hdrs,
-        serde_json::to_vec(&json!({ "version": paused_version + 99 }))?,
-    )
-    .await?;
-    assert_eq!(st_cas, StatusCode::CONFLICT);
 
     // Queue dispatch failure -> 503 AND rolls back execution status & version atomically!
     queue.fail_next_enqueue("postgres queue unavailable");
@@ -634,14 +626,13 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         .unwrap_or("");
     assert!(!bash_out.contains("super-ephemeral-secret-999"));
     assert!(!bash_out.contains("runner-key-secret-value-12345"));
-    assert!(bash_out.contains("[redacted:secret]"));
-    assert!(bash_out.contains("[redacted:runner-key]"));
+    assert_eq!(bash_out, "leaked [REDACTED] and [REDACTED]");
 
     // Verify SSRF blocks private/metadata URL on default policy!
     let strict_worker = DefaultWorkerStepExecutor::default();
     let mut bad_http = make_step("ssrf", RunbookStepType::HttpRequest);
     bad_http.payload = json!({ "url": "http://169.254.169.254/latest/meta-data/" });
-    assert!(strict_worker.execute_http_step(&bad_http).await.is_err());
+    assert!(!strict_worker.execute_http_step(&bad_http).await.success);
 
     // Claim timeout expiry & Recovery Sweepers (all 4 crons)
     let sched_summary = engine.sweep_start_scheduled_runs(t0).await;
@@ -658,6 +649,8 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let mut park_step = make_step("p1", RunbookStepType::Bash);
     park_step.runner_id = Some(runner_id);
     park_step.claim_timeout_ms = Some(2_000);
+    // A step with no script is done without a job (Node's isNoOp).
+    park_step.script = "sleep 60".to_string();
     engine.upsert_runbook(Runbook {
         id: rb_park_id,
         project_id,
@@ -908,7 +901,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         )
         .await?;
         if attempt == 0 {
-            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            assert_eq!(st, StatusCode::BAD_REQUEST);
         } else {
             assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
             assert!(hdrs.contains_key(header::RETRY_AFTER));
@@ -948,14 +941,18 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "ingest-key-valid-123"),
+            ("x-oneuptime-ingestion-key", "ingest-key-valid-123"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "eks-prod", "agentVersion": "18.7.0" }))?,
     )
     .await?;
     assert_eq!(st_reg1, StatusCode::OK);
-    let k8s_runner_id = Uuid::parse_str(reg1["agentId"].as_str().ok_or("id")?)?;
-    let k8s_runner_key = reg1["agentKey"].as_str().ok_or("key")?.to_string();
+    let k8s_runner_id = Uuid::parse_str(reg1["runnerId"].as_str().ok_or("id")?)?;
+    let k8s_runner_key = reg1["runnerKey"].as_str().ok_or("key")?.to_string();
+    // Registered to run AI commands only; an operator lets it run runbooks.
+    let mut k8s_runner = state.get_runner(k8s_runner_id).ok_or("k8s runner")?;
+    k8s_runner.capabilities.can_run_runbooks = true;
+    state.upsert_runner(k8s_runner);
 
     let (st_reg_dup, hdrs_dup, dup_body) = send_req(
         &app,
@@ -963,7 +960,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "ingest-key-valid-123"),
+            ("x-oneuptime-ingestion-key", "ingest-key-valid-123"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "eks-prod" }))?,
     )
@@ -1191,7 +1188,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "ingest-key-valid-123"),
+            ("x-oneuptime-ingestion-key", "ingest-key-valid-123"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "eks-prod" }))?,
     )
@@ -1285,7 +1282,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         "/resource-ai-agent-ingest/register",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "ingest-key-valid-123"),
+            ("x-oneuptime-ingestion-key", "ingest-key-valid-123"),
         ],
         serde_json::to_vec(&json!({
             "resourceType": "Docker",
@@ -1734,7 +1731,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     let pid_s = project_id.to_string();
     let other_pid_s = other_project_id.to_string();
 
-    // Missing auth headers -> 401; missing permission -> 403; bad UUID -> 400; huge body -> 413; bad JSON -> 400
+    // Missing auth headers -> 401; missing project -> 400; missing permission -> 422; bad UUID -> 400; huge body -> 413; bad JSON -> 400
     assert_eq!(
         send_req(
             &app,
@@ -1757,7 +1754,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_req(
@@ -1773,14 +1770,18 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
         send_req(
             &app,
             Method::POST,
             "/runbook/run/not-a-uuid",
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1792,7 +1793,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/run/{rb_cont}"),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             vec![b'x'; RUNBOOK_INPUTS_MAX_BYTES + 1]
         )
         .await?
@@ -1804,7 +1809,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/run/{rb_cont}"),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             b"{bad json".to_vec()
         )
         .await?
@@ -1835,7 +1844,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/execution/{}/cancel", cancel_start.id),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1847,19 +1860,27 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             &format!("/runbook/execution/{}/cancel", cancel_start.id),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
         .0,
-        StatusCode::CONFLICT
+        StatusCode::OK
     );
     assert_eq!(
         send_req(
             &app,
             Method::POST,
             "/runbook/execution/bad-uuid/cancel",
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1867,25 +1888,33 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         StatusCode::BAD_REQUEST
     );
 
-    // Webhook secret read/reset foreign project -> 403, missing -> 404, bad UUID -> 400
+    // Webhook secret read/reset foreign project, missing and bad UUID -> 404
     assert_eq!(
         send_req(
             &app,
             Method::POST,
             &format!("/runbook/webhook-secret/{rb_cont}"),
-            &[("x-user-id", &uid_s), ("x-project-id", &other_pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &other_pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         send_req(
             &app,
             Method::POST,
             &format!("/runbook/webhook-secret/{}", Uuid::new_v4()),
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
@@ -1897,12 +1926,16 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             &app,
             Method::POST,
             "/runbook/webhook-secret/bad/reset",
-            &[("x-user-id", &uid_s), ("x-project-id", &pid_s)],
+            &[
+                ("x-user-id", &uid_s),
+                ("x-project-id", &pid_s),
+                ("x-permissions", "runbook:execute,runbook:manage-webhook")
+            ],
             Vec::new()
         )
         .await?
         .0,
-        StatusCode::BAD_REQUEST
+        StatusCode::NOT_FOUND
     );
 
     // Runner feature gate refusals: missing `kubectl-script`, missing `ssh-host-key`, missing `mcp-proxy`
@@ -1966,7 +1999,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         assert!(body["job"].is_null());
     }
 
-    // Runner missing/bad credentials -> 401
+    // Runner missing/bad credentials -> 400
     assert_eq!(
         send_req(
             &app,
@@ -1977,7 +2010,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_req(
@@ -1989,7 +2022,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::BAD_REQUEST
     );
     // Global runner asking ONLY for AiRemediation -> empty allowed_origins -> `{ job: null }`
     let (st_empty, _, empty_body) = send_req(
@@ -2027,7 +2060,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             "/runner-ingest/register-kubernetes-agent",
             &[
                 ("content-type", "application/json"),
-                ("x-telemetry-ingest-key", "tk-edge"),
+                ("x-oneuptime-ingestion-key", "tk-edge"),
             ],
             b"{}".to_vec()
         )
@@ -2041,19 +2074,19 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "tk-edge"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "c-rot" }))?,
     )
     .await?;
-    let first_key = reg_a["agentKey"].as_str().ok_or("key")?.to_string();
+    let first_key = reg_a["runnerKey"].as_str().ok_or("key")?.to_string();
     let (st_rot, _, reg_b) = send_req(
         &app,
         Method::POST,
         "/runner-ingest/register-kubernetes-agent",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "tk-edge"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
         ],
         serde_json::to_vec(&json!({
             "clusterName": "c-rot",
@@ -2062,7 +2095,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     )
     .await?;
     assert_eq!(st_rot, StatusCode::OK);
-    assert_ne!(reg_b["agentKey"].as_str(), Some(first_key.as_str()));
+    assert_ne!(reg_b["runnerKey"].as_str(), Some(first_key.as_str()));
 
     // Kubernetes AI agent & Resource AI agent error branches (duplicate live 403, missing fields 400, getters)
     let (_, _, kai_a) = send_req(
@@ -2071,7 +2104,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         "/kubernetes-ai-agent-ingest/register",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "tk-edge"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
         ],
         serde_json::to_vec(&json!({ "clusterName": "c-kai" }))?,
     )
@@ -2085,7 +2118,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             "/kubernetes-ai-agent-ingest/register",
             &[
                 ("content-type", "application/json"),
-                ("x-telemetry-ingest-key", "tk-edge"),
+                ("x-oneuptime-ingestion-key", "tk-edge"),
             ],
             serde_json::to_vec(&json!({ "clusterName": "c-kai" }))?,
         )
@@ -2100,7 +2133,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             "/resource-ai-agent-ingest/register",
             &[
                 ("content-type", "application/json"),
-                ("x-telemetry-ingest-key", "tk-edge"),
+                ("x-oneuptime-ingestion-key", "tk-edge"),
             ],
             serde_json::to_vec(&json!({ "resourceType": "Host" }))?,
         )
@@ -2114,7 +2147,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         "/resource-ai-agent-ingest/register",
         &[
             ("content-type", "application/json"),
-            ("x-telemetry-ingest-key", "tk-edge"),
+            ("x-oneuptime-ingestion-key", "tk-edge"),
         ],
         serde_json::to_vec(&json!({
             "resourceType": "Host",
