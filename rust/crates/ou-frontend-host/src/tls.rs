@@ -1289,11 +1289,31 @@ pub fn normalize_hostname(host: &str) -> String {
     }
 }
 
+/// Whether `text` has a BEGIN line naming a private key in capitals, digits and spaces, as
+/// `HostCertificate.js`'s PEM_PRIVATE_KEY finds one.
+fn has_private_key_begin_line(text: &str) -> bool {
+    text.match_indices("-----BEGIN ").any(|(at, begin)| {
+        let after = &text[at + begin.len()..];
+        let name = after
+            .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' '))
+            .unwrap_or(after.len());
+        after[..name].ends_with("PRIVATE KEY") && after[name..].starts_with("-----")
+    })
+}
+
+/// The private key a PEM text holds, or the finding that says why there is none, as
+/// `HostCertificate.js` finds it: a passphrase before anything else, no key without a BEGIN
+/// line naming one, and a key that cannot be read for the rest. A key of a kind this
+/// ingress cannot sign with (DSA) is unreadable, where `HostCertificate.js` reads it and
+/// finds it is not the certificate's: this ingress could not serve it either way.
 fn parse_private_key_pem(key_pem: &str) -> Result<PrivateKeyDer<'static>, &'static str> {
     if key_pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
         || key_pem.contains("Proc-Type: 4,ENCRYPTED")
     {
         return Err("own-certificate-key-passphrase");
+    }
+    if !has_private_key_begin_line(key_pem) {
+        return Err("own-certificate-no-key");
     }
     let blocks = parse_pem_blocks(key_pem);
     for (label, decoded) in blocks {
@@ -1310,7 +1330,8 @@ fn parse_private_key_pem(key_pem: &str) -> Result<PrivateKeyDer<'static>, &'stat
             _ => Err("own-certificate-key-unreadable"),
         };
     }
-    Err("own-certificate-no-key")
+    // A BEGIN line without a block to it: cut short, or ended for another kind of key.
+    Err("own-certificate-key-unreadable")
 }
 
 /// Compiles a PEM certificate chain and private key into a verified `Arc<CertifiedKey>`.

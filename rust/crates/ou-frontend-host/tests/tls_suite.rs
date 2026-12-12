@@ -876,3 +876,52 @@ fn a_certificate_block_is_what_host_certificate_js_finds() -> TestResult {
     assert_eq!(check(&overlapping), ["own-certificate-valid"]);
     Ok(())
 }
+
+/// HostCertificate.js finds no key only in a file without a BEGIN line naming a private
+/// key in capitals (PEM_PRIVATE_KEY); a file with one holds a key, and one OpenSSL cannot
+/// read (cut short before its END line, in no base64) is unreadable.
+#[test]
+fn a_key_file_with_a_begin_line_holds_a_key_that_may_be_unreadable() -> TestResult {
+    let now = Utc::now();
+    let good = pair_for_days(now, 90)?;
+    let check = |key: &str| {
+        let validation =
+            validate_own_cert_pem(&good.certificate_pem, key, HOST, "cert.pem", "key.pem", now);
+        findings_of(&validation)
+            .into_iter()
+            .map(|(id, _, message)| (id.to_string(), message.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let unreadable = vec![(
+        "own-certificate-key-unreadable".to_string(),
+        "key.pem (SSL_CERTIFICATE_KEY_FILE) cannot be read as a private key.".to_string(),
+    )];
+    let no_key = vec![(
+        "own-certificate-no-key".to_string(),
+        "key.pem (SSL_CERTIFICATE_KEY_FILE) holds no private key in PEM form (-----BEGIN PRIVATE KEY-----).".to_string(),
+    )];
+
+    let cut_short = good
+        .private_key_pem
+        .replace("-----END PRIVATE KEY-----\n", "");
+    assert_eq!(check(&cut_short), unreadable);
+    let ends_elsewhere = good
+        .private_key_pem
+        .replace("-----END PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----");
+    assert_eq!(check(&ends_elsewhere), unreadable);
+    assert_eq!(
+        check("-----BEGIN PRIVATE KEY-----\nnot base64!\n-----END PRIVATE KEY-----\n"),
+        unreadable
+    );
+    assert_eq!(
+        check("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n"),
+        unreadable
+    );
+    // A BEGIN line in other letters names no private key HostCertificate.js finds.
+    assert_eq!(
+        check("-----BEGIN Private Key-----\nAAAA\n-----END Private Key-----\n"),
+        no_key
+    );
+    assert_eq!(check(&good.certificate_pem), no_key);
+    Ok(())
+}
