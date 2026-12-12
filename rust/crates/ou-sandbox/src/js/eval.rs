@@ -29,6 +29,10 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use url::Url;
 
+/// What `oneuptime.getTotpCode` fails with in a run given no TOTP provider
+/// (`VMRunner`'s `NO_TOTP_CODES_MESSAGE`).
+pub const NO_TOTP_CODES_MESSAGE: &str = "oneuptime.getTotpCode works only in a monitor's script, where the monitor's one-time code (TOTP) secrets are.";
+
 /// Maximum call stack recursion depth.
 pub const MAX_RECURSION_DEPTH: usize = 128;
 
@@ -1481,8 +1485,16 @@ impl Evaluator {
                     Ok(JsValue::Undefined)
                 }
                 "getTotpCode" => {
-                    let secret = args.first().map(JsValue::to_js_string).unwrap_or_default();
-                    let code = self.host.totp_provider.get_code(&secret)?;
+                    // As in VMRunner, a name that is not a string is asked for
+                    // as "", and a run without the monitor's secrets fails.
+                    let name = match args.first() {
+                        Some(JsValue::String(name)) => name.as_str(),
+                        _ => "",
+                    };
+                    let provider = self.host.totp_provider.as_ref().ok_or_else(|| {
+                        SandboxError::RuntimeError(NO_TOTP_CODES_MESSAGE.to_string())
+                    })?;
+                    let code = provider.get_code(name)?;
                     Ok(JsValue::string(code))
                 }
                 _ => Err(SandboxError::RuntimeError(format!(

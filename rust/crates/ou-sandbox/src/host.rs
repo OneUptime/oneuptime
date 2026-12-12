@@ -1,7 +1,7 @@
 //! Per-execution host runtime state: console logs, metrics, memory accounting,
 //! instruction fuel metering, wall-clock deadline, and timer lifecycle management.
 
-use crate::crypto_host::{DefaultTotpProvider, TotpProvider};
+use crate::crypto_host::TotpProvider;
 use crate::error::SandboxError;
 use crate::http_bridge::{HttpBridge, HttpBudgetTracker, PinnedHttpBridge};
 use ou_http_kit::SsrfPolicy;
@@ -344,7 +344,9 @@ pub struct HostRuntime {
     /// SSRF-guarded HTTP transport implementation.
     pub http_bridge: Arc<dyn HttpBridge>,
     /// RFC 6238 TOTP provider.
-    pub totp_provider: Arc<dyn TotpProvider>,
+    /// The monitor's one-time code (TOTP) secrets, behind
+    /// `oneuptime.getTotpCode(name)`; `None` outside a monitor's script.
+    pub totp_provider: Option<Arc<dyn TotpProvider>>,
     /// Concurrent timer tracker (`100` cap).
     pub timers: Arc<TimerManager>,
 }
@@ -372,7 +374,7 @@ impl HostRuntime {
             http_budget: Arc::new(HttpBudgetTracker::default()),
             http_bridge: http_bridge
                 .unwrap_or_else(|| Arc::new(PinnedHttpBridge::new(http_policy))),
-            totp_provider: totp_provider.unwrap_or_else(|| Arc::new(DefaultTotpProvider)),
+            totp_provider,
             timers: Arc::new(TimerManager::default()),
         }
     }

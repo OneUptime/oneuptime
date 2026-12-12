@@ -1,8 +1,12 @@
 //! `oneuptime.captureMetric`, `oneuptime.getTotpCode` and `crypto.randomBytes`
 //! behave as `VMRunner`'s.
 
-use ou_sandbox::{CapturedMetric, SandboxOptions, SandboxResult, SandboxRunner};
+use ou_sandbox::{
+    CapturedMetric, DefaultTotpProvider, SandboxError, SandboxOptions, SandboxResult,
+    SandboxRunner, TotpProvider,
+};
 use serde_json::{json, Map};
+use std::sync::Arc;
 
 async fn run(code: &str, options: SandboxOptions) -> SandboxResult {
     SandboxRunner::new().run_code(code, options).await
@@ -42,6 +46,71 @@ async fn capture_metric_ignores_what_vmrunner_ignores() {
             },
         ]
     );
+}
+
+#[derive(Debug)]
+struct NamedSecrets;
+
+impl TotpProvider for NamedSecrets {
+    fn get_code(&self, name: &str) -> Result<String, SandboxError> {
+        match name {
+            "LoginCode" => Ok("123456".to_string()),
+            other => Err(SandboxError::RuntimeError(format!(
+                "This monitor has no one-time code secret named \"{other}\"."
+            ))),
+        }
+    }
+}
+
+#[tokio::test]
+async fn get_totp_code_needs_the_monitors_secrets() {
+    // VMRunnerTotpCodes.test.ts, "says it is a monitor script's in a script
+    // that has no monitor". The code used to be made from the name itself, as
+    // if it were a secret.
+    let no_monitor = run(
+        "return await oneuptime.getTotpCode('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');",
+        SandboxOptions::default(),
+    )
+    .await;
+    assert_eq!(
+        no_monitor.script_error.as_deref(),
+        Some("oneuptime.getTotpCode works only in a monitor's script, where the monitor's one-time code (TOTP) secrets are.")
+    );
+
+    let with_secrets = || SandboxOptions {
+        totp_provider: Some(Arc::new(NamedSecrets)),
+        ..SandboxOptions::default()
+    };
+    let known = run(
+        "return await oneuptime.getTotpCode('LoginCode');",
+        with_secrets(),
+    )
+    .await;
+    assert_eq!(known.script_error, None);
+    assert_eq!(known.return_value, json!("123456"));
+
+    // A name that is not a string reaches the provider as "", as in VMRunner.
+    let not_a_name = run("return await oneuptime.getTotpCode(42);", with_secrets()).await;
+    assert_eq!(
+        not_a_name.script_error.as_deref(),
+        Some("This monitor has no one-time code secret named \"\".")
+    );
+
+    // A caller can still choose the RFC 6238 provider that reads the name as
+    // a Base32 secret.
+    let rfc6238 = run(
+        "return oneuptime.getTotpCode('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');",
+        SandboxOptions {
+            totp_provider: Some(Arc::new(DefaultTotpProvider)),
+            ..SandboxOptions::default()
+        },
+    )
+    .await;
+    assert_eq!(rfc6238.script_error, None);
+    assert!(rfc6238
+        .return_value
+        .as_str()
+        .is_some_and(|code| code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())));
 }
 
 #[tokio::test]

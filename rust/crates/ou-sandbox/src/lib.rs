@@ -26,7 +26,7 @@ pub use http_bridge::{
     SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
     MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };
-pub use js::eval::MAX_RECURSION_DEPTH;
+pub use js::eval::{MAX_RECURSION_DEPTH, NO_TOTP_CODES_MESSAGE};
 
 use async_trait::async_trait;
 use ou_http_kit::SsrfPolicy;
@@ -63,7 +63,9 @@ pub struct SandboxOptions {
     pub http_policy: SsrfPolicy,
     /// Optional custom `HttpBridge` overriding the default `PinnedHttpBridge`.
     pub http_bridge: Option<Arc<dyn HttpBridge>>,
-    /// Optional custom `TotpProvider` overriding `DefaultTotpProvider`.
+    /// The monitor's one-time code (TOTP) secrets, behind
+    /// `oneuptime.getTotpCode(name)`. Without them `getTotpCode` fails, as in
+    /// `VMRunner`, saying it works only in a monitor's script.
     pub totp_provider: Option<Arc<dyn TotpProvider>>,
 }
 

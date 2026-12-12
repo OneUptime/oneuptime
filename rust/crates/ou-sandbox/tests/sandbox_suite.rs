@@ -12,13 +12,13 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{
     compute_hash, compute_hmac, generate_totp_code, random_bytes, random_int, random_uuid,
     resolve_effective_request_url, sanitize_error_message, validate_and_strip_config,
-    BoundedJsDriver, DigestEncoding, DnsLookup, HashAlgorithm, HttpBridge, HttpBridgeRequest,
-    HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge, SandboxError, SandboxOptions,
-    SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider, MAX_CAPTURED_METRICS,
-    MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES,
-    MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES, MAX_MEMORY_LIMIT_BYTES,
-    MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES, MAX_SCRIPT_ERROR_MESSAGE_LEN,
-    MIN_MEMORY_LIMIT_BYTES,
+    BoundedJsDriver, DefaultTotpProvider, DigestEncoding, DnsLookup, HashAlgorithm, HttpBridge,
+    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, PinnedHttpBridge, SandboxError,
+    SandboxOptions, SandboxResult, SandboxRunner, ScriptEngineDriver, TotpProvider,
+    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
+    MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
+    MAX_MEMORY_LIMIT_BYTES, MAX_PENDING_HTTP_REQUESTS, MAX_RANDOM_BYTES,
+    MAX_SCRIPT_ERROR_MESSAGE_LEN, MIN_MEMORY_LIMIT_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -598,7 +598,10 @@ async fn sandbox_crypto_helpers_and_rfc6238_totp() -> Result<(), Box<dyn std::er
                 totpLen: totp.length,
             };
             "#,
-            SandboxOptions::default(),
+            SandboxOptions {
+                totp_provider: Some(Arc::new(DefaultTotpProvider)),
+                ..SandboxOptions::default()
+            },
         )
         .await;
     assert_eq!(res.script_error, None);
