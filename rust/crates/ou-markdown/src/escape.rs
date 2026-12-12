@@ -318,32 +318,23 @@ fn collapse_line_break_runs(value: &str) -> String {
     out
 }
 
-/// Inserts [`WORD_JOINER`] after every `<` that is followed by a character
-/// other than whitespace or [`WORD_JOINER`].
+/// Inserts [`WORD_JOINER`] after every `<` that is not followed by whitespace
+/// or [`WORD_JOINER`] - a `<` that ends the text included - as Node's
+/// `/<(?![\s\u2060])/g` does (`MarkdownEscape.ts`, `FeedMarkdown.ts`).
 fn break_open_angle_brackets(value: &str) -> String {
-    let mut out = String::new();
-    let mut pending = 0;
-    let mut iter = value.char_indices().peekable();
+    let mut out = String::with_capacity(value.len() + 16);
+    let mut chars = value.chars().peekable();
 
-    while let Some((idx, ch)) = iter.next() {
-        if ch == '<' {
-            if let Some(&(_, next_ch)) = iter.peek() {
-                if !next_ch.is_whitespace() && next_ch != WORD_JOINER {
-                    if out.is_empty() {
-                        out.reserve(value.len() + 16);
-                    }
-                    out.push_str(&value[pending..=idx]);
-                    out.push(WORD_JOINER);
-                    pending = idx + 1;
-                }
-            }
+    while let Some(ch) = chars.next() {
+        out.push(ch);
+        let is_left_alone = chars
+            .peek()
+            .is_some_and(|&next| next.is_whitespace() || next == WORD_JOINER);
+        if ch == '<' && !is_left_alone {
+            out.push(WORD_JOINER);
         }
     }
 
-    if pending == 0 {
-        return value.to_owned();
-    }
-    out.push_str(&value[pending..]);
     out
 }
 
