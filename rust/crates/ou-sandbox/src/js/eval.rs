@@ -2256,18 +2256,19 @@ impl Evaluator {
                 JsValue::string(s.repeat(count))
             }
             "slice" | "substring" => {
-                let chars: Vec<char> = s.chars().collect();
-                let (start, end) = slice_bounds(chars.len(), &args, method == "slice");
+                // The bounds are found by walking the string, not by copying
+                // its characters out (four bytes each, untracked).
+                let (start, end) = slice_bounds(s.chars().count(), &args, method == "slice");
                 // `substring` takes its bounds either way round.
                 let (start, end) = if method == "substring" && start > end {
                     (end, start)
                 } else {
                     (start, end)
                 };
-                let out: String = if start < end {
-                    chars[start..end].iter().collect()
+                let out = if start < end {
+                    &s[byte_at(s, start)..byte_at(s, end)]
                 } else {
-                    String::new()
+                    ""
                 };
                 JsValue::string(out)
             }
