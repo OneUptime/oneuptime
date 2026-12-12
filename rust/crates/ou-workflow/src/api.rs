@@ -17,7 +17,7 @@ use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, OriginalUri, Path, RawQuery, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -255,12 +255,7 @@ fn node_header_value(headers: &HeaderMap, name: &str) -> Option<Value> {
 /// A request header as Node's `WebhookVerification` reads one: its text, trimmed, and
 /// nothing for a header Node holds as a list.
 fn node_header_text(headers: &HeaderMap, name: &str) -> Option<String> {
-    Some(
-        node_header_value(headers, name)?
-            .as_str()?
-            .trim()
-            .to_string(),
-    )
+    node_header_value(headers, name).and_then(|value| Some(value.as_str()?.trim().to_string()))
 }
 
 /// The request's headers as Node's `req.headers` holds them (see [`node_header_value`]),
@@ -269,17 +264,12 @@ fn node_header_text(headers: &HeaderMap, name: &str) -> Option<String> {
 /// requests can never pass internal service credentials into workflow runs.
 pub fn strip_cluster_key_headers(headers: &HeaderMap) -> Map<String, Value> {
     let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
-    let mut out = Map::new();
-    for name in headers.keys() {
-        let name = name.as_str();
-        if name == CLUSTER_KEY_HEADER || name == prefixed {
-            continue;
-        }
-        if let Some(value) = node_header_value(headers, name) {
-            out.insert(name.to_string(), value);
-        }
-    }
-    out
+    headers
+        .keys()
+        .map(|name| name.as_str())
+        .filter(|name| *name != CLUSTER_KEY_HEADER && *name != prefixed)
+        .filter_map(|name| Some((name.to_string(), node_header_value(headers, name)?)))
+        .collect()
 }
 
 /// `CLUSTER_KEY_IN_URL_MESSAGE` (Server/Middleware/ClusterKeyAuthorization.ts).
@@ -1300,84 +1290,61 @@ pub fn recognize_webhook_handshake(
     body: &Value,
 ) -> Option<WebhookHandshakeAnswer> {
     match *method {
-        Method::POST => {
-            // 1. Azure Event Grid SubscriptionValidation
-            if node_header_text(headers, "aeg-event-type").as_deref()
-                == Some("SubscriptionValidation")
-            {
-                if let Some(arr) = body.as_array() {
-                    if arr.len() == 1 {
-                        let ev = &arr[0];
-                        if ev.get("eventType").and_then(Value::as_str)
-                            == Some("Microsoft.EventGrid.SubscriptionValidationEvent")
-                        {
-                            if let Some(code) = ev
-                                .get("data")
-                                .and_then(|d| d.get("validationCode"))
-                                .and_then(Value::as_str)
-                            {
-                                if is_opaque_verification_token(code) {
-                                    return Some(WebhookHandshakeAnswer::Json(
-                                        json!({ "validationResponse": code }),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. Slack Events API url_verification
-            if let Some(obj) = body.as_object() {
-                if obj.get("type").and_then(Value::as_str) == Some("url_verification") {
-                    if let Some(challenge) = obj.get("challenge").and_then(Value::as_str) {
-                        if is_opaque_verification_token(challenge) {
-                            return Some(WebhookHandshakeAnswer::Json(
-                                json!({ "challenge": challenge }),
-                            ));
-                        }
-                    }
-                }
-            }
-
-            // 3. Microsoft Graph ?validationToken=... with a body the parsers left empty.
-            // One value: a repeated parameter is read as a list, and is no token.
-            if is_empty_parsed_body(body) {
-                if let Some(token) = query.get("validationToken").and_then(Value::as_str) {
-                    if is_text_verification_token(token) {
-                        return Some(WebhookHandshakeAnswer::Text(token.to_string()));
-                    }
-                }
-            }
-            None
-        }
+        Method::POST => event_grid_validation(headers, body)
+            .or_else(|| slack_url_verification(body))
+            .or_else(|| graph_validation(query, body)),
         Method::GET => {
             // 4. Okta event hook verification
             let challenge = node_header_text(headers, "x-okta-verification-challenge")?;
-            if is_opaque_verification_token(&challenge) {
-                Some(WebhookHandshakeAnswer::Json(
-                    json!({ "verification": challenge }),
-                ))
-            } else {
-                None
-            }
+            is_opaque_verification_token(&challenge)
+                .then(|| WebhookHandshakeAnswer::Json(json!({ "verification": challenge })))
         }
         Method::OPTIONS => {
             // 5. CloudEvents webhook abuse protection (must NOT be a CORS preflight)
-            if node_header_text(headers, "access-control-request-method").is_some() {
-                return None;
-            }
-            let origin = node_header_text(headers, "webhook-request-origin")?;
-            if is_valid_hostname(&origin) {
-                Some(WebhookHandshakeAnswer::CloudEvents {
-                    allowed_origin: origin,
-                })
-            } else {
-                None
-            }
+            let preflight = node_header_text(headers, "access-control-request-method").is_some();
+            let origin =
+                node_header_text(headers, "webhook-request-origin").filter(|_| !preflight)?;
+            is_valid_hostname(&origin).then_some(WebhookHandshakeAnswer::CloudEvents {
+                allowed_origin: origin,
+            })
         }
         _ => None,
     }
+}
+
+/// Azure Event Grid's SubscriptionValidation (the first handshake): one event, carrying its
+/// validation code.
+fn event_grid_validation(headers: &HeaderMap, body: &Value) -> Option<WebhookHandshakeAnswer> {
+    let kind = node_header_text(headers, "aeg-event-type")?;
+    let [event] = body.as_array()?.as_slice() else {
+        return None;
+    };
+    let is_validation = kind == "SubscriptionValidation"
+        && event.get("eventType").and_then(Value::as_str)
+            == Some("Microsoft.EventGrid.SubscriptionValidationEvent");
+    let code = event
+        .get("data")?
+        .get("validationCode")?
+        .as_str()
+        .filter(|_| is_validation)?;
+    is_opaque_verification_token(code)
+        .then(|| WebhookHandshakeAnswer::Json(json!({ "validationResponse": code })))
+}
+
+/// The Slack Events API's url_verification (the second handshake).
+fn slack_url_verification(body: &Value) -> Option<WebhookHandshakeAnswer> {
+    let challenge = body.get("challenge")?.as_str()?;
+    let is_verification = body.get("type").and_then(Value::as_str) == Some("url_verification");
+    (is_verification && is_opaque_verification_token(challenge))
+        .then(|| WebhookHandshakeAnswer::Json(json!({ "challenge": challenge })))
+}
+
+/// Microsoft Graph's `?validationToken=...` (the third handshake), with a body the parsers
+/// left empty. One value: a repeated parameter is read as a list, and is no token.
+fn graph_validation(query: &Map<String, Value>, body: &Value) -> Option<WebhookHandshakeAnswer> {
+    let token = query.get("validationToken")?.as_str()?;
+    (is_empty_parsed_body(body) && is_text_verification_token(token))
+        .then(|| WebhookHandshakeAnswer::Text(token.to_string()))
 }
 
 fn is_opaque_verification_token(s: &str) -> bool {
@@ -1742,9 +1709,10 @@ fn build_handshake_response(answer: WebhookHandshakeAnswer) -> Response {
             .into_response(),
         WebhookHandshakeAnswer::CloudEvents { allowed_origin } => {
             let mut r = StatusCode::OK.into_response();
-            if let Ok(v) = HeaderValue::from_str(&allowed_origin) {
-                r.headers_mut().insert("webhook-allowed-origin", v);
-            }
+            let origin = HeaderValue::from_str(&allowed_origin).ok();
+            r.headers_mut().extend(
+                origin.map(|origin| (HeaderName::from_static("webhook-allowed-origin"), origin)),
+            );
             r.headers_mut()
                 .insert("webhook-allowed-rate", HeaderValue::from_static("*"));
             r.headers_mut().insert(
@@ -2373,5 +2341,50 @@ fn js_object_keys(value: &Value) -> Vec<String> {
             .map(|at| at.to_string())
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Response.sendErrorResponse answers each exception with its ExceptionCode.
+    #[test]
+    fn store_and_queue_refusals_are_answered_with_nodes_statuses() {
+        let cases = [
+            (WorkflowError::BadData("a".into()), StatusCode::BAD_REQUEST),
+            (
+                WorkflowError::CyclicWorkflow("a".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                WorkflowError::PrivateRecordRefused("a".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                WorkflowError::NotAuthorized("a".into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (WorkflowError::NotFound("a".into()), StatusCode::NOT_FOUND),
+            (
+                WorkflowError::Timeout("a".into()),
+                StatusCode::REQUEST_TIMEOUT,
+            ),
+            (
+                WorkflowError::PayloadTooLarge("a".into()),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                WorkflowError::ServiceUnavailable("a".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                WorkflowError::Internal("a".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (error, status) in cases {
+            assert_eq!(error_answer(error).status(), status);
+        }
     }
 }

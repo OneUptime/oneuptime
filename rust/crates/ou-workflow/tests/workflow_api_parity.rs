@@ -257,7 +257,7 @@ async fn webhook_reads_its_query_as_express_does() -> TestResult {
     f.store.upsert_workflow(make_wf("wh", "webhook"));
 
     let mut query = "a=1&a=2&b&%61x=1&c=%ZZ&d=x+y&e=caf%C3%A9&f=%E4&=z&g=1]=2".to_string();
-    for i in 0..21 {
+    for i in 0..23 {
         query.push_str(&format!("&h={i}"));
     }
     let answer = send(
@@ -268,7 +268,7 @@ async fn webhook_reads_its_query_as_express_does() -> TestResult {
     assert_eq!(answer.status, StatusCode::OK);
     let job = f.queue.pop_front().ok_or("no run was queued")?;
     let mut h = Map::new();
-    for i in 0..21 {
+    for i in 0..23 {
         h.insert(i.to_string(), Value::from(i.to_string()));
     }
     assert_eq!(
@@ -1770,6 +1770,13 @@ async fn record_events_start_workflows_as_node_does() -> TestResult {
             Some(serde_json::json!({ "customFields.Other": true })),
         ),
         ("j-number", Some(serde_json::json!(5))),
+        ("m-list", Some(serde_json::json!(["title"]))),
+        (
+            "n-both",
+            Some(
+                serde_json::json!({ "currentIncidentState": true, "currentIncidentStateId": true }),
+            ),
+        ),
     ];
     for (id, listen_on) in &listening {
         let mut wf = make_wf(id, "incident-on-update");
@@ -1807,6 +1814,7 @@ async fn record_events_start_workflows_as_node_does() -> TestResult {
                 "f-relation",
                 "g-custom",
                 "j-number",
+                "n-both",
             ]),
         ),
         // Heard only where watched, with no changes named: nothing hears it.
@@ -1828,6 +1836,8 @@ async fn record_events_start_workflows_as_node_does() -> TestResult {
                 "h-unnamed",
                 "i-custom-other",
                 "j-number",
+                "m-list",
+                "n-both",
             ]),
         ),
         // Custom fields changed, without saying which.
@@ -1910,5 +1920,316 @@ async fn record_events_start_workflows_as_node_does() -> TestResult {
     )
     .await?;
     assert_eq!(no_key.status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// A store that is down: every call fails.
+#[derive(Debug)]
+struct DownStore;
+
+fn down() -> ou_workflow::WorkflowError {
+    ou_workflow::WorkflowError::Internal("store down".to_string())
+}
+
+#[async_trait::async_trait]
+impl ou_workflow::WorkflowStore for DownStore {
+    async fn get_workflow(
+        &self,
+        _: &str,
+    ) -> Result<Option<WorkflowDefinition>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn find_workflow_by_webhook_key(
+        &self,
+        _: &str,
+    ) -> Result<Option<WorkflowDefinition>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn find_workflow_by_incoming_email_key(
+        &self,
+        _: &str,
+    ) -> Result<Option<WorkflowDefinition>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn find_workflows_by_triggers(
+        &self,
+        _: &str,
+        _: &[String],
+    ) -> Result<Vec<WorkflowDefinition>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn list_variables(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<ou_workflow::WorkflowVariable>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn save_log(
+        &self,
+        _: ou_workflow::WorkflowLogRecord,
+    ) -> Result<(), ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn get_log(
+        &self,
+        _: &str,
+    ) -> Result<Option<ou_workflow::WorkflowLogRecord>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn list_logs_for_workflow(
+        &self,
+        _: &str,
+        _: usize,
+    ) -> Result<Vec<ou_workflow::WorkflowLogRecord>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn find_stuck_log_ids(
+        &self,
+        _: ou_workflow::WorkflowStatus,
+        _: chrono::DateTime<chrono::Utc>,
+        _: Option<&str>,
+        _: usize,
+    ) -> Result<Vec<String>, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+    async fn mark_timed_out_atomic(
+        &self,
+        _: &str,
+        _: ou_workflow::WorkflowStatus,
+        _: &str,
+        _: bool,
+        _: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, ou_workflow::WorkflowError> {
+        Err(down())
+    }
+}
+
+// What each route answers when its store or queue fails: Node's error handler
+// answers the exception for the webhooks; the record route has already answered
+// Triggered, so it only logs, and still starts the runs it can (Promise.all).
+#[tokio::test]
+async fn store_and_queue_failures_are_answered_or_logged() -> TestResult {
+    let down_app = build_router(state_with(
+        TEST_CLUSTER_KEY,
+        Arc::new(DownStore),
+        Arc::new(InMemoryWorkflowQueue::default()),
+        Arc::new(InMemoryBaseModelStore::default()),
+    ));
+    let key = cluster_key()?;
+    let json_post = |uri: &str| post(uri).header(header::CONTENT_TYPE, "application/json");
+    let webhook = send(
+        &down_app,
+        json_post("/workflow/trigger/sec-x").body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(webhook.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(webhook.message()?, "store down");
+    let huntress = send(
+        &down_app,
+        json_post("/workflow/huntress/sec-x").body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(huntress.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let record = send(
+        &down_app,
+        json_post("/workflow/model/proj-1/incident/on-create")
+            .header(CLUSTER_KEY_HEADER, key.as_str())
+            .body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(record.json()?, serde_json::json!({ "status": "Triggered" }));
+
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(make_wf("wh", "webhook"));
+    store.upsert_workflow(make_wf("first", "incident-on-create"));
+    store.upsert_workflow(make_wf("second", "incident-on-create"));
+    let queue = Arc::new(ScriptedQueue::default());
+    queue.failures.lock().extend([
+        ou_workflow::WorkflowError::Internal("queue down".to_string()),
+        ou_workflow::WorkflowError::Internal("queue down".to_string()),
+    ]);
+    let app = build_router(state_with(
+        TEST_CLUSTER_KEY,
+        store,
+        Arc::clone(&queue) as Arc<dyn ou_workflow::WorkflowQueue>,
+        Arc::new(InMemoryBaseModelStore::default()),
+    ));
+    let webhook = send(
+        &app,
+        json_post("/workflow/trigger/sec-wh").body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(webhook.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(webhook.message()?, "queue down");
+    let record = send(
+        &app,
+        json_post("/workflow/model/proj-1/incident/on-create")
+            .header(CLUSTER_KEY_HEADER, key.as_str())
+            .body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(record.json()?, serde_json::json!({ "status": "Triggered" }));
+    assert_eq!(queue.jobs.lock().len(), 1);
+    Ok(())
+}
+
+// Common/Server/Utils/WebhookVerification.ts: requests that are almost a handshake
+// are ordinary requests, and start the workflow.
+#[tokio::test]
+async fn near_handshakes_start_the_workflow() -> TestResult {
+    let f = fixture();
+    f.store.upsert_workflow(make_wf("wh", "webhook"));
+    let event_grid = |body: Value| -> Result<Request<Body>, axum::http::Error> {
+        post("/workflow/trigger/sec-wh")
+            .header("aeg-event-type", "SubscriptionValidation")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+    };
+    let validation = serde_json::json!({
+        "eventType": "Microsoft.EventGrid.SubscriptionValidationEvent",
+        "data": { "validationCode": "code-1" }
+    });
+    let near = vec![
+        event_grid(serde_json::json!([validation, validation]))?,
+        event_grid(
+            serde_json::json!([{ "eventType": "Other", "data": { "validationCode": "code-1" } }]),
+        )?,
+        post("/workflow/trigger/sec-wh")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"type":"url_verification","challenge":"not a token"}"#,
+            ))?,
+        // Graph's token comes with a body the parsers left empty, and no other.
+        post("/workflow/trigger/sec-wh?validationToken=ok")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(Body::from("hello"))?,
+        post("/workflow/trigger/sec-wh?validationToken=ok")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("[1]"))?,
+    ];
+    for request in near {
+        let answer = send(&f.app, request).await?;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert!(f.queue.pop_front().is_some());
+    }
+    let answer = send(&f.app, event_grid(serde_json::json!([validation]))?).await?;
+    assert_eq!(
+        answer.json()?,
+        serde_json::json!({ "validationResponse": "code-1" })
+    );
+
+    // An OPTIONS that is no CloudEvents validation is answered, and starts nothing.
+    for origin in [None, Some("")] {
+        let mut request = Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/workflow/trigger/sec-wh");
+        if let Some(origin) = origin {
+            request = request.header("webhook-request-origin", origin);
+        }
+        let answer = send(&f.app, request.body(Body::empty())?).await?;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.header("webhook-allowed-origin"), None);
+    }
+    assert!(f.queue.queued_jobs().is_empty());
+
+    // A body the parsers left as nothing at all is an empty one.
+    let mut query = Map::new();
+    query.insert("validationToken".to_string(), Value::from("ok"));
+    assert_eq!(
+        ou_workflow::recognize_webhook_handshake(
+            &Method::POST,
+            &HeaderMap::new(),
+            &query,
+            &Value::Null
+        ),
+        Some(ou_workflow::WebhookHandshakeAnswer::Text("ok".to_string()))
+    );
+    // Only POST, GET and OPTIONS carry handshakes.
+    assert_eq!(
+        ou_workflow::recognize_webhook_handshake(
+            &Method::PUT,
+            &HeaderMap::new(),
+            &query,
+            &Value::Null
+        ),
+        None
+    );
+    Ok(())
+}
+
+// StepSamples.ts: only the steps asked for, with what may not be shown masked.
+#[tokio::test]
+async fn step_samples_name_only_the_steps_asked_for() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    store.upsert_workflow(make_wf(WF_1, "manual"));
+    let mut log = run_log("log-1", "proj-1", WF_1, serde_json::json!({}));
+    let step = |node_id: &str, return_values: Value| ou_workflow::WorkflowStepTraceEntry {
+        node_id: node_id.to_string(),
+        component_id: "log".to_string(),
+        status: "Success".to_string(),
+        execute_port: "out".to_string(),
+        arguments: serde_json::json!({}),
+        return_values,
+        warnings: vec![],
+        error_message: None,
+        finished_at: chrono::Utc::now(),
+    };
+    log.step_trace = vec![
+        step(
+            "t1",
+            serde_json::json!({ "list": [{ "apiToken": "hidden" }, 1] }),
+        ),
+        step("t2", serde_json::json!({ "x": 1 })),
+    ];
+    store.save_log(log).await?;
+    let app = build_router(Arc::new(member_state(&store, &queue, &models)));
+    let answer = send(
+        &app,
+        member_post(
+            &format!("/workflow/step-samples/{WF_1}"),
+            Some("tok-runner"),
+            Some("proj-1"),
+            r#"{"componentIds":["t1"]}"#,
+        )?,
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.json()?,
+        serde_json::json!({ "samples": { "t1": { "list": [{ "apiToken": "[REDACTED]" }, 1] } } })
+    );
+    Ok(())
+}
+
+// HuntressWebhookHandler: no workflow at the address, and a saved secret that is
+// no base64 at all.
+#[tokio::test]
+async fn huntress_refuses_unknown_addresses_and_unreadable_secrets() -> TestResult {
+    let f = fixture();
+    let mut unreadable = huntress_workflow("h-bad");
+    unreadable.webhook_signing_secret = Some("whsec_not*base64".to_string());
+    f.store.upsert_workflow(unreadable);
+    let body = r#"{"event_type":"incident_report.created"}"#;
+    let now = chrono::Utc::now().timestamp().to_string();
+    let signed = |uri: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        Ok(post(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("svix-id", "m1")
+            .header("svix-timestamp", now.as_str())
+            .header("svix-signature", svix_signature("m1", &now, body)?)
+            .body(Body::from(body))?)
+    };
+    let unknown = send(&f.app, signed("/workflow/huntress/no-such-key")?).await?;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.message()?, "No Huntress workflow has this address.");
+    let bad_secret = send(&f.app, signed("/workflow/huntress/sec-h-bad")?).await?;
+    assert_eq!(bad_secret.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        bad_secret.message()?,
+        "The saved signing secret is not a valid webhook secret."
+    );
     Ok(())
 }
