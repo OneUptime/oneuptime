@@ -563,7 +563,39 @@ pub fn chunk_slack_section_text(text: &str, max_len: usize) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }
-    if utf16_len(text) <= max_len {
+    split_section_text(text, max_len, SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK, false)
+}
+
+/// Splits Slack `mrkdwn` text into at most `max_sections` section texts (never
+/// fewer than one) of at most [`SLACK_SECTION_TEXT_MAX_LENGTH`] UTF-16 units,
+/// as Node's `SlackUtil.splitSectionText` does with its `maxSections` and
+/// `isCutShort`, at the places [`chunk_slack_section_text`] splits at. The last
+/// section ends with [`SLACK_TRUNCATED_SECTION_NOTE`] when the text needs more
+/// sections, or when it was cut short before it got here (`is_cut_short`) even
+/// though the rest fits: the note comes after the split, so no cap cuts it off.
+/// Text that fits and was not cut short is one section as it is, empty text
+/// included.
+pub fn split_slack_section_text(
+    text: &str,
+    max_sections: usize,
+    is_cut_short: bool,
+) -> Vec<String> {
+    split_section_text(
+        text,
+        SLACK_SECTION_TEXT_MAX_LENGTH,
+        max_sections,
+        is_cut_short,
+    )
+}
+
+/// Node's `splitSectionText` with `max_len` as its section length.
+fn split_section_text(
+    text: &str,
+    max_len: usize,
+    max_sections: usize,
+    is_cut_short: bool,
+) -> Vec<String> {
+    if utf16_len(text) <= max_len && !is_cut_short {
         return vec![text.to_owned()];
     }
 
@@ -578,12 +610,13 @@ pub fn chunk_slack_section_text(text: &str, max_len: usize) -> Vec<String> {
         return vec![String::new()];
     }
 
-    let is_truncated = pieces.len() > SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK;
+    let max_sections = max_sections.max(1);
+    let is_truncated = pieces.len() > max_sections || is_cut_short;
     if is_truncated {
         // The last section shown keeps what fits before the note.
-        let last = std::mem::take(&mut pieces[SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK - 1]);
+        pieces.truncate(max_sections);
+        let last = pieces.pop().unwrap_or_default();
         let note_len = utf16_len(SLACK_TRUNCATED_SECTION_NOTE);
-        pieces.truncate(SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK - 1);
         pieces.push(
             split_slack_text_at_boundaries(&last, piece_max_len.saturating_sub(note_len))
                 .into_iter()

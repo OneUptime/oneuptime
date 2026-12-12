@@ -4,11 +4,12 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_markdown::{
-    chunk_slack_section_text, convert_markdown_tables_for_slack, fit_text_to_length,
-    is_slack_inline_image_supported, ChatInlineImages, ChatMarkdownPiece, InlineImageDataUri,
-    SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MARKDOWN_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE,
+    chunk_slack_section_text, convert_markdown_tables_for_slack, cut_to_length, fit_text_to_length,
+    is_slack_inline_image_supported, split_slack_section_text, ChatInlineImages, ChatMarkdownPiece,
+    InlineImageDataUri, SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE,
     SLACK_MAX_BLOCKS_PER_MODAL, SLACK_MAX_IMAGES_PER_MESSAGE, SLACK_MAX_IMAGE_BYTES_PER_MESSAGE,
-    SLACK_SECTION_TEXT_MAX_LENGTH, TRUNCATED_NAME_NOTE, TRUNCATED_TEXT_NOTE,
+    SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK, SLACK_SECTION_TEXT_MAX_LENGTH, TRUNCATED_NAME_NOTE,
+    TRUNCATED_TEXT_NOTE,
 };
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
@@ -84,7 +85,8 @@ pub struct SlackButton {
 pub enum SlackBlockInput {
     /// Header block (capped at `150` chars).
     Header(String),
-    /// Markdown text (tables converted, capped at `33,000`, chunked to `<= 3,000`-char `mrkdwn` sections).
+    /// Markdown text (tables converted, cut to one section more than it may take, split into
+    /// `<= 3,000`-char `mrkdwn` sections, at most 10, the last noting a cut).
     Markdown(String),
     /// Context footer lines.
     Context(Vec<String>),
@@ -147,9 +149,109 @@ fn button_value(button: &SlackButton) -> Option<&String> {
     button.value.as_ref().filter(|v| !v.is_empty())
 }
 
+/// An `actions` block of `buttons`: up to five inline, or four and an overflow menu of
+/// the next five.
+fn buttons_block(buttons: &[SlackButton]) -> Value {
+    let mut elements: Vec<Value> = Vec::new();
+    let inline_limit = if buttons.len() > 5 { 4 } else { buttons.len() };
+    for btn in &buttons[..inline_limit] {
+        let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
+        let mut el = Map::new();
+        el.insert("type".to_owned(), json!("button"));
+        el.insert(
+            "text".to_owned(),
+            json!({ "type": "plain_text", "text": label, "emoji": true }),
+        );
+        el.insert("action_id".to_owned(), json!(btn.action_id));
+        // Slack refuses a button whose value is empty: one that carries
+        // nothing is sent without it (Node `SlackUtil.getButtonBlock`).
+        if let Some(v) = button_value(btn) {
+            el.insert("value".to_owned(), json!(v));
+        }
+        if let Some(u) = &btn.url {
+            el.insert("url".to_owned(), json!(u));
+        }
+        if let Some(st) = btn
+            .style
+            .as_deref()
+            .filter(|s| *s == "primary" || *s == "danger")
+        {
+            el.insert("style".to_owned(), json!(st));
+        }
+        elements.push(Value::Object(el));
+    }
+    if buttons.len() > 5 {
+        let options: Vec<Value> = buttons[inline_limit..]
+            .iter()
+            .take(5)
+            .map(|btn| {
+                let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
+                let mut opt = Map::new();
+                opt.insert(
+                    "text".to_owned(),
+                    json!({ "type": "plain_text", "text": label, "emoji": true }),
+                );
+                opt.insert(
+                    "value".to_owned(),
+                    json!(button_value(btn).unwrap_or(&btn.action_id)),
+                );
+                if let Some(u) = &btn.url {
+                    opt.insert("url".to_owned(), json!(u));
+                }
+                Value::Object(opt)
+            })
+            .collect();
+        elements.push(json!({
+            "type": "overflow",
+            "action_id": "oneuptime_overflow_actions",
+            "options": options
+        }));
+    }
+    json!({ "type": "actions", "elements": elements })
+}
+
+/// A `mrkdwn` section block.
+fn mrkdwn_section(text: &str) -> Value {
+    json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } })
+}
+
+/// Markdown as the section texts Node's `SlackUtil.getMarkdownBlocks` makes of it, at
+/// most `max_sections` of them: cut first to one section more than those can show
+/// (`cutMarkdown`), its tables converted, then split, the last section ending with the
+/// truncation note when the text was cut or needs more sections (`splitSectionText`).
+/// The note comes after the split, so the cap never cuts it off with the text.
+fn slack_markdown_sections(markdown: &str, max_sections: usize) -> Vec<String> {
+    let max_length = (max_sections.clamp(1, SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK) + 1)
+        * SLACK_SECTION_TEXT_MAX_LENGTH;
+    let cut = cut_to_length(markdown, max_length);
+    let is_cut_short = cut.len() < markdown.len();
+    split_slack_section_text(
+        &convert_markdown_tables_for_slack(cut),
+        max_sections,
+        is_cut_short,
+    )
+}
+
+/// A block of a message before the message's Markdown is split into sections.
+enum PendingBlock {
+    /// A block as it is sent.
+    Rendered(Value),
+    /// Markdown, and the input it was split from around images, if it was: the pieces
+    /// of one input's Markdown share the sections it may take.
+    Markdown(String, Option<usize>),
+}
+
 /// Builds Slack Block Kit JSON blocks with strict Slack limits (`50` message / `100` modal),
 /// table conversion, `3,000`-char section chunking, `150`-char header cap, button overflow
 /// menus, and resolved uploaded image blocks (`uploaded_file_ids`: `base64 -> file_id`).
+///
+/// Markdown takes sections as Node's `SlackUtil.getBlocksFromWorkspaceMessagePayload`
+/// hands them out: every piece of Markdown is counted for the one section it always
+/// has, and the blocks the message has to spare go to more sections, in message order,
+/// at most 10 for one input's Markdown. A text that does not fit in what it gets ends
+/// with the truncation note. The message without images is built on its own, as Node
+/// builds `blocksWithoutImages` from no uploads, so its Markdown has the blocks of the
+/// images it leaves out to spare.
 pub fn build_slack_blocks(
     inputs: &[SlackBlockInput],
     uploaded_file_ids: &HashMap<String, String>,
@@ -160,28 +262,33 @@ pub fn build_slack_blocks(
     } else {
         SLACK_MAX_BLOCKS_PER_MESSAGE
     };
-    let mut blocks = Vec::new();
-    let mut blocks_without_images = Vec::new();
+    BuiltSlackBlocks {
+        blocks: slack_blocks(inputs, Some(uploaded_file_ids), max_blocks),
+        blocks_without_images: slack_blocks(inputs, None, max_blocks),
+    }
+}
 
-    for input in inputs {
-        if blocks.len() >= max_blocks {
-            break;
-        }
+/// The blocks of `inputs`, at most `max_blocks`. With no `uploaded_file_ids` every image
+/// is its alt text.
+fn slack_blocks(
+    inputs: &[SlackBlockInput],
+    uploaded_file_ids: Option<&HashMap<String, String>>,
+    max_blocks: usize,
+) -> Vec<Value> {
+    let mut pending = Vec::new();
+
+    for (index, input) in inputs.iter().enumerate() {
         match input {
             SlackBlockInput::Header(text) => {
                 let fitted =
                     fit_text_to_length(text, SLACK_HEADER_TEXT_MAX_LENGTH, TRUNCATED_NAME_NOTE);
-                let b = json!({
+                pending.push(PendingBlock::Rendered(json!({
                     "type": "header",
                     "text": { "type": "plain_text", "text": fitted, "emoji": true }
-                });
-                blocks.push(b.clone());
-                blocks_without_images.push(b);
+                })));
             }
             SlackBlockInput::Divider => {
-                let b = json!({ "type": "divider" });
-                blocks.push(b.clone());
-                blocks_without_images.push(b);
+                pending.push(PendingBlock::Rendered(json!({ "type": "divider" })));
             }
             SlackBlockInput::Context(items) => {
                 let elements: Vec<Value> = items
@@ -197,130 +304,41 @@ pub fn build_slack_blocks(
                     })
                     .collect();
                 if !elements.is_empty() {
-                    let b = json!({ "type": "context", "elements": elements });
-                    blocks.push(b.clone());
-                    blocks_without_images.push(b);
+                    pending.push(PendingBlock::Rendered(
+                        json!({ "type": "context", "elements": elements }),
+                    ));
                 }
             }
             SlackBlockInput::Buttons(buttons) => {
-                if buttons.is_empty() {
-                    continue;
+                if !buttons.is_empty() {
+                    pending.push(PendingBlock::Rendered(buttons_block(buttons)));
                 }
-                let mut elements: Vec<Value> = Vec::new();
-                let inline_limit = if buttons.len() > 5 { 4 } else { buttons.len() };
-                for btn in &buttons[..inline_limit] {
-                    let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
-                    let mut el = Map::new();
-                    el.insert("type".to_owned(), json!("button"));
-                    el.insert(
-                        "text".to_owned(),
-                        json!({ "type": "plain_text", "text": label, "emoji": true }),
-                    );
-                    el.insert("action_id".to_owned(), json!(btn.action_id));
-                    // Slack refuses a button whose value is empty: one that carries
-                    // nothing is sent without it (Node `SlackUtil.getButtonBlock`).
-                    if let Some(v) = button_value(btn) {
-                        el.insert("value".to_owned(), json!(v));
-                    }
-                    if let Some(u) = &btn.url {
-                        el.insert("url".to_owned(), json!(u));
-                    }
-                    if let Some(st) = btn
-                        .style
-                        .as_deref()
-                        .filter(|s| *s == "primary" || *s == "danger")
-                    {
-                        el.insert("style".to_owned(), json!(st));
-                    }
-                    elements.push(Value::Object(el));
-                }
-                if buttons.len() > 5 {
-                    let options: Vec<Value> = buttons[inline_limit..]
-                        .iter()
-                        .take(5)
-                        .map(|btn| {
-                            let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
-                            let mut opt = Map::new();
-                            opt.insert(
-                                "text".to_owned(),
-                                json!({ "type": "plain_text", "text": label, "emoji": true }),
-                            );
-                            opt.insert(
-                                "value".to_owned(),
-                                json!(button_value(btn).unwrap_or(&btn.action_id)),
-                            );
-                            if let Some(u) = &btn.url {
-                                opt.insert("url".to_owned(), json!(u));
-                            }
-                            Value::Object(opt)
-                        })
-                        .collect();
-                    elements.push(json!({
-                        "type": "overflow",
-                        "action_id": "oneuptime_overflow_actions",
-                        "options": options
-                    }));
-                }
-                let b = json!({ "type": "actions", "elements": elements });
-                blocks.push(b.clone());
-                blocks_without_images.push(b);
             }
             SlackBlockInput::Image { file_id, alt_text } => {
-                blocks.push(slack_image_block(file_id, alt_text));
-                let fallback = if alt_text.trim().is_empty() {
-                    "[image]"
-                } else {
-                    alt_text.trim()
-                };
-                blocks_without_images.push(json!({
-                    "type": "section",
-                    "text": { "type": "mrkdwn", "text": fallback }
+                pending.push(PendingBlock::Rendered(match uploaded_file_ids {
+                    Some(_) => slack_image_block(file_id, alt_text),
+                    None if alt_text.trim().is_empty() => mrkdwn_section("[image]"),
+                    None => mrkdwn_section(alt_text.trim()),
                 }));
             }
             SlackBlockInput::Markdown(raw_md) => {
-                let split = ChatInlineImages::split(raw_md);
-                for piece in split.pieces {
-                    if blocks.len() >= max_blocks {
-                        break;
-                    }
+                for piece in ChatInlineImages::split(raw_md).pieces {
                     match piece {
                         ChatMarkdownPiece::Markdown(md_chunk) => {
-                            let converted = convert_markdown_tables_for_slack(&md_chunk);
-                            let capped = fit_text_to_length(
-                                &converted,
-                                SLACK_MARKDOWN_MAX_LENGTH,
-                                TRUNCATED_TEXT_NOTE,
-                            );
-                            for sec in
-                                chunk_slack_section_text(&capped, SLACK_SECTION_TEXT_MAX_LENGTH)
-                            {
-                                if blocks.len() >= max_blocks {
-                                    break;
-                                }
-                                let b = json!({
-                                    "type": "section",
-                                    "text": { "type": "mrkdwn", "text": sec }
-                                });
-                                blocks.push(b.clone());
-                                blocks_without_images.push(b);
-                            }
+                            pending.push(PendingBlock::Markdown(md_chunk, Some(index)));
                         }
                         ChatMarkdownPiece::Image(img) => {
-                            if let Some(fid) = uploaded_file_ids.get(&img.image.base64) {
-                                blocks.push(slack_image_block(fid, &img.alt_text));
-                                if !img.fallback_markdown.is_empty() {
-                                    blocks_without_images.push(json!({
-                                        "type": "section",
-                                        "text": { "type": "mrkdwn", "text": img.fallback_markdown }
-                                    }));
-                                }
+                            if let Some(file_id) =
+                                uploaded_file_ids.and_then(|ids| ids.get(&img.image.base64))
+                            {
+                                pending.push(PendingBlock::Rendered(slack_image_block(
+                                    file_id,
+                                    &img.alt_text,
+                                )));
                             } else if !img.fallback_markdown.is_empty() {
-                                let b = json!({
-                                    "type": "section",
-                                    "text": { "type": "mrkdwn", "text": img.fallback_markdown }
-                                });
-                                blocks.push(b.clone());
-                                blocks_without_images.push(b);
+                                // An image Slack has no file for is its alt text, as
+                                // Markdown of its own that shares no input's sections.
+                                pending.push(PendingBlock::Markdown(img.fallback_markdown, None));
                             }
                         }
                     }
@@ -329,12 +347,31 @@ pub fn build_slack_blocks(
         }
     }
 
-    blocks.truncate(max_blocks);
-    blocks_without_images.truncate(max_blocks);
-    BuiltSlackBlocks {
-        blocks,
-        blocks_without_images,
+    let mut spare_blocks = max_blocks.saturating_sub(pending.len());
+    let mut sections_left: HashMap<usize, usize> = HashMap::new();
+    let mut blocks = Vec::new();
+    for block in pending {
+        match block {
+            PendingBlock::Rendered(block) => blocks.push(block),
+            PendingBlock::Markdown(markdown, split_from) => {
+                let left = split_from
+                    .and_then(|input| sections_left.get(&input).copied())
+                    .unwrap_or(SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK);
+                let sections = slack_markdown_sections(
+                    &markdown,
+                    1 + spare_blocks.min(left.saturating_sub(1)),
+                );
+                if let Some(input) = split_from {
+                    sections_left.insert(input, left.saturating_sub(sections.len()));
+                }
+                spare_blocks = spare_blocks.saturating_sub(sections.len().saturating_sub(1));
+                blocks.extend(sections.iter().map(|section| mrkdwn_section(section)));
+            }
+        }
     }
+
+    blocks.truncate(max_blocks);
+    blocks
 }
 
 // ============================================================================

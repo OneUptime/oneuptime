@@ -2,7 +2,9 @@
 //! Slack host pins, checked block by block against what Slack accepts and what
 //! Node's `SlackUtil` / `SlackInlineImages` build.
 
-use ou_markdown::{SLACK_MAX_BLOCKS_PER_MESSAGE, SLACK_SECTION_TEXT_MAX_LENGTH};
+use ou_markdown::{
+    SLACK_MAX_BLOCKS_PER_MESSAGE, SLACK_SECTION_TEXT_MAX_LENGTH, SLACK_TRUNCATED_SECTION_NOTE,
+};
 use ou_notifications::slack::{
     build_slack_blocks, is_valid_slack_incoming_webhook_url, is_valid_slack_upload_url,
     slack_image_block, SlackBlockInput, SlackButton,
@@ -43,6 +45,43 @@ fn uploaded_png() -> HashMap<String, String> {
 
 fn dividers(count: usize) -> Vec<SlackBlockInput> {
     (0..count).map(|_| SlackBlockInput::Divider).collect()
+}
+
+/// A line that fills most of a section.
+const LINE: usize = SLACK_SECTION_TEXT_MAX_LENGTH - 10;
+
+/// What Node keeps of such a line in the section that ends with the 51-unit note.
+const BEFORE_THE_NOTE: usize = 2_949;
+
+fn run(c: char, count: usize) -> String {
+    c.to_string().repeat(count)
+}
+
+/// A section a cut ends: `text`, then the note.
+fn noted(text: &str) -> Value {
+    section(&format!("{text}{SLACK_TRUNCATED_SECTION_NOTE}"))
+}
+
+/// A paragraph of a [`LINE`] of each character, with a blank line between them.
+fn paragraphs(chars: &str) -> String {
+    chars
+        .chars()
+        .map(|c| run(c, LINE))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The sections of `paragraphs(chars)` when the last of them is cut for the note.
+fn sections_cut_at(chars: &str) -> Vec<Value> {
+    let mut sections: Vec<Value> = chars.chars().map(|c| section(&run(c, LINE))).collect();
+    if let Some(last) = sections.pop() {
+        let c = last["text"]["text"]
+            .as_str()
+            .and_then(|text| text.chars().next())
+            .unwrap_or_default();
+        sections.push(noted(&run(c, BEFORE_THE_NOTE)));
+    }
+    sections
 }
 
 #[test]
@@ -301,18 +340,17 @@ fn markdown_pieces_stop_once_the_message_is_full() {
 }
 
 #[test]
-fn long_markdown_sections_stop_once_the_message_is_full() {
-    let long = format!(
-        "{}\n{}",
-        "a".repeat(SLACK_SECTION_TEXT_MAX_LENGTH - 10),
-        "b".repeat(SLACK_SECTION_TEXT_MAX_LENGTH - 10)
-    );
+fn long_markdown_in_a_full_message_is_one_section_ending_with_the_note() {
+    let long = format!("{}\n{}", run('a', LINE), run('b', LINE));
     let unbounded = build_slack_blocks(
         &[SlackBlockInput::Markdown(long.clone())],
         &no_uploads(),
         false,
     );
-    assert_eq!(unbounded.blocks.len(), 2);
+    assert_eq!(
+        unbounded.blocks,
+        vec![section(&run('a', LINE)), section(&run('b', LINE))]
+    );
 
     let mut inputs = dividers(SLACK_MAX_BLOCKS_PER_MESSAGE - 1);
     inputs.push(SlackBlockInput::Markdown(long));
@@ -320,7 +358,96 @@ fn long_markdown_sections_stop_once_the_message_is_full() {
     assert_eq!(built.blocks.len(), SLACK_MAX_BLOCKS_PER_MESSAGE);
     assert_eq!(
         built.blocks.last(),
-        Some(&section(&"a".repeat(SLACK_SECTION_TEXT_MAX_LENGTH - 10)))
+        Some(&noted(&run('a', BEFORE_THE_NOTE)))
+    );
+}
+
+#[test]
+fn markdown_past_ten_sections_ends_its_tenth_with_the_note() {
+    // Node cuts the text to one section more than it may take, splits it, and only
+    // then puts the note on the last section kept, cut to make room for it.
+    let built = build_slack_blocks(
+        &[SlackBlockInput::Markdown(paragraphs("abcdefghijkl"))],
+        &no_uploads(),
+        false,
+    );
+    assert_eq!(built.blocks, sections_cut_at("abcdefghij"));
+    assert_eq!(built.blocks_without_images, built.blocks);
+}
+
+#[test]
+fn markdown_cut_short_ends_with_the_note_though_what_is_left_fits() {
+    let sparse = format!("{}{}{}", run('A', 100), run('\n', 40_000), run('B', 100));
+    let built = build_slack_blocks(&[SlackBlockInput::Markdown(sparse)], &no_uploads(), false);
+    assert_eq!(built.blocks, vec![noted(&run('A', 100))]);
+}
+
+#[test]
+fn a_block_after_long_markdown_keeps_its_place_in_a_full_message() {
+    let mut inputs = dividers(47);
+    inputs.push(SlackBlockInput::Markdown(paragraphs("xxx")));
+    inputs.push(SlackBlockInput::Buttons(vec![button("Acknowledge", "ack")]));
+    let built = build_slack_blocks(&inputs, &no_uploads(), false);
+    assert_eq!(built.blocks.len(), SLACK_MAX_BLOCKS_PER_MESSAGE);
+    assert_eq!(built.blocks[47..49], sections_cut_at("xx")[..]);
+    assert_eq!(built.blocks[49]["type"], json!("actions"));
+}
+
+#[test]
+fn spare_blocks_go_to_markdown_in_message_order() {
+    let mut inputs = dividers(46);
+    inputs.push(SlackBlockInput::Markdown(paragraphs("xxx")));
+    inputs.push(SlackBlockInput::Markdown(paragraphs("yyy")));
+    let built = build_slack_blocks(&inputs, &no_uploads(), false);
+    let mut expected: Vec<Value> = (0..3).map(|_| section(&run('x', LINE))).collect();
+    expected.extend(sections_cut_at("y"));
+    assert_eq!(built.blocks[46..], expected[..]);
+}
+
+#[test]
+fn pieces_of_markdown_split_around_an_image_share_its_ten_sections() {
+    let markdown = format!(
+        "{}\n\n![chart]({})\n\n{}",
+        paragraphs("abcdefghijkl"),
+        png_uri(),
+        paragraphs("zz")
+    );
+    let built = build_slack_blocks(
+        &[SlackBlockInput::Markdown(markdown)],
+        &uploaded_png(),
+        false,
+    );
+    let first = sections_cut_at("abcdefghij");
+    let last = sections_cut_at("z");
+    assert_eq!(built.blocks.len(), 12);
+    assert_eq!(built.blocks[..10], first[..]);
+    assert_eq!(built.blocks[10]["slack_file"]["id"], json!("F_PNG"));
+    assert_eq!(built.blocks[11..], last[..]);
+    // Without images the image is its alt text: Markdown of its own, which takes
+    // none of the sections the text around it shares.
+    let mut without_images = first;
+    without_images.push(section("chart"));
+    without_images.extend(last);
+    assert_eq!(built.blocks_without_images, without_images);
+}
+
+#[test]
+fn the_message_without_images_shares_out_the_blocks_its_images_leave() {
+    // An image in a line leaves its alt text in the line, so without images it is
+    // no block at all, and the text before it may have that block for a section.
+    let mut inputs = dividers(47);
+    inputs.push(SlackBlockInput::Markdown(format!(
+        "{}\n\nCPU is up ![spike]({}) since noon",
+        paragraphs("xxx"),
+        png_uri()
+    )));
+    let built = build_slack_blocks(&inputs, &uploaded_png(), false);
+    assert_eq!(built.blocks.len(), SLACK_MAX_BLOCKS_PER_MESSAGE);
+    assert_eq!(built.blocks[47..49], sections_cut_at("xx")[..]);
+    assert_eq!(built.blocks[49]["slack_file"]["id"], json!("F_PNG"));
+    assert_eq!(
+        built.blocks_without_images[47..],
+        sections_cut_at("xxx")[..]
     );
 }
 

@@ -1,11 +1,17 @@
-//! Slack section texts and pipe tables: `chunk_slack_section_text` and
-//! `convert_markdown_tables_for_slack`. The section texts are what Node's
-//! `SlackUtil.splitSectionText` (Server/Utils/Workspace/Slack/Slack.ts)
-//! returns for the same text with the same section length.
+//! Slack section texts and pipe tables: `chunk_slack_section_text`,
+//! `split_slack_section_text` and `convert_markdown_tables_for_slack`. The
+//! section texts are what Node's `SlackUtil.splitSectionText`
+//! (Server/Utils/Workspace/Slack/Slack.ts) returns for the same text with the
+//! same section length, `maxSections` and `isCutShort`.
 
 use ou_markdown::{
-    chunk_slack_section_text, convert_markdown_tables_for_slack, SLACK_TRUNCATED_SECTION_NOTE,
+    chunk_slack_section_text, convert_markdown_tables_for_slack, split_slack_section_text,
+    SLACK_TRUNCATED_SECTION_NOTE,
 };
+
+/// What Node keeps of a 2,990-character line in a 3,000-character section that
+/// ends with the 51-unit note.
+const BEFORE_THE_NOTE: usize = 2_949;
 
 fn strings(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).to_owned()).collect()
@@ -138,4 +144,59 @@ fn cell_ending_in_a_backslash_keeps_it() {
 fn cell_past_the_last_header_keeps_its_value() {
     let converted = convert_markdown_tables_for_slack("| A |\n| --- |\n| 1 | extra | |");
     assert_eq!(converted, "**A:** 1\nextra");
+}
+
+#[test]
+fn split_text_that_fits_is_one_section_as_it_is_empty_text_included() {
+    assert_eq!(split_slack_section_text("", 10, false), strings(&[""]));
+    assert_eq!(
+        split_slack_section_text("short", 10, false),
+        strings(&["short"])
+    );
+}
+
+#[test]
+fn split_text_cut_short_ends_with_the_note_though_what_is_left_fits() {
+    assert_eq!(
+        split_slack_section_text("short", 1, true),
+        vec![format!("short{SLACK_TRUNCATED_SECTION_NOTE}")]
+    );
+    // Nothing but white space has nothing to show, a note included.
+    assert_eq!(
+        split_slack_section_text("   \n\n  ", 10, true),
+        strings(&[""])
+    );
+}
+
+#[test]
+fn split_text_keeps_max_sections_and_never_fewer_than_one() {
+    let three = ["x"; 3].map(|x| x.repeat(2_990)).join("\n\n");
+    assert_eq!(
+        split_slack_section_text(&three, 2, false),
+        vec![
+            "x".repeat(2_990),
+            format!(
+                "{}{SLACK_TRUNCATED_SECTION_NOTE}",
+                "x".repeat(BEFORE_THE_NOTE)
+            ),
+        ]
+    );
+    let two = format!("{}\n\n{}", "a".repeat(2_990), "b".repeat(2_990));
+    assert_eq!(
+        split_slack_section_text(&two, 0, false),
+        vec![format!(
+            "{}{SLACK_TRUNCATED_SECTION_NOTE}",
+            "a".repeat(BEFORE_THE_NOTE)
+        )]
+    );
+}
+
+#[test]
+fn split_text_cut_short_in_a_code_block_closes_it_before_the_note() {
+    assert_eq!(
+        split_slack_section_text("```\nlet x = 1;", 10, true),
+        vec![format!(
+            "```\nlet x = 1;\n```{SLACK_TRUNCATED_SECTION_NOTE}"
+        )]
+    );
 }
