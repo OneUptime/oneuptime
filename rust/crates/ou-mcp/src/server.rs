@@ -2,17 +2,19 @@
 //! OAuth 2.1 HTTP route handlers, Audit Log emission, Live Closed-Loop SSE events (`/mcp/events`),
 //! and SSRF-guarded Agent Webhooks (`/mcp/webhooks`).
 
+use crate::authorization::authorization_location;
 use crate::catalog::{
     parse_toolsets_param, unknown_toolsets_message, InMemoryMcpBackend, McpCatalog, McpToolAccess,
     McpToolBackend, McpToolDescriptor, ToolCallRefusal, ToolExecutionContext, WritePolicy,
     ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS,
 };
+use crate::consent::{self, ConsentCall, InMemoryProjectDirectory, ProjectDirectory};
 use crate::oauth::{
     strip_auth_scheme, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
     BearerChallenge, CimdResolver, ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker,
-    McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket,
-    McpRateLimiter, OAuthError, OAuthParameters, RateLimitRefusal, RevocationParams,
-    TokenEndpointParams, AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
+    McpOAuthConfig, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError,
+    OAuthParameters, RateLimitRefusal, RevocationParams, TokenEndpointParams,
+    AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
 };
 use crate::qs::{self, FormRefusal};
@@ -29,7 +31,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use flate2::read::ZlibDecoder;
 use futures::{stream, StreamExt as _};
-use ou_base_api::{extract_user_access_token, AuthResolver};
+use ou_base_api::AuthResolver;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy};
 use ou_security::{
@@ -640,10 +642,12 @@ pub struct McpState {
     events: RwLock<(u64, VecDeque<McpClosedLoopEvent>)>,
     /// Registered project-scoped outbound agent webhooks.
     webhooks: RwLock<HashMap<String, McpWebhookSubscription>>,
-    /// Verifies the browser session of the member on the consent screen (`UserMiddleware` in
-    /// `ConsentEndpoint.ts`). `None` refuses every consent call: a grant can only ever come from
+    /// Resolves who is making a consent call, as `UserMiddleware` does before
+    /// `ConsentEndpoint.ts`. `None` refuses every consent call: a grant can only ever come from
     /// a signed-in member, so a server without a way to check sessions grants nothing.
-    consent_auth: Option<Arc<dyn AuthResolver>>,
+    pub(crate) consent_auth: Option<Arc<dyn AuthResolver>>,
+    /// The names of the projects the consent screen lists.
+    pub(crate) project_directory: Arc<dyn ProjectDirectory>,
     /// Reverse proxies we control in front of this server (`TRUSTED_PROXY_HOPS`).
     trusted_proxy_hops: usize,
     /// What a JSON-RPC request body is held to (the App's ordinary limit).
@@ -701,6 +705,7 @@ impl McpState {
             events: RwLock::new((0, VecDeque::new())),
             webhooks: RwLock::new(HashMap::new()),
             consent_auth: None,
+            project_directory: Arc::new(InMemoryProjectDirectory::new()),
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
             request_body_limit: RequestBodyLimit::ordinary(),
             server_version: mcp_server_version(None),
@@ -729,10 +734,17 @@ impl McpState {
         self
     }
 
-    /// Verifies consent-screen sessions with `resolver` (the `user-token` cookie, or an
-    /// `Authorization: Bearer` session token, exactly as `UserMiddleware` reads them).
+    /// Resolves who makes a consent call with `resolver`, as `UserMiddleware` does
+    /// ([`ou_base_api::authenticate_request`]): the `user-token` cookie or an
+    /// `Authorization: Bearer` session token, an API key, or an MCP delegation token.
     pub fn with_consent_auth(mut self, resolver: Arc<dyn AuthResolver>) -> Self {
         self.consent_auth = Some(resolver);
+        self
+    }
+
+    /// Names the projects the consent screen lists from `directory`.
+    pub fn with_project_directory(mut self, directory: Arc<dyn ProjectDirectory>) -> Self {
+        self.project_directory = directory;
         self
     }
 
@@ -1312,42 +1324,6 @@ fn authorization_header(headers: &HeaderMap) -> Option<String> {
         .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
 }
 
-/// What a consent call without a signed-in member is answered with.
-const CONSENT_SIGN_IN_REQUIRED: &str = "Sign in to OneUptime to approve or deny MCP clients.";
-
-/// The member signed in to the browser session making a consent call, or the refusal to send.
-///
-/// Node mounts the consent endpoints behind `UserMiddleware` and takes the member from the
-/// session (`ConsentEndpoint.requireSession`), never from the request: anything else would let
-/// anybody approve a client on any member's behalf. A blocked member is nobody.
-async fn signed_in_member(state: &McpState, headers: &HeaderMap) -> Result<String, Response> {
-    let Some(resolver) = state.consent_auth.as_ref() else {
-        return Err(consent_sign_in_required());
-    };
-    let Some(token) = extract_user_access_token(headers) else {
-        return Err(consent_sign_in_required());
-    };
-    let Ok(session) = resolver.resolve_user_session(&token).await else {
-        return Err(consent_sign_in_required());
-    };
-    if resolver
-        .is_user_blocked(&session.user_id)
-        .await
-        .unwrap_or(true)
-    {
-        return Err(consent_sign_in_required());
-    }
-    Ok(session.user_id)
-}
-
-fn consent_sign_in_required() -> Response {
-    oauth_err_to_response(OAuthError::new(
-        StatusCode::UNAUTHORIZED,
-        "access_denied",
-        CONSENT_SIGN_IN_REQUIRED,
-    ))
-}
-
 /// How many reverse proxies we control sit in front of the server and append to
 /// `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`, default `1`: the bundled ingress).
 pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
@@ -1506,11 +1482,7 @@ fn mcp_rate_limit_refusal(refusal: RateLimitRefusal) -> Response {
     with_retry_after((refusal.status(), Json(body)).into_response(), refusal)
 }
 
-/// A rate-limited back-channel (or consent) request, as an OAuth error (`rejectAsOAuthError`).
-///
-/// The consent endpoints use it too: Node answers them in the API's `{ message }` envelope, but
-/// the Rust consent endpoints answer every error in the OAuth format until Node's consent API
-/// (`ConsentEndpoint.ts`) is ported, and one refusal in another format would help no caller.
+/// A rate-limited back-channel request, as an OAuth error (`rejectAsOAuthError`).
 fn oauth_rate_limit_refusal(refusal: RateLimitRefusal) -> Response {
     with_retry_after(oauth_err_to_response(refusal.to_oauth_error()), refusal)
 }
@@ -2431,105 +2403,111 @@ async fn oauth_authorize_post(
 }
 
 /// Answers an authorization request whose parameters were read after it was counted, as Node
-/// counts it before its handler reads anything (`OAuthRoutes`).
+/// counts it before its handler reads anything (`OAuthRoutes`): always a redirect
+/// (`AuthorizationEndpoint.handle`), unless not even the consent page's address can be written.
 async fn start_authorization(state: &McpState, parameters: &OAuthParameters) -> Response {
     let params = AuthorizeParams::from_parameters(parameters);
-    match state.oauth.start_authorization(params, Utc::now()).await {
-        Ok(pending) => oauth_json(StatusCode::OK, json!({ "authorizationRequest": pending })),
+    let checked = state.oauth.check_authorization(params).await;
+    match authorization_location(&state.oauth.config, checked, Utc::now()) {
+        Ok(location) => authorization_redirect(&location),
         Err(err) => oauth_err_to_response(err),
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConsentDetailsBody {
-    request_id: String,
+/// A `302` to `location`, never stored and sent on with no `Referer`: the address being left
+/// carries the client's `state` and challenge, which are nobody else's business
+/// (`AuthorizationEndpoint.redirect`).
+///
+/// `location` is a URL as WHATWG writes it, which Express's `encodeurl` leaves as it is. The
+/// short "Found. Redirecting to ..." body Express negotiates on `Accept` is left out: a browser
+/// follows the `Location`.
+fn authorization_redirect(location: &str) -> Response {
+    let mut resp = StatusCode::FOUND.into_response();
+    let headers = resp.headers_mut();
+    set_no_store(headers);
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.extend(
+        HeaderValue::from_str(location)
+            .ok()
+            .map(|value| (header::LOCATION, value)),
+    );
+    resp
 }
 
 async fn oauth_consent_details_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    Json(body): Json<ConsentDetailsBody>,
+    RawQuery(query): RawQuery,
+    body: Body,
 ) -> Response {
-    let now = Utc::now();
-    if let Err(refusal) =
-        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
-    {
-        return oauth_rate_limit_refusal(refusal);
-    }
-    if let Err(refusal) = signed_in_member(&state, &headers).await {
-        return refusal;
-    }
-    match state.oauth.consent_details(&body.request_id, now) {
-        Ok(details) => oauth_json(StatusCode::OK, json!({ "authorizationRequest": details })),
-        Err(err) => oauth_err_to_response(err),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConsentApproveBody {
-    request_id: String,
-    project_id: String,
-    #[serde(default)]
-    scopes: Option<Vec<McpOAuthScope>>,
+    consent_call(
+        &state,
+        ConsentCall::Details,
+        headers,
+        extensions,
+        query,
+        body,
+    )
+    .await
 }
 
 async fn oauth_consent_approve_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    Json(body): Json<ConsentApproveBody>,
+    RawQuery(query): RawQuery,
+    body: Body,
 ) -> Response {
-    let now = Utc::now();
-    if let Err(refusal) =
-        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
-    {
-        return oauth_rate_limit_refusal(refusal);
-    }
-    let user_id = match signed_in_member(&state, &headers).await {
-        Ok(user_id) => user_id,
-        Err(refusal) => return refusal,
-    };
-    match state
-        .oauth
-        .approve_consent(
-            &body.request_id,
-            &user_id,
-            &body.project_id,
-            body.scopes,
-            now,
-        )
-        .await
-    {
-        Ok((code, redirect_uri)) => oauth_json(
-            StatusCode::OK,
-            json!({ "code": code, "redirectUri": redirect_uri }),
-        ),
-        Err(err) => oauth_err_to_response(err),
-    }
+    consent_call(
+        &state,
+        ConsentCall::Approve,
+        headers,
+        extensions,
+        query,
+        body,
+    )
+    .await
 }
 
 async fn oauth_consent_deny_post(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
     extensions: Extensions,
-    Json(body): Json<ConsentDetailsBody>,
+    RawQuery(query): RawQuery,
+    body: Body,
 ) -> Response {
-    let now = Utc::now();
+    consent_call(&state, ConsentCall::Deny, headers, extensions, query, body).await
+}
+
+/// A consent call through Node's chain (`OAuthRoutes`): the body read as the App reads it, the
+/// call counted and refused in the API's envelope (`rejectAsApiError`), then `UserMiddleware`
+/// and the endpoint (`ConsentEndpoint`).
+async fn consent_call(
+    state: &McpState,
+    call: ConsentCall,
+    headers: HeaderMap,
+    extensions: Extensions,
+    query: Option<String>,
+    body: Body,
+) -> Response {
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let request_id = request_id_of(&headers);
     if let Err(refusal) =
-        rate_limit(&state, McpRateLimitBucket::Consent, &headers, &extensions).await
+        rate_limit(state, McpRateLimitBucket::Consent, &headers, &extensions).await
     {
-        return oauth_rate_limit_refusal(refusal);
+        return with_retry_after(consent::rate_limit_refusal(refusal, &request_id), refusal);
     }
-    if let Err(refusal) = signed_in_member(&state, &headers).await {
-        return refusal;
-    }
-    match state.oauth.deny_consent(&body.request_id, now) {
-        Ok(redirect_uri) => oauth_json(StatusCode::OK, json!({ "redirectUri": redirect_uri })),
-        Err(err) => oauth_err_to_response(err),
-    }
+    let query_params = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .into_owned()
+        .collect();
+    consent::answer(state, call, &headers, query_params, &body, &request_id).await
 }
 
 async fn oauth_token_post(

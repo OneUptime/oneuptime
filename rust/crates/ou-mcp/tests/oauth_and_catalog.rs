@@ -224,66 +224,67 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     )?;
     let client_secret = reg.client_secret.clone().ok_or("expected client_secret")?;
 
-    // PKCE `plain` MUST be rejected!
-    let plain_err = oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
-                code_challenge: challenge.clone(),
-                code_challenge_method: "plain".to_string(),
-                scope: ParamValue::Text("mcp:read mcp:write".to_string()),
-                state: ParamValue::Text("st-1".to_string()),
-                resource: Some("https://oneuptime.example.com/mcp".to_string()),
-            },
-            t0,
-        )
-        .await;
-    assert!(plain_err.is_err());
+    let authorize = |method: &str, scope: &str, state: &str, resource: Option<&str>| {
+        let oauth = Arc::clone(&oauth);
+        let params = AuthorizeParams {
+            response_type: "code".to_string(),
+            client_id: reg.client_id.clone(),
+            redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
+            code_challenge: challenge.clone(),
+            code_challenge_method: method.to_string(),
+            scope: ParamValue::Text(scope.to_string()),
+            state: ParamValue::Text(state.to_string()),
+            resource: resource.map(str::to_string),
+        };
+        async move { oauth.check_authorization(params).await }
+    };
 
-    // Valid S256 authorize -> consent details -> deny path
-    let deny_req = oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
-                code_challenge: challenge.clone(),
-                code_challenge_method: "S256".to_string(),
-                scope: ParamValue::Text("mcp:read".to_string()),
-                state: ParamValue::Text("st-deny".to_string()),
-                resource: None,
-            },
-            t0,
-        )
-        .await?;
-    assert_eq!(
-        oauth.consent_details(&deny_req.request_id, t0)?.client_name,
-        "Cursor IDE"
-    );
-    let deny_redir = oauth.deny_consent(&deny_req.request_id, t0)?;
+    // PKCE `plain` MUST be rejected - and the verified client is told so, with its state.
+    let plain_err = authorize(
+        "plain",
+        "mcp:read mcp:write",
+        "st-1",
+        Some("https://oneuptime.example.com/mcp"),
+    )
+    .await;
+    assert!(matches!(
+        plain_err,
+        Err(AuthorizationRefusal::Client { ref state, ref error, .. })
+            if state.as_deref() == Some("st-1") && error.code == "invalid_request"
+    ));
+
+    // Valid S256 authorize -> the ticket the consent page reads -> deny path
+    let deny_req = authorize("S256", "mcp:read", "st-deny", None)
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    let ticket = deny_req
+        .to_ticket(&oauth.config.token_signing_key, t0)
+        .ok_or("ticket")?;
+    let read_back =
+        McpOAuthAuthorizationRequest::from_ticket(&ticket, &oauth.config.token_signing_key, t0)
+            .ok_or("read back")?;
+    assert_eq!(read_back.client_name, "Cursor IDE");
+    let deny_redir = error_redirect(
+        &oauth.config,
+        &read_back.redirect_uri,
+        read_back.state.as_deref(),
+        "access_denied",
+        "The request was denied.",
+    )
+    .ok_or("deny redirect")?;
     assert!(deny_redir.contains("error=access_denied") && deny_redir.contains("iss="));
 
     // Valid S256 authorize -> approve -> token exchange
-    let auth_req = oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
-                code_challenge: challenge.clone(),
-                code_challenge_method: "S256".to_string(),
-                scope: ParamValue::Text("mcp:read mcp:write offline_access".to_string()),
-                state: ParamValue::Text("st-ok".to_string()),
-                resource: Some("https://oneuptime.example.com/mcp".to_string()),
-            },
-            t0,
-        )
-        .await?;
-    let (code, redir) = oauth
-        .approve_consent(&auth_req.request_id, "user-1", "proj-1", None, t0)
-        .await?;
+    let auth_req = authorize(
+        "S256",
+        "mcp:read mcp:write offline_access",
+        "st-ok",
+        Some("https://oneuptime.example.com/mcp"),
+    )
+    .await
+    .map_err(|refusal| format!("{refusal:?}"))?;
+    let code = oauth.grant_consent(&auth_req, "user-1", "proj-1", auth_req.scopes.clone(), t0);
+    let redir = success_redirect(&oauth.config, &auth_req, &code).ok_or("redirect")?;
     assert!(redir.contains(&code) && redir.contains("iss="));
 
     let basic = format!(
@@ -316,24 +317,10 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         )
         .await
         .is_err());
-    let auth_req = oauth
-        .start_authorization(
-            AuthorizeParams {
-                response_type: "code".to_string(),
-                client_id: reg.client_id.clone(),
-                redirect_uri: "http://127.0.0.1:4567/callback".to_string(),
-                code_challenge: challenge.clone(),
-                code_challenge_method: "S256".to_string(),
-                scope: ParamValue::Text("mcp:read mcp:write offline_access".to_string()),
-                state: ParamValue::Text("st-ok".to_string()),
-                resource: None,
-            },
-            t0,
-        )
-        .await?;
-    let (code, _) = oauth
-        .approve_consent(&auth_req.request_id, "user-1", "proj-1", None, t0)
-        .await?;
+    let auth_req = authorize("S256", "mcp:read mcp:write offline_access", "st-ok", None)
+        .await
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    let code = oauth.grant_consent(&auth_req, "user-1", "proj-1", auth_req.scopes.clone(), t0);
 
     // Valid exchange
     let tok1 = oauth

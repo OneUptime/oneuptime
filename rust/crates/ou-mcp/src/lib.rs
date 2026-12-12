@@ -14,7 +14,9 @@
 //!   lazy `RequestGate`, audit log emission, live closed-loop SSE events (`/mcp/events`), and
 //!   SSRF-guarded signed outbound webhooks (`/mcp/webhooks`).
 
+pub mod authorization;
 pub mod catalog;
+mod consent;
 pub mod oauth;
 mod qs;
 mod sdk_schema;
@@ -23,6 +25,12 @@ pub mod server;
 use axum::Router;
 use std::sync::Arc;
 
+pub use authorization::{
+    authorization_location, error_redirect, redirect_display_target, success_redirect,
+    with_parameters, AuthorizationDisplayErrorCode, AuthorizationRefusal,
+    McpOAuthAuthorizationRequest, McpOAuthClientKind, McpOAuthSignedToken,
+    AUTHORIZATION_REQUEST_KEY_LABEL, AUTHORIZATION_REQUEST_TICKET, MCP_OAUTH_TICKET_MAX_LENGTH,
+};
 pub use catalog::{
     check_always_ask_writes, execute_read_with_column_retry, find_closest_tool_names,
     normalize_toolset_name, parse_toolsets_param, sanitize_tool_suffix, unknown_toolsets_message,
@@ -32,15 +40,16 @@ pub use catalog::{
     CORE_TOOLSET_MAX_BYTES, CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT,
     LIST_MAX_LIMIT, MAX_SELECT_COLUMN_RETRIES,
 };
+pub use consent::{InMemoryProjectDirectory, ProjectDirectory};
 pub use oauth::{
-    parse_basic_client_auth, redirect_uri_matches, redirect_uri_problem, validate_redirect_uri,
-    AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams, BearerChallenge,
-    CimdDnsLookup, CimdResolver, ClientAuthMethod, ClientMetadata, InMemoryLiveAccessChecker,
-    LiveAccessChecker, LiveUserAccess, McpDelegationTokenPayload, McpOAuthConfig, McpOAuthScope,
-    McpOAuthSecret, McpOAuthServer, McpOAuthTokenType, McpRateLimitBucket, McpRateLimiter,
-    OAuthError, OAuthParameters, ParamValue, PendingAuthRequest, Pkce, RateLimitRefusal,
-    RegisterClientResponse, RegisteredOAuthClient, RevocationParams, SystemCimdDnsLookup,
-    TokenEndpointParams, TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS,
+    is_loopback_redirect_uri, parse_basic_client_auth, redirect_uri_matches, redirect_uri_problem,
+    validate_redirect_uri, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
+    BearerChallenge, CimdDnsLookup, CimdResolver, ClientAuthMethod, ClientMetadata,
+    InMemoryLiveAccessChecker, LiveAccessChecker, LiveUserAccess, McpDelegationTokenPayload,
+    McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpOAuthTokenType,
+    McpRateLimitBucket, McpRateLimiter, OAuthError, OAuthParameters, ParamValue, Pkce,
+    RateLimitRefusal, RegisterClientResponse, RegisteredOAuthClient, RevocationParams,
+    SystemCimdDnsLookup, TokenEndpointParams, TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS,
     AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, AUTH_CODE_TTL_SECS, AUTH_REQUEST_TTL_SECS,
     BASIC_CLIENT_CHALLENGE, CIMD_DEFAULT_CACHE_TTL_SECS, CIMD_FAILURE_CACHE_TTL_SECS,
     CIMD_FETCH_TIMEOUT_SECS, CIMD_MAX_CACHE_ENTRIES, CIMD_MAX_CACHE_TTL_SECS,
