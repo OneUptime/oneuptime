@@ -1384,3 +1384,74 @@ fn auth_extra_helpers_and_wildcard_edge_cases() {
     let long_msg = "x".repeat(200);
     assert!(encode_google_rpc_status(8, &long_msg, Some(300)).len() > 200);
 }
+
+#[tokio::test]
+async fn validate_endpoint_names_browser_and_mobile_keys_as_node_does() -> TestResult {
+    let keys = Arc::new(InMemoryKeyStore::new());
+    let now = Utc::now();
+    keys.insert_policy(
+        "tok-browser",
+        browser_policy("proj-b", "k-b", vec!["https://app.example.com"]),
+    );
+    keys.insert_policy("tok-mobile", mobile_policy("proj-m", "k-m"));
+
+    // OTelIngest.ts `/otlp/v1/validate`: a browser or mobile key is valid
+    // (200, projectId echoed), and the message says where it is accepted.
+    let (st, body) = evaluate_validate_endpoint(
+        &hmap(&[(HEADER_ONEUPTIME_TOKEN, "tok-browser")])?,
+        keys.as_ref(),
+        now,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.valid);
+    assert_eq!(body.project_id.as_deref(), Some("proj-b"));
+    assert_eq!(body.key_type, Some(TelemetryIngestionKeyType::Browser));
+    assert_eq!(
+        body.message,
+        "Ingestion token is valid, but it is a BROWSER ingestion key. It is accepted only from a browser, only from one of its allowed origins, and only for OTLP traces, logs and metrics, session replays, and events from a Sentry browser SDK. Use a server ingestion key in a collector, an agent, or any backend service."
+    );
+
+    let (st, body) = evaluate_validate_endpoint(
+        &hmap(&[(HEADER_ONEUPTIME_TOKEN, "tok-mobile")])?,
+        keys.as_ref(),
+        now,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.valid);
+    assert_eq!(body.project_id.as_deref(), Some("proj-m"));
+    assert_eq!(body.key_type, Some(TelemetryIngestionKeyType::Mobile));
+    assert_eq!(
+        body.message,
+        "Ingestion token is valid. It is a MOBILE ingestion key: it is accepted only from a mobile app, without an Origin header, and only for OTLP traces, logs and metrics over HTTP and the app's session replays, all filed under the app it is pinned to. Use a server ingestion key in a collector, an agent, or any backend service, and a browser ingestion key in a web page."
+    );
+    Ok(())
+}
+
+#[test]
+fn http_wildcard_origin_covers_subdomains_only_as_in_node() {
+    // OriginAllowList.ts: "*." works for http:// as for https://, keeps the
+    // dot (no "evilexample.com") and needs a subdomain (no bare apex).
+    let list = ["http://*.example.com".to_string()];
+    assert!(OriginAllowList::matches("http://a.example.com", &list));
+    assert!(OriginAllowList::matches("http://a.b.example.com", &list));
+    assert!(!OriginAllowList::matches("http://example.com", &list));
+    assert!(!OriginAllowList::matches("http://evilexample.com", &list));
+    assert!(!OriginAllowList::matches("https://a.example.com", &list));
+}
+
+#[test]
+fn google_rpc_status_omits_zero_varints_as_proto3_and_node_do() {
+    // GoogleRpcStatus.ts encodeVarintField: a 0 is left out, as proto3 does.
+    assert_eq!(
+        encode_google_rpc_status(0, "x", None),
+        vec![0x12, 0x01, b'x']
+    );
+    assert_eq!(encode_retry_info(0), vec![0x0a, 0x00]);
+    // A retry delay of 0 adds no RetryInfo detail.
+    assert_eq!(
+        encode_google_rpc_status(8, "m", Some(0)),
+        vec![0x08, 0x08, 0x12, 0x01, b'm']
+    );
+}
