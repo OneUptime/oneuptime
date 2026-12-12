@@ -376,12 +376,15 @@ pub fn build_explicit_select(
     Ok(Value::Object(select))
 }
 
-/// The column a relation's records are shown by: the related table's `name`, `title` or
-/// `displayName`, as `getNameColumn` in `TerraformSchema.ts` picks it.
+/// The column a relation's records are shown by, as `getNameColumn` in `TerraformSchema.ts`
+/// picks it: the related model's display name column when the table has it, otherwise its
+/// `name`, `title` or `displayName`.
 fn relation_name_column(relation: &PgRelationDescriptor) -> Option<&'static str> {
     let target = ou_schema_ir::find_pg_table(relation.target_table)?;
-    ["name", "title", "displayName"]
+    target
+        .display_name_column
         .into_iter()
+        .chain(["name", "title", "displayName"])
         .find(|column| target.find_column(column).is_some())
 }
 
@@ -976,6 +979,12 @@ mod tests {
             ),
             // A Domain has no name, title or display name column: its ID alone.
             ("dashboard-domain", "domain", json!({ "_id": true })),
+            // A block is known by its value, the column SecurityBlock names its display name.
+            (
+                "security-block-enforcement",
+                "securityBlock",
+                json!({ "_id": true, "value": true }),
+            ),
         ];
         for (name, relation, read) in cases {
             let mut expected = json!({ "_id": true });

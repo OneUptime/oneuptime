@@ -103,6 +103,7 @@ struct PgModel {
     enable_workflow: WorkflowFlags,
     slugify_column: Option<String>,
     save_slug_to_column: Option<String>,
+    display_name_column: Option<String>,
     table_access_control: AccessControl,
     columns: Vec<PgColumn>,
     relations: Vec<PgRelation>,
@@ -293,7 +294,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         writeln!(
             pg_tables_out,
-            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
+            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
             model.class_name,
             model.table_name,
             model.singular_name,
@@ -316,6 +317,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             model.enable_workflow.delete,
             opt_str_lit(&model.slugify_column),
             opt_str_lit(&model.save_slug_to_column),
+            opt_str_lit(&model.display_name_column),
             ac_create,
             ac_read,
             ac_update,
