@@ -771,15 +771,7 @@ impl ComponentRegistry {
             "request-approval" => execute_request_approval(args, ctx).await,
             "workflow-run" => execute_workflow_run(args, ctx).await,
             "runbook-run" => execute_integration_step(component_id, args, ctx, "success").await,
-            "log" => {
-                let msg = args
-                    .get("value")
-                    .or_else(|| args.get("message"))
-                    .map(value_to_log_string)
-                    .unwrap_or_default();
-                ctx.logs.push(msg.clone());
-                Ok(ComponentRunOutcome::ok("out", json!({ "value": msg })))
-            }
+            "log" => Ok(crate::json_steps::run_log(args, ctx.logs)),
 
             // --- 6 HTTP / API Components ---
             "api-get" => execute_api_component("GET", false, args, ctx).await,
@@ -794,9 +786,9 @@ impl ComponentRegistry {
             "javascript-check" => execute_javascript_check(args, ctx).await,
 
             // --- 4 Pure JSON & Data Transformation Components ---
-            "json-to-text" => execute_json_to_text(args),
-            "text-to-json" => execute_text_to_json(args),
-            "merge-json" => execute_merge_json(args),
+            "json-to-text" => crate::json_steps::run_json_to_text(args),
+            "text-to-json" => crate::json_steps::run_text_to_json(args, ctx.logs),
+            "merge-json" => crate::json_steps::run_merge_json(args),
             "transform-data" => execute_transform_data(args),
 
             // --- 11 Messaging / On-Call + 8 AI / Integration Components ---
@@ -1964,50 +1956,6 @@ async fn execute_javascript_check(
 // Pure Data Transformation Components
 // ============================================================================
 
-fn execute_json_to_text(args: &Map<String, Value>) -> Result<ComponentRunOutcome, WorkflowError> {
-    let val = args.get("json").unwrap_or(&Value::Null);
-    let text = serde_json::to_string(val)
-        .map_err(|e| WorkflowError::BadData(format!("Failed to serialize JSON: {e}")))?;
-    Ok(ComponentRunOutcome::ok("success", json!({ "text": text })))
-}
-
-fn execute_text_to_json(args: &Map<String, Value>) -> Result<ComponentRunOutcome, WorkflowError> {
-    let raw = args.get("text").and_then(Value::as_str).unwrap_or("");
-    match serde_json::from_str::<Value>(raw) {
-        Ok(parsed) => Ok(ComponentRunOutcome::ok(
-            "success",
-            json!({ "json": parsed }),
-        )),
-        Err(e) => Ok(ComponentRunOutcome::ok(
-            "error",
-            json!({ "error": format!("Invalid JSON text: {e}") }),
-        )),
-    }
-}
-
-fn execute_merge_json(args: &Map<String, Value>) -> Result<ComponentRunOutcome, WorkflowError> {
-    let parse_obj = |key: &str| -> Result<Map<String, Value>, WorkflowError> {
-        match args.get(key) {
-            Some(Value::Object(m)) => Ok(m.clone()),
-            Some(Value::String(s)) => serde_json::from_str::<Map<String, Value>>(s).map_err(|e| {
-                WorkflowError::BadData(format!("{key} must be valid JSON object: {e}"))
-            }),
-            _ => Err(WorkflowError::BadData(format!(
-                "{key} must be a JSON object."
-            ))),
-        }
-    };
-    let mut merged = parse_obj("json1")?;
-    let second = parse_obj("json2")?;
-    for (k, v) in second {
-        merged.insert(k, v);
-    }
-    Ok(ComponentRunOutcome::ok(
-        "success",
-        json!({ "json": Value::Object(merged) }),
-    ))
-}
-
 fn execute_transform_data(args: &Map<String, Value>) -> Result<ComponentRunOutcome, WorkflowError> {
     let op = args
         .get("operation")
@@ -2401,13 +2349,6 @@ fn value_to_plain_text(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
-fn value_to_log_string(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
     }
 }
