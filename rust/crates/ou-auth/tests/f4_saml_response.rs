@@ -483,3 +483,45 @@ fn identity_values_are_read_as_node_reads_them() -> TestResult {
     assert_eq!(doc.refusal(&s)?, "SAML NAME ID not found");
     Ok(())
 }
+
+/// SSOUtil.getInResponseToFromAssertion: the request the assertion answers,
+/// as all its bearer confirmations for this provider name it - open now or
+/// not - when they agree on one.
+#[test]
+fn in_response_to_is_what_every_confirmation_for_this_provider_agrees_on() -> TestResult {
+    let s = setup()?;
+    let mut doc = Doc::new(&s);
+    let reply = &s.sp.reply_url;
+    let open = time(s.now + Duration::minutes(5));
+    let closed = time(s.now - Duration::minutes(5));
+    let confirmation = |not_on_or_after: &str, in_response_to: &str| {
+        format!(
+            r#"<saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{reply}" NotOnOrAfter="{not_on_or_after}"{in_response_to}/></saml:SubjectConfirmation>"#
+        )
+    };
+    let subject = |confirmations: &[String]| {
+        format!(
+            "<saml:Subject><saml:NameID>ada@example.com</saml:NameID>{}</saml:Subject>",
+            confirmations.concat()
+        )
+    };
+
+    doc.subject = subject(&[
+        confirmation(&closed, r#" InResponseTo="_req_a""#),
+        confirmation(&open, r#" InResponseTo="_req_b""#),
+    ]);
+    assert_eq!(doc.verify(&s)??.in_response_to, None);
+
+    doc.subject = subject(&[
+        confirmation(&closed, r#" InResponseTo="_req_a""#),
+        confirmation(&open, ""),
+    ]);
+    assert_eq!(doc.verify(&s)??.in_response_to.as_deref(), Some("_req_a"));
+
+    doc.subject = subject(&[
+        confirmation(&open, r#" InResponseTo=" _req_a ""#),
+        confirmation(&open, r#" InResponseTo="_req_a""#),
+    ]);
+    assert_eq!(doc.verify(&s)??.in_response_to.as_deref(), Some("_req_a"));
+    Ok(())
+}

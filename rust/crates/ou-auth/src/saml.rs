@@ -1074,6 +1074,16 @@ fn verify_audience_recipient_and_time(
     let mut in_response_to_values: BTreeSet<String> = BTreeSet::new();
 
     for conf_data in &matching_confirmations {
+        // The request the assertion answers is what every confirmation for
+        // this provider names, open now or not
+        // (`SSOUtil.getInResponseToFromAssertion`).
+        if let Some(irt) = conf_data
+            .attr("InResponseTo")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            in_response_to_values.insert(irt.to_string());
+        }
         let nb = read_saml_time(conf_data, "NotBefore")?;
         let noa = read_saml_time(conf_data, "NotOnOrAfter")?;
         if let Err(err) = assert_within_window(now, nb, noa, skew) {
@@ -1081,13 +1091,6 @@ fn verify_audience_recipient_and_time(
                 first_refusal = Some(err);
             }
             continue;
-        }
-        if let Some(irt) = conf_data
-            .attr("InResponseTo")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            in_response_to_values.insert(irt.to_string());
         }
         let open_until = noa.map(|t| t + skew);
         conf_open_until = match (conf_open_until, open_until) {
