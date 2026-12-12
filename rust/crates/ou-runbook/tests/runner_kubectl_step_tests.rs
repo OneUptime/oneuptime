@@ -104,6 +104,17 @@ async fn a_kubectl_step_without_an_argv_is_refused_before_kubectl_runs() -> Test
             "{args}"
         );
     }
+    // A job with no instructions at all is refused first, in Node's words
+    // (prepareStep).
+    assert_eq!(
+        runner
+            .execute(&ClaimedRunnerJob {
+                payload: Value::Null,
+                ..kubectl(json!(["get", "pods"]), 10_000)
+            })
+            .await,
+        failed("", None, "Kubectl step arrived without its instructions.")
+    );
     assert!(!marker.exists());
     Ok(())
 }

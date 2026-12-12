@@ -109,3 +109,39 @@ async fn an_mcp_step_finds_its_server_by_name() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_mcp_step_without_its_request_is_refused_before_it_reaches_a_server() -> TestResult {
+    let executor = RunnerStepExecutor::new(
+        RunnerConfig::from_env(&EnvSource::new())?,
+        "runner-key-for-mcp-tests",
+    );
+    let refused = executor
+        .execute(&ClaimedRunnerJob {
+            job_id: Uuid::new_v4(),
+            runbook_execution_id: None,
+            origin: RunnerJobOrigin::Runbook,
+            step_id: "s1".to_string(),
+            step_type: RunbookStepType::McpProxy,
+            script: String::new(),
+            payload: Value::Null,
+            credential: Some(json!({"endpoint": "http://127.0.0.1:9/mcp"})),
+            inputs: json!({}),
+            trigger: None,
+            timeout_in_ms: 10_000,
+            lease_expires_at: None,
+            secret_values: Vec::new(),
+        })
+        .await;
+    // Node's prepareStep, in its words.
+    assert_eq!(
+        refused,
+        RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some("MCP proxy job arrived without its request payload.".to_string()),
+        }
+    );
+    Ok(())
+}
