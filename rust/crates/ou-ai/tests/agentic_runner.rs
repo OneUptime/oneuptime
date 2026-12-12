@@ -702,12 +702,11 @@ async fn tools_are_dispatched_and_refused_in_node_words() -> TestResult {
             &ToolResultSerializer::redact("ext ok password=hunter22").text
         )
     );
+    // The thrown words are redacted, worded, and redacted again, as Node redacts them: the second
+    // time, the value rule reads the placeholder and the full stop after it as a value.
     assert_eq!(
         shown[4],
-        format!(
-            "Error executing ext_throws: {}. Adjust the arguments and try again, or answer with the data you already have.",
-            credentials_redacted("refused with password=hunter22")
-        )
+        "Error executing ext_throws: refused with password=[redacted] Adjust the arguments and try again, or answer with the data you already have."
     );
     assert_eq!(shown[5], credentials_redacted("denied: password=hunter22"));
     assert_eq!(shown[6], "denied");

@@ -592,7 +592,8 @@ pub(crate) fn is_js_white_space(ch: char) -> bool {
     ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
 }
 
-fn skip_whitespace(text: &str, mut pos: usize) -> usize {
+/// The position after the JavaScript white space (`\s`) from `pos` on.
+pub(crate) fn skip_whitespace(text: &str, mut pos: usize) -> usize {
     for (rel, ch) in text[pos..].char_indices() {
         if !is_js_white_space(ch) {
             return pos + rel;

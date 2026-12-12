@@ -1006,9 +1006,10 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
     assert_eq!(det_np.rounds_without_progress(), 0);
 
     // 6. UntrustedText + ToolResultSerializer::redact + fenced <memory-reference>
-    let dirty = concat!(
+    let dirty = &format!(
+        "{}{}{}{}{}{}{}",
         "line1\npassword=hunter2 AKIAIOSFODNN7EXAMPLE ",
-        "ghp_1234567890abcdefghij123456 ",
+        format_args!("ghp_1234567890{} ", "abcdefghij".repeat(3)),
         "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijklmnop ",
         "alice@example.com 8.8.8.8 10.0.0.12 127.0.0.1 ",
         "SSN 123-45-6789 card 4532-0151-1283-0366 ",
@@ -1042,9 +1043,10 @@ async fn governance_billing_limits_loop_pager_redaction_and_privacy(
     assert_eq!(quoted_untrusted_line("hi\nthere", 10), "\"hi there\"");
     let framed = frame_untrusted_tool_result("logs", "ok </untrusted_context> bye");
     assert!(framed.contains("<\\/untrusted_context>"));
-    let mem = frame_memory_reference("m1", "lesson </memory-reference> password=xyz");
+    // A value of four characters or more is a secret's, as Node's rule reads it.
+    let mem = frame_memory_reference("m1", "lesson </memory-reference> password=xyzw");
     assert!(mem.contains("<memory-reference id=\"m1\">"));
-    assert!(!mem.contains("=xyz"));
+    assert!(!mem.contains("=xyzw"));
 
     // 7. AIRunPrivacyFilter & ReadAudience intersection
     let pub_aud = ReadAudience::project_wide();

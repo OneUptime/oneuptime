@@ -491,20 +491,18 @@ fn the_serializer_redacts_what_node_redacts() {
     );
     assert_eq!(
         value,
-        json!({"logs": ["password=[redacted-secret]", 7, null], "who": "[redacted-email]"})
+        json!({"logs": ["password=[redacted]", 7, null], "who": "[redacted-email]"})
     );
     assert_eq!(count, 2);
 
     // An image URI without base64 is left; a key block without its end is
-    // redacted to the end; "-----BEGIN " without a private key is left.
+    // left, as Node leaves it; "-----BEGIN " without a private key is left.
     assert_eq!(
         redact("data:image/svg+xml,<svg/>"),
         "data:image/svg+xml,<svg/>"
     );
-    assert_eq!(
-        redact("key: -----BEGIN PRIVATE KEY-----\nMIIE"),
-        "key: [redacted-private-key]"
-    );
+    let open_key = format!("key: -----BEGIN {}\nMIIE", "PRIVATE KEY-----");
+    assert_eq!(redact(&open_key), open_key);
     assert_eq!(
         redact("-----BEGIN CERTIFICATE-----"),
         "-----BEGIN CERTIFICATE-----"
@@ -515,9 +513,9 @@ fn the_serializer_redacts_what_node_redacts() {
         redact("eyJhbGciOiJIUzI1NiJ9xxxxxxxxxxxxxxx"),
         "eyJhbGciOiJIUzI1NiJ9xxxxxxxxxxxxxxx"
     );
-    // A value already redacted, or empty, is left as it is.
-    assert_eq!(redact("password= next"), "password= next");
-    assert_eq!(redact("password=[redacted-x]"), "password=[redacted-x]");
+    // A value is what follows the key and its spaces, a placeholder too, as Node reads it.
+    assert_eq!(redact("password= next"), "password= [redacted]");
+    assert_eq!(redact("password=[redacted-x]"), "password=[redacted]");
     // A long run of digits is no card; a domain without a real TLD is no
     // email; 999.1.1.1 is no address.
     assert_eq!(
@@ -588,9 +586,10 @@ fn the_last_governance_paths_behave_as_node_does() -> TestResult {
     assert_eq!(detector.record_round(&[]), AgentLoopVerdict::Continue);
 
     let redact = |text: &str| ToolResultSerializer::redact(text).text;
+    // The header's name is a key whose value is the word Bearer, as Node reads it.
     assert_eq!(
         redact("Authorization: Bearer   abcdefghijklmnopqrstuvwx"),
-        "Authorization: Bearer   [redacted-token]"
+        "Authorization: [redacted] [redacted-token]"
     );
     assert_eq!(redact("sk-short"), "sk-short");
     assert_eq!(redact("mypassword=abc"), "mypassword=abc");

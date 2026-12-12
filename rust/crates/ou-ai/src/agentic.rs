@@ -4,12 +4,13 @@
 
 use crate::governance::{
     frame_untrusted_tool_result, AIAgentRunLimits, AIAgentRunUsage, AIRunStopReason,
-    AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict, RedactionOptions, ToolResultSerializer,
+    AgentLoopDetector, AgentLoopToolCall, AgentLoopVerdict,
 };
 use crate::llm::{
     LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig,
     LLMReplyReasoning, LLMToolCall, LLMToolDefinition, LLMUsage, LlmError, MessageRole, StopReason,
 };
+use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use async_trait::async_trait;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
