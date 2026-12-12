@@ -882,3 +882,39 @@ fn an_overrides_ids_are_read_as_node_reads_them_untrimmed() -> TestResult {
     assert_eq!(on_call_hours(&layers, &[to_blank], &[11])?, people(&[" "]));
     Ok(())
 }
+
+#[test]
+fn a_time_the_clocks_skip_is_read_an_hour_later_as_moment_reads_it() -> TestResult {
+    // On March 8, 2026 New York's clocks go from 02:00 to 03:00. moment reads
+    // 02:30 that night as 03:30 (with the offset before the gap): a window
+    // from 02:30 starts at 03:30.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-03-07T05:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    layer.config.timezone = Some("America/New_York".to_string());
+    layer.config.restriction_times = daily((2, 30, 0), (10, 0, 0));
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&layer),
+            "2026-03-08T00:00:00Z",
+            "2026-03-09T00:00:00Z"
+        )?,
+        rows(&[(A, "2026-03-08T07:30:00.000Z", "2026-03-08T14:00:00.000Z")])
+    );
+
+    // A night shift that ends at 02:30 that night ends at 03:30.
+    layer.config.restriction_times = daily((22, 0, 0), (2, 30, 0));
+    assert_eq!(
+        resolve(&[layer], "2026-03-07T12:00:00Z", "2026-03-09T00:00:00Z")?,
+        rows(&[
+            (A, "2026-03-08T03:00:00.000Z", "2026-03-08T04:59:59.999Z"),
+            (A, "2026-03-08T05:00:00.000Z", "2026-03-08T07:30:00.000Z"),
+        ])
+    );
+    Ok(())
+}

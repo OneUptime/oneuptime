@@ -12,7 +12,8 @@
 //!    segments and attaching override metadata.
 
 use chrono::{
-    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, TimeZone, Utc,
+    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Offset, SubsecRound,
+    TimeZone, Utc,
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -571,25 +572,20 @@ pub fn parse_timezone(tz: Option<&str>) -> Tz {
         .unwrap_or(Tz::UTC)
 }
 
-/// Resolves a local `NaiveDateTime` in `tz`, handling DST gaps (spring forward) and
-/// ambiguities (fall back) deterministically.
+/// Resolves a local `NaiveDateTime` in `tz` as moment-timezone does: a time the clocks
+/// repeat (fall back) is its first occurrence, and a time they skip (spring forward) is
+/// read with the offset in force before the skip, so it lands as much later as the skip
+/// is long - 02:30 on the night New York goes from 02:00 to 03:00 is 03:30.
 fn resolve_local_in_tz(tz: Tz, naive: NaiveDateTime) -> DateTime<Utc> {
     match tz.from_local_datetime(&naive) {
         chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
         chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
         chrono::LocalResult::None => {
-            // Spring-forward gap: advance by 1 minute until valid (at most 180 min).
-            for mins in 1..=180_i64 {
-                let candidate = naive + Duration::minutes(mins);
-                match tz.from_local_datetime(&candidate) {
-                    chrono::LocalResult::Single(dt) => return dt.with_timezone(&Utc),
-                    chrono::LocalResult::Ambiguous(earliest, _) => {
-                        return earliest.with_timezone(&Utc)
-                    }
-                    chrono::LocalResult::None => {}
-                }
-            }
-            DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
+            // No zone skips twice within a day: a day earlier is before the skip.
+            let before = tz
+                .offset_from_utc_datetime(&(naive - Duration::days(1)))
+                .fix();
+            DateTime::<Utc>::from_naive_utc_and_offset(naive - before, Utc)
         }
     }
 }
