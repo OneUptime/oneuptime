@@ -10,6 +10,7 @@ use axum::response::Response;
 use axum::Router;
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt;
+use ou_config::EnvSource;
 use ou_frontend_host::api_reference::{
     generate_model_code_examples, ApiReferenceEngine, ReferenceCatalog, ReferenceColumnDoc,
     ReferenceResource, REFERENCE_SEARCH_INDEX_CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL,
@@ -673,4 +674,43 @@ async fn nginx_status_answers_loopback_connections_alone() -> TestResult {
         assert_eq!(text_of(response).await?, "Forbidden");
     }
     Ok(())
+}
+
+fn config_of(pairs: &[(&str, &str)]) -> IngressConfig {
+    IngressConfig::from_env(&EnvSource::from_pairs(pairs.iter().copied()))
+}
+
+/// EnvironmentConfig.ts's HttpProtocol: exactly "https" or "http", and http for anything else,
+/// unset included - as the frontends read it. The public origin is built from it, so the
+/// reference's and the docs' addresses say http on an install that never said https.
+#[test]
+fn http_protocol_is_exactly_https_or_http() {
+    for (raw, protocol) in [
+        (None, "http"),
+        (Some(""), "http"),
+        (Some("   "), "http"),
+        (Some("http"), "http"),
+        (Some("https"), "https"),
+        (Some("HTTPS"), "http"),
+        (Some(" https"), "http"),
+        (Some("https "), "http"),
+        (Some("ftp"), "http"),
+    ] {
+        let pairs: Vec<(&str, &str)> = raw
+            .map(|value| ("HTTP_PROTOCOL", value))
+            .into_iter()
+            .chain([("HOST", "oneuptime.test")])
+            .collect();
+        let config = config_of(&pairs);
+        assert_eq!(config.http_protocol, protocol, "{raw:?}");
+        assert_eq!(
+            config.public_origin(),
+            format!("{protocol}://oneuptime.test"),
+            "{raw:?}"
+        );
+    }
+    let defaults = IngressConfig::default();
+    assert_eq!(defaults.http_protocol, "http");
+    assert_eq!(defaults.public_origin(), "http://localhost");
+    assert_eq!(format!("{defaults:?}"), format!("{:?}", config_of(&[])));
 }

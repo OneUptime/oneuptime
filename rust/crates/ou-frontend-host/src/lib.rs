@@ -68,20 +68,10 @@ pub struct IngressConfig {
     pub acme_config: AcmeConfig,
 }
 
+/// The configuration of an environment that sets nothing.
 impl Default for IngressConfig {
     fn default() -> Self {
-        Self {
-            primary_host: "localhost".to_string(),
-            http_protocol: "https".to_string(),
-            billing_enabled: false,
-            tls_policy: TlsPolicy::default(),
-            listener_topology: ListenerTopology::default(),
-            trusted_proxy_allowlist: TrustedProxyAllowlist::default(),
-            status_page_micro_cache_enabled: true,
-            edge_rate_limit_enabled: true,
-            ingest_access_log_enabled: true,
-            acme_config: AcmeConfig::default(),
-        }
+        Self::from_env(&EnvSource::default())
     }
 }
 
@@ -92,9 +82,13 @@ impl IngressConfig {
         let primary_host = env
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
-        let http_protocol = env
-            .parse_enum("HTTP_PROTOCOL", &["http", "https"], "https", &mut warnings)
-            .to_string();
+        // EnvironmentConfig.ts's HttpProtocol: exactly "https" or "http", as the frontends read
+        // it, and http for anything else.
+        let http_protocol = match env.get("HTTP_PROTOCOL") {
+            Some("https") => "https",
+            _ => "http",
+        }
+        .to_string();
         let billing_enabled = env.parse_bool("BILLING_ENABLED", false, false, &mut warnings);
 
         let tls_policy = TlsPolicy::from_env_values(
