@@ -264,9 +264,12 @@ mod tests {
             spawn_home_background_jobs(state.clone(), jobs_cfg, ctrl.subscribe(), ctrl.subscribe());
         assert_eq!(handles.len(), 2);
 
-        // Wait briefly for initial startup tick to populate GitHub stats
-        for _ in 0..40 {
-            if state.github_stats.stars_count() == Some(18500) {
+        // Wait for initial startup tick to populate all three GitHub stats endpoints
+        for _ in 0..160 {
+            if state.github_stats.stars_count() == Some(18500)
+                && state.github_stats.commits_count() == 61234
+                && !state.github_stats.contributors().is_empty()
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
