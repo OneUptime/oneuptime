@@ -1445,3 +1445,89 @@ async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
     assert_eq!(buffer.rows_for_table("LogItemV3").len(), 10);
     Ok(())
 }
+
+#[tokio::test]
+async fn loki_label_sets_are_read_as_node_reads_them() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "loki-key"));
+    let app = compatible::router(state);
+    let push = |body: Vec<u8>| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/loki/api/v1/push")
+            .header("authorization", "Bearer loki-key")
+            .header("content-type", "application/x-protobuf")
+            .body(Body::from(body))
+    };
+    let t = 1_700_000_000;
+
+    // Node's LokiPush.parseLabelSet: quotes of three kinds, Go's escapes
+    // outside backticks, commas and "=" inside values, spaces anywhere.
+    let sets = [
+        concat!(
+            "{app=\"web\", msg=\"a, b=c\", single='it\\'s', raw=`C:\\path\\n`, ",
+            "esc=\"\\x41\\u00e9\\U0001F600\\\"\\\\\\n\\t\\r\\a\\b\\f\\v\", sur=\"\\uD800\", ",
+            "e.f:g = \"h\" , }"
+        ),
+        "level=\"warn\"",
+        "",
+        "{ }",
+        "\u{feff} {a=\"b\"} \u{2028}",
+    ];
+    let mut body = Vec::new();
+    for (i, set) in sets.iter().enumerate() {
+        body.extend(build_loki_push_proto(set, &format!("line {i}"), t, 0));
+    }
+    let (status, _, _) = send(&app, push(body)?).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let rows = buffer.rows_for_table("LogItemV3");
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[0]["attributes"],
+        json!({
+            "app": "web", "msg": "a, b=c", "single": "it's", "raw": "C:\\path\\n",
+            "esc": "A\u{e9}\u{1F600}\"\\\n\t\r\u{7}\u{8}\u{c}\u{b}", "sur": "\u{fffd}", "e.f:g": "h"
+        })
+    );
+    assert_eq!(rows[1]["attributes"], json!({"level": "warn"}));
+    assert_eq!(rows[1]["severityText"], "WARN");
+    assert_eq!(
+        (&rows[2]["attributes"], &rows[3]["attributes"]),
+        (&json!({}), &json!({}))
+    );
+    assert_eq!(rows[4]["attributes"], json!({"a": "b"}));
+
+    // A set that is not one refuses the whole push, in plain text.
+    let long = format!("{{a=\"{}", "x".repeat(300));
+    let malformed = [
+        "{a=\"b\"",
+        "{=\"b\"}",
+        "{a \"b\"}",
+        "{a=b}",
+        "{a=\"b}",
+        "{a=\"\\q\"}",
+        "{a=\"b\" c=\"d\"}",
+        "a=\"\\u12",
+        "{a=\"\\x4g\"}",
+        "{a=\"\\x+4\"}",
+        "{a=\"\\U00110000\"}",
+        long.as_str(),
+    ];
+    for set in malformed {
+        let mut body = build_loki_push_proto("{ok=\"1\"}", "kept?", t, 0);
+        body.extend(build_loki_push_proto(set, "refused", t, 0));
+        let (status, headers, text) = send(&app, push(body)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{set}");
+        assert_eq!(
+            headers.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+        let shown: String = set.chars().take(200).collect();
+        assert_eq!(
+            String::from_utf8(text)?,
+            format!("The stream's labels are not a valid label set: {shown}")
+        );
+    }
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 5);
+    Ok(())
+}

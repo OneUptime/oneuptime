@@ -684,16 +684,52 @@ fn loki_entry_time(value: &Value) -> Option<DateTime<Utc>> {
 }
 
 /// Decodes `logproto.PushRequest` (`streams = 1` -> `labels = 1`, `entries = 2` -> `timestamp = 1`, `line = 2`).
+/// A push whose bytes are not one, or with a stream whose labels are not a
+/// label set, is refused whole, as in Node.
 pub fn decode_loki_proto(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
-    decode_loki_proto_wire(project_id, bytes)
-        .map_err(|_| "The body is not a snappy-compressed logproto.PushRequest.".to_string())
-}
-
-fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, WireCodecError> {
-    let mut reader = ProtoReader::new(bytes);
+    let streams = read_loki_push_streams(bytes)
+        .map_err(|_| "The body is not a snappy-compressed logproto.PushRequest.".to_string())?;
+    let streams = streams
+        .into_iter()
+        .map(|(labels, entries)| Ok((parse_loki_label_set(&labels)?, entries)))
+        .collect::<Result<Vec<_>, String>>()?;
     let now = Utc::now();
     let now_iso = now.to_rfc3339();
     let mut rows = Vec::new();
+    for (labels, entries) in streams {
+        // A label named twice keeps its last value, as Node's Map does.
+        let labels: Map<String, Value> = labels
+            .into_iter()
+            .map(|(name, value)| (name, Value::String(value)))
+            .collect();
+        let sev = labels
+            .get("level")
+            .and_then(Value::as_str)
+            .unwrap_or("INFO")
+            .to_ascii_uppercase();
+        for (ts, line) in entries {
+            rows.push(json!({
+                "projectId": project_id,
+                "time": ts.unwrap_or(now).to_rfc3339(),
+                "observedTime": now_iso,
+                "severityText": sev,
+                "severityNumber": severity_number_from_text(&sev),
+                "body": line,
+                "attributes": labels,
+                "source": "loki",
+            }));
+        }
+    }
+    Ok(rows)
+}
+
+/// A protobuf push's streams: each one's label set as sent, and its
+/// entries' times and lines.
+type LokiProtoStream = (String, Vec<(Option<DateTime<Utc>>, String)>);
+
+fn read_loki_push_streams(bytes: &[u8]) -> Result<Vec<LokiProtoStream>, WireCodecError> {
+    let mut reader = ProtoReader::new(bytes);
+    let mut streams = Vec::new();
 
     while reader.has_remaining() {
         let (field, wt) = reader.read_tag()?;
@@ -742,45 +778,156 @@ fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, 
                     _ => stream.skip_field(swt)?,
                 }
             }
-            let labels = parse_loki_label_set(&labels_str);
-            let sev = labels
-                .get("level")
-                .and_then(Value::as_str)
-                .unwrap_or("INFO")
-                .to_ascii_uppercase();
-            for (ts, line) in entries {
-                rows.push(json!({
-                    "projectId": project_id,
-                    "time": ts.unwrap_or(now).to_rfc3339(),
-                    "observedTime": now_iso,
-                    "severityText": sev,
-                    "severityNumber": severity_number_from_text(&sev),
-                    "body": line,
-                    "attributes": labels,
-                    "source": "loki",
-                }));
-            }
+            streams.push((labels_str, entries));
         } else {
             reader.skip_field(wt)?;
         }
     }
 
-    Ok(rows)
+    Ok(streams)
 }
 
-fn parse_loki_label_set(s: &str) -> Map<String, Value> {
-    let mut map = Map::new();
-    let inner = s.trim().trim_start_matches('{').trim_end_matches('}');
-    for pair in inner.split(',') {
-        if let Some((k, v)) = pair.split_once('=') {
-            let key = k.trim();
-            let val = v.trim().trim_matches('"');
-            if !key.is_empty() {
-                map.insert(key.to_string(), json!(val));
+/// A label set as Prometheus and Loki write one, read as Node's
+/// `LokiPush.parseLabelSet` reads it: `{name="value", ...}`, braces
+/// optional, a value in double or single quotes or backticks, with Go's
+/// escapes outside backticks. A malformed set is refused, not guessed.
+fn parse_loki_label_set(text: &str) -> Result<Vec<(String, String)>, String> {
+    let input = text.trim_matches(js_is_space);
+    let fail = || {
+        // The first 200 UTF-16 units, as JavaScript's slice(0, 200) takes
+        // them (a character that would straddle the 200th is left out).
+        let mut units = 0;
+        let shown: String = input
+            .chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= 200
+            })
+            .collect();
+        format!("The stream's labels are not a valid label set: {shown}")
+    };
+    let mut labels = Vec::new();
+    if input.is_empty() || input == "{}" {
+        return Ok(labels);
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let has_braces = input.starts_with('{');
+    if has_braces && !input.ends_with('}') {
+        return Err(fail());
+    }
+    let end = chars.len() - usize::from(has_braces);
+    let mut pos = usize::from(has_braces);
+    let skip_space = |pos: &mut usize| {
+        while chars.get(*pos).is_some_and(|&c| js_is_space(c)) {
+            *pos += 1;
+        }
+    };
+    loop {
+        skip_space(&mut pos);
+        if pos >= end {
+            break;
+        }
+        let name_start = pos;
+        while pos < end && is_label_name_char(chars[pos]) {
+            pos += 1;
+        }
+        if pos == name_start {
+            return Err(fail());
+        }
+        let name: String = chars[name_start..pos].iter().collect();
+        skip_space(&mut pos);
+        if chars.get(pos) != Some(&'=') {
+            return Err(fail());
+        }
+        pos += 1;
+        skip_space(&mut pos);
+        let quote = match chars.get(pos) {
+            Some(&quote @ ('"' | '\'' | '`')) => quote,
+            _ => return Err(fail()),
+        };
+        pos += 1;
+        let mut value = String::new();
+        loop {
+            let Some(&c) = chars.get(pos).filter(|_| pos < end) else {
+                return Err(fail());
+            };
+            if c == quote {
+                pos += 1;
+                break;
             }
+            if c == '\\' && quote != '`' {
+                let (escaped, length) = read_label_escape(&chars, pos).ok_or_else(fail)?;
+                value.push(escaped);
+                pos += length;
+                continue;
+            }
+            value.push(c);
+            pos += 1;
+        }
+        labels.push((name, value));
+        skip_space(&mut pos);
+        if pos < end {
+            if chars[pos] != ',' {
+                return Err(fail());
+            }
+            pos += 1;
         }
     }
-    map
+    Ok(labels)
+}
+
+/// JavaScript's `\s`: what `trim()` and Node's label set reader skip.
+fn js_is_space(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t'..='\r'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+            | '\u{feff}'
+    )
+}
+
+/// A label name's characters: Prometheus allows `[a-zA-Z_:][a-zA-Z0-9_:]*`,
+/// and Loki's clients send dots too.
+fn is_label_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':')
+}
+
+/// The character a Go escape at `pos` (its backslash) stands for, and how
+/// many characters it takes.
+fn read_label_escape(chars: &[char], pos: usize) -> Option<(char, usize)> {
+    let escaped = match chars.get(pos + 1)? {
+        &c @ ('"' | '\'' | '\\') => c,
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        'a' => '\u{7}',
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'v' => '\u{b}',
+        'x' => return read_label_hex_escape(chars, pos, 2),
+        'u' => return read_label_hex_escape(chars, pos, 4),
+        'U' => return read_label_hex_escape(chars, pos, 8),
+        _ => return None,
+    };
+    Some((escaped, 2))
+}
+
+/// `\xHH`, `\uHHHH` or `\UHHHHHHHH` at `pos`. A code point past U+10FFFF
+/// is refused, as in Node; a lone surrogate, which JavaScript keeps in a
+/// string and Rust cannot, is read as U+FFFD, as it is stored.
+fn read_label_hex_escape(chars: &[char], pos: usize, digits: usize) -> Option<(char, usize)> {
+    let hex: String = chars.get(pos + 2..pos + 2 + digits)?.iter().collect();
+    let code = u32::from_str_radix(&hex, 16)
+        .ok()
+        .filter(|_| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    (code <= 0x10ffff).then(|| (char::from_u32(code).unwrap_or('\u{fffd}'), 2 + digits))
 }
 
 // ============================================================================
