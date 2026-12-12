@@ -100,3 +100,30 @@ pub(crate) fn loopback_ssrf_policy() -> ou_http_kit::SsrfPolicy {
         ..ou_http_kit::SsrfPolicy::default()
     }
 }
+
+/// Starts a bare TCP server that answers one connection with the raw bytes in
+/// `response`, for exercising malformed or truncated HTTP responses.
+pub(crate) async fn serve_raw_http(
+    response: &'static [u8],
+) -> std::io::Result<std::net::SocketAddr> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(answer_raw_http_once(listener, response));
+    Ok(addr)
+}
+
+/// Reads the request, writes `response`, closes the write side and drains the
+/// client until it hangs up (so the kernel never turns unread bytes into a reset).
+async fn answer_raw_http_once(
+    listener: tokio::net::TcpListener,
+    response: &'static [u8],
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut stream, _) = listener.accept().await?;
+    let mut request = [0u8; 8192];
+    let _ = stream.read(&mut request).await?;
+    stream.write_all(response).await?;
+    stream.shutdown().await?;
+    let _ = stream.read_to_end(&mut Vec::new()).await;
+    Ok(())
+}
