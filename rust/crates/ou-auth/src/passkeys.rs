@@ -742,36 +742,6 @@ pub async fn generate_passkey_authentication_options(
     Ok((options, challenge_id))
 }
 
-/// Generates re-authentication challenge options scoped to `session_id`.
-pub async fn generate_reauthentication_options(
-    store: &dyn ChallengeStore,
-    rp: &RelyingPartyConfig,
-    session_id: &str,
-    user_id: &str,
-    policy: UserVerificationPolicy,
-) -> Result<(Value, String), AuthError> {
-    let challenge = generate_webauthn_challenge();
-    let stored = json!({
-        "challenge": challenge,
-        "userId": user_id,
-        "requireUserVerification": policy.requires_uv(),
-    });
-    store
-        .set(
-            &challenge_keys::reauthentication(session_id),
-            stored.to_string(),
-            WEBAUTHN_CHALLENGE_TTL,
-        )
-        .await?;
-    let options = json!({
-        "challenge": challenge,
-        "rpId": rp.rp_id,
-        "timeout": 300_000,
-        "userVerification": policy.as_str(),
-    });
-    Ok((options, challenge))
-}
-
 /// Verifies a WebAuthn authentication assertion (`clientDataJSON`, `authenticatorData` UP/UV/rpIdHash,
 /// `signCount` anti-cloning, optional discoverable `userHandle == base64url(userId)`, and cryptographic signature).
 ///
@@ -1738,20 +1708,6 @@ mod tests {
         let ed_sig = ed_kp.sign(b"test-payload");
         verify_cose_signature(&ed_key, b"test-payload", ed_sig.as_ref())?;
         assert!(verify_cose_signature(&ed_key, b"tampered", ed_sig.as_ref()).is_err());
-
-        let (reauth_opts, reauth_chal) = generate_reauthentication_options(
-            &store,
-            &rp,
-            "sess-1",
-            &user_id,
-            UserVerificationPolicy::Preferred,
-        )
-        .await?;
-        assert_eq!(reauth_opts["challenge"], reauth_chal);
-        assert!(store
-            .take(&challenge_keys::reauthentication("sess-1"))
-            .await?
-            .is_some());
 
         Ok(())
     }
