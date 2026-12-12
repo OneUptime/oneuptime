@@ -143,6 +143,20 @@ pub fn without_runner_own_environment(base: &BTreeMap<String, String>) -> BTreeM
         .collect()
 }
 
+/// The Runner's own environment, as Node's `process.env` reads it (text that is not
+/// UTF-8 read as such): what a code-fix command's environment is taken from, as Node's
+/// `getCodeFixCommandEnvironment` takes it, the sandbox leaving out what it may not have.
+fn runner_environment() -> BTreeMap<String, String> {
+    std::env::vars_os()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
 /// Builds the sanitized environment for code-fix commands (strips Runner own env
 /// plus `GIT_ASKPASS` and `ONEUPTIME_GIT_ACCESS_TOKEN`, sets `CI=true`).
 pub fn code_fix_command_environment(base: &BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -2934,7 +2948,7 @@ impl WorkspaceToolRuntime {
             .execute(
                 self.guard.root(),
                 command,
-                &BTreeMap::new(),
+                &runner_environment(),
                 self.command_timeout,
                 &self.redactor,
             )
@@ -3233,7 +3247,7 @@ impl InHouseCodeAgent {
                     ctx.setup_command.as_deref(),
                     ctx.build_command.as_deref(),
                     ctx.test_command.as_deref(),
-                    &BTreeMap::new(),
+                    &runner_environment(),
                     Duration::from_secs(60),
                     &self.redactor,
                 )

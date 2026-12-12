@@ -85,3 +85,28 @@ fn a_time_limit_reads_as_node_writes_it() {
         assert_eq!(describe_command_timeout(timeout), words);
     }
 }
+
+#[tokio::test]
+async fn a_command_gets_the_runners_environment_without_its_secrets() -> TestResult {
+    // Node gives a command the Runner's environment less its own settings and the
+    // pipeline's git credentials, with CI=true (getCodeFixCommandEnvironment). Each
+    // test runs in a process of its own, so these stay here.
+    std::env::set_var("CODE_AGENT_PROBE", "visible");
+    std::env::set_var("ONEUPTIME_RUNNER_PROBE_KEY", "runner-secret");
+    std::env::set_var("ONEUPTIME_GIT_ACCESS_TOKEN", "git-secret");
+    let dir = TempDir::new()?;
+    let mut runtime = runtime(dir.path())?;
+    assert_eq!(
+        run_command(
+            &mut runtime,
+            "echo \"probe=$CODE_AGENT_PROBE runner=$ONEUPTIME_RUNNER_PROBE_KEY \
+             git=$ONEUPTIME_GIT_ACCESS_TOKEN ci=$CI\""
+        )
+        .await,
+        (
+            "Exit code: 0\nprobe=visible runner= git= ci=true".to_string(),
+            false
+        )
+    );
+    Ok(())
+}

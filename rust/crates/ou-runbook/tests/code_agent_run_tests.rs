@@ -1,0 +1,116 @@
+//! A whole code agent run (`InHouseCodeAgent::run`) against Node's
+//! (`packages/Runner/CodeAgents/InHouseCodeAgent.ts`).
+
+use async_trait::async_trait;
+use ou_runbook::{
+    CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
+    LlmCompletionResponse, LlmMessage, LlmToolDefinition, OpenPullRequestRequest,
+    RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
+};
+use parking_lot::Mutex;
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A OneUptime that answers each completion with the next scripted reply (then with
+/// a reply asking for no tool), and records what it was sent.
+#[derive(Debug, Default)]
+struct ScriptedServer {
+    replies: Mutex<VecDeque<LlmCompletionResponse>>,
+    sent: Mutex<Vec<Vec<LlmMessage>>>,
+    opened: Mutex<Vec<OpenPullRequestRequest>>,
+}
+
+impl ScriptedServer {
+    fn replying(replies: impl IntoIterator<Item = LlmCompletionResponse>) -> Arc<Self> {
+        Arc::new(Self {
+            replies: Mutex::new(replies.into_iter().collect()),
+            ..Self::default()
+        })
+    }
+}
+
+#[async_trait]
+impl CodeAgentServer for ScriptedServer {
+    async fn llm_completion(
+        &self,
+        _task_id: &str,
+        messages: &[LlmMessage],
+        _tools: &[LlmToolDefinition],
+    ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        self.sent.lock().push(messages.to_vec());
+        let next = self.replies.lock().pop_front();
+        Ok(next.unwrap_or(LlmCompletionResponse {
+            content: "Done.".to_string(),
+            tool_calls: Vec::new(),
+        }))
+    }
+
+    async fn run_telemetry_tool(
+        &self,
+        _task_id: &str,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Result<String, CodeAgentError> {
+        if tool_name == "get_broken_metric" {
+            return Err(CodeAgentError::BackendError("metrics are down".to_string()));
+        }
+        Ok(format!("{tool_name} {arguments}"))
+    }
+
+    async fn open_pull_request(
+        &self,
+        req: &OpenPullRequestRequest,
+    ) -> Result<String, CodeAgentError> {
+        self.opened.lock().push(req.clone());
+        Ok("https://git.example/pr/1".to_string())
+    }
+}
+
+fn context(task_type: CodeFixTaskType) -> CodeFixTaskContext {
+    CodeFixTaskContext {
+        task_id: "task-1".to_string(),
+        task_type,
+        code_repository_id: "repo-1".to_string(),
+        base_branch: "main".to_string(),
+        subject_title: "Checkout fails".to_string(),
+        analysis_markdown: "The total is wrong.".to_string(),
+        subject_is_private: false,
+        memory_brief: None,
+        setup_command: None,
+        build_command: None,
+        test_command: None,
+    }
+}
+
+fn agent(server: Arc<ScriptedServer>) -> InHouseCodeAgent {
+    InHouseCodeAgent::new(
+        server,
+        RunnerSandboxDriver::new(RunnerSandboxConfig::default()),
+        Arc::new(SecretRedactor::new()),
+    )
+}
+
+#[tokio::test]
+async fn build_verification_runs_with_the_runners_environment() -> TestResult {
+    // As a command the model runs: the Runner's environment less its own settings
+    // (Node's BuildVerification uses getCodeFixCommandEnvironment). Each test runs in
+    // a process of its own, so this stays here.
+    std::env::set_var("CODE_AGENT_PROBE", "visible");
+    let workspace = TempDir::new()?;
+    let ctx = CodeFixTaskContext {
+        test_command: Some("test \"$CODE_AGENT_PROBE\" = visible".to_string()),
+        ..context(CodeFixTaskType::FixException)
+    };
+    let outcome = agent(ScriptedServer::replying([]))
+        .run(&ctx, workspace.path(), "oneuptime/fix", false)
+        .await?;
+    let report = outcome
+        .build_verification
+        .ok_or("no build verification ran")?;
+    assert!(report.passed, "{}", report.output);
+    Ok(())
+}
