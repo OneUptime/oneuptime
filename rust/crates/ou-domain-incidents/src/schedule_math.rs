@@ -1280,21 +1280,40 @@ impl LayerUtil {
 pub struct UserOverrideUtil;
 
 impl UserOverrideUtil {
-    /// Returns the winning override for `(user_id, instant)` among `applicable` overrides
-    /// according to `UserOverrideRecord::precedence` (lower wins).
+    /// The overrides that apply for `policy_id` - with somebody away, for a stretch of
+    /// time - in the order Node weighs them: by `UserOverrideRecord::precedence`, then in
+    /// the order given (`getApplicableOverrides`, which puts a policy's own first, and
+    /// `buildAwayIndex`, which takes skips by precedence). The first to claim a stretch of
+    /// a person's turn keeps it, as `applyOverridesToEvents` applies them one by one.
+    fn applicable_overrides(
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+    ) -> Vec<UserOverrideRecord> {
+        let mut applicable: Vec<UserOverrideRecord> = overrides
+            .iter()
+            .filter(|ov| {
+                !ov.override_user_id.is_empty()
+                    && ov.ends_at > ov.starts_at
+                    && ov.applies_to_policy(policy_id)
+            })
+            .cloned()
+            .collect();
+        applicable.sort_by_key(UserOverrideRecord::precedence);
+        applicable
+    }
+
+    /// Returns the winning override for `(user_id, instant)` among `applicable` overrides,
+    /// in the order [`Self::applicable_overrides`] gives them.
     fn best_override_at<'a>(
         applicable: &'a [UserOverrideRecord],
         user_id: &str,
         instant: DateTime<Utc>,
     ) -> Option<&'a UserOverrideRecord> {
-        applicable
-            .iter()
-            .filter(|ov| {
-                ov.override_user_id.eq_ignore_ascii_case(user_id)
-                    && ov.starts_at <= instant
-                    && instant < ov.ends_at
-            })
-            .min_by_key(|ov| (ov.precedence(), ov.starts_at))
+        applicable.iter().find(|ov| {
+            ov.override_user_id.eq_ignore_ascii_case(user_id)
+                && ov.starts_at <= instant
+                && instant < ov.ends_at
+        })
     }
 
     /// Collects sorted split boundary points inside `(start, end)` from `overrides`.
@@ -1330,11 +1349,7 @@ impl UserOverrideUtil {
         overrides: &[UserOverrideRecord],
         policy_id: Option<&str>,
     ) -> Vec<ScheduleEvent> {
-        let applicable: Vec<UserOverrideRecord> = overrides
-            .iter()
-            .filter(|ov| ov.ends_at > ov.starts_at && ov.applies_to_policy(policy_id))
-            .cloned()
-            .collect();
+        let applicable = Self::applicable_overrides(overrides, policy_id);
         if applicable.is_empty() || layer_users.is_empty() {
             return events;
         }
@@ -1395,13 +1410,8 @@ impl UserOverrideUtil {
         overrides: &[UserOverrideRecord],
         policy_id: Option<&str>,
     ) -> Vec<ScheduleEvent> {
-        let applicable: Vec<UserOverrideRecord> = overrides
-            .iter()
-            .filter(|ov| {
-                ov.ends_at > ov.starts_at && !ov.is_skip() && ov.applies_to_policy(policy_id)
-            })
-            .cloned()
-            .collect();
+        let mut applicable = Self::applicable_overrides(overrides, policy_id);
+        applicable.retain(|ov| !ov.is_skip());
         if applicable.is_empty() {
             return events;
         }

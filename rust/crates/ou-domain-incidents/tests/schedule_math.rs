@@ -8,7 +8,7 @@ use ou_domain_incidents::schedule_math::{
     DailyRestriction, LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval,
     RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState,
     ScheduleLayersStateLayer, ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps,
-    TimeLogStint, WallClockTime,
+    TimeLogStint, UserOverrideRecord, WallClockTime,
 };
 use std::collections::HashMap;
 
@@ -48,6 +48,7 @@ fn iso(at: DateTime<Utc>) -> String {
 const A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const C: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const POLICY: &str = "99999999-9999-4999-8999-999999999999";
 
 /// Who is on call when, as `(person, start, end)`.
 fn shifts(events: &[ScheduleEvent]) -> Vec<(String, String, String)> {
@@ -568,5 +569,104 @@ fn the_first_turn_runs_from_the_layers_start_to_its_hand_off() -> TestResult {
     // the first turn whole.
     layer.config.restriction_times = daily((8, 0, 0), (18, 0, 0));
     assert_eq!(on_call_at(&[layer], &instants)?, expected);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// User overrides (UserOverrideUtil.ts)
+// ---------------------------------------------------------------------------
+
+/// `user` away on June 1 from `from` to `until` o'clock (UTC), `to` taking their
+/// turns (`None`: a skip), for `policy` (`None`: every policy).
+fn away(
+    user: &str,
+    to: Option<&str>,
+    from: u32,
+    until: u32,
+    policy: Option<&str>,
+) -> Result<UserOverrideRecord, AnyError> {
+    Ok(UserOverrideRecord {
+        override_user_id: user.to_string(),
+        route_alerts_to_user_id: to.map(str::to_string),
+        on_call_duty_policy_id: policy.map(str::to_string),
+        starts_at: jun1(from, 0, 0)?,
+        ends_at: jun1(until, 0, 0)?,
+    })
+}
+
+/// A, B and C taking week-long turns from June 1: A is on call all of June 1.
+fn week_of_a() -> Result<LayerInput, AnyError> {
+    rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )
+}
+
+/// Who is on call on June 1 at each of `hours` (UTC), for `POLICY`.
+fn on_call_hours(
+    layers: &[LayerInput],
+    overrides: &[UserOverrideRecord],
+    hours: &[u32],
+) -> Result<Vec<Option<String>>, AnyError> {
+    hours
+        .iter()
+        .map(|hour| {
+            Ok(ScheduleResolution::current_on_call_user(
+                layers,
+                overrides,
+                Some(POLICY),
+                jun1(*hour, 30, 0)?,
+            ))
+        })
+        .collect()
+}
+
+fn people(expected: &[&str]) -> Vec<Option<String>> {
+    expected
+        .iter()
+        .map(|user| Some((*user).to_string()))
+        .collect()
+}
+
+#[test]
+fn covers_of_one_person_take_their_turn_in_the_order_node_applies_them() -> TestResult {
+    // applyOverridesToEvents: a policy's own overrides first, then the
+    // others in the order given; the first to claim a stretch keeps it.
+    let layers = [week_of_a()?];
+    let hours = [9, 10, 11, 12, 13, 14, 15, 16];
+
+    // C from 12 to 16 given before B from 10 to 14: C has 12 to 14.
+    let given_first = [
+        away(A, Some(C), 12, 16, None)?,
+        away(A, Some(B), 10, 14, None)?,
+    ];
+    assert_eq!(
+        on_call_hours(&layers, &given_first, &hours)?,
+        people(&[A, B, B, C, C, C, C, A])
+    );
+
+    // B from 10 to 14 given first: B keeps 12 to 14.
+    let given_second = [
+        away(A, Some(B), 10, 14, None)?,
+        away(A, Some(C), 12, 16, None)?,
+    ];
+    assert_eq!(
+        on_call_hours(&layers, &given_second, &hours)?,
+        people(&[A, B, B, B, B, C, C, A])
+    );
+
+    // The policy's own cover goes first, wherever it is given.
+    let policy_last = [
+        away(A, Some(B), 10, 14, None)?,
+        away(A, Some(C), 12, 16, Some(POLICY))?,
+    ];
+    assert_eq!(
+        on_call_hours(&layers, &policy_last, &hours)?,
+        people(&[A, B, B, C, C, C, C, A])
+    );
     Ok(())
 }
