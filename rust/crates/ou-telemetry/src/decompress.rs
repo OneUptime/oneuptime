@@ -213,7 +213,6 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
     }
 
     let mut pos = 0usize;
-    let mut saw_zstd_frame = false;
 
     while pos + 4 <= raw.len() {
         let magic = u32::from_le_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]);
@@ -226,12 +225,8 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
             let skip_len =
                 u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]])
                     as usize;
-            pos = pos
-                .checked_add(8)
-                .and_then(|p| p.checked_add(skip_len))
-                .ok_or_else(|| {
-                    DecompressError::InvalidStream("skippable frame length overflow".to_string())
-                })?;
+            // Saturates only past `usize::MAX`, which is past the end of `raw` too.
+            pos = pos.saturating_add(8).saturating_add(skip_len);
             if pos > raw.len() {
                 return Err(DecompressError::InvalidStream(
                     "truncated zstd skippable frame payload".to_string(),
@@ -241,15 +236,11 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
         }
 
         if magic != ZSTD_MAGIC {
-            if saw_zstd_frame {
-                break;
-            }
             return Err(DecompressError::InvalidStream(
                 "invalid zstd magic number".to_string(),
             ));
         }
 
-        saw_zstd_frame = true;
         if pos + 5 > raw.len() {
             return Err(DecompressError::InvalidStream(
                 "truncated zstd frame header descriptor".to_string(),
@@ -271,12 +262,8 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
             let wd = raw[hdr_pos];
             let exponent = wd >> 3;
             let mantissa = wd & 0x07;
+            // A 5-bit exponent: the window log is at most 41, so the shift cannot overflow.
             let window_log = 10u32 + u32::from(exponent);
-            if window_log >= 63 {
-                return Err(DecompressError::ZstdWindowTooLarge {
-                    declared_bytes: u64::MAX,
-                });
-            }
             let base = 1u64 << window_log;
             let add = (base / 8) * u64::from(mantissa);
             base.saturating_add(add)
@@ -329,15 +316,12 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
         }
 
         // First real zstd frame validated; streaming decoder will decode frame(s) under output cap.
-        break;
+        return Ok(());
     }
 
-    if !saw_zstd_frame {
-        return Err(DecompressError::InvalidStream(
-            "no zstd data frame found".to_string(),
-        ));
-    }
-    Ok(())
+    Err(DecompressError::InvalidStream(
+        "no zstd data frame found".to_string(),
+    ))
 }
 
 /// Decompresses `raw` according to `encoding`, enforcing `MAX_DECOMPRESSED_OTLP_BODY_BYTES`
