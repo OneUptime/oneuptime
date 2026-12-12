@@ -533,7 +533,12 @@ impl MonitorExecutor {
                             .collect()
                     })
                     .unwrap_or_default();
-                let snmp_res = match self.resolve_server_addr(host, port).await {
+                // net-snmp's default udp4 transport, which the TS probe keeps for names,
+                // resolves A records only; an IPv6 literal goes over udp6.
+                let snmp_res = match self
+                    .resolve_server_addr_where(host, port, SocketAddr::is_ipv4)
+                    .await
+                {
                     Ok(target) => {
                         poll_snmp_get(
                             target,
@@ -660,6 +665,16 @@ impl MonitorExecutor {
         host: &str,
         port: u16,
     ) -> Result<SocketAddr, ServerLookupFailure> {
+        self.resolve_server_addr_where(host, port, |_| true).await
+    }
+
+    /// [`Self::resolve_server_addr`], taking a name's first address that is `usable`.
+    async fn resolve_server_addr_where(
+        &self,
+        host: &str,
+        port: u16,
+        usable: fn(&SocketAddr) -> bool,
+    ) -> Result<SocketAddr, ServerLookupFailure> {
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(SocketAddr::new(ip, port));
         }
@@ -669,7 +684,7 @@ impl MonitorExecutor {
             .map_err(|_| ServerLookupFailure::TimedOut)?;
         addrs
             .ok()
-            .and_then(|addrs| addrs.into_iter().next())
+            .and_then(|addrs| addrs.into_iter().find(usable))
             .ok_or(ServerLookupFailure::Unresolved)
     }
 
@@ -1695,6 +1710,36 @@ mod tests {
             assert_eq!(res.is_online, None);
             assert!(res.snmp_response.is_none());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snmp_step_polls_the_first_ipv4_address_of_a_name() -> TestResult {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let port = socket.local_addr()?.port();
+        let agent = tokio::spawn(answer_snmp_get(socket));
+        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[
+            IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        ]));
+        let res = run_step(
+            &exec,
+            "SNMP",
+            json!({ "snmpMonitor": { "hostname": "localhost", "port": port, "oids": ["1.3.6.1.2.1.1.1.0"] } }),
+        )
+        .await;
+        joined(agent).await?.map_err(std::io::Error::other)?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+
+        // A name with no IPv4 address is one net-snmp cannot resolve.
+        let exec = executor()?.with_host_resolver(FakeResolver::answering(&[IpAddr::V6(
+            std::net::Ipv6Addr::LOCALHOST,
+        )]));
+        let res = run_step(&exec, "SNMP", json!({ "hostname": "v6only.example" })).await;
+        assert_eq!(
+            res.failure_cause,
+            "Could not resolve SNMP host 'v6only.example'"
+        );
         Ok(())
     }
 
