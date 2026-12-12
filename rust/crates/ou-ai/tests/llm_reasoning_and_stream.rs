@@ -89,3 +89,25 @@ fn only_the_first_choice_is_read_whatever_number_the_others_carry() -> TestResul
     assert_eq!(message_of(stream)?["content"], serde_json::json!("sz"));
     Ok(())
 }
+
+#[test]
+fn a_tool_call_piece_index_is_any_number_at_or_above_zero_rounded_down() -> TestResult {
+    // Node: `typeof index === "number" && index >= 0` → `Math.floor(index)`.
+    let stream = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+        "{\"index\":1.7,\"id\":\"call_a\",\"function\":{\"name\":\"search_logs\",\"arguments\":\"{\\\"q\\\":\"}},",
+        "{\"index\":1,\"function\":{\"arguments\":\"1}\"}},",
+        "{\"index\":1e3,\"id\":\"call_far\",\"function\":{\"name\":\"far\",\"arguments\":\"{}\"}}",
+        "]}}]}\n\n",
+    );
+    let message = message_of(stream)?;
+    assert_eq!(
+        message["tool_calls"],
+        serde_json::json!([{
+            "id": "call_a",
+            "type": "function",
+            "function": { "name": "search_logs", "arguments": "{\"q\":1}" }
+        }])
+    );
+    Ok(())
+}

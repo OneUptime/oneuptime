@@ -1035,8 +1035,14 @@ impl LLMStreamedAnswer {
 
     fn add_tool_call_piece(msg: &mut StreamedMessage, piece: &Map<String, Value>) {
         let id = piece.get("id").and_then(Value::as_str).unwrap_or("");
-        let slot = if let Some(idx) = piece.get("index").and_then(Value::as_u64) {
-            usize::try_from(idx).unwrap_or(MAX_STREAMED_TOOL_CALLS)
+        // Node: any number at or above 0, rounded down (`Math.floor`); a slot
+        // past the last is dropped below (`as` saturates).
+        let slot = if let Some(idx) = piece
+            .get("index")
+            .and_then(Value::as_f64)
+            .filter(|idx| *idx >= 0.0)
+        {
+            idx.floor() as usize
         } else if !id.is_empty() {
             msg.tool_calls
                 .iter()
