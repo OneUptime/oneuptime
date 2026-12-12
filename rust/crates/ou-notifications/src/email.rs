@@ -1,0 +1,2687 @@
+//! Email delivery engine, all 7 transports (SMTP + XOAUTH2, Amazon SES v2 SigV4,
+//! Microsoft Graph, Mailgun, Postmark, Resend, SendGrid), Minijinja template
+//! engine, inline-image refusal fallback, delivery event webhook verifiers,
+//! BroadcastEmail (batches of 100), and SubscriberNotificationPreview.
+
+use async_trait::async_trait;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{
+    RsaKeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1,
+    RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY, RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_SHA256,
+};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use chrono::{DateTime, Utc};
+use hmac::{Hmac, Mac};
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use minijinja::{Environment, Value as JinjaValue};
+use ou_cache::CacheBackend;
+use ou_http_kit::{parse_retry_after, verify_standard_webhook, DEFAULT_TIMESTAMP_TOLERANCE_SECS};
+use ou_markdown::{
+    safe_html_escape, EmailInlineImage, EmailInlineImages, EmailLogo, EmailOwnImage,
+    EmailPlainText, EmailSize, MAX_EMAIL_BYTES,
+};
+use parking_lot::Mutex;
+use reqwest::{redirect, Client};
+use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::ServerName;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Duration;
+use subtle::ConstantTimeEq;
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
+use tokio_rustls::TlsConnector;
+use url::Url;
+use uuid::Uuid;
+
+// ============================================================================
+// Constants & Errors
+// ============================================================================
+
+/// Default HTTP mail provider max attempts (initial + 3 retries).
+pub const HTTP_MAIL_MAX_ATTEMPTS: u32 = 4;
+/// Maximum `Retry-After` honored by `HttpMailApi` (`60s`).
+pub const HTTP_MAIL_MAX_RETRY_WAIT_SECS: u64 = 60;
+/// Maximum recipients per `BroadcastEmail` batch (`100`).
+pub const BROADCAST_EMAIL_BATCH_SIZE: usize = 100;
+/// Maximum provider detail length recorded in email logs.
+pub const MAX_PROVIDER_DETAIL_LENGTH: usize = 500;
+/// Maximum signed header/key text length accepted by webhook verifiers.
+const MAX_SIGNED_TEXT_LENGTH: usize = 4_096;
+
+/// Errors returned by the email engine and transports.
+#[derive(Debug, Error)]
+pub enum EmailError {
+    /// Template rendering error.
+    #[error("email template error: {0}")]
+    Template(String),
+    /// Invalid configuration or request payload.
+    #[error("invalid email input: {0}")]
+    Validation(String),
+    /// Provider HTTP API returned an error response.
+    #[error("{provider} mail error: {message}")]
+    Provider {
+        /// Provider name (e.g. `SendGrid`, `AmazonSES`).
+        provider: String,
+        /// HTTP status code when received.
+        status_code: Option<u16>,
+        /// Scrubbed error message.
+        message: String,
+        /// Whether retrying the request may succeed.
+        is_retryable: bool,
+        /// Server-requested `Retry-After` seconds, if any.
+        retry_after_secs: Option<u64>,
+        /// Whether the refusal explicitly named inline images / message size.
+        refused_inline_images: bool,
+    },
+    /// SMTP wire protocol error.
+    #[error("SMTP error ({response_code:?}): {message}")]
+    Smtp {
+        /// Numeric SMTP reply code (e.g. `552`).
+        response_code: Option<u16>,
+        /// Raw SMTP server response line.
+        response: String,
+        /// Human-readable error detail.
+        message: String,
+        /// Whether the refusal matched RFC 3463 image/size refusal rules.
+        refused_inline_images: bool,
+    },
+    /// SMTP OAuth2 token acquisition failed.
+    #[error("SMTP OAuth error: {0}")]
+    OAuth(String),
+    /// Transport or network I/O error.
+    #[error("email transport error: {0}")]
+    Transport(String),
+}
+
+impl EmailError {
+    /// Returns `true` when this failure indicates the provider refused inline images.
+    pub const fn refused_inline_images(&self) -> bool {
+        match self {
+            Self::Provider {
+                refused_inline_images,
+                ..
+            }
+            | Self::Smtp {
+                refused_inline_images,
+                ..
+            } => *refused_inline_images,
+            _ => false,
+        }
+    }
+}
+
+/// Generic email payload passed to transports.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmailMessage {
+    /// Recipient address.
+    pub to: String,
+    /// Sender email address.
+    pub from_email: String,
+    /// Optional sender display name.
+    pub from_name: Option<String>,
+    /// Optional reply-to address.
+    pub reply_to: Option<String>,
+    /// Email subject line.
+    pub subject: String,
+    /// HTML body (may contain `cid:` or `data:` images).
+    pub html: String,
+    /// Plain-text body for `multipart/alternative` (auto-generated if `None`).
+    pub text: Option<String>,
+    /// Inline CID images attached to this email.
+    pub inline_images: Vec<EmailInlineImage>,
+    /// Regular non-inline file attachments.
+    pub attachments: Vec<EmailFileAttachment>,
+    /// Optional custom headers (e.g. `List-Unsubscribe`).
+    pub headers: BTreeMap<String, String>,
+    /// Optional idempotency key (used by Resend).
+    pub idempotency_key: Option<String>,
+}
+
+/// Non-inline file attachment carried by an email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailFileAttachment {
+    /// Attachment file name.
+    pub file_name: String,
+    /// Attachment MIME content type.
+    pub mime_type: String,
+    /// Standard base64-encoded file bytes.
+    pub base64: String,
+}
+
+/// Outcome of delivering an email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailSendResult {
+    /// Provider message identifier, when returned.
+    pub message_id: Option<String>,
+    /// True when the email succeeded on its retry after stripping inline images.
+    pub sent_without_images: bool,
+    /// Optional operator warning (e.g. why inline images were omitted).
+    pub warning: Option<String>,
+}
+
+// ============================================================================
+// 1. Minijinja Template Engine & SubscriberNotificationPreview
+// ============================================================================
+
+/// Email template renderer matching OneUptime Handlebars helpers (`ifCond`,
+/// `ifNotCond`, `concat`, `brandName`, `t`, `emailStart`, `emailEnd`).
+#[derive(Debug)]
+pub struct EmailTemplateEngine {
+    translations: HashMap<String, HashMap<String, String>>,
+}
+
+impl Default for EmailTemplateEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EmailTemplateEngine {
+    /// Creates an engine with default English fallback translations.
+    pub fn new() -> Self {
+        Self {
+            translations: HashMap::new(),
+        }
+    }
+
+    /// Registers a locale translation map (`locale -> { key -> template }`).
+    pub fn add_locale(&mut self, locale: impl Into<String>, entries: HashMap<String, String>) {
+        self.translations.insert(locale.into(), entries);
+    }
+
+    /// Renders a Minijinja email template with OneUptime helpers and returns
+    /// `(html, plain_text)` for `multipart/alternative` delivery.
+    pub fn render(
+        &self,
+        template_source: &str,
+        vars: &Value,
+        locale: Option<&str>,
+    ) -> Result<(String, String), EmailError> {
+        let mut env = Environment::new();
+        env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
+        let locale_map = locale
+            .and_then(|l| self.translations.get(l))
+            .cloned()
+            .unwrap_or_default();
+
+        env.add_function(
+            "ifCond",
+            |a: JinjaValue, rest: minijinja::value::Rest<JinjaValue>| -> bool {
+                match rest.0.as_slice() {
+                    [b] => a == *b,
+                    [op, b] => match op.to_string().as_str() {
+                        "==" | "===" => a == *b,
+                        "!=" | "!==" => a != *b,
+                        "<" => a < *b,
+                        "<=" => a <= *b,
+                        ">" => a > *b,
+                        ">=" => a >= *b,
+                        "&&" => a.is_true() && b.is_true(),
+                        "||" => a.is_true() || b.is_true(),
+                        _ => false,
+                    },
+                    _ => false,
+                }
+            },
+        );
+        env.add_function("ifNotCond", |a: JinjaValue, b: JinjaValue| -> bool {
+            a != b
+        });
+        env.add_function(
+            "concat",
+            |parts: minijinja::value::Rest<JinjaValue>| -> String {
+                parts.0.iter().map(ToString::to_string).collect()
+            },
+        );
+        env.add_function(
+            "brandName",
+            |rest: minijinja::value::Rest<JinjaValue>| -> String {
+                match rest.0.first().map(ToString::to_string) {
+                    Some(s) if !s.trim().is_empty() && s.trim() != "none" => s.trim().to_owned(),
+                    _ => "OneUptime".to_owned(),
+                }
+            },
+        );
+        env.add_function(
+            "t",
+            move |key: String, rest: minijinja::value::Rest<JinjaValue>| -> String {
+                let mut text = locale_map.get(&key).cloned().unwrap_or(key);
+                if let Some(p) = rest.0.first() {
+                    if let Ok(iter) = p.try_iter() {
+                        for k in iter {
+                            if let Ok(v) = p.get_item(&k) {
+                                text = text.replace(&format!("{{{{{k}}}}}"), &v.to_string());
+                            }
+                        }
+                    }
+                }
+                text
+            },
+        );
+        env.add_function(
+            "emailStart",
+            |rest: minijinja::value::Rest<JinjaValue>| -> JinjaValue {
+                let name = rest
+                    .0
+                    .first()
+                    .map(ToString::to_string)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "OneUptime".to_owned());
+                let include_logo = rest.0.get(1).map(|v| v.is_true()).unwrap_or(true);
+                let esc_name = safe_html_escape(&name);
+                let logo_html = if include_logo {
+                    let uri = EmailLogo::data_url();
+                    if !uri.is_empty() {
+                        format!(
+                            r#"<img src="{uri}" alt="{esc_name}" width="32" height="32" /><span aria-hidden="true">{esc_name}</span>"#
+                        )
+                    } else {
+                        format!("<span>{esc_name}</span>")
+                    }
+                } else {
+                    format!("<span>{esc_name}</span>")
+                };
+                JinjaValue::from_safe_string(format!(
+                    r#"<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body><header>{logo_html}</header><main>"#
+                ))
+            },
+        );
+        env.add_function(
+            "emailEnd",
+            |rest: minijinja::value::Rest<JinjaValue>| -> JinjaValue {
+                let footer = rest
+                    .0
+                    .first()
+                    .map(ToString::to_string)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Powered by OneUptime".to_owned());
+                let f = safe_html_escape(&footer);
+                JinjaValue::from_safe_string(format!(
+                    "</main><footer><p>{f}</p></footer></body></html>"
+                ))
+            },
+        );
+
+        env.add_template("email", template_source)
+            .map_err(|e| EmailError::Template(e.to_string()))?;
+        let tmpl = env
+            .get_template("email")
+            .map_err(|e| EmailError::Template(e.to_string()))?;
+        let html = tmpl
+            .render(vars)
+            .map_err(|e| EmailError::Template(e.to_string()))?;
+        let plain = EmailPlainText::from_html(&html, None);
+        Ok((html, plain))
+    }
+}
+
+/// Preview output produced for status-page subscriber notification templates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriberNotificationPreview {
+    /// Rendered email subject line.
+    pub subject: String,
+    /// Rendered safe HTML body (with inline logo preview intact as `data:` URI).
+    pub html: String,
+    /// Rendered plain-text body.
+    pub plain_text: String,
+}
+
+/// Renders a subscriber notification preview safely (plain strings are auto-escaped).
+pub fn render_subscriber_notification_preview(
+    engine: &EmailTemplateEngine,
+    subject_template: &str,
+    body_template: &str,
+    vars: &Value,
+    locale: Option<&str>,
+) -> Result<SubscriberNotificationPreview, EmailError> {
+    let (subject_raw, _) = engine.render(subject_template, vars, locale)?;
+    let (html, plain_text) = engine.render(body_template, vars, locale)?;
+    Ok(SubscriberNotificationPreview {
+        subject: subject_raw.trim().to_owned(),
+        html,
+        plain_text,
+    })
+}
+
+// ============================================================================
+// 2. InlineImageRefusal Matchers (All 7 Providers) & Retry-Once Fallback
+// ============================================================================
+
+const ATTACHMENT_OR_SIZE_WORDS: &[&str] = &[
+    "attachment",
+    "content_id",
+    "contentid",
+    "content id",
+    "inline",
+    "too large",
+    "too big",
+    "size",
+    "length",
+    "exceeds",
+];
+
+fn names_attachment_or_size(words: &str) -> bool {
+    let lower = words.to_ascii_lowercase();
+    ATTACHMENT_OR_SIZE_WORDS.iter().any(|w| lower.contains(w))
+}
+
+/// Exact provider-specific inline-image refusal detectors (`InlineImageRefusal.ts`).
+#[derive(Debug)]
+pub struct InlineImageRefusal;
+
+impl InlineImageRefusal {
+    /// SendGrid: HTTP 413, or HTTP 400 with error field `"attachments"` or `"attachments.*"`.
+    pub fn is_sendgrid_refusal(status_code: Option<u16>, error_fields: &[String]) -> bool {
+        if status_code == Some(413) {
+            return true;
+        }
+        status_code == Some(400)
+            && error_fields
+                .iter()
+                .any(|f| f == "attachments" || f.starts_with("attachments."))
+    }
+
+    /// Microsoft Graph: HTTP 413, or HTTP 400 mentioning attachment/contentBytes/contentId/isInline/MessageSizeExceeded.
+    pub fn is_microsoft_graph_refusal(status_code: u16, error_detail: &str) -> bool {
+        if status_code == 413 {
+            return true;
+        }
+        if status_code != 400 {
+            return false;
+        }
+        let lower = error_detail.to_ascii_lowercase();
+        [
+            "attachment",
+            "contentbytes",
+            "contentid",
+            "isinline",
+            "messagesizeexceeded",
+        ]
+        .iter()
+        .any(|k| lower.contains(k))
+    }
+
+    /// Amazon SES: HTTP 413, `RequestEntityTooLargeException`, or HTTP 400 `MessageRejected` naming attachment/size.
+    pub fn is_amazon_ses_refusal(status_code: u16, error_code: &str, message: &str) -> bool {
+        if status_code == 413 || error_code == "RequestEntityTooLargeException" {
+            return true;
+        }
+        status_code == 400 && error_code == "MessageRejected" && names_attachment_or_size(message)
+    }
+
+    /// Mailgun: HTTP 413, or HTTP 400 naming attachment/size.
+    pub fn is_mailgun_refusal(status_code: u16, message: &str) -> bool {
+        status_code == 413 || (status_code == 400 && names_attachment_or_size(message))
+    }
+
+    /// Postmark: HTTP 413, `ErrorCode 411`, or HTTP 422 `ErrorCode 300` naming attachment/size.
+    pub fn is_postmark_refusal(status_code: u16, error_code: Option<i64>, message: &str) -> bool {
+        if status_code == 413 || error_code == Some(411) {
+            return true;
+        }
+        status_code == 422 && error_code == Some(300) && names_attachment_or_size(message)
+    }
+
+    /// Resend: HTTP 413, `invalid_attachment`, or HTTP 400/422 naming attachment/size.
+    pub fn is_resend_refusal(status_code: u16, error_name: &str, message: &str) -> bool {
+        if status_code == 413 || error_name == "invalid_attachment" {
+            return true;
+        }
+        matches!(status_code, 400 | 422) && names_attachment_or_size(message)
+    }
+
+    /// SMTP RFC 3463: enhanced status `5.2.3`, `5.3.4`, `5.6.x` -> true;
+    /// any other enhanced status (such as `552 5.2.2` full mailbox!) -> false;
+    /// reply with NO enhanced status -> true only if numeric code is `552`.
+    pub fn is_smtp_refusal(response_code: Option<u16>, response: &str) -> bool {
+        if let Some((class, subject, detail)) = parse_smtp_enhanced_status(response) {
+            return class == 5
+                && ((subject == 2 && detail == 3)
+                    || (subject == 3 && detail == 4)
+                    || subject == 6);
+        }
+        response_code == Some(552)
+    }
+}
+
+fn parse_smtp_enhanced_status(response: &str) -> Option<(u16, u16, u16)> {
+    let line = response.lines().next().unwrap_or(response).trim_start();
+    let bytes = line.as_bytes();
+    if bytes.len() < 9
+        || !bytes[0].is_ascii_digit()
+        || !bytes[1].is_ascii_digit()
+        || !bytes[2].is_ascii_digit()
+        || !matches!(bytes[3], b' ' | b'-')
+    {
+        return None;
+    }
+    let rest = &line[4..];
+    let token = rest.split_whitespace().next()?;
+    let mut parts = token.split('.');
+    let class_str = parts.next()?;
+    let subject_str = parts.next()?;
+    let detail_str = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if class_str.len() != 1
+        || !(1..=3).contains(&subject_str.len())
+        || !(1..=3).contains(&detail_str.len())
+    {
+        return None;
+    }
+    let class: u16 = class_str.parse().ok()?;
+    if !matches!(class, 2 | 4 | 5) {
+        return None;
+    }
+    let subject: u16 = subject_str.parse().ok()?;
+    let detail: u16 = detail_str.parse().ok()?;
+    Some((class, subject, detail))
+}
+
+/// Abstract email transport implemented by all 7 providers.
+#[async_trait]
+pub trait MailTransport: Send + Sync + std::fmt::Debug {
+    /// Provider display name.
+    fn provider_name(&self) -> &'static str;
+    /// Sends a single prepared email message.
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError>;
+}
+
+/// Prepares HTML/CID attachments within `MAX_EMAIL_BYTES`, sends through `transport`,
+/// and if the provider refuses inline images (`refused_inline_images == true`),
+/// strips all inline images (`EmailInlineImages::leave_out`) and retries ONCE.
+pub async fn send_even_without_images(
+    transport: &dyn MailTransport,
+    raw_message: &EmailMessage,
+    carried_logos: &[EmailOwnImage],
+) -> Result<EmailSendResult, EmailError> {
+    let fitted = EmailSize::attach_within_limit(&raw_message.html, MAX_EMAIL_BYTES, carried_logos);
+    let mut first = raw_message.clone();
+    first.html = fitted.html;
+    if !fitted.inline_images.is_empty() {
+        first.inline_images = fitted.inline_images;
+    }
+    if first.text.is_none() {
+        first.text = Some(EmailPlainText::from_html(&first.html, None));
+    }
+
+    match transport.send_mail(&first).await {
+        Ok(message_id) => Ok(EmailSendResult {
+            message_id,
+            sent_without_images: false,
+            warning: None,
+        }),
+        Err(err) if err.refused_inline_images() => {
+            let reason = err.to_string();
+            let mut stripped_html = EmailInlineImages::leave_out(&raw_message.html);
+            let logo_uri = EmailLogo::data_url();
+            if !logo_uri.is_empty() && stripped_html.contains(logo_uri) {
+                stripped_html = EmailInlineImages::replace_image_sources(&stripped_html, |src| {
+                    if src == logo_uri {
+                        Some(String::new())
+                    } else {
+                        None
+                    }
+                });
+            }
+            let plain = EmailPlainText::from_html(&stripped_html, None);
+            let mut retry_msg = raw_message.clone();
+            retry_msg.html = stripped_html;
+            retry_msg.text = Some(plain);
+            retry_msg.inline_images.clear();
+
+            let message_id = transport.send_mail(&retry_msg).await?;
+            Ok(EmailSendResult {
+                message_id,
+                sent_without_images: true,
+                warning: Some(format!(
+                    "Sent without inline images because {} refused them: {reason}",
+                    transport.provider_name()
+                )),
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+// ============================================================================
+// 3. HttpMailApi (4 attempts, 408|429|5xx, Retry-After <= 60s, Secret Scrubbing)
+// ============================================================================
+
+/// Shared HTTP mail retry, concurrency slot, and secret-scrubbing engine.
+#[derive(Debug, Clone)]
+pub struct HttpMailApi {
+    client: Client,
+    /// Total attempts (default `4`).
+    pub max_attempts: u32,
+    /// Base backoff delay between retries.
+    pub base_delay: Duration,
+    /// Maximum wait honored for `Retry-After` or backoff (default `60s`).
+    pub max_retry_wait: Duration,
+    /// Per-config concurrency gates (`slot_key -> Semaphore`).
+    slots: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    /// Max concurrent sends per config slot (default `10`).
+    pub max_in_flight_per_config: usize,
+}
+
+impl Default for HttpMailApi {
+    fn default() -> Self {
+        Self::new(Duration::from_secs(60))
+    }
+}
+
+impl HttpMailApi {
+    /// Builds a non-redirecting HTTP client for mail provider APIs.
+    pub fn new(timeout: Duration) -> Self {
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            client,
+            max_attempts: HTTP_MAIL_MAX_ATTEMPTS,
+            base_delay: Duration::from_millis(200),
+            max_retry_wait: Duration::from_secs(HTTP_MAIL_MAX_RETRY_WAIT_SECS),
+            slots: Arc::new(Mutex::new(HashMap::new())),
+            max_in_flight_per_config: 10,
+        }
+    }
+
+    /// Computes a secret-free concurrency gate key for `(provider, config_id, credential)`.
+    pub fn slot_key(provider: &str, config_id: Option<&str>, credential: &str) -> String {
+        let input = json!([provider, config_id, credential]).to_string();
+        hex::encode(Sha256::digest(input.as_bytes()))
+    }
+
+    /// Redacts every non-empty secret (`len >= 4`) from provider error messages.
+    pub fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
+        let mut out = text.to_owned();
+        for &sec in secrets {
+            let trimmed = sec.trim();
+            if trimmed.len() >= 4 {
+                out = out.replace(trimmed, "[REDACTED]");
+            }
+        }
+        if out.len() > MAX_PROVIDER_DETAIL_LENGTH {
+            let cut = ou_markdown::floor_char_boundary(&out, MAX_PROVIDER_DETAIL_LENGTH);
+            out.truncate(cut);
+            out.push('…');
+        }
+        out
+    }
+
+    /// Returns `true` for transient HTTP statuses (`408`, `429`, `5xx`).
+    pub const fn is_retryable_status(status: u16) -> bool {
+        status == 408 || status == 429 || status >= 500
+    }
+
+    /// Executes an HTTP mail API request with per-config concurrency gating,
+    /// 4 attempts, `408 | 429 | 5xx` retries honoring `Retry-After <= 60s`, and secret scrubbing.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send<F, R>(
+        &self,
+        provider: &str,
+        slot_key: &str,
+        url: &str,
+        headers: HeaderMap,
+        body: Vec<u8>,
+        secrets: &[&str],
+        parse_response: F,
+    ) -> Result<R, EmailError>
+    where
+        F: Fn(StatusCode, &HeaderMap, &str) -> Result<R, EmailError>,
+    {
+        let sem =
+            {
+                let mut map = self.slots.lock();
+                Arc::clone(map.entry(slot_key.to_owned()).or_insert_with(|| {
+                    Arc::new(Semaphore::new(self.max_in_flight_per_config.max(1)))
+                }))
+            };
+        let _permit = sem
+            .acquire_owned()
+            .await
+            .map_err(|e| EmailError::Transport(e.to_string()))?;
+
+        let attempts = self.max_attempts.max(1);
+        for attempt in 0..attempts {
+            let resp_res = self
+                .client
+                .post(url)
+                .headers(headers.clone())
+                .body(body.clone())
+                .send()
+                .await;
+
+            match resp_res {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let resp_headers = resp.headers().clone();
+                    let body_text = resp.text().await.unwrap_or_default();
+                    let scrubbed = Self::scrub_secrets(&body_text, secrets);
+
+                    match parse_response(status, &resp_headers, &scrubbed) {
+                        Ok(val) => return Ok(val),
+                        Err(EmailError::Provider {
+                            provider: p,
+                            status_code,
+                            message,
+                            is_retryable,
+                            retry_after_secs,
+                            refused_inline_images,
+                        }) => {
+                            if is_retryable && attempt + 1 < attempts {
+                                let wait = retry_after_secs
+                                    .map(Duration::from_secs)
+                                    .or_else(|| {
+                                        resp_headers
+                                            .get(http::header::RETRY_AFTER)
+                                            .and_then(|v| v.to_str().ok())
+                                            .and_then(|raw| {
+                                                parse_retry_after(
+                                                    raw,
+                                                    Utc::now(),
+                                                    self.max_retry_wait,
+                                                )
+                                            })
+                                    })
+                                    .unwrap_or_else(|| {
+                                        self.base_delay
+                                            .saturating_mul(1u32 << attempt.min(10))
+                                            .min(self.max_retry_wait)
+                                    })
+                                    .min(self.max_retry_wait);
+                                tokio::time::sleep(wait).await;
+                                continue;
+                            }
+                            return Err(EmailError::Provider {
+                                provider: p,
+                                status_code,
+                                message: Self::scrub_secrets(&message, secrets),
+                                is_retryable,
+                                retry_after_secs,
+                                refused_inline_images,
+                            });
+                        }
+                        Err(other) => return Err(other),
+                    }
+                }
+                Err(err) => {
+                    if attempt + 1 < attempts {
+                        let wait = self
+                            .base_delay
+                            .saturating_mul(1u32 << attempt.min(10))
+                            .min(self.max_retry_wait);
+                        tokio::time::sleep(wait).await;
+                        continue;
+                    }
+                    return Err(EmailError::Provider {
+                        provider: provider.to_owned(),
+                        status_code: None,
+                        message: Self::scrub_secrets(&err.to_string(), secrets),
+                        is_retryable: true,
+                        retry_after_secs: None,
+                        refused_inline_images: false,
+                    });
+                }
+            }
+        }
+
+        Err(EmailError::Transport(format!(
+            "{provider} request exhausted all attempts"
+        )))
+    }
+}
+
+// ============================================================================
+// 4. RFC 5322 MIME Builder + Pure-Rust SMTP + XOAUTH2 OAuth Service
+// ============================================================================
+
+fn wrap_base64_76(b64: &str) -> String {
+    let mut out = String::with_capacity(b64.len() + (b64.len() / 76) * 2 + 2);
+    let bytes = b64.as_bytes();
+    for chunk in bytes.chunks(76) {
+        if let Ok(s) = std::str::from_utf8(chunk) {
+            out.push_str(s);
+            out.push_str("\r\n");
+        }
+    }
+    out
+}
+
+fn sanitize_header_value(val: &str) -> String {
+    val.replace(['\r', '\n'], " ").trim().to_owned()
+}
+
+/// Formats an RFC 5322 `From` mailbox header (`"Name" <email>` or `email`).
+pub fn format_mailbox(email: &str, name: Option<&str>) -> String {
+    let clean_email = sanitize_header_value(email);
+    match name.map(sanitize_header_value).filter(|s| !s.is_empty()) {
+        Some(n) => {
+            let escaped = n.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\" <{clean_email}>")
+        }
+        None => clean_email,
+    }
+}
+
+/// Builds a standards-compliant RFC 5322 MIME message (`multipart/mixed` ->
+/// `multipart/related` -> `multipart/alternative` with UTF-8 plain text & HTML,
+/// inline CID images, and file attachments).
+pub fn build_mime_message(msg: &EmailMessage) -> String {
+    let text_part = msg
+        .text
+        .clone()
+        .unwrap_or_else(|| EmailPlainText::from_html(&msg.html, None));
+    let alt_boundary = format!("ou-alt-{}", Uuid::new_v4().simple());
+    let rel_boundary = format!("ou-rel-{}", Uuid::new_v4().simple());
+    let mix_boundary = format!("ou-mix-{}", Uuid::new_v4().simple());
+
+    let mut alt = String::new();
+    alt.push_str(&format!(
+        "Content-Type: multipart/alternative; boundary=\"{alt_boundary}\"\r\n\r\n"
+    ));
+    alt.push_str(&format!(
+        "--{alt_boundary}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    ));
+    alt.push_str(&wrap_base64_76(&STANDARD.encode(text_part.as_bytes())));
+    alt.push_str(&format!(
+        "--{alt_boundary}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+    ));
+    alt.push_str(&wrap_base64_76(&STANDARD.encode(msg.html.as_bytes())));
+    alt.push_str(&format!("--{alt_boundary}--\r\n"));
+
+    let body_with_inline = if msg.inline_images.is_empty() {
+        alt
+    } else {
+        let mut rel = String::new();
+        rel.push_str(&format!(
+            "Content-Type: multipart/related; boundary=\"{rel_boundary}\"\r\n\r\n"
+        ));
+        rel.push_str(&format!("--{rel_boundary}\r\n{alt}"));
+        for img in &msg.inline_images {
+            let safe_name = sanitize_header_value(&img.file_name);
+            let safe_cid = sanitize_header_value(&img.content_id);
+            rel.push_str(&format!(
+                "--{rel_boundary}\r\nContent-Type: {}; name=\"{safe_name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <{safe_cid}>\r\nContent-Disposition: inline; filename=\"{safe_name}\"\r\n\r\n",
+                sanitize_header_value(&img.mime_type)
+            ));
+            rel.push_str(&wrap_base64_76(&img.base64));
+        }
+        rel.push_str(&format!("--{rel_boundary}--\r\n"));
+        rel
+    };
+
+    let full_body = if msg.attachments.is_empty() {
+        body_with_inline
+    } else {
+        let mut mix = String::new();
+        mix.push_str(&format!(
+            "Content-Type: multipart/mixed; boundary=\"{mix_boundary}\"\r\n\r\n"
+        ));
+        mix.push_str(&format!("--{mix_boundary}\r\n{body_with_inline}"));
+        for att in &msg.attachments {
+            let safe_name = sanitize_header_value(&att.file_name);
+            mix.push_str(&format!(
+                "--{mix_boundary}\r\nContent-Type: {}; name=\"{safe_name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{safe_name}\"\r\n\r\n",
+                sanitize_header_value(&att.mime_type)
+            ));
+            mix.push_str(&wrap_base64_76(&att.base64));
+        }
+        mix.push_str(&format!("--{mix_boundary}--\r\n"));
+        mix
+    };
+
+    let mut headers = String::new();
+    headers.push_str(&format!(
+        "From: {}\r\n",
+        format_mailbox(&msg.from_email, msg.from_name.as_deref())
+    ));
+    headers.push_str(&format!("To: {}\r\n", sanitize_header_value(&msg.to)));
+    if let Some(reply) = &msg.reply_to {
+        headers.push_str(&format!("Reply-To: {}\r\n", sanitize_header_value(reply)));
+    }
+    headers.push_str(&format!(
+        "Subject: {}\r\n",
+        sanitize_header_value(&msg.subject)
+    ));
+    headers.push_str(&format!("Date: {}\r\n", Utc::now().to_rfc2822()));
+    headers.push_str(&format!("Message-ID: <{}@oneuptime>\r\n", Uuid::new_v4()));
+    headers.push_str("MIME-Version: 1.0\r\n");
+    for (k, v) in &msg.headers {
+        let ck = sanitize_header_value(k);
+        if !ck.is_empty() {
+            headers.push_str(&format!("{ck}: {}\r\n", sanitize_header_value(v)));
+        }
+    }
+    headers.push_str(&full_body);
+    headers
+}
+
+/// SMTP OAuth2 grant mode (`client_credentials` or RS256 `jwt-bearer`).
+#[derive(Debug, Clone)]
+pub enum SmtpOAuthGrant {
+    /// Standard OAuth2 `client_credentials` grant.
+    ClientCredentials {
+        /// OAuth2 client secret.
+        client_secret: String,
+    },
+    /// RFC 7523 `urn:ietf:params:oauth:grant-type:jwt-bearer` with RS256 private key PEM.
+    JwtBearer {
+        /// PKCS#8 RSA private key PEM used to sign the RS256 JWT assertion.
+        private_key_pem: String,
+        /// Optional subject (`sub`) for delegated impersonation (e.g. Google Workspace).
+        subject: Option<String>,
+    },
+}
+
+/// Configuration for [`SmtpOAuthService`].
+#[derive(Debug, Clone)]
+pub struct SmtpOAuthConfig {
+    /// OAuth2 token endpoint URL.
+    pub token_url: String,
+    /// OAuth2 client ID (also `iss` for `jwt-bearer`).
+    pub client_id: String,
+    /// Space-delimited OAuth2 scope (e.g. `https://outlook.office365.com/.default`).
+    pub scope: String,
+    /// Grant method (`ClientCredentials` or `JwtBearer`).
+    pub grant: SmtpOAuthGrant,
+}
+
+/// OAuth2 access token manager for SMTP `AUTH XOAUTH2`, caching tokens in `ou-cache`.
+#[derive(Clone)]
+pub struct SmtpOAuthService {
+    client: Client,
+    cache: Arc<dyn CacheBackend>,
+}
+
+impl std::fmt::Debug for SmtpOAuthService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpOAuthService").finish_non_exhaustive()
+    }
+}
+
+impl SmtpOAuthService {
+    /// Creates a new `SmtpOAuthService` backed by an `ou-cache` backend.
+    pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self { client, cache }
+    }
+
+    /// Signs a compact RS256 JWT assertion for OAuth2 `jwt-bearer` grant using `aws-lc-rs`.
+    pub fn sign_rs256_jwt_assertion(
+        private_key_pem: &str,
+        client_id: &str,
+        token_url: &str,
+        scope: &str,
+        subject: Option<&str>,
+        now_secs: i64,
+    ) -> Result<String, EmailError> {
+        let der = decode_pem_block(private_key_pem, "PRIVATE KEY")?;
+        let key_pair = RsaKeyPair::from_pkcs8(&der)
+            .map_err(|e| EmailError::OAuth(format!("invalid RSA PKCS#8 key: {e}")))?;
+
+        let header = json!({ "alg": "RS256", "typ": "JWT" });
+        let mut claims = json!({
+            "iss": client_id,
+            "sub": subject.unwrap_or(client_id),
+            "aud": token_url,
+            "iat": now_secs,
+            "exp": now_secs + 300,
+            "jti": Uuid::new_v4().to_string(),
+        });
+        if !scope.trim().is_empty() {
+            if let Some(obj) = claims.as_object_mut() {
+                obj.insert("scope".to_owned(), Value::String(scope.to_owned()));
+            }
+        }
+
+        let signing_input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string().as_bytes()),
+            URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes()),
+        );
+        let rng = SystemRandom::new();
+        let mut sig = vec![0u8; key_pair.public_modulus_len()];
+        key_pair
+            .sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig)
+            .map_err(|e| EmailError::OAuth(format!("RS256 signing failed: {e}")))?;
+
+        Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig)))
+    }
+
+    /// Fetches (or returns cached) an OAuth2 access token for `AUTH XOAUTH2`.
+    pub async fn get_access_token(&self, cfg: &SmtpOAuthConfig) -> Result<String, EmailError> {
+        let cache_key = format!(
+            "smtp-oauth:{}",
+            hex::encode(Sha256::digest(
+                format!("{}:{}:{}", cfg.token_url, cfg.client_id, cfg.scope).as_bytes()
+            ))
+        );
+        if let Ok(Some(cached)) = self.cache.get(&cache_key).await {
+            return Ok(cached);
+        }
+
+        let mut form: Vec<(&str, String)> = Vec::new();
+        match &cfg.grant {
+            SmtpOAuthGrant::ClientCredentials { client_secret } => {
+                form.push(("grant_type", "client_credentials".to_owned()));
+                form.push(("client_id", cfg.client_id.clone()));
+                form.push(("client_secret", client_secret.clone()));
+                form.push(("scope", cfg.scope.clone()));
+            }
+            SmtpOAuthGrant::JwtBearer {
+                private_key_pem,
+                subject,
+            } => {
+                let assertion = Self::sign_rs256_jwt_assertion(
+                    private_key_pem,
+                    &cfg.client_id,
+                    &cfg.token_url,
+                    &cfg.scope,
+                    subject.as_deref(),
+                    Utc::now().timestamp(),
+                )?;
+                form.push((
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:jwt-bearer".to_owned(),
+                ));
+                form.push(("assertion", assertion));
+            }
+        }
+
+        let resp = self
+            .client
+            .post(&cfg.token_url)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| EmailError::OAuth(e.to_string()))?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| EmailError::OAuth(format!("invalid token JSON: {e}")))?;
+        if !status.is_success() {
+            return Err(EmailError::OAuth(format!(
+                "token endpoint returned HTTP {}: {}",
+                status.as_u16(),
+                body.get("error_description")
+                    .or_else(|| body.get("error"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown error")
+            )));
+        }
+        let token = body
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| EmailError::OAuth("token response missing access_token".to_owned()))?
+            .to_owned();
+        let expires_in = body
+            .get("expires_in")
+            .and_then(Value::as_u64)
+            .unwrap_or(3600);
+        // Subtract 60s buffer so tokens refresh before expiry.
+        let ttl_secs = expires_in.saturating_sub(60).max(5);
+        let _ = self
+            .cache
+            .set(&cache_key, token.clone(), Duration::from_secs(ttl_secs))
+            .await;
+        Ok(token)
+    }
+}
+
+/// SMTP TLS transport security mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmtpTlsMode {
+    /// Plain TCP (e.g. local relay or test sink).
+    None,
+    /// Plain TCP upgraded with `STARTTLS` (port 587).
+    StartTls,
+    /// Implicit TLS immediately on connect (port 465).
+    ImplicitTls,
+}
+
+/// SMTP authentication mechanism.
+#[derive(Debug, Clone)]
+pub enum SmtpAuth {
+    /// No SMTP authentication.
+    None,
+    /// `AUTH PLAIN` with username and password.
+    Plain {
+        /// SMTP username.
+        username: String,
+        /// SMTP password.
+        password: String,
+    },
+    /// `AUTH XOAUTH2` using a pre-fetched bearer token or [`SmtpOAuthService`].
+    XOAuth2 {
+        /// Mailbox username.
+        username: String,
+        /// Static access token (if not using `oauth_config`).
+        access_token: Option<String>,
+        /// Dynamic OAuth2 configuration.
+        oauth_config: Option<SmtpOAuthConfig>,
+    },
+}
+
+/// Pure-Rust async RFC 5321 SMTP transport (TCP / STARTTLS / implicit TLS 465 + XOAUTH2).
+#[derive(Debug, Clone)]
+pub struct SmtpTransport {
+    /// SMTP server host.
+    pub host: String,
+    /// SMTP server port (25 / 465 / 587).
+    pub port: u16,
+    /// TLS mode.
+    pub tls_mode: SmtpTlsMode,
+    /// Authentication credentials.
+    pub auth: SmtpAuth,
+    /// EHLO domain name.
+    pub ehlo_domain: String,
+    /// Optional OAuth service for dynamic `AUTH XOAUTH2` tokens.
+    pub oauth_service: Option<SmtpOAuthService>,
+}
+
+fn build_tls_connector() -> TlsConnector {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let cfg = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(cfg))
+}
+
+async fn smtp_read_reply<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+) -> Result<(u16, String), EmailError> {
+    let mut full = String::new();
+    let mut code = 0u16;
+    loop {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|e| EmailError::Transport(format!("SMTP read error: {e}")))?;
+        if n == 0 {
+            return Err(EmailError::Transport(
+                "SMTP connection closed unexpectedly".to_owned(),
+            ));
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.len() >= 3 {
+            if let Ok(c) = trimmed[..3].parse::<u16>() {
+                code = c;
+            }
+        }
+        if !full.is_empty() {
+            full.push('\n');
+        }
+        full.push_str(trimmed);
+        if trimmed.as_bytes().get(3) != Some(&b'-') {
+            break;
+        }
+    }
+    Ok((code, full))
+}
+
+async fn smtp_command<S: AsyncRead + AsyncWrite + Unpin>(
+    reader: &mut BufReader<S>,
+    cmd: &str,
+    expected_prefix: u16,
+) -> Result<(u16, String), EmailError> {
+    reader
+        .get_mut()
+        .write_all(cmd.as_bytes())
+        .await
+        .map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))?;
+    reader
+        .get_mut()
+        .write_all(b"\r\n")
+        .await
+        .map_err(|e| EmailError::Transport(format!("SMTP write error: {e}")))?;
+    reader
+        .get_mut()
+        .flush()
+        .await
+        .map_err(|e| EmailError::Transport(format!("SMTP flush error: {e}")))?;
+
+    let (code, reply) = smtp_read_reply(reader).await?;
+    if code / 100 != expected_prefix {
+        let refused = InlineImageRefusal::is_smtp_refusal(Some(code), &reply);
+        return Err(EmailError::Smtp {
+            response_code: Some(code),
+            response: reply.clone(),
+            message: reply,
+            refused_inline_images: refused,
+        });
+    }
+    Ok((code, reply))
+}
+
+fn dot_stuff_mime(mime: &str) -> String {
+    let mut out = String::with_capacity(mime.len() + 64);
+    for line in mime.split("\r\n") {
+        if line.starts_with('.') {
+            out.push('.');
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str(".\r\n");
+    out
+}
+
+async fn run_smtp_session<S: AsyncRead + AsyncWrite + Unpin>(
+    mut reader: BufReader<S>,
+    ehlo_domain: &str,
+    auth: &SmtpAuth,
+    oauth_token: Option<&str>,
+    msg: &EmailMessage,
+) -> Result<Option<String>, EmailError> {
+    let _ = smtp_command(&mut reader, &format!("EHLO {ehlo_domain}"), 2).await?;
+
+    match auth {
+        SmtpAuth::None => {}
+        SmtpAuth::Plain { username, password } => {
+            let mut raw = Vec::with_capacity(username.len() + password.len() + 2);
+            raw.push(0);
+            raw.extend_from_slice(username.as_bytes());
+            raw.push(0);
+            raw.extend_from_slice(password.as_bytes());
+            let b64 = STANDARD.encode(&raw);
+            let _ = smtp_command(&mut reader, &format!("AUTH PLAIN {b64}"), 2).await?;
+        }
+        SmtpAuth::XOAuth2 { username, .. } => {
+            let tok = oauth_token.ok_or_else(|| {
+                EmailError::OAuth("missing XOAUTH2 bearer access token".to_owned())
+            })?;
+            let xoauth_str = format!("user={username}\x01auth=Bearer {tok}\x01\x01");
+            let b64 = STANDARD.encode(xoauth_str.as_bytes());
+            let _ = smtp_command(&mut reader, &format!("AUTH XOAUTH2 {b64}"), 2).await?;
+        }
+    }
+
+    let from_addr = sanitize_header_value(&msg.from_email);
+    let to_addr = sanitize_header_value(&msg.to);
+    let _ = smtp_command(&mut reader, &format!("MAIL FROM:<{from_addr}>"), 2).await?;
+    let _ = smtp_command(&mut reader, &format!("RCPT TO:<{to_addr}>"), 2).await?;
+    let _ = smtp_command(&mut reader, "DATA", 3).await?;
+
+    let mime = build_mime_message(msg);
+    let stuffed = dot_stuff_mime(&mime);
+    reader
+        .get_mut()
+        .write_all(stuffed.as_bytes())
+        .await
+        .map_err(|e| EmailError::Transport(format!("SMTP DATA write error: {e}")))?;
+    reader
+        .get_mut()
+        .flush()
+        .await
+        .map_err(|e| EmailError::Transport(format!("SMTP DATA flush error: {e}")))?;
+
+    let (code, reply) = smtp_read_reply(&mut reader).await?;
+    if code / 100 != 2 {
+        let refused = InlineImageRefusal::is_smtp_refusal(Some(code), &reply);
+        return Err(EmailError::Smtp {
+            response_code: Some(code),
+            response: reply.clone(),
+            message: reply,
+            refused_inline_images: refused,
+        });
+    }
+
+    let _ = smtp_command(&mut reader, "QUIT", 2).await;
+    Ok(Some(reply))
+}
+
+#[async_trait]
+impl MailTransport for SmtpTransport {
+    fn provider_name(&self) -> &'static str {
+        "SMTP"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let resolved_oauth = match &self.auth {
+            SmtpAuth::XOAuth2 {
+                access_token,
+                oauth_config,
+                ..
+            } => {
+                if let Some(tok) = access_token {
+                    Some(tok.clone())
+                } else if let (Some(svc), Some(cfg)) = (&self.oauth_service, oauth_config) {
+                    Some(svc.get_access_token(cfg).await?)
+                } else {
+                    return Err(EmailError::OAuth(
+                        "XOAUTH2 requires access_token or oauth_service + oauth_config".to_owned(),
+                    ));
+                }
+            }
+            _ => None,
+        };
+
+        let addr = format!("{}:{}", self.host, self.port);
+        let tcp = TcpStream::connect(&addr)
+            .await
+            .map_err(|e| EmailError::Transport(format!("SMTP connect {addr}: {e}")))?;
+
+        match self.tls_mode {
+            SmtpTlsMode::None => {
+                let mut reader = BufReader::new(tcp);
+                let (code, greeting) = smtp_read_reply(&mut reader).await?;
+                if code / 100 != 2 {
+                    return Err(EmailError::Smtp {
+                        response_code: Some(code),
+                        response: greeting.clone(),
+                        message: greeting,
+                        refused_inline_images: false,
+                    });
+                }
+                run_smtp_session(
+                    reader,
+                    &self.ehlo_domain,
+                    &self.auth,
+                    resolved_oauth.as_deref(),
+                    message,
+                )
+                .await
+            }
+            SmtpTlsMode::ImplicitTls => {
+                let server_name = ServerName::try_from(self.host.clone())
+                    .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))?;
+                let tls = build_tls_connector()
+                    .connect(server_name, tcp)
+                    .await
+                    .map_err(|e| EmailError::Transport(format!("SMTP TLS handshake: {e}")))?;
+                let mut reader = BufReader::new(tls);
+                let (code, greeting) = smtp_read_reply(&mut reader).await?;
+                if code / 100 != 2 {
+                    return Err(EmailError::Smtp {
+                        response_code: Some(code),
+                        response: greeting.clone(),
+                        message: greeting,
+                        refused_inline_images: false,
+                    });
+                }
+                run_smtp_session(
+                    reader,
+                    &self.ehlo_domain,
+                    &self.auth,
+                    resolved_oauth.as_deref(),
+                    message,
+                )
+                .await
+            }
+            SmtpTlsMode::StartTls => {
+                let mut reader = BufReader::new(tcp);
+                let (code, greeting) = smtp_read_reply(&mut reader).await?;
+                if code / 100 != 2 {
+                    return Err(EmailError::Smtp {
+                        response_code: Some(code),
+                        response: greeting.clone(),
+                        message: greeting,
+                        refused_inline_images: false,
+                    });
+                }
+                let _ = smtp_command(&mut reader, &format!("EHLO {}", self.ehlo_domain), 2).await?;
+                let _ = smtp_command(&mut reader, "STARTTLS", 2).await?;
+                let tcp_stream = reader.into_inner();
+                let server_name = ServerName::try_from(self.host.clone())
+                    .map_err(|e| EmailError::Validation(format!("invalid TLS host: {e}")))?;
+                let tls = build_tls_connector()
+                    .connect(server_name, tcp_stream)
+                    .await
+                    .map_err(|e| EmailError::Transport(format!("STARTTLS handshake: {e}")))?;
+                run_smtp_session(
+                    BufReader::new(tls),
+                    &self.ehlo_domain,
+                    &self.auth,
+                    resolved_oauth.as_deref(),
+                    message,
+                )
+                .await
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 5. AWS SigV4 + Remaining 6 HTTP Email Transports
+// ============================================================================
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut mac = match Hmac::<Sha256>::new_from_slice(key) {
+        Ok(m) => m,
+        Err(_) => {
+            // HMAC accepts keys of any length; unreachable with Sha256.
+            return [0u8; 32];
+        }
+    };
+    mac.update(data);
+    let res = mac.finalize().into_bytes();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&res);
+    out
+}
+
+/// Computes AWS Signature Version 4 headers (`Authorization`, `x-amz-date`,
+/// `x-amz-content-sha256`, optional `x-amz-security-token`) for any AWS service.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_aws_sigv4(
+    method: &str,
+    url: &str,
+    region: &str,
+    service: &str,
+    access_key_id: &str,
+    secret_access_key: &str,
+    session_token: Option<&str>,
+    body: &[u8],
+    now: DateTime<Utc>,
+) -> Result<HeaderMap, EmailError> {
+    let parsed = Url::parse(url).map_err(|e| EmailError::Validation(e.to_string()))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| EmailError::Validation("AWS URL missing host".to_owned()))?;
+    let host_header = match parsed.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_owned(),
+    };
+    let canonical_uri = parsed.path();
+    let mut query_pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    query_pairs.sort();
+    let canonical_query = query_pairs
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                percent_encoding::utf8_percent_encode(k, percent_encoding::NON_ALPHANUMERIC),
+                percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+
+    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let date_stamp = now.format("%Y%m%d").to_string();
+    let payload_hash = hex::encode(Sha256::digest(body));
+
+    let mut signed_headers_map: BTreeMap<String, String> = BTreeMap::new();
+    signed_headers_map.insert("host".to_owned(), host_header.clone());
+    signed_headers_map.insert("x-amz-content-sha256".to_owned(), payload_hash.clone());
+    signed_headers_map.insert("x-amz-date".to_owned(), amz_date.clone());
+    if let Some(tok) = session_token {
+        signed_headers_map.insert("x-amz-security-token".to_owned(), tok.to_owned());
+    }
+
+    let mut canonical_headers = String::new();
+    let mut signed_headers_list = Vec::new();
+    for (k, v) in &signed_headers_map {
+        canonical_headers.push_str(k);
+        canonical_headers.push(':');
+        canonical_headers.push_str(v.trim());
+        canonical_headers.push('\n');
+        signed_headers_list.push(k.as_str());
+    }
+    let signed_headers = signed_headers_list.join(";");
+
+    let canonical_request = format!(
+        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    );
+    let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
+        hex::encode(Sha256::digest(canonical_request.as_bytes()))
+    );
+
+    let k_date = hmac_sha256(
+        format!("AWS4{secret_access_key}").as_bytes(),
+        date_stamp.as_bytes(),
+    );
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, service.as_bytes());
+    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+
+    let auth_value = format!(
+        "AWS4-HMAC-SHA256 Credential={access_key_id}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        HeaderName::from_static("x-amz-date"),
+        HeaderValue::from_str(&amz_date).map_err(|e| EmailError::Validation(e.to_string()))?,
+    );
+    headers.insert(
+        HeaderName::from_static("x-amz-content-sha256"),
+        HeaderValue::from_str(&payload_hash).map_err(|e| EmailError::Validation(e.to_string()))?,
+    );
+    headers.insert(
+        http::header::AUTHORIZATION,
+        HeaderValue::from_str(&auth_value).map_err(|e| EmailError::Validation(e.to_string()))?,
+    );
+    if let Some(tok) = session_token {
+        headers.insert(
+            HeaderName::from_static("x-amz-security-token"),
+            HeaderValue::from_str(tok).map_err(|e| EmailError::Validation(e.to_string()))?,
+        );
+    }
+    Ok(headers)
+}
+
+/// Amazon SES v2 outbound email transport (AWS SigV4 over `email.{region}.amazonaws.com`).
+#[derive(Debug, Clone)]
+pub struct AmazonSesTransport {
+    /// AWS region (e.g. `us-east-1`).
+    pub region: String,
+    /// AWS access key ID.
+    pub access_key_id: String,
+    /// AWS secret access key.
+    pub secret_access_key: String,
+    /// Optional AWS session token (STS/IRSA).
+    pub session_token: Option<String>,
+    /// Optional base URL override for local mock tests.
+    pub base_url: Option<String>,
+    /// Shared HTTP mail retry engine.
+    pub api: HttpMailApi,
+}
+
+#[async_trait]
+impl MailTransport for AmazonSesTransport {
+    fn provider_name(&self) -> &'static str {
+        "AmazonSES"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let base = self
+            .base_url
+            .clone()
+            .unwrap_or_else(|| format!("https://email.{}.amazonaws.com", self.region));
+        let url = format!("{}/v2/email/outbound-emails", base.trim_end_matches('/'));
+        let mime = build_mime_message(message);
+        let payload = json!({
+            "FromEmailAddress": format_mailbox(&message.from_email, message.from_name.as_deref()),
+            "Destination": { "ToAddresses": [message.to] },
+            "Content": { "Raw": { "Data": STANDARD.encode(mime.as_bytes()) } }
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut headers = sign_aws_sigv4(
+            "POST",
+            &url,
+            &self.region,
+            "ses",
+            &self.access_key_id,
+            &self.secret_access_key,
+            self.session_token.as_deref(),
+            &payload,
+            Utc::now(),
+        )?;
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+
+        let slot = HttpMailApi::slot_key("AmazonSES", None, &self.access_key_id);
+        let secrets = [self.secret_access_key.as_str(), self.access_key_id.as_str()];
+        self.api
+            .send(
+                "AmazonSES",
+                &slot,
+                &url,
+                headers,
+                payload,
+                &secrets,
+                |status, resp_hdrs, body| {
+                    if status.is_success() {
+                        let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                        return Ok(parsed
+                            .get("MessageId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned));
+                    }
+                    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                    let err_type = resp_hdrs
+                        .get("x-amzn-errortype")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.split(':').next().unwrap_or(s))
+                        .unwrap_or("")
+                        .to_owned();
+                    let msg = parsed
+                        .get("message")
+                        .or_else(|| parsed.get("Message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(body)
+                        .to_owned();
+                    let code = status.as_u16();
+                    let retryable = HttpMailApi::is_retryable_status(code)
+                        || err_type == "TooManyRequestsException";
+                    Err(EmailError::Provider {
+                        provider: "AmazonSES".to_owned(),
+                        status_code: Some(code),
+                        message: msg.clone(),
+                        is_retryable: retryable,
+                        retry_after_secs: None,
+                        refused_inline_images: InlineImageRefusal::is_amazon_ses_refusal(
+                            code, &err_type, &msg,
+                        ),
+                    })
+                },
+            )
+            .await
+    }
+}
+
+/// Microsoft Graph `/v1.0/users/{from}/sendMail` transport (expects HTTP `202`).
+#[derive(Debug, Clone)]
+pub struct MicrosoftGraphTransport {
+    /// Bearer OAuth2 access token with `Mail.Send`.
+    pub access_token: String,
+    /// Graph origin (`https://graph.microsoft.com`, `https://graph.microsoft.us`, or mock URL).
+    pub base_url: String,
+    /// Shared HTTP mail retry engine.
+    pub api: HttpMailApi,
+}
+
+#[async_trait]
+impl MailTransport for MicrosoftGraphTransport {
+    fn provider_name(&self) -> &'static str {
+        "MicrosoftGraph"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let encoded_from = percent_encoding::utf8_percent_encode(
+            &message.from_email,
+            percent_encoding::NON_ALPHANUMERIC,
+        );
+        let url = format!(
+            "{}/v1.0/users/{encoded_from}/sendMail",
+            self.base_url.trim_end_matches('/')
+        );
+
+        let mut attachments: Vec<Value> = message
+            .inline_images
+            .iter()
+            .map(|img| {
+                json!({
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": img.file_name,
+                    "contentType": img.mime_type,
+                    "contentBytes": img.base64,
+                    "isInline": true,
+                    "contentId": img.content_id,
+                })
+            })
+            .collect();
+        for att in &message.attachments {
+            attachments.push(json!({
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": att.file_name,
+                "contentType": att.mime_type,
+                "contentBytes": att.base64,
+                "isInline": false,
+            }));
+        }
+
+        let payload = json!({
+            "message": {
+                "subject": message.subject,
+                "body": { "contentType": "HTML", "content": message.html },
+                "toRecipients": [{ "emailAddress": { "address": message.to } }],
+                "attachments": attachments
+            },
+            "saveToSentItems": false
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", self.access_token))
+                .map_err(|e| EmailError::Validation(e.to_string()))?,
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+
+        let slot = HttpMailApi::slot_key("MicrosoftGraph", None, &self.access_token);
+        let secrets = [self.access_token.as_str()];
+        self.api
+            .send(
+                "MicrosoftGraph",
+                &slot,
+                &url,
+                headers,
+                payload,
+                &secrets,
+                |status, resp_hdrs, body| {
+                    if status == StatusCode::ACCEPTED || status.is_success() {
+                        let req_id = resp_hdrs
+                            .get("request-id")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        return Ok(req_id);
+                    }
+                    let code = status.as_u16();
+                    Err(EmailError::Provider {
+                        provider: "MicrosoftGraph".to_owned(),
+                        status_code: Some(code),
+                        message: body.to_owned(),
+                        is_retryable: HttpMailApi::is_retryable_status(code),
+                        retry_after_secs: None,
+                        refused_inline_images: InlineImageRefusal::is_microsoft_graph_refusal(
+                            code, body,
+                        ),
+                    })
+                },
+            )
+            .await
+    }
+}
+
+/// Mailgun `/v3/{domain}/messages.mime` transport (Basic auth `api:<key>`).
+#[derive(Debug, Clone)]
+pub struct MailgunTransport {
+    /// Mailgun sending domain.
+    pub domain: String,
+    /// Mailgun API key.
+    pub api_key: String,
+    /// API base URL (`https://api.mailgun.net`, `https://api.eu.mailgun.net`, or mock URL).
+    pub base_url: String,
+    /// Shared HTTP mail retry engine.
+    pub api: HttpMailApi,
+}
+
+#[async_trait]
+impl MailTransport for MailgunTransport {
+    fn provider_name(&self) -> &'static str {
+        "Mailgun"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let url = format!(
+            "{}/v3/{}/messages.mime",
+            self.base_url.trim_end_matches('/'),
+            self.domain.trim()
+        );
+        let mime = build_mime_message(message);
+        let boundary = format!("ou-mg-{}", Uuid::new_v4().simple());
+        let mut form_body = Vec::new();
+        form_body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"to\"\r\n\r\n{}\r\n",
+                message.to
+            )
+            .as_bytes(),
+        );
+        form_body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"message\"; filename=\"message.mime\"\r\nContent-Type: message/rfc822\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        form_body.extend_from_slice(mime.as_bytes());
+        form_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let basic = STANDARD.encode(format!("api:{}", self.api_key).as_bytes());
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {basic}"))
+                .map_err(|e| EmailError::Validation(e.to_string()))?,
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_str(&format!("multipart/form-data; boundary={boundary}"))
+                .map_err(|e| EmailError::Validation(e.to_string()))?,
+        );
+
+        let slot = HttpMailApi::slot_key("Mailgun", Some(&self.domain), &self.api_key);
+        let secrets = [self.api_key.as_str()];
+        self.api
+            .send(
+                "Mailgun",
+                &slot,
+                &url,
+                headers,
+                form_body,
+                &secrets,
+                |status, _, body| {
+                    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                    if status.is_success() {
+                        return Ok(parsed.get("id").and_then(Value::as_str).map(str::to_owned));
+                    }
+                    let code = status.as_u16();
+                    let msg = parsed
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or(body)
+                        .to_owned();
+                    Err(EmailError::Provider {
+                        provider: "Mailgun".to_owned(),
+                        status_code: Some(code),
+                        message: msg.clone(),
+                        is_retryable: HttpMailApi::is_retryable_status(code),
+                        retry_after_secs: None,
+                        refused_inline_images: InlineImageRefusal::is_mailgun_refusal(code, &msg),
+                    })
+                },
+            )
+            .await
+    }
+}
+
+/// Postmark `/email` transport (`X-Postmark-Server-Token`, `cid:<id>` attachments).
+#[derive(Debug, Clone)]
+pub struct PostmarkTransport {
+    /// Postmark Server API token.
+    pub server_token: String,
+    /// Base URL (`https://api.postmarkapp.com` or mock URL).
+    pub base_url: String,
+    /// Shared HTTP mail retry engine.
+    pub api: HttpMailApi,
+}
+
+#[async_trait]
+impl MailTransport for PostmarkTransport {
+    fn provider_name(&self) -> &'static str {
+        "Postmark"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let url = format!("{}/email", self.base_url.trim_end_matches('/'));
+        let text_body = message
+            .text
+            .clone()
+            .unwrap_or_else(|| EmailPlainText::from_html(&message.html, None));
+
+        let mut attachments: Vec<Value> = message
+            .inline_images
+            .iter()
+            .map(|img| {
+                json!({
+                    "Name": img.file_name,
+                    "Content": img.base64,
+                    "ContentType": img.mime_type,
+                    "ContentID": format!("cid:{}", img.content_id),
+                })
+            })
+            .collect();
+        for att in &message.attachments {
+            attachments.push(json!({
+                "Name": att.file_name,
+                "Content": att.base64,
+                "ContentType": att.mime_type,
+            }));
+        }
+
+        let payload = json!({
+            "From": format_mailbox(&message.from_email, message.from_name.as_deref()),
+            "To": message.to,
+            "Subject": message.subject,
+            "HtmlBody": message.html,
+            "TextBody": text_body,
+            "Attachments": attachments,
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-postmark-server-token"),
+            HeaderValue::from_str(&self.server_token)
+                .map_err(|e| EmailError::Validation(e.to_string()))?,
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+
+        let slot = HttpMailApi::slot_key("Postmark", None, &self.server_token);
+        let secrets = [self.server_token.as_str()];
+        self.api
+            .send(
+                "Postmark",
+                &slot,
+                &url,
+                headers,
+                payload,
+                &secrets,
+                |status, _, body| {
+                    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                    if status.is_success() {
+                        return Ok(parsed
+                            .get("MessageID")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned));
+                    }
+                    let code = status.as_u16();
+                    let err_code = parsed.get("ErrorCode").and_then(Value::as_i64);
+                    let msg = parsed
+                        .get("Message")
+                        .and_then(Value::as_str)
+                        .unwrap_or(body)
+                        .to_owned();
+                    Err(EmailError::Provider {
+                        provider: "Postmark".to_owned(),
+                        status_code: Some(code),
+                        message: msg.clone(),
+                        is_retryable: HttpMailApi::is_retryable_status(code),
+                        retry_after_secs: None,
+                        refused_inline_images: InlineImageRefusal::is_postmark_refusal(
+                            code, err_code, &msg,
+                        ),
+                    })
+                },
+            )
+            .await
+    }
+}
+
+/// Resend `/emails` transport (Bearer auth, `Idempotency-Key`, non-retryable quota errors).
+#[derive(Debug, Clone)]
+pub struct ResendTransport {
+    /// Resend API key.
+    pub api_key: String,
+    /// Base URL (`https://api.resend.com` or mock URL).
+    pub base_url: String,
+    /// Shared HTTP mail retry engine.
+    pub api: HttpMailApi,
+}
+
+#[async_trait]
+impl MailTransport for ResendTransport {
+    fn provider_name(&self) -> &'static str {
+        "Resend"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let url = format!("{}/emails", self.base_url.trim_end_matches('/'));
+        let text_body = message
+            .text
+            .clone()
+            .unwrap_or_else(|| EmailPlainText::from_html(&message.html, None));
+
+        let mut attachments: Vec<Value> = message
+            .inline_images
+            .iter()
+            .map(|img| {
+                json!({
+                    "filename": img.file_name,
+                    "content": img.base64,
+                    "content_type": img.mime_type,
+                    "content_id": img.content_id,
+                })
+            })
+            .collect();
+        for att in &message.attachments {
+            attachments.push(json!({
+                "filename": att.file_name,
+                "content": att.base64,
+                "content_type": att.mime_type,
+            }));
+        }
+
+        let payload = json!({
+            "from": format_mailbox(&message.from_email, message.from_name.as_deref()),
+            "to": [message.to],
+            "subject": message.subject,
+            "html": message.html,
+            "text": text_body,
+            "attachments": attachments,
+        })
+        .to_string()
+        .into_bytes();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", self.api_key))
+                .map_err(|e| EmailError::Validation(e.to_string()))?,
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        if let Some(key) = &message.idempotency_key {
+            headers.insert(
+                HeaderName::from_static("idempotency-key"),
+                HeaderValue::from_str(key).map_err(|e| EmailError::Validation(e.to_string()))?,
+            );
+        }
+
+        let slot = HttpMailApi::slot_key("Resend", None, &self.api_key);
+        let secrets = [self.api_key.as_str()];
+        self.api
+            .send(
+                "Resend",
+                &slot,
+                &url,
+                headers,
+                payload,
+                &secrets,
+                |status, _, body| {
+                    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                    if status.is_success() {
+                        return Ok(parsed.get("id").and_then(Value::as_str).map(str::to_owned));
+                    }
+                    let code = status.as_u16();
+                    let name = parsed
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let msg = parsed
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or(body)
+                        .to_owned();
+                    // Quota exhaustion errors are non-retryable even if status is 429.
+                    let is_quota = matches!(
+                        name.as_str(),
+                        "daily_quota_exceeded" | "monthly_quota_exceeded"
+                    );
+                    let retryable = !is_quota && HttpMailApi::is_retryable_status(code);
+                    Err(EmailError::Provider {
+                        provider: "Resend".to_owned(),
+                        status_code: Some(code),
+                        message: msg.clone(),
+                        is_retryable: retryable,
+                        retry_after_secs: None,
+                        refused_inline_images: InlineImageRefusal::is_resend_refusal(
+                            code, &name, &msg,
+                        ),
+                    })
+                },
+            )
+            .await
+    }
+}
+
+/// SendGrid `/v3/mail/send` transport (Bearer auth, extracts `X-Message-Id`).
+#[derive(Debug, Clone)]
+pub struct SendGridTransport {
+    /// SendGrid API key.
+    pub api_key: String,
+    /// Base URL (`https://api.sendgrid.com` or mock URL).
+    pub base_url: String,
+    /// Shared HTTP mail retry engine.
+    pub api: HttpMailApi,
+}
+
+#[async_trait]
+impl MailTransport for SendGridTransport {
+    fn provider_name(&self) -> &'static str {
+        "SendGrid"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let url = format!("{}/v3/mail/send", self.base_url.trim_end_matches('/'));
+        let text_body = message
+            .text
+            .clone()
+            .unwrap_or_else(|| EmailPlainText::from_html(&message.html, None));
+
+        let mut attachments: Vec<Value> = message
+            .inline_images
+            .iter()
+            .map(|img| {
+                json!({
+                    "content": img.base64,
+                    "type": img.mime_type,
+                    "filename": img.file_name,
+                    "disposition": "inline",
+                    "content_id": img.content_id,
+                })
+            })
+            .collect();
+        for att in &message.attachments {
+            attachments.push(json!({
+                "content": att.base64,
+                "type": att.mime_type,
+                "filename": att.file_name,
+                "disposition": "attachment",
+            }));
+        }
+
+        let mut payload_obj = json!({
+            "personalizations": [{ "to": [{ "email": message.to }] }],
+            "from": { "email": message.from_email, "name": message.from_name.as_deref().unwrap_or("OneUptime") },
+            "subject": message.subject,
+            "content": [
+                { "type": "text/plain", "value": text_body },
+                { "type": "text/html", "value": message.html }
+            ]
+        });
+        if !attachments.is_empty() {
+            if let Some(obj) = payload_obj.as_object_mut() {
+                obj.insert("attachments".to_owned(), Value::Array(attachments));
+            }
+        }
+        let payload = payload_obj.to_string().into_bytes();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", self.api_key))
+                .map_err(|e| EmailError::Validation(e.to_string()))?,
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+
+        let slot = HttpMailApi::slot_key("SendGrid", None, &self.api_key);
+        let secrets = [self.api_key.as_str()];
+        self.api
+            .send(
+                "SendGrid",
+                &slot,
+                &url,
+                headers,
+                payload,
+                &secrets,
+                |status, resp_hdrs, body| {
+                    if status.is_success() {
+                        let msg_id = resp_hdrs
+                            .get("x-message-id")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
+                        return Ok(msg_id);
+                    }
+                    let code = status.as_u16();
+                    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                    let fields: Vec<String> = parsed
+                        .get("errors")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|e| {
+                                    e.get("field").and_then(Value::as_str).map(str::to_owned)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Err(EmailError::Provider {
+                        provider: "SendGrid".to_owned(),
+                        status_code: Some(code),
+                        message: body.to_owned(),
+                        is_retryable: HttpMailApi::is_retryable_status(code),
+                        retry_after_secs: None,
+                        refused_inline_images: InlineImageRefusal::is_sendgrid_refusal(
+                            Some(code),
+                            &fields,
+                        ),
+                    })
+                },
+            )
+            .await
+    }
+}
+
+// ============================================================================
+// 6. Delivery Event Webhook Verifiers (SendGrid, Mailgun, Postmark, Resend, SES/SNS)
+// ============================================================================
+
+/// Outcome of verifying an inbound email provider delivery event webhook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailEventVerification {
+    /// Whether the webhook passed cryptographic / auth verification.
+    pub verified: bool,
+    /// Human-readable refusal reason when `verified == false`.
+    pub message: Option<String>,
+}
+
+impl EmailEventVerification {
+    fn ok() -> Self {
+        Self {
+            verified: true,
+            message: None,
+        }
+    }
+
+    fn refused(msg: impl Into<String>) -> Self {
+        Self {
+            verified: false,
+            message: Some(msg.into()),
+        }
+    }
+}
+
+fn ct_eq_secret(presented: &str, saved: &str) -> bool {
+    let a = Sha256::digest(presented.as_bytes());
+    let b = Sha256::digest(saved.as_bytes());
+    bool::from(a.as_slice().ct_eq(b.as_slice()))
+}
+
+fn decode_pem_block(pem: &str, label_substr: &str) -> Result<Vec<u8>, EmailError> {
+    let mut in_block = false;
+    let mut b64 = String::new();
+    for line in pem.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("-----BEGIN ") && trimmed.contains(label_substr) {
+            in_block = true;
+            continue;
+        }
+        if trimmed.starts_with("-----END ") && in_block {
+            break;
+        }
+        if in_block {
+            b64.push_str(trimmed);
+        }
+    }
+    if b64.is_empty() {
+        return Err(EmailError::Validation(format!(
+            "PEM missing {label_substr} block"
+        )));
+    }
+    STANDARD
+        .decode(&b64)
+        .map_err(|e| EmailError::Validation(format!("invalid PEM base64: {e}")))
+}
+
+/// Minimal bounds-checked ASN.1 DER TLV parser returning `(tag, content_slice, rest_after_tlv)`.
+fn der_read_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tag = *input.first()?;
+    let len_byte = *input.get(1)?;
+    let (len, header_len) = if len_byte < 0x80 {
+        (usize::from(len_byte), 2usize)
+    } else {
+        let num_bytes = usize::from(len_byte & 0x7f);
+        if num_bytes == 0 || num_bytes > 4 || input.len() < 2 + num_bytes {
+            return None;
+        }
+        let mut l = 0usize;
+        for &b in &input[2..2 + num_bytes] {
+            l = (l << 8) | usize::from(b);
+        }
+        (l, 2 + num_bytes)
+    };
+    let end = header_len.checked_add(len)?;
+    if end > input.len() {
+        return None;
+    }
+    Some((tag, &input[header_len..end], &input[end..]))
+}
+
+/// Extracts the `BIT STRING` public key bytes from a DER-encoded `SubjectPublicKeyInfo`.
+pub fn extract_spki_bitstring(spki_der: &[u8]) -> Option<&[u8]> {
+    let (seq_tag, seq_body, _) = der_read_tlv(spki_der)?;
+    if seq_tag != 0x30 {
+        return None;
+    }
+    let (alg_tag, _, rest) = der_read_tlv(seq_body)?;
+    if alg_tag != 0x30 {
+        return None;
+    }
+    let (bit_tag, bit_body, _) = der_read_tlv(rest)?;
+    if bit_tag != 0x03 || bit_body.len() < 2 || bit_body[0] != 0 {
+        return None;
+    }
+    Some(&bit_body[1..])
+}
+
+/// Extracts the `SubjectPublicKeyInfo` `BIT STRING` bytes from a DER-encoded X.509 Certificate.
+pub fn extract_x509_cert_public_key_bitstring(cert_der: &[u8]) -> Option<&[u8]> {
+    let (cert_tag, cert_body, _) = der_read_tlv(cert_der)?;
+    if cert_tag != 0x30 {
+        return None;
+    }
+    let (tbs_tag, mut tbs_rest, _) = der_read_tlv(cert_body)?;
+    if tbs_tag != 0x30 {
+        return None;
+    }
+    // Optional `[0] EXPLICIT version` tag = 0xA0
+    if tbs_rest.first() == Some(&0xA0) {
+        let (_, _, next) = der_read_tlv(tbs_rest)?;
+        tbs_rest = next;
+    }
+    // Skip 5 fields: serialNumber, signature, issuer, validity, subject
+    for _ in 0..5 {
+        let (_, _, next) = der_read_tlv(tbs_rest)?;
+        tbs_rest = next;
+    }
+    // Next field is SubjectPublicKeyInfo SEQUENCE
+    let (spki_tag, spki_body, _) = der_read_tlv(tbs_rest)?;
+    if spki_tag != 0x30 {
+        return None;
+    }
+    let (alg_tag, _, rest) = der_read_tlv(spki_body)?;
+    if alg_tag != 0x30 {
+        return None;
+    }
+    let (bit_tag, bit_body, _) = der_read_tlv(rest)?;
+    if bit_tag != 0x03 || bit_body.len() < 2 || bit_body[0] != 0 {
+        return None;
+    }
+    Some(&bit_body[1..])
+}
+
+/// Verifies SendGrid Signed Event Webhook (ECDSA P-256 SHA-256 over `timestamp + raw_body`).
+pub fn verify_sendgrid_event(
+    verification_key: &str,
+    signature_b64: Option<&str>,
+    timestamp: Option<&str>,
+    raw_body: &str,
+) -> EmailEventVerification {
+    let (Some(sig_raw), Some(ts_raw)) = (signature_b64, timestamp) else {
+        return EmailEventVerification::refused("SendGrid signature headers are missing.");
+    };
+    let key_trimmed = verification_key.trim();
+    if key_trimmed.is_empty() || key_trimmed.len() > MAX_SIGNED_TEXT_LENGTH {
+        return EmailEventVerification::refused("Invalid SendGrid verification key.");
+    }
+    let spki_der = if key_trimmed.contains("BEGIN PUBLIC KEY") {
+        match decode_pem_block(key_trimmed, "PUBLIC KEY") {
+            Ok(d) => d,
+            Err(_) => return EmailEventVerification::refused("Invalid SendGrid PEM public key."),
+        }
+    } else {
+        let compact: String = key_trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        match STANDARD.decode(&compact) {
+            Ok(d) => d,
+            Err(_) => {
+                return EmailEventVerification::refused("Invalid SendGrid base64 public key.")
+            }
+        }
+    };
+    let Some(ec_point) = extract_spki_bitstring(&spki_der) else {
+        return EmailEventVerification::refused("SendGrid verification key is not valid SPKI.");
+    };
+    let sig_trimmed = sig_raw.trim();
+    if sig_trimmed.len() > MAX_SIGNED_TEXT_LENGTH {
+        return EmailEventVerification::refused("SendGrid signature header is too long.");
+    }
+    let Ok(sig_bytes) = STANDARD.decode(sig_trimmed) else {
+        return EmailEventVerification::refused("SendGrid signature is not valid base64.");
+    };
+
+    let signed_payload = format!("{}{raw_body}", ts_raw.trim());
+    let pub_key = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, ec_point);
+    if pub_key
+        .verify(signed_payload.as_bytes(), &sig_bytes)
+        .is_ok()
+    {
+        EmailEventVerification::ok()
+    } else {
+        EmailEventVerification::refused("SendGrid ECDSA signature mismatch.")
+    }
+}
+
+/// Verifies Mailgun webhook `signature: { timestamp, token, signature }` (HMAC-SHA256 hex).
+pub fn verify_mailgun_event(signing_key: &str, body: &Value) -> EmailEventVerification {
+    let Some(sig_obj) = body.get("signature").and_then(Value::as_object) else {
+        return EmailEventVerification::refused("Mailgun event missing signature object.");
+    };
+    let (Some(ts), Some(tok), Some(sig_hex)) = (
+        sig_obj.get("timestamp").and_then(Value::as_str),
+        sig_obj.get("token").and_then(Value::as_str),
+        sig_obj.get("signature").and_then(Value::as_str),
+    ) else {
+        return EmailEventVerification::refused("Mailgun signature fields missing.");
+    };
+    if ts.len() + tok.len() > MAX_SIGNED_TEXT_LENGTH || sig_hex.len() != 64 {
+        return EmailEventVerification::refused("Malformed Mailgun signature.");
+    }
+    let Ok(presented) = hex::decode(sig_hex) else {
+        return EmailEventVerification::refused("Mailgun signature is not valid hex.");
+    };
+    let expected = hmac_sha256(
+        signing_key.trim().as_bytes(),
+        format!("{ts}{tok}").as_bytes(),
+    );
+    if bool::from(presented.as_slice().ct_eq(&expected)) {
+        EmailEventVerification::ok()
+    } else {
+        EmailEventVerification::refused("Mailgun signature mismatch.")
+    }
+}
+
+/// Verifies Postmark HTTP Basic Auth webhook credentials in constant time.
+pub fn verify_postmark_event(
+    username: &str,
+    password: &str,
+    authorization_header: Option<&str>,
+) -> EmailEventVerification {
+    let raw = authorization_header.unwrap_or("").trim();
+    if raw.len() > MAX_SIGNED_TEXT_LENGTH {
+        return EmailEventVerification::refused("Postmark Authorization header too long.");
+    }
+    let Some(b64_part) = raw
+        .strip_prefix("Basic ")
+        .or_else(|| raw.strip_prefix("basic "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return EmailEventVerification::refused("Missing Postmark Basic Authorization header.");
+    };
+    let Ok(decoded_bytes) = STANDARD.decode(b64_part) else {
+        return EmailEventVerification::refused("Invalid Basic Authorization base64.");
+    };
+    let Ok(decoded) = String::from_utf8(decoded_bytes) else {
+        return EmailEventVerification::refused("Invalid Basic Authorization UTF-8.");
+    };
+    let Some((u, p)) = decoded.split_once(':') else {
+        return EmailEventVerification::refused("Basic Authorization missing colon.");
+    };
+    let u_ok = ct_eq_secret(u, username);
+    let p_ok = ct_eq_secret(p, password);
+    if u_ok && p_ok {
+        EmailEventVerification::ok()
+    } else {
+        EmailEventVerification::refused("Postmark Basic Authorization mismatch.")
+    }
+}
+
+/// Verifies Resend / Svix webhook (`whsec_` HMAC-SHA256 ±300s).
+pub fn verify_resend_event(
+    signing_secret: &str,
+    svix_id: &str,
+    svix_timestamp: &str,
+    svix_signature: &str,
+    raw_body: &[u8],
+    now_secs: i64,
+) -> EmailEventVerification {
+    if verify_standard_webhook(
+        signing_secret,
+        svix_id,
+        svix_timestamp,
+        svix_signature,
+        raw_body,
+        now_secs,
+        DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+    ) {
+        EmailEventVerification::ok()
+    } else {
+        EmailEventVerification::refused("Resend Svix webhook signature verification failed.")
+    }
+}
+
+fn is_amazon_sns_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("sns.") else {
+        return false;
+    };
+    let region = if let Some(r) = rest.strip_suffix(".amazonaws.com") {
+        r
+    } else if let Some(r) = rest.strip_suffix(".amazonaws.com.cn") {
+        r
+    } else {
+        return false;
+    };
+    !region.is_empty()
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Validates Amazon SNS `SigningCertURL` against strict host & path rules.
+pub fn is_valid_sns_signing_cert_url(raw_url: &str) -> bool {
+    if raw_url.len() > 2_048 {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if !is_amazon_sns_host(host) {
+        return false;
+    }
+    let path = parsed.path();
+    let Some(middle) = path
+        .strip_prefix("/SimpleNotificationService-")
+        .and_then(|p| p.strip_suffix(".pem"))
+    else {
+        return false;
+    };
+    !middle.is_empty() && middle.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Validates Amazon SNS `SubscribeURL` for `SubscriptionConfirmation` host/topic guard.
+pub fn is_valid_sns_subscribe_url(raw_url: &str, topic_arn: &str) -> bool {
+    if raw_url.len() > 4_096 {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != "/"
+    {
+        return false;
+    }
+    if !parsed.host_str().is_some_and(is_amazon_sns_host) {
+        return false;
+    }
+    let mut action_ok = false;
+    let mut topic_ok = false;
+    let mut token_ok = false;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "Action" => action_ok = v == "ConfirmSubscription",
+            "TopicArn" => topic_ok = v == topic_arn,
+            "Token" => token_ok = !v.is_empty(),
+            _ => {}
+        }
+    }
+    action_ok && topic_ok && token_ok
+}
+
+/// Builds the canonical AWS SNS string-to-sign for `Notification` and
+/// `SubscriptionConfirmation` / `UnsubscribeConfirmation` messages.
+pub fn sns_canonical_string_to_sign(message: &Value) -> Option<String> {
+    let msg_type = message.get("Type").and_then(Value::as_str)?;
+    let fields: &[&str] = match msg_type {
+        "Notification" => &[
+            "Message",
+            "MessageId",
+            "Subject",
+            "Timestamp",
+            "TopicArn",
+            "Type",
+        ],
+        "SubscriptionConfirmation" | "UnsubscribeConfirmation" => &[
+            "Message",
+            "MessageId",
+            "SubscribeURL",
+            "Timestamp",
+            "Token",
+            "TopicArn",
+            "Type",
+        ],
+        _ => return None,
+    };
+
+    let mut out = String::new();
+    for &field in fields {
+        match message.get(field) {
+            None if field == "Subject" => continue,
+            Some(Value::String(s)) => {
+                out.push_str(field);
+                out.push('\n');
+                out.push_str(s);
+                out.push('\n');
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Verifies an Amazon SES/SNS webhook payload (TopicArn allowlist, strict
+/// `SigningCertURL`, RSA-SHA1 / RSA-SHA256 canonical signature, and
+/// `SubscriptionConfirmation` host guard).
+pub fn verify_amazon_sns_event<F>(
+    message: &Value,
+    allowed_topic_arns: &[String],
+    mut read_certificate_pem: F,
+) -> EmailEventVerification
+where
+    F: FnMut(&str) -> Result<String, String>,
+{
+    let Some(topic_arn) = message.get("TopicArn").and_then(Value::as_str) else {
+        return EmailEventVerification::refused("SNS message missing TopicArn.");
+    };
+    if !allowed_topic_arns.iter().any(|t| t == topic_arn) {
+        return EmailEventVerification::refused("SNS TopicArn is not allowlisted.");
+    }
+    if message.get("Type").and_then(Value::as_str) == Some("SubscriptionConfirmation") {
+        let sub_url = message
+            .get("SubscribeURL")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !is_valid_sns_subscribe_url(sub_url, topic_arn) {
+            return EmailEventVerification::refused(
+                "SNS SubscribeURL is not a valid Amazon SNS confirmation URL for this TopicArn.",
+            );
+        }
+    }
+
+    let Some(string_to_sign) = sns_canonical_string_to_sign(message) else {
+        return EmailEventVerification::refused("SNS message missing required signed fields.");
+    };
+    let Some(sig_b64) = message.get("Signature").and_then(Value::as_str) else {
+        return EmailEventVerification::refused("SNS message missing Signature.");
+    };
+    let Some(version) = message.get("SignatureVersion").and_then(Value::as_str) else {
+        return EmailEventVerification::refused("SNS message missing SignatureVersion.");
+    };
+    if version != "1" && version != "2" {
+        return EmailEventVerification::refused("Unsupported SNS SignatureVersion.");
+    }
+    let Some(cert_url) = message.get("SigningCertURL").and_then(Value::as_str) else {
+        return EmailEventVerification::refused("SNS message missing SigningCertURL.");
+    };
+    if !is_valid_sns_signing_cert_url(cert_url) {
+        return EmailEventVerification::refused("SNS SigningCertURL is not an Amazon SNS host.");
+    }
+
+    let pem = match read_certificate_pem(cert_url) {
+        Ok(p) => p,
+        Err(e) => return EmailEventVerification::refused(format!("Failed reading SNS cert: {e}")),
+    };
+    let rsa_der = if pem.contains("BEGIN CERTIFICATE") {
+        let Ok(cert_der) = decode_pem_block(&pem, "CERTIFICATE") else {
+            return EmailEventVerification::refused("Malformed SNS X.509 certificate PEM.");
+        };
+        match extract_x509_cert_public_key_bitstring(&cert_der) {
+            Some(bits) => bits.to_vec(),
+            None => {
+                return EmailEventVerification::refused(
+                    "Could not extract public key from SNS X.509 certificate.",
+                )
+            }
+        }
+    } else if pem.contains("BEGIN PUBLIC KEY") {
+        let Ok(spki_der) = decode_pem_block(&pem, "PUBLIC KEY") else {
+            return EmailEventVerification::refused("Malformed SNS SPKI PEM.");
+        };
+        match extract_spki_bitstring(&spki_der) {
+            Some(bits) => bits.to_vec(),
+            None => return EmailEventVerification::refused("Malformed SNS SPKI key."),
+        }
+    } else {
+        return EmailEventVerification::refused("SNS certificate PEM missing header.");
+    };
+
+    let Ok(sig_bytes) = STANDARD.decode(sig_b64.trim()) else {
+        return EmailEventVerification::refused("Invalid SNS signature base64.");
+    };
+    let alg = if version == "2" {
+        &RSA_PKCS1_2048_8192_SHA256
+    } else {
+        &RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY
+    };
+    let verifier = UnparsedPublicKey::new(alg, rsa_der);
+    if verifier
+        .verify(string_to_sign.as_bytes(), &sig_bytes)
+        .is_ok()
+    {
+        EmailEventVerification::ok()
+    } else {
+        EmailEventVerification::refused("SNS RSA signature verification failed.")
+    }
+}
+
+// ============================================================================
+// 7. BroadcastEmail (Batches of 100)
+// ============================================================================
+
+/// Summary returned by [`send_broadcast_email`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BroadcastEmailSummary {
+    /// Total recipient emails processed.
+    pub total: usize,
+    /// Number of batches of size `<= 100`.
+    pub batches: usize,
+    /// Successfully sent count.
+    pub delivered: usize,
+    /// Failed recipient addresses with error reasons.
+    pub failures: Vec<(String, String)>,
+}
+
+/// Sends a broadcast email to `recipients` in batches of [`BROADCAST_EMAIL_BATCH_SIZE`] (`100`).
+pub async fn send_broadcast_email(
+    transport: &dyn MailTransport,
+    template_message: &EmailMessage,
+    recipients: &[String],
+    carried_logos: &[EmailOwnImage],
+) -> BroadcastEmailSummary {
+    let mut delivered = 0usize;
+    let mut failures = Vec::new();
+    let mut batches = 0usize;
+
+    for chunk in recipients.chunks(BROADCAST_EMAIL_BATCH_SIZE) {
+        batches += 1;
+        for recipient in chunk {
+            let mut msg = template_message.clone();
+            msg.to = recipient.clone();
+            match send_even_without_images(transport, &msg, carried_logos).await {
+                Ok(_) => delivered += 1,
+                Err(e) => failures.push((recipient.clone(), e.to_string())),
+            }
+        }
+    }
+
+    BroadcastEmailSummary {
+        total: recipients.len(),
+        batches,
+        delivered,
+        failures,
+    }
+}

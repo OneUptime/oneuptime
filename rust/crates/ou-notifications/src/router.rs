@@ -1,0 +1,1315 @@
+use crate::email::{
+    render_subscriber_notification_preview, send_broadcast_email, send_even_without_images,
+    verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event, verify_resend_event,
+    verify_sendgrid_event, EmailMessage, EmailTemplateEngine, MailTransport,
+};
+use crate::messaging_push::{
+    can_transition_whatsapp_status, send_signed_webhook, verify_whatsapp_signature,
+    whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget, TelegramClient,
+    WhatsAppClient, WhatsAppDeliveryStatus,
+};
+use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
+use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
+use crate::voice_sms::{
+    build_call_and_sms_gateway_payload, build_twiml_for_call, rewrite_twilio_public_path,
+    sign_keypad_token, verify_gateway_status_callback, verify_keypad_token,
+    verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
+    GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TwilioClient, TwimlStep,
+};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use ou_http_kit::{verify_slack_signature, SsrfPolicy};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use subtle::ConstantTimeEq;
+
+/// Provider secrets used by `POST /email/events/{provider}`.
+#[derive(Debug, Clone, Default)]
+pub struct EmailEventSecrets {
+    pub sendgrid_verification_key: Option<String>,
+    pub mailgun_signing_key: Option<String>,
+    pub postmark_basic_username: Option<String>,
+    pub postmark_basic_password: Option<String>,
+    pub resend_webhook_secret: Option<String>,
+    pub sns_allowed_topic_arns: Vec<String>,
+    pub sns_cert_pem_by_url: HashMap<String, String>,
+}
+
+/// Shared state backing all notification HTTP routers.
+pub struct NotificationRouterState {
+    pub mail_transport: Option<Arc<dyn MailTransport>>,
+    pub smtp_test_transport: Option<Arc<dyn MailTransport>>,
+    pub template_engine: EmailTemplateEngine,
+    pub twilio_client: Option<Arc<TwilioClient>>,
+    pub twilio_webhook_auth_token: Option<String>,
+    pub twilio_callback_token: Option<String>,
+    pub twilio_public_base_url: String,
+    pub keypad_signing_secret: String,
+    pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
+    pub gateway_callback_token: Option<String>,
+    pub telegram_client: Option<Arc<TelegramClient>>,
+    pub telegram_webhook_secret: Option<String>,
+    pub whatsapp_client: Option<Arc<WhatsAppClient>>,
+    pub whatsapp_app_secret: Option<String>,
+    pub whatsapp_verify_token: Option<String>,
+    pub whatsapp_statuses: Mutex<HashMap<String, WhatsAppDeliveryStatus>>,
+    pub expo_client: Option<Arc<ExpoPushClient>>,
+    pub slack_client: Option<Arc<SlackClient>>,
+    pub slack_signing_secret: Option<String>,
+    pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
+    pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
+    pub email_event_secrets: EmailEventSecrets,
+    pub webhook_ssrf_policy: SsrfPolicy,
+    pub webhook_retry_delays: [Duration; 2],
+}
+
+impl std::fmt::Debug for NotificationRouterState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NotificationRouterState")
+            .field("has_mail_transport", &self.mail_transport.is_some())
+            .field("has_twilio_client", &self.twilio_client.is_some())
+            .field("has_gateway_client", &self.gateway_client.is_some())
+            .field("has_telegram_client", &self.telegram_client.is_some())
+            .field("has_whatsapp_client", &self.whatsapp_client.is_some())
+            .field("has_expo_client", &self.expo_client.is_some())
+            .field("has_slack_client", &self.slack_client.is_some())
+            .field("has_teams_client", &self.teams_client.is_some())
+            .field("has_bot_verifier", &self.bot_verifier.is_some())
+            .finish()
+    }
+}
+
+impl Default for NotificationRouterState {
+    fn default() -> Self {
+        Self {
+            mail_transport: None,
+            smtp_test_transport: None,
+            template_engine: EmailTemplateEngine::new(),
+            twilio_client: None,
+            twilio_webhook_auth_token: None,
+            twilio_callback_token: None,
+            twilio_public_base_url: "https://oneuptime.local".to_owned(),
+            keypad_signing_secret: "test-keypad-secret".to_owned(),
+            gateway_client: None,
+            gateway_callback_token: None,
+            telegram_client: None,
+            telegram_webhook_secret: None,
+            whatsapp_client: None,
+            whatsapp_app_secret: None,
+            whatsapp_verify_token: None,
+            whatsapp_statuses: Mutex::new(HashMap::new()),
+            expo_client: None,
+            slack_client: None,
+            slack_signing_secret: None,
+            teams_client: None,
+            bot_verifier: None,
+            email_event_secrets: EmailEventSecrets::default(),
+            webhook_ssrf_policy: SsrfPolicy::default(),
+            webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
+        }
+    }
+}
+
+fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok())
+}
+
+fn constant_time_str_eq(a: &str, b: &str) -> bool {
+    a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+fn parse_form_params(body: &[u8]) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (k, v) in url::form_urlencoded::parse(body) {
+        map.entry(k.into_owned()).or_default().push(v.into_owned());
+    }
+    map
+}
+
+fn candidate_twilio_urls(base_url: &str, path: &str) -> Vec<String> {
+    let base = base_url.trim_end_matches('/');
+    let rewritten = rewrite_twilio_public_path(path);
+    let mut urls = vec![format!("{base}{path}")];
+    let alt = format!("{base}{rewritten}");
+    if !urls.contains(&alt) {
+        urls.push(alt);
+    }
+    urls
+}
+
+/// Build the complete notification Axum router mounted at BOTH `/*` and `/api/notification/*`,
+/// plus workspace endpoints `/api/slack/*`, `/api/microsoft-bot/*`, and `/api/microsoft-teams/*`.
+pub fn notification_router(state: Arc<NotificationRouterState>) -> Router {
+    let core = core_notification_routes();
+    Router::new()
+        .merge(core.clone())
+        .nest("/api/notification", core)
+        .merge(workspace_routes())
+        .with_state(state)
+}
+
+fn core_notification_routes() -> Router<Arc<NotificationRouterState>> {
+    Router::new()
+        .route("/email/send", post(handle_email_send))
+        .route("/email/events/{provider}", post(handle_email_events))
+        .route("/smtp-config/test", post(handle_smtp_config_test))
+        .route("/broadcast-email/send", post(handle_broadcast_email_send))
+        .route(
+            "/subscriber-notification-preview/render",
+            post(handle_subscriber_preview),
+        )
+        .route("/sms/send", post(handle_sms_send))
+        .route(
+            "/sms/status-callback/{token}",
+            post(handle_twilio_status_callback),
+        )
+        .route("/call/make-call", post(handle_call_make))
+        .route("/call/twiml", post(handle_call_twiml))
+        .route(
+            "/call/status-callback/{token}",
+            post(handle_twilio_status_callback),
+        )
+        .route("/call/gather-input", post(handle_call_gather_input))
+        .route(
+            "/call-and-sms-gateway/send",
+            post(handle_call_and_sms_gateway_send),
+        )
+        .route(
+            "/call-and-sms-gateway/test",
+            post(handle_call_and_sms_gateway_test),
+        )
+        .route(
+            "/call-and-sms-gateway/status-callback/{token}",
+            post(handle_gateway_status_callback),
+        )
+        .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
+        .route("/phone-number/search", post(handle_phone_number_search))
+        .route("/phone-number/purchase", post(handle_phone_number_purchase))
+        .route("/phone-number/release", post(handle_phone_number_release))
+        .route("/telegram/send", post(handle_telegram_send))
+        .route("/telegram/webhook", post(handle_telegram_webhook))
+        .route("/whatsapp/send", post(handle_whatsapp_send))
+        .route(
+            "/whatsapp/webhook",
+            get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
+        )
+        .route("/webhook/send", post(handle_outgoing_webhook_send))
+        .route("/push-relay/send", post(handle_push_relay_send))
+        .route("/push-relay/receipts", post(handle_push_relay_receipts))
+        .route("/server-test/send", post(handle_server_test_send))
+}
+
+fn workspace_routes() -> Router<Arc<NotificationRouterState>> {
+    Router::new()
+        .route("/api/slack/events", post(handle_slack_events))
+        .route("/api/slack/actions", post(handle_slack_actions))
+        .route("/api/slack/send", post(handle_slack_send))
+        .route(
+            "/api/microsoft-bot/messages",
+            post(handle_microsoft_bot_messages),
+        )
+        .route("/api/microsoft-teams/send", post(handle_teams_send))
+        .route("/api/microsoft-teams/webhook", post(handle_teams_webhook))
+}
+
+// ============================================================================
+// Email Handlers
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+struct SendEmailRequest {
+    to: String,
+    from_email: String,
+    from_name: Option<String>,
+    subject: String,
+    html: Option<String>,
+    markdown: Option<String>,
+}
+
+async fn handle_email_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<SendEmailRequest>,
+) -> Response {
+    let Some(transport) = &state.mail_transport else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "mail transport not configured",
+        );
+    };
+    let html = match (req.html, req.markdown) {
+        (Some(h), _) => h,
+        (None, Some(md)) => ou_markdown::render_email_markdown(&md),
+        (None, None) => return json_error(StatusCode::BAD_REQUEST, "html or markdown is required"),
+    };
+    let msg = EmailMessage {
+        to: req.to,
+        from_email: req.from_email,
+        from_name: req.from_name,
+        reply_to: None,
+        subject: req.subject,
+        html,
+        text: None,
+        inline_images: Vec::new(),
+        attachments: Vec::new(),
+        headers: BTreeMap::new(),
+        idempotency_key: None,
+    };
+    match send_even_without_images(transport.as_ref(), &msg, &[]).await {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn handle_smtp_config_test(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<SendEmailRequest>,
+) -> Response {
+    let transport = state
+        .smtp_test_transport
+        .as_ref()
+        .or(state.mail_transport.as_ref());
+    let Some(transport) = transport else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "smtp transport not configured",
+        );
+    };
+    let msg = EmailMessage {
+        to: req.to,
+        from_email: req.from_email,
+        from_name: req.from_name,
+        reply_to: None,
+        subject: req.subject,
+        html: req
+            .html
+            .unwrap_or_else(|| "<p>OneUptime SMTP test</p>".to_owned()),
+        text: None,
+        inline_images: Vec::new(),
+        attachments: Vec::new(),
+        headers: BTreeMap::new(),
+        idempotency_key: None,
+    };
+    match send_even_without_images(transport.as_ref(), &msg, &[]).await {
+        Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct BroadcastEmailRequest {
+    from_email: String,
+    from_name: Option<String>,
+    subject: String,
+    html: String,
+    recipients: Vec<String>,
+}
+
+async fn handle_broadcast_email_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<BroadcastEmailRequest>,
+) -> Response {
+    let Some(transport) = &state.mail_transport else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "mail transport not configured",
+        );
+    };
+    let template = EmailMessage {
+        to: String::new(),
+        from_email: req.from_email,
+        from_name: req.from_name,
+        reply_to: None,
+        subject: req.subject,
+        html: req.html,
+        text: None,
+        inline_images: Vec::new(),
+        attachments: Vec::new(),
+        headers: BTreeMap::new(),
+        idempotency_key: None,
+    };
+    let summary = send_broadcast_email(transport.as_ref(), &template, &req.recipients, &[]).await;
+    (StatusCode::OK, Json(summary)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct SubscriberPreviewRequest {
+    subject_template: String,
+    body_template: String,
+    variables: Value,
+    locale: Option<String>,
+}
+
+async fn handle_subscriber_preview(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<SubscriberPreviewRequest>,
+) -> Response {
+    match render_subscriber_notification_preview(
+        &state.template_engine,
+        &req.subject_template,
+        &req.body_template,
+        &req.variables,
+        req.locale.as_deref(),
+    ) {
+        Ok(preview) => (StatusCode::OK, Json(preview)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn handle_email_events(
+    State(state): State<Arc<NotificationRouterState>>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let now = Utc::now().timestamp();
+    let verification = match provider.to_ascii_lowercase().as_str() {
+        "sendgrid" => {
+            let Some(key) = state
+                .email_event_secrets
+                .sendgrid_verification_key
+                .as_deref()
+            else {
+                return json_error(StatusCode::UNAUTHORIZED, "sendgrid key not configured");
+            };
+            let sig = header_str(&headers, "x-twilio-email-event-webhook-signature");
+            let ts = header_str(&headers, "x-twilio-email-event-webhook-timestamp");
+            let raw_body = String::from_utf8_lossy(&body);
+            verify_sendgrid_event(key, sig, ts, &raw_body)
+        }
+        "mailgun" => {
+            let Some(key) = state.email_event_secrets.mailgun_signing_key.as_deref() else {
+                return json_error(StatusCode::UNAUTHORIZED, "mailgun key not configured");
+            };
+            let parsed: Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+            };
+            verify_mailgun_event(key, &parsed)
+        }
+        "postmark" => {
+            let Some(user) = state.email_event_secrets.postmark_basic_username.as_deref() else {
+                return json_error(StatusCode::UNAUTHORIZED, "postmark auth not configured");
+            };
+            let Some(pass) = state.email_event_secrets.postmark_basic_password.as_deref() else {
+                return json_error(StatusCode::UNAUTHORIZED, "postmark auth not configured");
+            };
+            let auth = header_str(&headers, "authorization");
+            verify_postmark_event(user, pass, auth)
+        }
+        "resend" => {
+            let Some(sec) = state.email_event_secrets.resend_webhook_secret.as_deref() else {
+                return json_error(StatusCode::UNAUTHORIZED, "resend secret not configured");
+            };
+            let id = header_str(&headers, "svix-id").unwrap_or("");
+            let ts = header_str(&headers, "svix-timestamp").unwrap_or("");
+            let sig = header_str(&headers, "svix-signature").unwrap_or("");
+            verify_resend_event(sec, id, ts, sig, &body, now)
+        }
+        "amazon-ses" | "ses" | "sns" => {
+            let parsed: Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+            };
+            verify_amazon_sns_event(
+                &parsed,
+                &state.email_event_secrets.sns_allowed_topic_arns,
+                |cert_url| {
+                    state
+                        .email_event_secrets
+                        .sns_cert_pem_by_url
+                        .get(cert_url)
+                        .cloned()
+                        .ok_or_else(|| "certificate not cached".to_owned())
+                },
+            )
+        }
+        _ => return json_error(StatusCode::NOT_FOUND, "unknown email event provider"),
+    };
+
+    if verification.verified {
+        (
+            StatusCode::OK,
+            Json(json!({ "accepted": true, "provider": provider })),
+        )
+            .into_response()
+    } else {
+        json_error(
+            StatusCode::UNAUTHORIZED,
+            verification
+                .message
+                .unwrap_or_else(|| "signature verification failed".to_owned()),
+        )
+    }
+}
+
+// ============================================================================
+// Voice, SMS, Gateway, Incoming Call, Phone Number Handlers
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+struct SendSmsRequest {
+    to: String,
+    body: String,
+    status_callback_url: Option<String>,
+}
+
+async fn handle_sms_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<SendSmsRequest>,
+) -> Response {
+    let Some(twilio) = &state.twilio_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "twilio client not configured",
+        );
+    };
+    match twilio
+        .send_sms(&req.to, &req.body, req.status_callback_url.as_deref())
+        .await
+    {
+        Ok(sid) => (StatusCode::OK, Json(json!({ "sid": sid }))).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct MakeCallRequest {
+    to: String,
+    steps: Vec<TwimlStep>,
+    language: Option<String>,
+    voice: Option<String>,
+    status_callback_url: Option<String>,
+    enable_amd: Option<bool>,
+}
+
+async fn handle_call_make(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<MakeCallRequest>,
+) -> Response {
+    let Some(twilio) = &state.twilio_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "twilio client not configured",
+        );
+    };
+    match twilio
+        .make_call(
+            &req.to,
+            &req.steps,
+            req.language.as_deref().unwrap_or("en"),
+            req.voice.as_deref(),
+            req.status_callback_url.as_deref(),
+            req.enable_amd.unwrap_or(true),
+        )
+        .await
+    {
+        Ok(sid) => (StatusCode::OK, Json(json!({ "sid": sid }))).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct BuildTwimlRequest {
+    steps: Vec<TwimlStep>,
+    language: Option<String>,
+    voice: Option<String>,
+}
+
+async fn handle_call_twiml(Json(req): Json<BuildTwimlRequest>) -> Response {
+    let xml = build_twiml_for_call(
+        &req.steps,
+        req.language.as_deref().unwrap_or("en"),
+        req.voice.as_deref(),
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+        xml,
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct GatherInputRequest {
+    token: String,
+    timeline_id: String,
+    action: String,
+    digits: Option<String>,
+}
+
+async fn handle_call_gather_input(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<GatherInputRequest>,
+) -> Response {
+    let now = Utc::now().timestamp();
+    if !verify_keypad_token(
+        &state.keypad_signing_secret,
+        &req.timeline_id,
+        &req.action,
+        &req.token,
+        now,
+    ) {
+        return json_error(StatusCode::UNAUTHORIZED, "invalid or expired keypad token");
+    }
+    let reply_text = match req.digits.as_deref() {
+        Some("1") => "Incident acknowledged. Thank you.",
+        Some("2") => "Escalating to next responder.",
+        _ => "Input recorded.",
+    };
+    let xml = build_twiml_for_call(
+        &[
+            TwimlStep::Say {
+                message: reply_text.to_owned(),
+            },
+            TwimlStep::Hangup,
+        ],
+        "en",
+        None,
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+        xml,
+    )
+        .into_response()
+}
+
+async fn handle_twilio_status_callback(
+    State(state): State<Arc<NotificationRouterState>>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(expected_token) = state.twilio_callback_token.as_deref() else {
+        return json_error(StatusCode::UNAUTHORIZED, "callback token not configured");
+    };
+    let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() else {
+        return json_error(StatusCode::UNAUTHORIZED, "twilio auth token not configured");
+    };
+    let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
+    let path_hdr = header_str(&headers, "x-forwarded-uri").unwrap_or("/sms/status-callback");
+    let candidates = candidate_twilio_urls(&state.twilio_public_base_url, path_hdr);
+    let params = parse_form_params(&body);
+    if !verify_twilio_webhook_signature(
+        auth_token,
+        sig,
+        &candidates,
+        &params,
+        Some(expected_token),
+        Some(&token),
+    ) {
+        return json_error(StatusCode::UNAUTHORIZED, "invalid twilio signature");
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+async fn handle_incoming_call_webhook(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() {
+        let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
+        let path_hdr = header_str(&headers, "x-forwarded-uri").unwrap_or("/incoming-call/webhook");
+        let candidates = candidate_twilio_urls(&state.twilio_public_base_url, path_hdr);
+        let params = parse_form_params(&body);
+        if !verify_twilio_webhook_signature(auth_token, sig, &candidates, &params, None, None) {
+            return json_error(StatusCode::UNAUTHORIZED, "invalid twilio signature");
+        }
+    }
+    let keypad_tok = sign_keypad_token(
+        &state.keypad_signing_secret,
+        "incoming-call",
+        "ack",
+        Utc::now().timestamp() + 300,
+    );
+    let xml = build_twiml_for_call(
+        &[
+            TwimlStep::Gather {
+                action_url: format!("/call/gather-input?token={keypad_tok}"),
+                num_digits: 1,
+                timeout_seconds: 5,
+                intro_message: "Welcome to OneUptime. Press 1 to acknowledge.".to_owned(),
+                no_input_message: Some("No input received. Goodbye.".to_owned()),
+            },
+            TwimlStep::Hangup,
+        ],
+        "en",
+        None,
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/xml; charset=utf-8")],
+        xml,
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct GatewaySendRequest {
+    event: CallAndSmsGatewayEvent,
+    id: String,
+    to: Option<String>,
+    message: String,
+    #[serde(default)]
+    is_sensitive: bool,
+    project: Option<(String, String)>,
+    actions: Option<GatewayActionLinks>,
+    in_language: Option<GatewayInLanguage>,
+    status_callback_url: Option<String>,
+}
+
+async fn handle_call_and_sms_gateway_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<GatewaySendRequest>,
+) -> Response {
+    let Some(client) = &state.gateway_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "call and sms gateway not configured",
+        );
+    };
+    let input = GatewayPayloadInput {
+        event: req.event,
+        id: req.id,
+        sent_at: Utc::now(),
+        to: req.to,
+        message: req.message,
+        is_sensitive: req.is_sensitive,
+        project: req.project,
+        actions: req.actions,
+        in_language: req.in_language,
+        status_callback_url: req.status_callback_url,
+    };
+    let payload = build_call_and_sms_gateway_payload(&input);
+    let outcome = client.send(req.event, &payload).await;
+    if outcome.delivered {
+        (StatusCode::OK, Json(outcome)).into_response()
+    } else {
+        (StatusCode::BAD_GATEWAY, Json(outcome)).into_response()
+    }
+}
+
+async fn handle_call_and_sms_gateway_test(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(mut req): Json<GatewaySendRequest>,
+) -> Response {
+    req.event = CallAndSmsGatewayEvent::Test;
+    handle_call_and_sms_gateway_send(State(state), Json(req)).await
+}
+
+async fn handle_gateway_status_callback(
+    State(state): State<Arc<NotificationRouterState>>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(expected_token) = state.gateway_callback_token.as_deref() else {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "gateway callback token not configured",
+        );
+    };
+    let Some(client) = &state.gateway_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "call and sms gateway not configured",
+        );
+    };
+    let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
+    if !verify_gateway_status_callback(&client.secret, sig, &body, expected_token, &token) {
+        return json_error(StatusCode::UNAUTHORIZED, "invalid gateway callback");
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct PhoneSearchRequest {
+    country_code: String,
+    area_code: Option<String>,
+}
+
+async fn handle_phone_number_search(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<PhoneSearchRequest>,
+) -> Response {
+    let Some(twilio) = &state.twilio_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "twilio client not configured",
+        );
+    };
+    match twilio
+        .search_available_numbers(&req.country_code, req.area_code.as_deref())
+        .await
+    {
+        Ok(list) => (StatusCode::OK, Json(list)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PhonePurchaseRequest {
+    phone_number: String,
+    voice_url: Option<String>,
+}
+
+async fn handle_phone_number_purchase(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<PhonePurchaseRequest>,
+) -> Response {
+    let Some(twilio) = &state.twilio_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "twilio client not configured",
+        );
+    };
+    match twilio
+        .purchase_number(&req.phone_number, req.voice_url.as_deref())
+        .await
+    {
+        Ok(purchased) => (StatusCode::OK, Json(purchased)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PhoneReleaseRequest {
+    incoming_number_sid: String,
+}
+
+async fn handle_phone_number_release(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<PhoneReleaseRequest>,
+) -> Response {
+    let Some(twilio) = &state.twilio_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "twilio client not configured",
+        );
+    };
+    match twilio.release_number(&req.incoming_number_sid).await {
+        Ok(released) => (StatusCode::OK, Json(json!({ "released": released }))).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+// ============================================================================
+// Telegram, WhatsApp, Outgoing Webhook, Expo Push Relay, Server Test Handlers
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+struct TelegramSendRequest {
+    bot_token: String,
+    chat_id: String,
+    text: String,
+    parse_mode: Option<String>,
+}
+
+async fn handle_telegram_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<TelegramSendRequest>,
+) -> Response {
+    let Some(client) = &state.telegram_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "telegram client not configured",
+        );
+    };
+    match client
+        .send_message(
+            &req.bot_token,
+            &req.chat_id,
+            &req.text,
+            req.parse_mode.as_deref(),
+        )
+        .await
+    {
+        Ok(msg_id) => (StatusCode::OK, Json(json!({ "message_id": msg_id }))).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn handle_telegram_webhook(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Response {
+    if let Some(expected) = state.telegram_webhook_secret.as_deref() {
+        let got = header_str(&headers, "x-telegram-bot-api-secret-token").unwrap_or("");
+        if !constant_time_str_eq(got, expected) {
+            return json_error(StatusCode::UNAUTHORIZED, "invalid telegram secret token");
+        }
+    }
+    let update_id = payload.get("update_id").and_then(Value::as_i64);
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "update_id": update_id })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct WhatsAppSendRequest {
+    phone_number_id: String,
+    access_token: String,
+    to: String,
+    template_name: String,
+    language_code: String,
+    template_text: String,
+    ordered_param_names: Vec<String>,
+    variables: HashMap<String, String>,
+}
+
+async fn handle_whatsapp_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<WhatsAppSendRequest>,
+) -> Response {
+    let Some(client) = &state.whatsapp_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "whatsapp client not configured",
+        );
+    };
+    match client
+        .send_template_message(
+            &req.phone_number_id,
+            &req.access_token,
+            &req.to,
+            &req.template_name,
+            &req.language_code,
+            &req.template_text,
+            &req.ordered_param_names,
+            &req.variables,
+        )
+        .await
+    {
+        Ok(id) => {
+            state
+                .whatsapp_statuses
+                .lock()
+                .insert(id.clone(), WhatsAppDeliveryStatus::Sent);
+            (StatusCode::OK, Json(json!({ "message_id": id }))).into_response()
+        }
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct WhatsAppVerifyQuery {
+    #[serde(rename = "hub.mode")]
+    mode: Option<String>,
+    #[serde(rename = "hub.verify_token")]
+    verify_token: Option<String>,
+    #[serde(rename = "hub.challenge")]
+    challenge: Option<String>,
+}
+
+async fn handle_whatsapp_webhook_verify(
+    State(state): State<Arc<NotificationRouterState>>,
+    Query(q): Query<WhatsAppVerifyQuery>,
+) -> Response {
+    let expected = state.whatsapp_verify_token.as_deref().unwrap_or("");
+    if q.mode.as_deref() == Some("subscribe")
+        && !expected.is_empty()
+        && constant_time_str_eq(q.verify_token.as_deref().unwrap_or(""), expected)
+    {
+        return (StatusCode::OK, q.challenge.unwrap_or_default()).into_response();
+    }
+    json_error(StatusCode::FORBIDDEN, "whatsapp verification failed")
+}
+
+async fn handle_whatsapp_webhook_event(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(secret) = state.whatsapp_app_secret.as_deref() {
+        let sig = header_str(&headers, "x-hub-signature-256").unwrap_or("");
+        if !verify_whatsapp_signature(secret, &body, sig) {
+            return json_error(StatusCode::UNAUTHORIZED, "invalid whatsapp signature");
+        }
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+    };
+    let mut updated = 0usize;
+    if let Some(statuses) = parsed.get("statuses").and_then(Value::as_array) {
+        let mut store = state.whatsapp_statuses.lock();
+        let now = Utc::now().timestamp();
+        for item in statuses {
+            let Some(msg_id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(status_str) = item.get("status").and_then(Value::as_str) else {
+                continue;
+            };
+            let next = match status_str {
+                "sent" => WhatsAppDeliveryStatus::Sent,
+                "delivered" => WhatsAppDeliveryStatus::Delivered,
+                "read" => WhatsAppDeliveryStatus::Read,
+                "failed" => WhatsAppDeliveryStatus::Failed,
+                _ => continue,
+            };
+            if let Some(&current) = store.get(msg_id) {
+                if can_transition_whatsapp_status(Some(current), next) {
+                    store.insert(msg_id.to_owned(), next);
+                    updated += 1;
+                }
+            } else {
+                let ts = item.get("timestamp").and_then(Value::as_i64).unwrap_or(now);
+                let age = (now - ts).max(0);
+                let status = whatsapp_unknown_id_http_status(age, false);
+                if status == StatusCode::SERVICE_UNAVAILABLE {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({ "retry": true, "unknown_id": msg_id })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "updated": updated })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct OutgoingWebhookRequest {
+    url: String,
+    resolved_ips: Option<Vec<IpAddr>>,
+    secret: Option<String>,
+    event_type: Option<String>,
+    payload: Value,
+}
+
+async fn handle_outgoing_webhook_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<OutgoingWebhookRequest>,
+) -> Response {
+    let ips = req.resolved_ips.unwrap_or_default();
+    match send_signed_webhook(
+        &state.webhook_ssrf_policy,
+        &req.url,
+        ips,
+        req.secret.as_deref(),
+        req.event_type.as_deref(),
+        &req.payload,
+        state.webhook_retry_delays,
+    )
+    .await
+    {
+        Ok(delivery) => (StatusCode::OK, Json(delivery)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PushRelaySendRequest {
+    targets: Vec<ExpoPushTarget>,
+}
+
+async fn handle_push_relay_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<PushRelaySendRequest>,
+) -> Response {
+    let Some(client) = &state.expo_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "expo push client not configured",
+        );
+    };
+    match client.send_batch(&req.targets).await {
+        Ok(outcome) => (
+            StatusCode::OK,
+            Json(json!({ "outcome": format!("{outcome:?}") })),
+        )
+            .into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PushRelayReceiptsRequest {
+    ticket_ids: Vec<String>,
+}
+
+async fn handle_push_relay_receipts(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<PushRelayReceiptsRequest>,
+) -> Response {
+    let Some(client) = &state.expo_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "expo push client not configured",
+        );
+    };
+    match client.poll_receipts(&req.ticket_ids).await {
+        Ok(receipts) => (StatusCode::OK, Json(receipts)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerTestSendRequest {
+    channel: String,
+    to: String,
+    from: Option<String>,
+    message: Option<String>,
+}
+
+async fn handle_server_test_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<ServerTestSendRequest>,
+) -> Response {
+    let msg_text = req
+        .message
+        .unwrap_or_else(|| "OneUptime server test notification".to_owned());
+    match req.channel.to_ascii_lowercase().as_str() {
+        "email" => {
+            let Some(transport) = &state.mail_transport else {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "mail transport not configured",
+                );
+            };
+            let msg = EmailMessage {
+                to: req.to,
+                from_email: req
+                    .from
+                    .unwrap_or_else(|| "noreply@oneuptime.local".to_owned()),
+                from_name: Some("OneUptime".to_owned()),
+                reply_to: None,
+                subject: "OneUptime Test Email".to_owned(),
+                html: format!(
+                    "<p>{}</p>",
+                    ou_markdown::escape::safe_html_escape(&msg_text)
+                ),
+                text: None,
+                inline_images: Vec::new(),
+                attachments: Vec::new(),
+                headers: BTreeMap::new(),
+                idempotency_key: None,
+            };
+            match send_even_without_images(transport.as_ref(), &msg, &[]).await {
+                Ok(res) => {
+                    (StatusCode::OK, Json(json!({ "ok": true, "result": res }))).into_response()
+                }
+                Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+            }
+        }
+        "sms" => {
+            let Some(twilio) = &state.twilio_client else {
+                return json_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "twilio client not configured",
+                );
+            };
+            match twilio.send_sms(&req.to, &msg_text, None).await {
+                Ok(sid) => {
+                    (StatusCode::OK, Json(json!({ "ok": true, "sid": sid }))).into_response()
+                }
+                Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+            }
+        }
+        _ => json_error(StatusCode::BAD_REQUEST, "unsupported test send channel"),
+    }
+}
+
+// ============================================================================
+// Workspace Handlers: Slack & Microsoft Teams / Bot Framework
+// ============================================================================
+
+async fn handle_slack_events(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(secret) = state.slack_signing_secret.as_deref() {
+        let ts = header_str(&headers, "x-slack-request-timestamp").unwrap_or("");
+        let sig = header_str(&headers, "x-slack-signature").unwrap_or("");
+        if !verify_slack_signature(secret, &body, ts, sig, Utc::now().timestamp(), 300) {
+            return json_error(StatusCode::UNAUTHORIZED, "invalid slack signature");
+        }
+    }
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+    };
+    if parsed.get("type").and_then(Value::as_str) == Some("url_verification") {
+        let challenge = parsed
+            .get("challenge")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return (StatusCode::OK, Json(json!({ "challenge": challenge }))).into_response();
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+async fn handle_slack_actions(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(secret) = state.slack_signing_secret.as_deref() {
+        let ts = header_str(&headers, "x-slack-request-timestamp").unwrap_or("");
+        let sig = header_str(&headers, "x-slack-signature").unwrap_or("");
+        if !verify_slack_signature(secret, &body, ts, sig, Utc::now().timestamp(), 300) {
+            return json_error(StatusCode::UNAUTHORIZED, "invalid slack signature");
+        }
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct SlackSendRequest {
+    auth_token: String,
+    channel: String,
+    title: String,
+    markdown: String,
+    thread_ts: Option<String>,
+}
+
+async fn handle_slack_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<SlackSendRequest>,
+) -> Response {
+    let Some(slack) = &state.slack_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "slack client not configured",
+        );
+    };
+    let empty_uploads = HashMap::new();
+    let built = build_slack_blocks(
+        &[
+            SlackBlockInput::Header(req.title.clone()),
+            SlackBlockInput::Markdown(req.markdown.clone()),
+        ],
+        &empty_uploads,
+        false,
+    );
+    match slack
+        .chat_post_message(
+            &req.auth_token,
+            &req.channel,
+            &req.title,
+            &built,
+            req.thread_ts.as_deref(),
+        )
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn handle_microsoft_bot_messages(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    Json(activity): Json<Value>,
+) -> Response {
+    let Some(verifier) = &state.bot_verifier else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "bot framework verifier not configured",
+        );
+    };
+    let auth = header_str(&headers, "authorization").unwrap_or("");
+    let channel_id = activity
+        .get("channelId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match verifier
+        .verify_request(auth, channel_id, Utc::now().timestamp())
+        .await
+    {
+        Ok(claims) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "service_url": claims.service_url })),
+        )
+            .into_response(),
+        Err(e) => json_error(StatusCode::UNAUTHORIZED, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TeamsSendRequest {
+    service_url: Option<String>,
+    conversation_id: String,
+    bot_token: String,
+    title: String,
+    markdown: String,
+    buttons: Option<Vec<TeamsCardButton>>,
+}
+
+async fn handle_teams_send(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<TeamsSendRequest>,
+) -> Response {
+    let Some(teams) = &state.teams_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "teams client not configured",
+        );
+    };
+    let buttons = req.buttons.unwrap_or_default();
+    match teams
+        .send_proactive_card(
+            req.service_url.as_deref(),
+            &req.conversation_id,
+            &req.bot_token,
+            &req.title,
+            &req.markdown,
+            &buttons,
+        )
+        .await
+    {
+        Ok(res) => (StatusCode::OK, Json(res)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct TeamsWebhookRequest {
+    webhook_url: String,
+    title: String,
+    markdown: String,
+}
+
+async fn handle_teams_webhook(
+    State(state): State<Arc<NotificationRouterState>>,
+    Json(req): Json<TeamsWebhookRequest>,
+) -> Response {
+    let Some(teams) = &state.teams_client else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "teams client not configured",
+        );
+    };
+    match teams
+        .send_incoming_webhook(&req.webhook_url, &req.title, &req.markdown)
+        .await
+    {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+        Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}

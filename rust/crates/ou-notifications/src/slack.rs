@@ -1,0 +1,822 @@
+//! Slack Web API client, Block Kit builder, 3-step private inline-image uploader
+//! with 1h cache, thread/image fallback posting, and strictly pinned Incoming Webhooks.
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use ou_markdown::{
+    chunk_slack_section_text, convert_markdown_tables_for_slack, fit_text_to_length,
+    is_slack_inline_image_supported, ChatInlineImages, ChatMarkdownPiece, InlineImageDataUri,
+    SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MARKDOWN_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE,
+    SLACK_MAX_BLOCKS_PER_MODAL, SLACK_MAX_IMAGES_PER_MESSAGE, SLACK_MAX_IMAGE_BYTES_PER_MESSAGE,
+    SLACK_SECTION_TEXT_MAX_LENGTH, TRUNCATED_NAME_NOTE, TRUNCATED_TEXT_NOTE,
+};
+use parking_lot::Mutex;
+use reqwest::{redirect, Client};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use url::Url;
+
+const UPLOAD_ALT_TEXT_MAX_LENGTH: usize = 1_000;
+const BLOCK_TEXT_MAX_LENGTH: usize = 2_000;
+const UPLOAD_CACHE_TTL: Duration = Duration::from_secs(3_600);
+const MAX_CACHED_UPLOADS: usize = 1_000;
+
+const UPLOAD_STOPPING_ERRORS: &[&str] = &[
+    "missing_scope",
+    "not_allowed_token_type",
+    "not_authed",
+    "invalid_auth",
+    "account_inactive",
+    "token_revoked",
+    "token_expired",
+    "no_permission",
+    "ekm_access_denied",
+    "team_access_not_granted",
+    "access_denied",
+    "restricted_action",
+];
+
+/// Errors returned by Slack delivery operations.
+#[derive(Debug, Error)]
+pub enum SlackError {
+    /// Input or URL validation refused (e.g. untrusted webhook/upload URL).
+    #[error("invalid Slack request: {0}")]
+    Validation(String),
+    /// Slack Web API returned `ok: false` or non-2xx HTTP status.
+    #[error("Slack API error ({code}): {message}")]
+    Api {
+        /// Slack error code (e.g. `channel_not_found`, `missing_scope`).
+        code: String,
+        /// Human-readable message.
+        message: String,
+    },
+    /// Transport error.
+    #[error("Slack HTTP transport error: {0}")]
+    Transport(String),
+}
+
+// ============================================================================
+// 1. Block Kit Builder (`Header`, `Markdown`, `Context`, `Buttons`+overflow, `Divider`, `Image`)
+// ============================================================================
+
+/// Action button inside a Slack Block Kit `actions` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackButton {
+    /// Visible button label.
+    pub title: String,
+    /// Action identifier.
+    pub action_id: String,
+    /// Optional action payload value.
+    pub value: Option<String>,
+    /// Optional external URL (renders as link button).
+    pub url: Option<String>,
+    /// Optional button style (`"primary"` or `"danger"`).
+    pub style: Option<String>,
+}
+
+/// High-level Block Kit element converted by [`build_slack_blocks`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlackBlockInput {
+    /// Header block (capped at `150` chars).
+    Header(String),
+    /// Markdown text (tables converted, capped at `33,000`, chunked to `<= 3,000`-char `mrkdwn` sections).
+    Markdown(String),
+    /// Context footer lines.
+    Context(Vec<String>),
+    /// Interactive buttons (`<= 5` inline buttons; overflow menu for `> 5` buttons!).
+    Buttons(Vec<SlackButton>),
+    /// Horizontal divider.
+    Divider,
+    /// Uploaded Slack private image block (`slack_file.id`).
+    Image {
+        /// Slack file ID returned by `files.completeUploadExternal`.
+        file_id: String,
+        /// Accessible image alt text.
+        alt_text: String,
+    },
+}
+
+/// Output of [`build_slack_blocks`] providing both rich blocks and image-free fallback blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltSlackBlocks {
+    /// Final Block Kit array (capped at `50` for messages or `100` for modals).
+    pub blocks: Vec<Value>,
+    /// Equivalent Block Kit array with images replaced by fallback text.
+    pub blocks_without_images: Vec<Value>,
+}
+
+/// Builds a Block Kit `image` block referencing a private uploaded `slack_file.id`.
+pub fn slack_image_block(file_id: &str, alt_text: &str) -> Value {
+    let truncated: String = alt_text.chars().take(BLOCK_TEXT_MAX_LENGTH).collect();
+    let mut block = json!({
+        "type": "image",
+        "slack_file": { "id": file_id },
+        "alt_text": if truncated.is_empty() { "Image" } else { truncated.as_str() }
+    });
+    if !truncated.is_empty() {
+        if let Some(obj) = block.as_object_mut() {
+            obj.insert(
+                "title".to_owned(),
+                json!({ "type": "plain_text", "text": truncated }),
+            );
+        }
+    }
+    block
+}
+
+/// Builds Slack Block Kit JSON blocks with strict Slack limits (`50` message / `100` modal),
+/// table conversion, `3,000`-char section chunking, `150`-char header cap, button overflow
+/// menus, and resolved uploaded image blocks (`uploaded_file_ids`: `base64 -> file_id`).
+pub fn build_slack_blocks(
+    inputs: &[SlackBlockInput],
+    uploaded_file_ids: &HashMap<String, String>,
+    is_modal: bool,
+) -> BuiltSlackBlocks {
+    let max_blocks = if is_modal {
+        SLACK_MAX_BLOCKS_PER_MODAL
+    } else {
+        SLACK_MAX_BLOCKS_PER_MESSAGE
+    };
+    let mut blocks = Vec::new();
+    let mut blocks_without_images = Vec::new();
+
+    for input in inputs {
+        if blocks.len() >= max_blocks {
+            break;
+        }
+        match input {
+            SlackBlockInput::Header(text) => {
+                let fitted =
+                    fit_text_to_length(text, SLACK_HEADER_TEXT_MAX_LENGTH, TRUNCATED_NAME_NOTE);
+                let b = json!({
+                    "type": "header",
+                    "text": { "type": "plain_text", "text": fitted, "emoji": true }
+                });
+                blocks.push(b.clone());
+                blocks_without_images.push(b);
+            }
+            SlackBlockInput::Divider => {
+                let b = json!({ "type": "divider" });
+                blocks.push(b.clone());
+                blocks_without_images.push(b);
+            }
+            SlackBlockInput::Context(items) => {
+                let elements: Vec<Value> = items
+                    .iter()
+                    .take(10)
+                    .map(|t| {
+                        let fitted = fit_text_to_length(
+                            t,
+                            SLACK_SECTION_TEXT_MAX_LENGTH,
+                            TRUNCATED_TEXT_NOTE,
+                        );
+                        json!({ "type": "mrkdwn", "text": fitted })
+                    })
+                    .collect();
+                if !elements.is_empty() {
+                    let b = json!({ "type": "context", "elements": elements });
+                    blocks.push(b.clone());
+                    blocks_without_images.push(b);
+                }
+            }
+            SlackBlockInput::Buttons(buttons) => {
+                if buttons.is_empty() {
+                    continue;
+                }
+                let mut elements: Vec<Value> = Vec::new();
+                let inline_limit = if buttons.len() > 5 { 4 } else { buttons.len() };
+                for btn in &buttons[..inline_limit] {
+                    let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
+                    let mut el = json!({
+                        "type": "button",
+                        "text": { "type": "plain_text", "text": label, "emoji": true },
+                        "action_id": btn.action_id,
+                    });
+                    if let Some(obj) = el.as_object_mut() {
+                        if let Some(v) = &btn.value {
+                            obj.insert("value".to_owned(), Value::String(v.clone()));
+                        }
+                        if let Some(u) = &btn.url {
+                            obj.insert("url".to_owned(), Value::String(u.clone()));
+                        }
+                        if let Some(st) = btn
+                            .style
+                            .as_deref()
+                            .filter(|s| *s == "primary" || *s == "danger")
+                        {
+                            obj.insert("style".to_owned(), Value::String(st.to_owned()));
+                        }
+                    }
+                    elements.push(el);
+                }
+                if buttons.len() > 5 {
+                    let options: Vec<Value> = buttons[inline_limit..]
+                        .iter()
+                        .take(5)
+                        .map(|btn| {
+                            let label = fit_text_to_length(&btn.title, 75, TRUNCATED_NAME_NOTE);
+                            let mut opt = json!({
+                                "text": { "type": "plain_text", "text": label, "emoji": true },
+                                "value": btn.value.clone().unwrap_or_else(|| btn.action_id.clone()),
+                            });
+                            if let (Some(obj), Some(u)) = (opt.as_object_mut(), &btn.url) {
+                                obj.insert("url".to_owned(), Value::String(u.clone()));
+                            }
+                            opt
+                        })
+                        .collect();
+                    elements.push(json!({
+                        "type": "overflow",
+                        "action_id": "oneuptime_overflow_actions",
+                        "options": options
+                    }));
+                }
+                let b = json!({ "type": "actions", "elements": elements });
+                blocks.push(b.clone());
+                blocks_without_images.push(b);
+            }
+            SlackBlockInput::Image { file_id, alt_text } => {
+                blocks.push(slack_image_block(file_id, alt_text));
+                let fallback = if alt_text.trim().is_empty() {
+                    "[image]"
+                } else {
+                    alt_text.trim()
+                };
+                blocks_without_images.push(json!({
+                    "type": "section",
+                    "text": { "type": "mrkdwn", "text": fallback }
+                }));
+            }
+            SlackBlockInput::Markdown(raw_md) => {
+                let split = ChatInlineImages::split(raw_md);
+                for piece in split.pieces {
+                    if blocks.len() >= max_blocks {
+                        break;
+                    }
+                    match piece {
+                        ChatMarkdownPiece::Markdown(md_chunk) => {
+                            let converted = convert_markdown_tables_for_slack(&md_chunk);
+                            let capped = fit_text_to_length(
+                                &converted,
+                                SLACK_MARKDOWN_MAX_LENGTH,
+                                TRUNCATED_TEXT_NOTE,
+                            );
+                            for sec in
+                                chunk_slack_section_text(&capped, SLACK_SECTION_TEXT_MAX_LENGTH)
+                            {
+                                if blocks.len() >= max_blocks {
+                                    break;
+                                }
+                                let b = json!({
+                                    "type": "section",
+                                    "text": { "type": "mrkdwn", "text": sec }
+                                });
+                                blocks.push(b.clone());
+                                blocks_without_images.push(b);
+                            }
+                        }
+                        ChatMarkdownPiece::Image(img) => {
+                            if let Some(fid) = uploaded_file_ids.get(&img.image.base64) {
+                                blocks.push(slack_image_block(fid, &img.alt_text));
+                                if !img.fallback_markdown.is_empty() {
+                                    blocks_without_images.push(json!({
+                                        "type": "section",
+                                        "text": { "type": "mrkdwn", "text": img.fallback_markdown }
+                                    }));
+                                }
+                            } else if !img.fallback_markdown.is_empty() {
+                                let b = json!({
+                                    "type": "section",
+                                    "text": { "type": "mrkdwn", "text": img.fallback_markdown }
+                                });
+                                blocks.push(b.clone());
+                                blocks_without_images.push(b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    blocks.truncate(max_blocks);
+    blocks_without_images.truncate(max_blocks);
+    BuiltSlackBlocks {
+        blocks,
+        blocks_without_images,
+    }
+}
+
+// ============================================================================
+// 2. Host Pinning: Incoming Webhooks & Upload URLs
+// ============================================================================
+
+/// Validates that `raw_url` is strictly a Slack Incoming Webhook URL:
+/// `https://hooks.slack.com/services/...` with no custom port or credentials.
+pub fn is_valid_slack_incoming_webhook_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("hooks.slack.com"))
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.path().starts_with("/services/")
+}
+
+/// Validates that an external file `upload_url` returned by Slack belongs strictly
+/// to `slack.com` (exact `slack.com` or `*.slack.com`, HTTPS only, no credentials).
+pub fn is_valid_slack_upload_url(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    lower == "slack.com" || lower.ends_with(".slack.com")
+}
+
+// ============================================================================
+// 3. Slack Web API Client + 3-Step Inline Image Uploader + Incoming Webhook
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct CachedUpload {
+    file_id: String,
+    expires_at: Instant,
+}
+
+/// Result of posting a message to Slack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackPostResult {
+    /// Posted Slack message timestamp (`ts`).
+    pub ts: String,
+    /// Target channel ID.
+    pub channel: String,
+    /// True if retried without `thread_ts` after `thread_not_found`.
+    pub retried_without_thread: bool,
+    /// True if retried without image blocks after block rejection.
+    pub retried_without_images: bool,
+}
+
+/// Result of attempting to upload one inline image to Slack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackUploadOutcome {
+    /// Uploaded private Slack file ID, if successful.
+    pub file_id: Option<String>,
+    /// Error code/reason on failure.
+    pub error: Option<String>,
+}
+
+/// Thin async Slack Web API + Incoming Webhook client with 1h upload cache.
+#[derive(Debug, Clone)]
+pub struct SlackClient {
+    /// Slack API base URL (`https://slack.com/api` or mock server URL).
+    pub api_base_url: String,
+    /// When `true` (default in production), strictly enforces `slack.com` on upload URLs
+    /// and `https://hooks.slack.com/services/...` on incoming webhooks.
+    pub enforce_slack_hosts: bool,
+    client: Client,
+    upload_cache: Arc<Mutex<HashMap<String, CachedUpload>>>,
+}
+
+impl Default for SlackClient {
+    fn default() -> Self {
+        Self::new("https://slack.com/api", true)
+    }
+}
+
+impl SlackClient {
+    /// Creates a Slack client (pass `enforce_slack_hosts = true` in production).
+    pub fn new(api_base_url: impl Into<String>, enforce_slack_hosts: bool) -> Self {
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self {
+            api_base_url: api_base_url.into(),
+            enforce_slack_hosts,
+            client,
+            upload_cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn cache_key(auth_token: &str, base64: &str) -> String {
+        let mut h = Sha256::new();
+        h.update(auth_token.as_bytes());
+        h.update(b"\n");
+        h.update(base64.as_bytes());
+        hex::encode(h.finalize())
+    }
+
+    fn recall_upload(&self, key: &str) -> Option<String> {
+        let mut cache = self.upload_cache.lock();
+        if let Some(entry) = cache.get(key) {
+            if entry.expires_at > Instant::now() {
+                return Some(entry.file_id.clone());
+            }
+        }
+        cache.remove(key);
+        None
+    }
+
+    fn remember_upload(&self, key: String, file_id: String) {
+        let mut cache = self.upload_cache.lock();
+        if cache.len() >= MAX_CACHED_UPLOADS {
+            let now = Instant::now();
+            cache.retain(|_, v| v.expires_at > now);
+            if cache.len() >= MAX_CACHED_UPLOADS {
+                cache.clear();
+            }
+        }
+        cache.insert(
+            key,
+            CachedUpload {
+                file_id,
+                expires_at: Instant::now() + UPLOAD_CACHE_TTL,
+            },
+        );
+    }
+
+    /// Uploads inline raster images via Slack's 3-step private upload flow
+    /// (`files.getUploadURLExternal` -> `upload_url` -> `files.completeUploadExternal`),
+    /// honoring 10 images / 10 MiB / PNG+JPEG+GIF limits, 1h cache, and fatal-error short-circuit.
+    pub async fn upload_inline_images(
+        &self,
+        auth_token: &str,
+        images: &[(&InlineImageDataUri, &str)],
+    ) -> HashMap<String, String> {
+        let mut file_ids = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut count = 0usize;
+        let mut total_bytes = 0usize;
+
+        for &(img, alt_text) in images {
+            if !seen.insert(img.base64.as_str())
+                || !is_slack_inline_image_supported(img)
+                || count >= SLACK_MAX_IMAGES_PER_MESSAGE
+                || total_bytes.saturating_add(img.byte_length) > SLACK_MAX_IMAGE_BYTES_PER_MESSAGE
+            {
+                continue;
+            }
+            count += 1;
+            total_bytes = total_bytes.saturating_add(img.byte_length);
+
+            let key = Self::cache_key(auth_token, &img.base64);
+            if let Some(cached_id) = self.recall_upload(&key) {
+                file_ids.insert(img.base64.clone(), cached_id);
+                continue;
+            }
+
+            let res = self.upload_single_image(auth_token, img, alt_text).await;
+            if let Some(fid) = res.file_id {
+                self.remember_upload(key, fid.clone());
+                file_ids.insert(img.base64.clone(), fid);
+            } else if res
+                .error
+                .as_deref()
+                .is_some_and(|e| UPLOAD_STOPPING_ERRORS.contains(&e))
+            {
+                break;
+            }
+        }
+
+        file_ids
+    }
+
+    /// Executes the 3-step Slack private upload for one raster image.
+    pub async fn upload_single_image(
+        &self,
+        auth_token: &str,
+        image: &InlineImageDataUri,
+        alt_text: &str,
+    ) -> SlackUploadOutcome {
+        let base = self.api_base_url.trim_end_matches('/');
+        let mut ticket_form = vec![
+            ("filename", format!("image.{}", image.file_extension)),
+            ("length", image.byte_length.to_string()),
+        ];
+        if !alt_text.is_empty() {
+            let trimmed: String = alt_text.chars().take(UPLOAD_ALT_TEXT_MAX_LENGTH).collect();
+            ticket_form.push(("alt_txt", trimmed));
+        }
+
+        // Step 1: files.getUploadURLExternal
+        let ticket_body = match self
+            .post_form_api(
+                &format!("{base}/files.getUploadURLExternal"),
+                auth_token,
+                &ticket_form,
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(code) => {
+                return SlackUploadOutcome {
+                    file_id: None,
+                    error: Some(code),
+                };
+            }
+        };
+
+        let Some(upload_url) = ticket_body.get("upload_url").and_then(Value::as_str) else {
+            return SlackUploadOutcome {
+                file_id: None,
+                error: Some("missing_upload_url".to_owned()),
+            };
+        };
+        let Some(file_id) = ticket_body.get("file_id").and_then(Value::as_str) else {
+            return SlackUploadOutcome {
+                file_id: None,
+                error: Some("missing_file_id".to_owned()),
+            };
+        };
+
+        if self.enforce_slack_hosts && !is_valid_slack_upload_url(upload_url) {
+            return SlackUploadOutcome {
+                file_id: None,
+                error: Some("untrusted_upload_url".to_owned()),
+            };
+        }
+
+        let Ok(raw_bytes) = STANDARD.decode(&image.base64) else {
+            return SlackUploadOutcome {
+                file_id: None,
+                error: Some("invalid_base64".to_owned()),
+            };
+        };
+
+        // Step 2: POST raw bytes to pinned upload_url (no redirects!)
+        let upload_res = self
+            .client
+            .post(upload_url)
+            .header(http::header::CONTENT_TYPE, "application/octet-stream")
+            .body(raw_bytes)
+            .send()
+            .await;
+        match upload_res {
+            Ok(r) if r.status().is_success() => {}
+            Ok(r) => {
+                return SlackUploadOutcome {
+                    file_id: None,
+                    error: Some(format!("upload_http_{}", r.status().as_u16())),
+                };
+            }
+            Err(e) => {
+                return SlackUploadOutcome {
+                    file_id: None,
+                    error: Some(e.to_string()),
+                };
+            }
+        }
+
+        // Step 3: files.completeUploadExternal (without channel -> file stays private)
+        let title = if alt_text.is_empty() {
+            "Image"
+        } else {
+            alt_text
+        };
+        let files_json = json!([{ "id": file_id, "title": title }]).to_string();
+        let complete_form = vec![("files", files_json)];
+        match self
+            .post_form_api(
+                &format!("{base}/files.completeUploadExternal"),
+                auth_token,
+                &complete_form,
+            )
+            .await
+        {
+            Ok(_) => SlackUploadOutcome {
+                file_id: Some(file_id.to_owned()),
+                error: None,
+            },
+            Err(code) => SlackUploadOutcome {
+                file_id: None,
+                error: Some(code),
+            },
+        }
+    }
+
+    async fn post_form_api(
+        &self,
+        url: &str,
+        auth_token: &str,
+        form: &[(&str, String)],
+    ) -> Result<Value, String> {
+        let resp = self
+            .client
+            .post(url)
+            .bearer_auth(auth_token)
+            .form(form)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status().as_u16()));
+        }
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        if body.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown_error")
+                .to_owned());
+        }
+        Ok(body)
+    }
+
+    async fn post_json_api(
+        &self,
+        method: &str,
+        auth_token: &str,
+        payload: &Value,
+    ) -> Result<Value, SlackError> {
+        let url = format!("{}/{}", self.api_base_url.trim_end_matches('/'), method);
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(auth_token)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|e| SlackError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| SlackError::Transport(e.to_string()))?;
+        if !status.is_success() {
+            return Err(SlackError::Api {
+                code: format!("HTTP {}", status.as_u16()),
+                message: body.to_string(),
+            });
+        }
+        if body.get("ok").and_then(Value::as_bool) != Some(true) {
+            let code = body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown_error")
+                .to_owned();
+            return Err(SlackError::Api {
+                code: code.clone(),
+                message: code,
+            });
+        }
+        Ok(body)
+    }
+
+    /// Posts a Block Kit message via `chat.postMessage` with automatic:
+    /// - `thread_not_found` fallback (re-posts to main channel without `thread_ts`), AND
+    /// - `blocks_without_images` fallback if Slack rejects image blocks (`invalid_blocks` / `msg_blocks_too_long`).
+    pub async fn chat_post_message(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        fallback_text: &str,
+        built: &BuiltSlackBlocks,
+        thread_ts: Option<&str>,
+    ) -> Result<SlackPostResult, SlackError> {
+        let mut active_thread = thread_ts.map(str::to_owned);
+        let mut use_no_images = false;
+        let mut retried_without_thread = false;
+        let mut retried_without_images = false;
+
+        loop {
+            let blocks_ref = if use_no_images {
+                &built.blocks_without_images
+            } else {
+                &built.blocks
+            };
+            let mut payload = json!({
+                "channel": channel,
+                "text": fallback_text,
+                "blocks": blocks_ref,
+            });
+            if let (Some(obj), Some(ts)) = (payload.as_object_mut(), &active_thread) {
+                obj.insert("thread_ts".to_owned(), Value::String(ts.clone()));
+            }
+
+            match self
+                .post_json_api("chat.postMessage", auth_token, &payload)
+                .await
+            {
+                Ok(body) => {
+                    return Ok(SlackPostResult {
+                        ts: body
+                            .get("ts")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        channel: body
+                            .get("channel")
+                            .and_then(Value::as_str)
+                            .unwrap_or(channel)
+                            .to_owned(),
+                        retried_without_thread,
+                        retried_without_images,
+                    });
+                }
+                Err(SlackError::Api { ref code, .. })
+                    if code == "thread_not_found" && active_thread.is_some() =>
+                {
+                    active_thread = None;
+                    retried_without_thread = true;
+                }
+                Err(SlackError::Api { ref code, .. })
+                    if !use_no_images
+                        && matches!(
+                            code.as_str(),
+                            "invalid_blocks" | "invalid_attachments" | "msg_blocks_too_long"
+                        )
+                        && built.blocks != built.blocks_without_images =>
+                {
+                    use_no_images = true;
+                    retried_without_images = true;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Updates an existing Slack message via `chat.update`.
+    pub async fn chat_update(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        ts: &str,
+        text: &str,
+        blocks: &[Value],
+    ) -> Result<Value, SlackError> {
+        let payload = json!({
+            "channel": channel,
+            "ts": ts,
+            "text": text,
+            "blocks": blocks,
+        });
+        self.post_json_api("chat.update", auth_token, &payload)
+            .await
+    }
+
+    /// Deletes an existing Slack message via `chat.delete`.
+    pub async fn chat_delete(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        ts: &str,
+    ) -> Result<Value, SlackError> {
+        let payload = json!({
+            "channel": channel,
+            "ts": ts,
+        });
+        self.post_json_api("chat.delete", auth_token, &payload)
+            .await
+    }
+
+    /// Sends a Slack Incoming Webhook payload pinned to `https://hooks.slack.com/services/...`.
+    pub async fn send_incoming_webhook(
+        &self,
+        webhook_url: &str,
+        text: &str,
+        blocks: Option<&[Value]>,
+    ) -> Result<(), SlackError> {
+        if self.enforce_slack_hosts && !is_valid_slack_incoming_webhook_url(webhook_url) {
+            return Err(SlackError::Validation(
+                "Slack incoming webhook URL must start with https://hooks.slack.com/services/"
+                    .to_owned(),
+            ));
+        }
+        let mut payload = json!({ "text": text });
+        if let (Some(obj), Some(b)) = (payload.as_object_mut(), blocks) {
+            obj.insert("blocks".to_owned(), Value::Array(b.to_vec()));
+        }
+        let resp = self
+            .client
+            .post(webhook_url)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| SlackError::Transport(e.to_string()))?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(SlackError::Api {
+                code: format!("HTTP {status}"),
+                message: body,
+            });
+        }
+        Ok(())
+    }
+}
