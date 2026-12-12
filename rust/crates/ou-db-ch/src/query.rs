@@ -601,44 +601,81 @@ pub fn wire_value_to_f64(value: &Value, context: &str) -> Result<f64, ClickHouse
     }
 }
 
+/// The query operators a column filter can hold, by the `_type` they travel
+/// under; `MultiSearch`, which searches the fields it names rather than its
+/// column, is read apart (`multi_search`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueryOperatorKind {
+    EqualTo,
+    EqualToOrNull,
+    NotEqual,
+    NotEqualOrNull,
+    GreaterThan,
+    GreaterThanOrEqual,
+    GreaterThanOrNull,
+    LessThan,
+    LessThanOrEqual,
+    LessThanOrNull,
+    InBetween,
+    Includes,
+    IncludesAll,
+    IncludesNone,
+    IncludesNoneOrNull,
+    IsNull,
+    NotNull,
+    Search,
+    StartsWith,
+    EndsWith,
+    NotContains,
+    Wildcard,
+    NotWildcard,
+    OnWatchlist,
+    NotOnWatchlist,
+}
+
+/// The kind of query operator `value` is (`{"_type": ...}`), if it is one.
+fn query_operator_kind(value: &Value) -> Option<QueryOperatorKind> {
+    let ty = value.as_object()?.get("_type")?.as_str()?;
+    Some(match ty {
+        "EqualTo" => QueryOperatorKind::EqualTo,
+        "EqualToOrNull" => QueryOperatorKind::EqualToOrNull,
+        "NotEqual" => QueryOperatorKind::NotEqual,
+        "NotEqualOrNull" => QueryOperatorKind::NotEqualOrNull,
+        "GreaterThan" => QueryOperatorKind::GreaterThan,
+        "GreaterThanOrEqual" => QueryOperatorKind::GreaterThanOrEqual,
+        "GreaterThanOrNull" => QueryOperatorKind::GreaterThanOrNull,
+        "LessThan" => QueryOperatorKind::LessThan,
+        "LessThanOrEqual" => QueryOperatorKind::LessThanOrEqual,
+        "LessThanOrNull" => QueryOperatorKind::LessThanOrNull,
+        "InBetween" => QueryOperatorKind::InBetween,
+        "Includes" => QueryOperatorKind::Includes,
+        "IncludesAll" => QueryOperatorKind::IncludesAll,
+        "IncludesNone" => QueryOperatorKind::IncludesNone,
+        "IncludesNoneOrNull" => QueryOperatorKind::IncludesNoneOrNull,
+        "IsNull" => QueryOperatorKind::IsNull,
+        "NotNull" => QueryOperatorKind::NotNull,
+        "Search" => QueryOperatorKind::Search,
+        "StartsWith" => QueryOperatorKind::StartsWith,
+        "EndsWith" => QueryOperatorKind::EndsWith,
+        "NotContains" => QueryOperatorKind::NotContains,
+        "Wildcard" => QueryOperatorKind::Wildcard,
+        "NotWildcard" => QueryOperatorKind::NotWildcard,
+        "OnWatchlist" => QueryOperatorKind::OnWatchlist,
+        "NotOnWatchlist" => QueryOperatorKind::NotOnWatchlist,
+        _ => return None,
+    })
+}
+
+/// The `MultiSearch` operator `value` is, if it is one.
+fn multi_search(value: &Value) -> Option<&Map<String, Value>> {
+    value
+        .as_object()
+        .filter(|o| o.get("_type").and_then(Value::as_str) == Some("MultiSearch"))
+}
+
 /// Returns `true` when `value` is a serialized query operator object (`{"_type": ...}`).
 fn is_query_operator(value: &Value) -> bool {
-    let Some(ty) = value
-        .as_object()
-        .and_then(|o| o.get("_type"))
-        .and_then(Value::as_str)
-    else {
-        return false;
-    };
-    matches!(
-        ty,
-        "EqualTo"
-            | "EqualToOrNull"
-            | "NotEqual"
-            | "NotEqualOrNull"
-            | "GreaterThan"
-            | "GreaterThanOrEqual"
-            | "GreaterThanOrNull"
-            | "LessThan"
-            | "LessThanOrEqual"
-            | "LessThanOrNull"
-            | "InBetween"
-            | "Includes"
-            | "IncludesAll"
-            | "IncludesNone"
-            | "IncludesNoneOrNull"
-            | "IsNull"
-            | "NotNull"
-            | "Search"
-            | "StartsWith"
-            | "EndsWith"
-            | "NotContains"
-            | "Wildcard"
-            | "NotWildcard"
-            | "MultiSearch"
-            | "OnWatchlist"
-            | "NotOnWatchlist"
-    )
+    query_operator_kind(value).is_some() || multi_search(value).is_some()
 }
 
 // ============================================================================
@@ -1148,13 +1185,8 @@ impl<'a> StatementGenerator<'a> {
             }
 
             // 1. MultiSearch synthetic operator
-            if value
-                .as_object()
-                .and_then(|o| o.get("_type"))
-                .and_then(Value::as_str)
-                == Some("MultiSearch")
-            {
-                self.append_multi_search(&mut stmt, value, table_alias)?;
+            if let Some(search) = multi_search(value) {
+                self.append_multi_search(&mut stmt, search, table_alias)?;
                 continue;
             }
 
@@ -1204,7 +1236,13 @@ impl<'a> StatementGenerator<'a> {
         if let Some(arr) = value.as_array() {
             if !arr.is_empty() && arr.iter().all(is_query_operator) {
                 for op in arr {
-                    self.append_column_predicate(stmt, col, op, table_alias)?;
+                    // A MultiSearch searches the fields it names, whichever
+                    // column holds it: Node compiles each element as a filter
+                    // of its own (`toWhereStatement({ [key]: operator })`).
+                    match multi_search(op) {
+                        Some(search) => self.append_multi_search(stmt, search, table_alias)?,
+                        None => self.append_column_predicate(stmt, col, op, table_alias)?,
+                    }
                 }
                 return Ok(());
             }
@@ -1285,12 +1323,8 @@ impl<'a> StatementGenerator<'a> {
         }
 
         // Tagged QueryOperator dispatch
-        if let Some(obj) = value.as_object() {
-            if let Some(op_type) = obj.get("_type").and_then(Value::as_str) {
-                if is_query_operator(value) {
-                    return self.append_operator_on_column(stmt, col, op_type, obj, table_alias);
-                }
-            }
+        if let (Some(kind), Some(obj)) = (query_operator_kind(value), value.as_object()) {
+            return self.append_operator_on_column(stmt, col, kind, obj, table_alias);
         }
 
         // Bare scalar / ObjectID / DateTime equality
@@ -1302,19 +1336,21 @@ impl<'a> StatementGenerator<'a> {
         &self,
         stmt: &mut Statement,
         col: &ChColumnDescriptor,
-        op_type: &str,
+        kind: QueryOperatorKind,
         obj: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
+        use QueryOperatorKind as K;
+        let op_type = obj.get("_type").and_then(Value::as_str).unwrap_or_default();
         let raw_val = obj.get("value").unwrap_or(&Value::Null);
         let is_arr = is_array_text_column(col);
         let is_txt = is_text_column(col);
 
-        match op_type {
-            "OnWatchlist" | "NotOnWatchlist" => Err(ClickHouseError::BadQuery(
+        match kind {
+            K::OnWatchlist | K::NotOnWatchlist => Err(ClickHouseError::BadQuery(
                 "A watchlist is matched only in a search of security events.".to_string(),
             )),
-            "EqualTo" => {
+            K::EqualTo => {
                 if !is_arr && raw_val.is_null() {
                     stmt.push_sql(" AND ");
                     stmt.push_column_ref(col.key, table_alias);
@@ -1339,7 +1375,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "EqualToOrNull" => {
+            K::EqualToOrNull => {
                 if is_arr {
                     return Err(ClickHouseError::BadQuery(format!(
                         "Unsupported query operator EqualToOrNull on column: {}",
@@ -1359,7 +1395,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "NotEqual" => {
+            K::NotEqual => {
                 if !is_arr && raw_val.is_null() {
                     stmt.push_sql(" AND ");
                     stmt.push_column_ref(col.key, table_alias);
@@ -1386,7 +1422,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "NotEqualOrNull" => {
+            K::NotEqualOrNull => {
                 if is_arr {
                     let s = wire_value_to_string(raw_val)?;
                     stmt.push_sql(" AND NOT has(");
@@ -1412,7 +1448,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" => {
+            K::GreaterThan | K::GreaterThanOrEqual | K::LessThan | K::LessThanOrEqual => {
                 let sym = match op_type {
                     "GreaterThan" => ">",
                     "GreaterThanOrEqual" => ">=",
@@ -1424,7 +1460,7 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(&format!(" {sym} "));
                 self.push_typed_value(stmt, col, raw_val, false)
             }
-            "GreaterThanOrNull" | "LessThanOrNull" => {
+            K::GreaterThanOrNull | K::LessThanOrNull => {
                 let sym = if op_type == "GreaterThanOrNull" {
                     ">="
                 } else {
@@ -1439,7 +1475,7 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(" IS NULL)");
                 Ok(())
             }
-            "InBetween" => {
+            K::InBetween => {
                 let start_v = obj.get("startValue").ok_or_else(|| {
                     ClickHouseError::BadQuery(format!(
                         "InBetween on {} missing startValue",
@@ -1464,7 +1500,7 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(&format!(" {end_op} "));
                 self.push_typed_value(stmt, col, end_v, false)
             }
-            "Includes" => {
+            K::Includes => {
                 let Some(arr) = raw_val.as_array() else {
                     return Ok(());
                 };
@@ -1491,7 +1527,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "IncludesAll" => {
+            K::IncludesAll => {
                 if !is_arr {
                     return Err(ClickHouseError::BadQuery(format!(
                         "Unsupported query operator IncludesAll on column: {}",
@@ -1508,7 +1544,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "IncludesNone" => {
+            K::IncludesNone => {
                 let Some(arr) = raw_val.as_array() else {
                     return Ok(());
                 };
@@ -1535,7 +1571,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "IncludesNoneOrNull" => {
+            K::IncludesNoneOrNull => {
                 let Some(arr) = raw_val.as_array() else {
                     return Ok(());
                 };
@@ -1565,7 +1601,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "IsNull" => {
+            K::IsNull => {
                 if is_arr {
                     stmt.push_sql(" AND empty(");
                     stmt.push_column_ref(col.key, table_alias);
@@ -1583,7 +1619,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "NotNull" => {
+            K::NotNull => {
                 if is_arr {
                     stmt.push_sql(" AND notEmpty(");
                     stmt.push_column_ref(col.key, table_alias);
@@ -1601,7 +1637,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "Search" | "StartsWith" | "EndsWith" | "NotContains" => {
+            K::Search | K::StartsWith | K::EndsWith | K::NotContains => {
                 let raw_text = wire_value_to_string(raw_val)?;
                 let escaped = escape_ilike_pattern(&raw_text);
                 let pattern = match op_type {
@@ -1640,7 +1676,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "Wildcard" | "NotWildcard" => {
+            K::Wildcard | K::NotWildcard => {
                 let globs = extract_glob_texts(raw_val)?;
                 if globs.is_empty() {
                     return Ok(());
@@ -1700,10 +1736,6 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            other => Err(ClickHouseError::BadQuery(format!(
-                "Unsupported query operator {other} on column: {}",
-                col.key
-            ))),
         }
     }
 
@@ -2037,12 +2069,9 @@ impl<'a> StatementGenerator<'a> {
     fn append_multi_search(
         &self,
         stmt: &mut Statement,
-        value: &Value,
+        obj: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
-        let Some(obj) = value.as_object() else {
-            return Ok(());
-        };
         let term = obj.get("value").and_then(Value::as_str).unwrap_or("");
         let Some(fields) = obj.get("fields").and_then(Value::as_array) else {
             return Ok(());

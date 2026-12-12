@@ -275,6 +275,24 @@ fn column_filters() -> Vec<(&'static str, &'static str, Value, Answer)> {
             json!({"attributes": {"k8s.pod": {"_type": "IncludesNone", "value": ["api-1"]}}}),
             reads(&["l2", "l3", "l4", "l5"]),
         ),
+        (
+            "a MultiSearch in a list of operators",
+            "LogItemV3",
+            json!({"severityText": [{"_type": "MultiSearch", "value": "full", "fields": ["body"]}]}),
+            reads(&["l1"]),
+        ),
+        (
+            "a MultiSearch in a list of operators on a map",
+            "LogItemV3",
+            json!({"attributes": [{"_type": "MultiSearch", "value": "slow", "fields": ["body"]}]}),
+            reads(&["l2"]),
+        ),
+        (
+            "a MultiSearch beside a NotEqual",
+            "LogItemV3",
+            json!({"severityText": [{"_type": "MultiSearch", "value": "o", "fields": ["body"]}, {"_type": "NotEqual", "value": "WARN"}]}),
+            reads(&["l1", "l5", "l6"]),
+        ),
     ]
 }
 
