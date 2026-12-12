@@ -13,8 +13,8 @@ use crate::{
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
     assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_of,
-    is_project_member, master_api_key_hash, no_cache_json, no_store_json, parse_json_object,
-    parse_uuid, secret_hint, DomainError,
+    holds_any_project_permission, is_project_member, master_api_key_hash, no_cache_json,
+    no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ou_base_api::HEADER_PROJECT_ID;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, PlanType};
 use ou_http_kit::verify_sha256_signature;
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use serde_json::{json, Value};
@@ -1772,8 +1772,7 @@ async fn github_install_url(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    let project_id = assert_may_start_github_connect(&state, &props)?;
     let url = state
         .github_client
         .build_install_url(&project_id, false)
@@ -1787,13 +1786,96 @@ async fn github_connect_existing_url(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
+    let project_id = assert_may_start_github_connect(&state, &props)?;
     let url = state
         .github_client
         .build_install_url(&project_id, true)
         .await?;
     Ok(Json(json!({ "url": url })))
+}
+
+/// What refuses a GitHub connection the caller may not start (Node's
+/// `GITHUB_CONNECT_PERMISSION_MESSAGE`): one answer, whichever check failed.
+pub const GITHUB_CONNECT_PERMISSION_MESSAGE: &str =
+    "You do not have permission to add code repositories to this project.";
+
+/// Who may add a code repository (CodeRepository's `@TableAccessControl`).
+const CODE_REPOSITORY_CREATE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "SettingsAdmin",
+    "SettingsMember",
+    "CreateCodeRepository",
+];
+
+/// What a project's plan answers when it cannot be read (Node's
+/// `CallerPlan.PLAN_UNKNOWN_MESSAGE`).
+pub const PLAN_UNKNOWN_MESSAGE: &str = "OneUptime could not confirm which plan this project is on, so nothing was changed. Please try again in a moment.";
+
+/// What a project whose subscription is unpaid is told (Node's
+/// `BillingPermissions`).
+pub const SUBSCRIPTION_UNPAID_MESSAGE: &str = "Your current subscription is in an unpaid state. Looks like your payment method failed. Please add a new payment method in Project Settings > Billing and Invoices > Invoices to pay unpaid invoices.";
+
+/// Whoever starts connecting GitHub to a project must be a member who may
+/// add code repositories to it, with a credential that may write, on a plan
+/// that has them (Node's `GitHubConnectAccess.assertMayStart`). Each
+/// refusal of who they are says the one thing; the plan says its own.
+fn assert_may_start_github_connect(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+) -> Result<String, DomainError> {
+    assert_credentials_present(props)?;
+    let project_id = props
+        .tenant_id
+        .clone()
+        .ok_or_else(|| DomainError::BadData("Project ID is required".to_string()))?;
+    assert_authenticated_project_member(props, &project_id).map_err(github_connect_refused)?;
+    assert_credential_can_write(props).map_err(github_connect_refused)?;
+    assert_on_plan(state, props, PlanType::Growth)?;
+    if !holds_any_project_permission(props, &project_id, CODE_REPOSITORY_CREATE_PERMISSIONS) {
+        return Err(github_connect_refusal());
+    }
+    Ok(project_id)
+}
+
+/// The one refusal of who is connecting GitHub, as Node says it.
+fn github_connect_refusal() -> DomainError {
+    DomainError::NotAuthorized(GITHUB_CONNECT_PERMISSION_MESSAGE.to_string())
+}
+
+/// Any refusal of who is connecting GitHub, said as the one refusal.
+fn github_connect_refused(_refusal: DomainError) -> DomainError {
+    github_connect_refusal()
+}
+
+/// A feature that needs `required` is refused a project on a lower plan
+/// (Node's `BillingPermissions.checkFeatureIsOnPlan`): while billing is on,
+/// for anybody held to a plan - a master admin is held to none - a plan that
+/// cannot be read, an unpaid subscription and a lower plan each refuse.
+fn assert_on_plan(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    required: PlanType,
+) -> Result<(), DomainError> {
+    if !state.config.billing_enabled || props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let Some(plan) = props.current_plan else {
+        return Err(DomainError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
+    };
+    if props.is_subscription_unpaid {
+        return Err(DomainError::PaymentRequired(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    if plan.satisfies(required) {
+        return Ok(());
+    }
+    Err(DomainError::PaymentRequired(format!(
+        "This feature needs the {} plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+        required.as_str()
+    )))
 }
 
 async fn github_installation_choices(

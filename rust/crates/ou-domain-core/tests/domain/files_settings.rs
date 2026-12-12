@@ -6,10 +6,13 @@ use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
-use ou_domain_core::files_settings::RECHARGE_CANNOT_BE_PAID_MESSAGE;
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
     DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
+};
+use ou_domain_core::files_settings::{
+    GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE, RECHARGE_CANNOT_BE_PAID_MESSAGE,
+    SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_domain_core::{
     master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind,
@@ -2806,7 +2809,10 @@ async fn githubs_sign_in_callback_exchanges_the_code_it_brings() -> TestResult {
 }
 
 /// The addresses that install the GitHub app for a project, or connect an
-/// installation it already has, go to a signed-in member of the project.
+/// installation it already has, go to a member of the project who may add
+/// code repositories to it, with a credential that may write, on a plan
+/// that has them (Node's `GitHubConnectAccess.assertMayStart`). Whoever
+/// may not is told the one thing, whichever check refused them.
 #[tokio::test]
 async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResult {
     let fx = Fixture::new()?;
@@ -2826,31 +2832,115 @@ async fn a_projects_members_get_the_addresses_that_connect_github() -> TestResul
         );
         for (call, status, message) in [
             (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
-            // Being a master admin makes nobody a member.
-            (
-                fx.get(uri).by_master(),
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "You are not authorized to access this project's data.",
-            ),
             (
                 fx.get(uri).bearer(&fx.member),
                 StatusCode::BAD_REQUEST,
-                "Project ID is required. Please pass the project ID in the 'tenantid' header.",
+                "Project ID is required",
+            ),
+            (
+                fx.get(uri).by_master(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                GITHUB_CONNECT_PERMISSION_MESSAGE,
             ),
             (
                 fx.get(uri).with_api_key(),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "A logged-in user session is required.",
+                GITHUB_CONNECT_PERMISSION_MESSAGE,
+            ),
+            (
+                fx.get(uri).through_read_only_mcp(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                GITHUB_CONNECT_PERMISSION_MESSAGE,
             ),
             (
                 fx.get(uri).by_outsider(),
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "You are not authorized to access this project's data.",
+                GITHUB_CONNECT_PERMISSION_MESSAGE,
             ),
         ] {
             call.send().await?.assert_error(status, message);
         }
     }
+    Ok(())
+}
+
+/// Adding code repositories takes a role that may create them, held with no
+/// team blocking it - a master admin who is a member holds every one - and
+/// the Growth plan or above, read as Node's `BillingPermissions` reads it.
+#[tokio::test]
+async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growth_plan(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    let uri = "/api/github/install-url";
+    let refused = |reply: Reply| {
+        reply.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GITHUB_CONNECT_PERMISSION_MESSAGE,
+        )
+    };
+    grant(&fx.resolver, MEMBER, PROJECT, &["Viewer"]);
+    refused(fx.get(uri).by_member().send().await?);
+    grant_rows(
+        &fx.resolver,
+        MEMBER,
+        PROJECT,
+        vec![
+            UserPermission::allow("CreateCodeRepository"),
+            UserPermission::block("ProjectMember"),
+        ],
+    );
+    refused(fx.get(uri).by_member().send().await?);
+    grant(&fx.resolver, MEMBER, PROJECT, &["CreateCodeRepository"]);
+    fx.get(uri).by_member().send().await?.assert_ok();
+    grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);
+    fx.get(uri).by_master().send().await?.assert_ok();
+
+    let plan = |current_plan: Option<PlanType>, is_subscription_unpaid: bool| ProjectAuthState {
+        project_id: PROJECT.to_string(),
+        is_blocked: false,
+        current_plan,
+        is_subscription_unpaid,
+        requires_sso: false,
+    };
+    for (project, status, message) in [
+        (
+            plan(Some(PlanType::Free), false),
+            StatusCode::PAYMENT_REQUIRED,
+            "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
+        ),
+        (
+            plan(Some(PlanType::Growth), true),
+            StatusCode::PAYMENT_REQUIRED,
+            SUBSCRIPTION_UNPAID_MESSAGE,
+        ),
+        (
+            plan(None, false),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            PLAN_UNKNOWN_MESSAGE,
+        ),
+    ] {
+        fx.resolver.add_project(project);
+        fx.get(uri)
+            .by_member()
+            .send()
+            .await?
+            .assert_error(status, message);
+        // A master admin is held to no plan.
+        fx.get(uri).by_master().send().await?.assert_ok();
+    }
+    fx.resolver.add_project(plan(Some(PlanType::Growth), false));
+    fx.get(uri).by_member().send().await?.assert_ok();
+
+    // With billing off, no plan is asked about.
+    let free = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    free.resolver.add_project(plan(Some(PlanType::Free), true));
+    free.get(uri).by_member().send().await?.assert_ok();
     Ok(())
 }
 
