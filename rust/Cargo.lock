@@ -2464,6 +2464,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-security",
+ "ou-telemetry",
  "parking_lot",
  "percent-encoding",
  "serde",

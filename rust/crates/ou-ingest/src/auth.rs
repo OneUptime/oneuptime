@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
+use ou_telemetry::auth::OriginAllowList;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -236,7 +237,15 @@ pub struct TelemetryAuthPolicy {
     pub allow_mobile_key: bool,
     /// Whether keys pinned to a single service are refused (e.g. OpAMP).
     pub forbid_pinned_service: bool,
+    /// What Node's refusals call the surface (`getIngestSurfaceReadableName`).
+    pub surface_name: &'static str,
 }
+
+/// `TelemetryIngest.getOriginRefusalMessage`: a browser key's request with no Origin.
+pub const BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE: &str = "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.";
+
+/// `getMobileKeyRefusalMessage`: a mobile key's request sent from a web page.
+pub const MOBILE_KEY_FROM_WEB_PAGE_MESSAGE: &str = "A mobile ingestion key cannot be used from a web page: this request sent an Origin header, which only a browser sends. Use a browser ingestion key in a web page.";
 
 impl TelemetryAuthPolicy {
     /// Server-only ingest surface.
@@ -244,13 +253,24 @@ impl TelemetryAuthPolicy {
         allow_browser_key: false,
         allow_mobile_key: false,
         forbid_pinned_service: false,
+        surface_name: "this ingest endpoint",
     };
 
-    /// Browser + Mobile + Server surface (Session Replay, Sentry).
+    /// Browser + Mobile + Server surface (Session Replay).
     pub const BROWSER_ALLOWED: Self = Self {
         allow_browser_key: true,
         allow_mobile_key: true,
         forbid_pinned_service: false,
+        surface_name: "session replay ingest",
+    };
+
+    /// Browser + Server surface: Sentry, which a mobile key may not write to
+    /// (`MOBILE_ALLOWED_INGEST_SURFACES`).
+    pub const SENTRY: Self = Self {
+        allow_browser_key: true,
+        allow_mobile_key: false,
+        forbid_pinned_service: false,
+        surface_name: "Sentry ingest",
     };
 
     /// Unpinned Server key only (OpAMP host collector management).
@@ -258,6 +278,7 @@ impl TelemetryAuthPolicy {
         allow_browser_key: false,
         allow_mobile_key: false,
         forbid_pinned_service: true,
+        surface_name: "this ingest endpoint",
     };
 }
 
@@ -440,17 +461,39 @@ pub async fn authenticate_telemetry_token(
         });
     }
 
+    // Node's TelemetryIngest middleware: a key published with a page or an
+    // app is held to where it may write and where it is sent from (422).
+    let origin = origin.map(str::trim).filter(|o| !o.is_empty());
+    let surface = auth_policy.surface_name;
     match policy.key_type {
         KeyType::Server => {}
-        KeyType::Browser if auth_policy.allow_browser_key => {}
-        KeyType::Mobile if auth_policy.allow_mobile_key => {}
-        KeyType::Browser | KeyType::Mobile => {
-            return Err(AuthRefusal {
-                status: StatusCode::FORBIDDEN,
-                message: "This telemetry ingestion key type is not allowed on this endpoint."
-                    .to_string(),
-            });
+        KeyType::Browser if !auth_policy.allow_browser_key => {
+            return Err(not_authorized(format!(
+                "A browser ingestion key cannot be used for {surface}. Use a server ingestion key."
+            )));
         }
+        KeyType::Browser => {
+            // An empty allow list admits no origin (`OriginAllowList.matches`).
+            let Some(origin) = origin else {
+                return Err(not_authorized(
+                    BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE.to_string(),
+                ));
+            };
+            if !OriginAllowList::matches(origin, &policy.allowed_origins) {
+                return Err(not_authorized(format!(
+                    "Origin {origin} is not allowed for this browser ingestion key."
+                )));
+            }
+        }
+        KeyType::Mobile if !auth_policy.allow_mobile_key => {
+            return Err(not_authorized(format!(
+                "A mobile ingestion key cannot be used for {surface}: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here."
+            )));
+        }
+        KeyType::Mobile if origin.is_some() => {
+            return Err(not_authorized(MOBILE_KEY_FROM_WEB_PAGE_MESSAGE.to_string()));
+        }
+        KeyType::Mobile => {}
     }
 
     if auth_policy.forbid_pinned_service && policy.pinned_service_name.is_some() {
@@ -460,22 +503,15 @@ pub async fn authenticate_telemetry_token(
         });
     }
 
-    if !policy.allowed_origins.is_empty() {
-        if let Some(req_origin) = origin.map(str::trim).filter(|o| !o.is_empty()) {
-            let allowed = policy
-                .allowed_origins
-                .iter()
-                .any(|o| o.eq_ignore_ascii_case(req_origin) || o == "*");
-            if !allowed {
-                return Err(AuthRefusal {
-                    status: StatusCode::FORBIDDEN,
-                    message: "Origin is not permitted by this telemetry ingestion key.".to_string(),
-                });
-            }
-        }
-    }
-
     Ok(policy)
+}
+
+/// Node's `NotAuthorizedException` refusal (422).
+fn not_authorized(message: String) -> AuthRefusal {
+    AuthRefusal {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        message,
+    }
 }
 
 /// Reads `x-oneuptime-token` header value.

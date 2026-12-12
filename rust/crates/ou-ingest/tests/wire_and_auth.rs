@@ -336,7 +336,9 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
     expired.expired = true;
     store.upsert_key(expired);
 
-    store.upsert_key(TelemetryKeyPolicy::browser("k-br", "proj-1", "br-secret"));
+    let mut browser = TelemetryKeyPolicy::browser("k-br", "proj-1", "br-secret");
+    browser.allowed_origins = vec!["https://shop.example".to_string()];
+    store.upsert_key(browser);
     let mut mob = TelemetryKeyPolicy::server("k-mob", "proj-1", "mob-secret");
     mob.key_type = KeyType::Mobile;
     store.upsert_key(mob);
@@ -395,13 +397,13 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
         .await
         .err()
         .map(|r| r.status),
-        Some(StatusCode::FORBIDDEN)
+        Some(StatusCode::UNPROCESSABLE_ENTITY)
     );
     assert!(authenticate_telemetry_token(
         store.as_ref(),
         Some("br-secret"),
         TelemetryAuthPolicy::BROWSER_ALLOWED,
-        None
+        Some("https://shop.example")
     )
     .await
     .is_ok());
@@ -433,9 +435,8 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
             Some("https://evil.example")
         )
         .await
-        .err()
-        .map(|r| r.status),
-        Some(StatusCode::FORBIDDEN)
+        .err(),
+        None
     );
     assert!(authenticate_telemetry_token(
         store.as_ref(),
@@ -861,5 +862,95 @@ async fn the_memory_buffer_reads_back_only_the_json_rows_of_a_table() -> TestRes
         vec![json!({"a": 1}), json!({"a": 2})]
     );
     assert!(buffer.rows_for_table("SpanItemV3").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn browser_and_mobile_keys_are_held_to_where_node_lets_them_write() -> TestResult {
+    let (_state, store, _buffer, _jobs, _oidc) = TelemetryState::in_memory();
+    let mut browser = TelemetryKeyPolicy::browser("k-br", "proj-1", "br-secret");
+    browser.allowed_origins = vec![
+        "https://shop.example".to_string(),
+        "https://*.shop.example".to_string(),
+    ];
+    store.upsert_key(browser);
+    let mut open = TelemetryKeyPolicy::browser("k-open", "proj-1", "open-secret");
+    open.allowed_origins = vec!["*".to_string()];
+    store.upsert_key(open);
+    store.upsert_key(TelemetryKeyPolicy::browser(
+        "k-none",
+        "proj-1",
+        "none-secret",
+    ));
+    let mut mobile = TelemetryKeyPolicy::server("k-mob", "proj-1", "mob-secret");
+    mobile.key_type = KeyType::Mobile;
+    store.upsert_key(mobile);
+
+    let refusal =
+        |token: &'static str, policy: TelemetryAuthPolicy, origin: Option<&'static str>| {
+            let store = store.clone();
+            async move {
+                authenticate_telemetry_token(store.as_ref(), Some(token), policy, origin)
+                    .await
+                    .err()
+                    .map(|r| (r.status.as_u16(), r.message))
+            }
+        };
+
+    // A browser key: from a page its allow list names, and only there.
+    for origin in ["https://shop.example", "https://eu.shop.example"] {
+        assert_eq!(
+            refusal("br-secret", TelemetryAuthPolicy::SENTRY, Some(origin)).await,
+            None
+        );
+    }
+    assert_eq!(
+        refusal("br-secret", TelemetryAuthPolicy::BROWSER_ALLOWED, None).await,
+        Some((422, "This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.".to_string()))
+    );
+    assert_eq!(
+        refusal(
+            "br-secret",
+            TelemetryAuthPolicy::SENTRY,
+            Some("https://evil.example")
+        )
+        .await,
+        Some((
+            422,
+            "Origin https://evil.example is not allowed for this browser ingestion key."
+                .to_string()
+        ))
+    );
+    // No allow list, or a bare "*", admits no page.
+    for token in ["none-secret", "open-secret"] {
+        assert_eq!(
+            refusal(
+                token,
+                TelemetryAuthPolicy::SENTRY,
+                Some("https://shop.example")
+            )
+            .await
+            .map(|(status, _)| status),
+            Some(422)
+        );
+    }
+    assert_eq!(
+        refusal("br-secret", TelemetryAuthPolicy::SERVER_ONLY, Some("https://shop.example")).await,
+        Some((422, "A browser ingestion key cannot be used for this ingest endpoint. Use a server ingestion key.".to_string()))
+    );
+
+    // A mobile key: its app's session replays, never Sentry, never from a page.
+    assert_eq!(
+        refusal("mob-secret", TelemetryAuthPolicy::BROWSER_ALLOWED, None).await,
+        None
+    );
+    assert_eq!(
+        refusal("mob-secret", TelemetryAuthPolicy::SENTRY, None).await,
+        Some((422, "A mobile ingestion key cannot be used for Sentry ingest: it sends only a mobile app's OTLP traces, logs and metrics over HTTP, and its session replays. Use a server ingestion key here.".to_string()))
+    );
+    assert_eq!(
+        refusal("mob-secret", TelemetryAuthPolicy::BROWSER_ALLOWED, Some("https://shop.example")).await,
+        Some((422, "A mobile ingestion key cannot be used from a web page: this request sent an Origin header, which only a browser sends. Use a browser ingestion key in a web page.".to_string()))
+    );
     Ok(())
 }

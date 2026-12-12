@@ -21,6 +21,7 @@ ou-db-ch.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
 ou-security.workspace = true
+ou-telemetry.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 serde.workspace = true

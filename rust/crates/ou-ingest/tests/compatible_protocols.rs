@@ -519,11 +519,9 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
 #[tokio::test]
 async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> TestResult {
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
-    store.upsert_key(TelemetryKeyPolicy::browser(
-        "k-br",
-        "proj-1",
-        "sentry-pub-key",
-    ));
+    let mut sentry_key = TelemetryKeyPolicy::browser("k-br", "proj-1", "sentry-pub-key");
+    sentry_key.allowed_origins = vec!["https://shop.example".to_string()];
+    store.upsert_key(sentry_key);
     let app = compatible::router(state.clone());
 
     // 1. Envelope via X-Sentry-Auth containing exception + transaction + log message
@@ -540,6 +538,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
     );
 
     let req = Request::builder()
+        .header("origin", "https://shop.example")
         .method(Method::POST)
         .uri("/telemetry/sentry/api/42/envelope")
         .header(
@@ -561,6 +560,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
 
     // 2. Store API via `?sentry_key=` query parameter
     let req = Request::builder()
+        .header("origin", "https://shop.example")
         .method(Method::POST)
         .uri("/sentry/api/42/store?sentry_key=sentry-pub-key")
         .body(Body::from(
@@ -576,12 +576,14 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
 
     // 3. Bad envelope / bad store JSON / shedding
     let req = Request::builder()
+        .header("origin", "https://shop.example")
         .method(Method::POST)
         .uri("/sentry/api/42/envelope?sentry_key=sentry-pub-key")
         .body(Body::from("not-json"))?;
     assert_eq!(send(&app, req).await?.0, StatusCode::BAD_REQUEST);
 
     let req = Request::builder()
+        .header("origin", "https://shop.example")
         .method(Method::POST)
         .uri("/sentry/api/42/store?sentry_key=sentry-pub-key")
         .body(Body::from("not-json"))?;
@@ -590,6 +592,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
     state.shedding.set_shed(IngestSignal::Traces, Some(6));
     state.shedding.set_shed(IngestSignal::Logs, Some(6));
     let req = Request::builder()
+        .header("origin", "https://shop.example")
         .method(Method::POST)
         .uri("/sentry/api/42/envelope?sentry_key=sentry-pub-key")
         .body(Body::from("{}\n"))?;
