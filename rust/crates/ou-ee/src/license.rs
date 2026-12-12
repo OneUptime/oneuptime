@@ -340,6 +340,11 @@ pub fn encode_ed25519_spki_pem(raw_pub: &[u8; 32]) -> String {
 /// Computes the RFC 7638 JWK SHA-256 base64url thumbprint of an Ed25519 public key:
 /// `base64url(SHA-256({"crv":"Ed25519","kty":"OKP","x":"<b64url_32bytes>"}))`.
 pub fn compute_ed25519_jwk_thumbprint(raw_pub: &[u8; 32]) -> String {
+    jwk_thumbprint(raw_pub)
+}
+
+/// `compute_ed25519_jwk_thumbprint` over the raw key as a key pair hands it out.
+fn jwk_thumbprint(raw_pub: &[u8]) -> String {
     let x = BASE64_URL.encode(raw_pub);
     let canonical_jwk = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#);
     let digest = Sha256::digest(canonical_jwk.as_bytes());
@@ -670,34 +675,40 @@ pub fn verify_license_token(
     ))
 }
 
-/// Signs and issues a compact Ed25519 JWS license token using `key_pair`.
+/// Signs and issues a compact Ed25519 JWS license token using `key_pair`,
+/// returning its `kid` and the token.
 /// Omits `canBeWhiteLabelled` unless literal `true` so standard tokens never mention it.
 pub fn issue_license_token(
     key_pair: &Ed25519KeyPair,
-    mut claims: LicenseTokenClaims,
+    claims: LicenseTokenClaims,
 ) -> Result<(String, String), LicenseError> {
+    Ok(sign_license_token(key_pair, claims))
+}
+
+/// `issue_license_token`, which cannot fail: an Ed25519 key pair's public key
+/// is its 32 raw bytes, and a header and claims of plain strings, numbers and
+/// booleans always serialise.
+fn sign_license_token(
+    key_pair: &Ed25519KeyPair,
+    mut claims: LicenseTokenClaims,
+) -> (String, String) {
     if claims.can_be_white_labelled != Some(true) {
         claims.can_be_white_labelled = None;
     }
-    let pub_bytes: [u8; 32] =
-        key_pair.public_key().as_ref().try_into().map_err(|_| {
-            LicenseError::Signing("unexpected Ed25519 public key length".to_string())
-        })?;
-    let kid = compute_ed25519_jwk_thumbprint(&pub_bytes);
-
+    let kid = jwk_thumbprint(key_pair.public_key().as_ref());
     let header = serde_json::json!({
         "alg": "EdDSA",
         "typ": "JWT",
         "kid": kid
     });
-    let hdr_b64 = BASE64_URL
-        .encode(serde_json::to_vec(&header).map_err(|e| LicenseError::Signing(e.to_string()))?);
-    let pay_b64 = BASE64_URL
-        .encode(serde_json::to_vec(&claims).map_err(|e| LicenseError::Signing(e.to_string()))?);
-    let signing_input = format!("{hdr_b64}.{pay_b64}");
+    let signing_input = format!(
+        "{}.{}",
+        BASE64_URL.encode(header.to_string()),
+        BASE64_URL.encode(serde_json::json!(claims).to_string())
+    );
     let sig = key_pair.sign(signing_input.as_bytes());
     let sig_b64 = BASE64_URL.encode(sig.as_ref());
-    Ok((kid, format!("{signing_input}.{sig_b64}")))
+    (kid, format!("{signing_input}.{sig_b64}"))
 }
 
 // ============================================================================
@@ -2110,9 +2121,7 @@ async fn issue_offline_token_handler(
             None
         },
     };
-    let Ok((_kid, token)) = issue_license_token(kp, claims) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
+    let (_kid, token) = sign_license_token(kp, claims);
     // Record OfflineTokenIssued activity without logging the raw token!
     rec.activity_log
         .push(format!("OfflineTokenIssued:instance={}", body.instance_id));
@@ -2392,5 +2401,5 @@ fn sign_record_token(
             None
         },
     };
-    issue_license_token(kp, claims).ok().map(|(_, tok)| tok)
+    Some(sign_license_token(kp, claims).1)
 }
