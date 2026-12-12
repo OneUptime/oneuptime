@@ -195,6 +195,19 @@ impl CapturedLogs {
     }
 }
 
+/// A live [`capture_logs`] capture: the thread whose events it receives.
+struct Capture {
+    id: u64,
+    thread: std::thread::ThreadId,
+    logs: CapturedLogs,
+}
+
+/// Every live capture, newest last.
+static CAPTURES: Mutex<Vec<Capture>> = parking_lot::const_mutex(Vec::new());
+
+/// Source of [`Capture::id`]s.
+static NEXT_CAPTURE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct FieldsVisitor<'a>(&'a mut String);
 
 impl tracing::field::Visit for FieldsVisitor<'_> {
@@ -203,23 +216,78 @@ impl tracing::field::Visit for FieldsVisitor<'_> {
     }
 }
 
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CapturedLogs {
+/// The process-wide layer that hands each event to the capture of the thread emitting it.
+struct CaptureRouter;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureRouter {
     fn on_event(
         &self,
         event: &tracing::Event<'_>,
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
-        let mut line = event.metadata().level().to_string();
-        event.record(&mut FieldsVisitor(&mut line));
-        self.0.lock().push(line);
+        let thread = std::thread::current().id();
+        let captures = CAPTURES.lock();
+        if let Some(capture) = captures.iter().rev().find(|c| c.thread == thread) {
+            let mut line = event.metadata().level().to_string();
+            event.record(&mut FieldsVisitor(&mut line));
+            capture.logs.0.lock().push(line);
+        }
+    }
+}
+
+/// Stops its capture when dropped.
+pub(crate) struct CaptureGuard {
+    id: u64,
+}
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        CAPTURES.lock().retain(|capture| capture.id != self.id);
     }
 }
 
 /// Captures every `tracing` event (all levels) emitted on the current thread
 /// until the returned guard is dropped. Use with current-thread runtimes.
-pub(crate) fn capture_logs() -> (CapturedLogs, tracing::subscriber::DefaultGuard) {
-    use tracing_subscriber::layer::SubscriberExt;
+///
+/// Events reach captures through one subscriber installed for the whole test binary.
+/// A per-thread `set_default` subscriber lost events when tests ran in parallel
+/// threads: while it was the only one, tracing cached a callsite's interest from the
+/// first thread to reach it, and a thread capturing nothing caches "never".
+pub(crate) fn capture_logs() -> (CapturedLogs, CaptureGuard) {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        use tracing_subscriber::layer::SubscriberExt;
+        let subscriber = tracing_subscriber::registry().with(CaptureRouter);
+        // Nothing else in the test binary installs a global subscriber.
+        let _ = tracing::subscriber::set_global_default(subscriber);
+    });
     let logs = CapturedLogs::default();
-    let subscriber = tracing_subscriber::registry().with(logs.clone());
-    (logs, tracing::subscriber::set_default(subscriber))
+    let id = NEXT_CAPTURE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    CAPTURES.lock().push(Capture {
+        id,
+        thread: std::thread::current().id(),
+        logs: logs.clone(),
+    });
+    (logs, CaptureGuard { id })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_logs;
+
+    /// Emits the event of the test below from one callsite.
+    fn log_from_a_shared_callsite() {
+        tracing::warn!("event from a shared callsite");
+    }
+
+    #[test]
+    fn a_capture_sees_events_whose_callsite_another_thread_reached_first() {
+        let (logs, _guard) = capture_logs();
+        // A thread capturing nothing is the first to reach the callsite.
+        std::thread::scope(|scope| {
+            scope.spawn(log_from_a_shared_callsite);
+        });
+        log_from_a_shared_callsite();
+        assert_eq!(logs.count("event from a shared callsite"), 1);
+    }
 }
