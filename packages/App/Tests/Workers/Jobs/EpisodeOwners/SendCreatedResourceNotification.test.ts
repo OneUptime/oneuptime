@@ -532,10 +532,7 @@ describe.each(CASES)(
       ]);
     });
 
-    test.each([
-      UserNotificationStatus.Acknowledged,
-      UserNotificationStatus.Sending,
-    ])(
+    test.each([UserNotificationStatus.Acknowledged])(
       "a notification of the page that is %s reached them: they are left out",
       async (status: UserNotificationStatus) => {
         entry.episodeService.findOwners.mockResolvedValue([ANA, BO]);
@@ -547,7 +544,11 @@ describe.each(CASES)(
       },
     );
 
-    test.each([UserNotificationStatus.Error, UserNotificationStatus.Skipped])(
+    test.each([
+      UserNotificationStatus.Sending,
+      UserNotificationStatus.Error,
+      UserNotificationStatus.Skipped,
+    ])(
       "a page whose notification is %s did not reach them: they are told",
       async (status: UserNotificationStatus) => {
         entry.episodeService.findOwners.mockResolvedValue([ANA, BO]);
