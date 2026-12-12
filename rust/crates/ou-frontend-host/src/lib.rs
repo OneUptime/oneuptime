@@ -89,16 +89,19 @@ impl IngressConfig {
             _ => "http",
         }
         .to_string();
-        let billing_enabled = env.parse_bool("BILLING_ENABLED", false, false, &mut warnings);
+        // BillingConfig.ts: billing is on for exactly "true", as the frontends read it.
+        let billing_enabled = env.parse_bool("BILLING_ENABLED", false, true, &mut warnings);
 
         let tls_policy = TlsPolicy::from_env_values(
             env.get("NGINX_SSL_PROTOCOLS"),
             env.get("NGINX_SSL_ECDH_CURVE"),
             env.get("NGINX_HTTP2"),
         );
-        let otlp_grpc_enabled = env.parse_bool("NGINX_OTLP_GRPC", false, false, &mut warnings);
+        // envsubst-on-templates.sh keeps each of nginx's switches for exactly "true": unset or
+        // spelt any other way, it is off.
+        let otlp_grpc_enabled = env.parse_bool("NGINX_OTLP_GRPC", false, true, &mut warnings);
         let proxy_protocol_enabled =
-            env.parse_bool("NGINX_PROXY_PROTOCOL", false, false, &mut warnings);
+            env.parse_bool("NGINX_PROXY_PROTOCOL", false, true, &mut warnings);
         let trusted_proxy_allowlist =
             TrustedProxyAllowlist::parse_env(env.get("NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES"));
 
@@ -115,9 +118,9 @@ impl IngressConfig {
         };
 
         let status_page_micro_cache_enabled =
-            env.parse_bool("NGINX_STATUS_PAGE_PROXY_CACHE", true, false, &mut warnings);
+            env.parse_bool("NGINX_STATUS_PAGE_PROXY_CACHE", false, true, &mut warnings);
         let edge_rate_limit_enabled =
-            env.parse_bool("NGINX_EDGE_RATE_LIMIT", true, false, &mut warnings);
+            env.parse_bool("NGINX_EDGE_RATE_LIMIT", false, true, &mut warnings);
         let ingest_access_log_enabled =
             env.parse_bool("NGINX_INGEST_ACCESS_LOG", true, false, &mut warnings);
 

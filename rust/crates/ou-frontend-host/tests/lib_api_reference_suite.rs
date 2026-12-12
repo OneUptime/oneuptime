@@ -714,3 +714,40 @@ fn http_protocol_is_exactly_https_or_http() {
     assert_eq!(defaults.public_origin(), "http://localhost");
     assert_eq!(format!("{defaults:?}"), format!("{:?}", config_of(&[])));
 }
+
+/// BillingConfig.ts reads BILLING_ENABLED exactly: "true" turns billing on, any other spelling
+/// leaves it off. envsubst-on-templates.sh keeps the status-page cache, the edge rate limit,
+/// OTLP over gRPC and the PROXY protocol only for exactly "true": unset, each is off.
+#[test]
+fn switches_are_on_for_exactly_true() {
+    let off = config_of(&[]);
+    assert!(!off.billing_enabled);
+    assert!(!off.status_page_micro_cache_enabled);
+    assert!(!off.edge_rate_limit_enabled);
+    assert!(!off.listener_topology.otlp_grpc_enabled);
+    assert!(!off.listener_topology.proxy_protocol_enabled);
+    let switches = [
+        "BILLING_ENABLED",
+        "NGINX_STATUS_PAGE_PROXY_CACHE",
+        "NGINX_EDGE_RATE_LIMIT",
+        "NGINX_OTLP_GRPC",
+        "NGINX_PROXY_PROTOCOL",
+    ];
+    let on = config_of(&switches.map(|name| (name, "true")));
+    assert!(on.billing_enabled);
+    assert!(on.status_page_micro_cache_enabled);
+    assert!(on.edge_rate_limit_enabled);
+    assert!(on.listener_topology.otlp_grpc_enabled);
+    assert!(on.listener_topology.proxy_protocol_enabled);
+    for spelling in ["TRUE", "True", " true", "true ", "1", "yes", "on", "false"] {
+        let config = config_of(&switches.map(|name| (name, spelling)));
+        assert!(!config.billing_enabled, "{spelling:?}");
+        assert!(!config.status_page_micro_cache_enabled, "{spelling:?}");
+        assert!(!config.edge_rate_limit_enabled, "{spelling:?}");
+        assert!(!config.listener_topology.otlp_grpc_enabled, "{spelling:?}");
+        assert!(
+            !config.listener_topology.proxy_protocol_enabled,
+            "{spelling:?}"
+        );
+    }
+}
