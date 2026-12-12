@@ -5,6 +5,7 @@ use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, SwitchCase, TemplatePart,
     UnaryOp,
 };
+use crate::js::eval::{invalid_assignment_target, place_of};
 use crate::js::lexer::{tokenize, TokenKind};
 use std::sync::Arc;
 
@@ -525,6 +526,9 @@ impl Parser {
             _ => None,
         };
         if let Some(op) = op {
+            if place_of(&left).is_none() {
+                return Err(invalid_assignment_target());
+            }
             self.bump();
             let value = self.parse_assignment()?;
             return Ok(Expr::Assign {
@@ -718,21 +722,17 @@ impl Parser {
                     expr: Box::new(self.parse_unary()?),
                 })
             }
-            TokenKind::PlusPlus => {
-                self.bump();
-                let name = self.expect_ident()?;
+            TokenKind::PlusPlus | TokenKind::MinusMinus => {
+                let increment = self.bump() == TokenKind::PlusPlus;
+                let target = self.parse_unary()?;
+                if place_of(&target).is_none() {
+                    return Err(SandboxError::SyntaxError(
+                        "Invalid left-hand side expression in prefix operation".to_string(),
+                    ));
+                }
                 Ok(Expr::Update {
-                    name,
-                    increment: true,
-                    prefix: true,
-                })
-            }
-            TokenKind::MinusMinus => {
-                self.bump();
-                let name = self.expect_ident()?;
-                Ok(Expr::Update {
-                    name,
-                    increment: false,
+                    target: Box::new(target),
+                    increment,
                     prefix: true,
                 })
             }
@@ -752,17 +752,20 @@ impl Parser {
                 } else {
                     Vec::new()
                 };
-                Ok(Expr::New {
+                self.parse_postfix(Expr::New {
                     callee: Box::new(callee),
                     args,
                 })
             }
-            _ => self.parse_postfix(),
+            _ => {
+                let primary = self.parse_primary()?;
+                self.parse_postfix(primary)
+            }
         }
     }
 
-    fn parse_postfix(&mut self) -> Result<Expr, SandboxError> {
-        let mut expr = self.parse_primary()?;
+    /// The property reads, calls and `++`/`--` that follow `expr`.
+    fn parse_postfix(&mut self, mut expr: Expr) -> Result<Expr, SandboxError> {
         loop {
             match self.peek() {
                 TokenKind::Dot => {
@@ -818,29 +821,18 @@ impl Parser {
                         optional: false,
                     };
                 }
-                TokenKind::PlusPlus => {
-                    if let Expr::Ident(name) = expr {
-                        self.bump();
-                        expr = Expr::Update {
-                            name,
-                            increment: true,
-                            prefix: false,
-                        };
-                    } else {
-                        break;
+                TokenKind::PlusPlus | TokenKind::MinusMinus => {
+                    if place_of(&expr).is_none() {
+                        return Err(SandboxError::SyntaxError(
+                            "Invalid left-hand side expression in postfix operation".to_string(),
+                        ));
                     }
-                }
-                TokenKind::MinusMinus => {
-                    if let Expr::Ident(name) = expr {
-                        self.bump();
-                        expr = Expr::Update {
-                            name,
-                            increment: false,
-                            prefix: false,
-                        };
-                    } else {
-                        break;
-                    }
+                    let increment = self.bump() == TokenKind::PlusPlus;
+                    expr = Expr::Update {
+                        target: Box::new(expr),
+                        increment,
+                        prefix: false,
+                    };
                 }
                 _ => break,
             }

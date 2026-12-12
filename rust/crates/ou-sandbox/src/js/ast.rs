@@ -173,8 +173,8 @@ pub enum Expr {
     },
     /// Prefix/postfix increment or decrement (`++x`, `x++`, `--x`, `x--`).
     Update {
-        /// Target variable name.
-        name: String,
+        /// The variable, property or element updated.
+        target: Box<Expr>,
         /// `true` for `++`, `false` for `--`.
         increment: bool,
         /// `true` for prefix (`++x`), `false` for postfix (`x++`).

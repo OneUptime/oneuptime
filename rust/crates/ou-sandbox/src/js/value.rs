@@ -85,6 +85,27 @@ impl EnvFrame {
         None
     }
 
+    /// Runs `change` on the value of the binding `name` along the lexical
+    /// scope chain, in place; `None` if no scope has the binding.
+    pub fn with_binding<R>(
+        frame: &Arc<Mutex<Self>>,
+        name: &str,
+        change: impl FnOnce(&mut JsValue) -> R,
+    ) -> Option<R> {
+        let mut cursor = Some(Arc::clone(frame));
+        while let Some(current) = cursor {
+            let next = {
+                let mut guard = current.lock();
+                if let Some(slot) = guard.vars.get_mut(name) {
+                    return Some(change(slot));
+                }
+                guard.parent.clone()
+            };
+            cursor = next;
+        }
+        None
+    }
+
     /// Updates an existing binding along the lexical scope chain, or defines it in the root frame.
     pub fn set(frame: &Arc<Mutex<Self>>, name: &str, value: JsValue) -> Result<(), SandboxError> {
         check_nesting(&value)?;
@@ -116,7 +137,13 @@ impl EnvFrame {
 pub const MAX_VALUE_DEPTH: usize = 1_000;
 
 fn check_nesting(value: &JsValue) -> Result<(), SandboxError> {
-    if value.nesting_exceeds(MAX_VALUE_DEPTH) {
+    check_nesting_at(value, 0)
+}
+
+/// Fails if `value`, put `depth` arrays and objects deep into a variable,
+/// would take it past [`MAX_VALUE_DEPTH`].
+pub fn check_nesting_at(value: &JsValue, depth: usize) -> Result<(), SandboxError> {
+    if value.nesting_exceeds(MAX_VALUE_DEPTH.saturating_sub(depth)) {
         return Err(SandboxError::RuntimeError(format!(
             "RangeError: Value nesting exceeds the maximum depth ({MAX_VALUE_DEPTH})"
         )));

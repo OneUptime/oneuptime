@@ -14,7 +14,7 @@ use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
 };
 use crate::js::heap::Tracked;
-use crate::js::value::{EnvFrame, JsFunction, JsValue, NativeHandle};
+use crate::js::value::{check_nesting_at, EnvFrame, JsFunction, JsValue, NativeHandle};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
@@ -710,9 +710,7 @@ impl Evaluator {
                     }
                     Ok(JsValue::string(out))
                 }
-                Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| {
-                    SandboxError::RuntimeError(format!("ReferenceError: {name} is not defined"))
-                }),
+                Expr::Ident(name) => EnvFrame::get(&env, name).ok_or_else(|| not_defined(name)),
                 Expr::Array(items) => {
                     let mut out = Tracked::new(Vec::new());
                     for item in items {
@@ -773,15 +771,15 @@ impl Evaluator {
                     })
                 }
                 Expr::Update {
-                    name,
+                    target,
                     increment,
                     prefix,
                 } => {
-                    let old = EnvFrame::get(&env, name)
-                        .unwrap_or(JsValue::Undefined)
-                        .to_number();
+                    let (root, steps) = place_of(target).ok_or_else(invalid_assignment_target)?;
+                    let keys = self.place_keys(&steps, &env, depth + 1).await?;
+                    let old = self.read_place(root, &keys, true, &env)?.to_number();
                     let next = if *increment { old + 1.0 } else { old - 1.0 };
-                    EnvFrame::set(&env, name, JsValue::Number(next))?;
+                    self.write_place(root, &keys, JsValue::Number(next), &env)?;
                     Ok(JsValue::Number(if *prefix { next } else { old }))
                 }
                 Expr::Binary { op, left, right } => {
@@ -971,73 +969,139 @@ impl Evaluator {
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
     ) -> Result<JsValue, SandboxError> {
-        match target {
-            Expr::Ident(name) => {
-                let current = EnvFrame::get(&env, name).unwrap_or(JsValue::Undefined);
-                let next = self
-                    .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
-                    .await?;
-                EnvFrame::set(&env, name, next.clone())?;
-                Ok(next)
+        let (root, steps) = place_of(target).ok_or_else(invalid_assignment_target)?;
+        let keys = self.place_keys(&steps, &env, depth).await?;
+        let current = match keys.split_last() {
+            // Plain assignment reads nothing, though the object it assigns
+            // a property of must be there, as in JavaScript.
+            Some((_, parents)) if op == AssignOp::Assign => {
+                self.read_place(root, parents, false, &env)?;
+                JsValue::Undefined
             }
-            Expr::Member {
-                object, property, ..
-            } => {
-                if let Expr::Ident(obj_name) = object.as_ref() {
-                    let mut root = EnvFrame::get(&env, obj_name).unwrap_or(JsValue::Undefined);
-                    let current = self.get_property(&root, property)?;
-                    let next = self
-                        .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
-                        .await?;
-                    if let JsValue::Object(ref mut map) = root {
-                        map.edit(|map| map.insert(property.clone(), next.clone()));
-                        EnvFrame::set(&env, obj_name, root)?;
+            None if op == AssignOp::Assign => JsValue::Undefined,
+            _ => self.read_place(root, &keys, true, &env)?,
+        };
+        let next = self
+            .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
+            .await?;
+        self.write_place(root, &keys, next.clone(), &env)?;
+        Ok(next)
+    }
+
+    /// The keys a place's steps name, evaluated in order.
+    async fn place_keys(
+        &self,
+        steps: &[PlaceStep<'_>],
+        env: &Arc<Mutex<EnvFrame>>,
+        depth: usize,
+    ) -> Result<Vec<JsValue>, SandboxError> {
+        let mut keys = Vec::with_capacity(steps.len());
+        for step in steps {
+            keys.push(match step {
+                PlaceStep::Name(name) => JsValue::string((*name).to_string()),
+                PlaceStep::Index(index) => self.eval_expr(index, Arc::clone(env), depth).await?,
+            });
+        }
+        Ok(keys)
+    }
+
+    /// Reads `root[k1][k2]...` as JavaScript does: the value there if
+    /// `copy`, else only whether the path can be read.
+    fn read_place(
+        &self,
+        root: &str,
+        keys: &[JsValue],
+        copy: bool,
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<JsValue, SandboxError> {
+        EnvFrame::with_binding(env, root, |value| self.read_within(value, keys, copy))
+            .ok_or_else(|| not_defined(root))?
+    }
+
+    fn read_within(
+        &self,
+        value: &JsValue,
+        keys: &[JsValue],
+        copy: bool,
+    ) -> Result<JsValue, SandboxError> {
+        let Some((key, rest)) = keys.split_first() else {
+            return Ok(if copy {
+                value.clone()
+            } else {
+                JsValue::Undefined
+            });
+        };
+        let child = match value {
+            JsValue::Object(map) => map.get(&key.to_js_string()),
+            JsValue::Array(items) => array_index(key).and_then(|index| items.get(index)),
+            _ => None,
+        };
+        match child {
+            Some(child) => self.read_within(child, rest, copy),
+            None => self.read_within(&self.get_index(value, key)?, rest, copy),
+        }
+    }
+
+    /// Puts `next` at `root[k1][k2]...`, in the variable itself: a value
+    /// is copied when read, so a change made to a copy would be lost.
+    fn write_place(
+        &self,
+        root: &str,
+        keys: &[JsValue],
+        next: JsValue,
+        env: &Arc<Mutex<EnvFrame>>,
+    ) -> Result<(), SandboxError> {
+        if keys.is_empty() {
+            return EnvFrame::set(env, root, next);
+        }
+        check_nesting_at(&next, keys.len())?;
+        EnvFrame::with_binding(env, root, |value| self.write_within(value, keys, next))
+            .ok_or_else(|| not_defined(root))??;
+        self.host.memory.check()
+    }
+
+    fn write_within(
+        &self,
+        value: &mut JsValue,
+        keys: &[JsValue],
+        next: JsValue,
+    ) -> Result<(), SandboxError> {
+        let Some((key, rest)) = keys.split_first() else {
+            *value = next;
+            return Ok(());
+        };
+        match value {
+            JsValue::Object(map) => {
+                let name = key.to_js_string();
+                map.edit(|map| match map.get_mut(&name) {
+                    Some(child) => self.write_within(child, rest, next),
+                    None if rest.is_empty() => {
+                        map.insert(name, next);
+                        Ok(())
                     }
-                    return Ok(next);
-                }
-                let val = self.eval_expr(value_expr, env, depth).await?;
-                Ok(val)
+                    None => Err(cannot_set(&JsValue::Undefined, &rest[0])),
+                })
             }
-            Expr::Index { object, index, .. } => {
-                if let Expr::Ident(obj_name) = object.as_ref() {
-                    let mut root = EnvFrame::get(&env, obj_name).unwrap_or(JsValue::Undefined);
-                    let idx_val = self.eval_expr(index, Arc::clone(&env), depth).await?;
-                    let current = self.get_index(&root, &idx_val)?;
-                    let next = self
-                        .compute_assigned(current, op, value_expr, Arc::clone(&env), depth)
-                        .await?;
-                    match &mut root {
-                        JsValue::Object(map) => {
-                            map.edit(|map| map.insert(idx_val.to_js_string(), next.clone()));
-                        }
-                        JsValue::Array(arr) => {
-                            let i = idx_val.to_number() as isize;
-                            if i >= 0 {
-                                let u = i as usize;
-                                if u >= arr.len() {
-                                    self.host.memory.ensure_room(
-                                        (u - arr.len() + 1).saturating_mul(size_of::<JsValue>()),
-                                    )?;
-                                }
-                                arr.edit(|arr| {
-                                    if u >= arr.len() {
-                                        arr.resize(u + 1, JsValue::Undefined);
-                                    }
-                                    arr[u] = next.clone();
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                    EnvFrame::set(&env, obj_name, root)?;
-                    return Ok(next);
+            JsValue::Array(items) => {
+                // Other properties of an array are not kept.
+                let Some(index) = array_index(key) else {
+                    return Ok(());
+                };
+                if index >= items.len() && rest.is_empty() {
+                    self.host.memory.ensure_room(
+                        (index + 1 - items.len()).saturating_mul(size_of::<JsValue>()),
+                    )?;
+                    items.edit(|items| items.resize(index + 1, JsValue::Undefined));
                 }
-                let val = self.eval_expr(value_expr, env, depth).await?;
-                Ok(val)
+                items.edit(|items| match items.get_mut(index) {
+                    Some(child) => self.write_within(child, rest, next),
+                    None => Err(cannot_set(&JsValue::Undefined, &rest[0])),
+                })
             }
-            _ => Err(SandboxError::RuntimeError(
-                "Invalid assignment target".to_string(),
-            )),
+            JsValue::Null | JsValue::Undefined => Err(cannot_set(value, key)),
+            // As in JavaScript outside strict mode, a property put on a
+            // string, number or other primitive is dropped.
+            _ => Ok(()),
         }
     }
 
@@ -1221,15 +1285,31 @@ impl Evaluator {
             optional: mem_opt,
         } = callee
         {
-            let target = self.eval_expr(object, Arc::clone(&env), depth).await?;
-            if (*mem_opt || optional) && matches!(target, JsValue::Null | JsValue::Undefined) {
+            let place = match place_of(object) {
+                Some((root, steps)) => Some((root, self.place_keys(&steps, &env, depth).await?)),
+                None => None,
+            };
+            // A method called on a variable, property or element works on
+            // it as it is once the arguments are evaluated, as it would on
+            // the object itself in JavaScript: `Err` is a place read late.
+            let early = match &place {
+                Some((root, keys)) if !(*mem_opt || optional) => Err((*root, keys)),
+                Some((root, keys)) => Ok(self.read_place(root, keys, true, &env)?),
+                None => Ok(self.eval_expr(object, Arc::clone(&env), depth).await?),
+            };
+            if (*mem_opt || optional) && matches!(early, Ok(JsValue::Null | JsValue::Undefined)) {
                 return Ok(JsValue::Undefined);
             }
             let args = self
                 .eval_arg_list(arg_exprs, Arc::clone(&env), depth)
                 .await?;
+            let target = match early {
+                Ok(target) => target,
+                Err((root, keys)) => self.read_place(root, keys, true, &env)?,
+            };
+            let place = place.as_ref().map(|(root, keys)| (*root, keys.as_slice()));
             return self
-                .call_method(object, target, property, args, env, depth)
+                .call_method(object, place, target, property, args, env, depth)
                 .await;
         }
 
@@ -1453,9 +1533,14 @@ impl Evaluator {
         }
     }
 
+    /// Calls `target.method(...args)`. A method that changes an array
+    /// changes it at `place`, the variable, property or element it was read
+    /// from, if it was read from one.
+    #[allow(clippy::too_many_arguments)]
     async fn call_method(
         &self,
         object_expr: &Expr,
+        place: Option<(&str, &[JsValue])>,
         target: JsValue,
         method: &str,
         args: Vec<JsValue>,
@@ -1472,10 +1557,8 @@ impl Evaluator {
                 let res = self
                     .call_array_method(&mut items, method, args, &mut mutated, depth)
                     .await?;
-                if mutated {
-                    if let Expr::Ident(name) = object_expr {
-                        EnvFrame::set(&env, name, JsValue::array(items))?;
-                    }
+                if let (true, Some((root, keys))) = (mutated, place) {
+                    self.write_place(root, keys, JsValue::array(items), &env)?;
                 }
                 Ok(res)
             }
@@ -2470,6 +2553,72 @@ fn not_iterable(expr: &Expr) -> SandboxError {
         _ => format!("{} is not iterable", source_text(expr)),
     };
     SandboxError::RuntimeError(format!("TypeError: {message}"))
+}
+
+/// One step from a variable to a place within it: `.name` or `[index]`.
+pub(crate) enum PlaceStep<'a> {
+    Name(&'a str),
+    Index(&'a Expr),
+}
+
+/// The variable `expr` names a place in, and the steps to that place:
+/// `o.a[k]` is `.a` then `[k]` in `o`. `None` for what is no place.
+pub(crate) fn place_of(expr: &Expr) -> Option<(&str, Vec<PlaceStep<'_>>)> {
+    match expr {
+        Expr::Ident(name) => Some((name, Vec::new())),
+        Expr::Member {
+            object,
+            property,
+            optional: false,
+        } => {
+            let (root, mut steps) = place_of(object)?;
+            steps.push(PlaceStep::Name(property));
+            Some((root, steps))
+        }
+        Expr::Index {
+            object,
+            index,
+            optional: false,
+        } => {
+            let (root, mut steps) = place_of(object)?;
+            steps.push(PlaceStep::Index(index));
+            Some((root, steps))
+        }
+        _ => None,
+    }
+}
+
+/// V8's error for assigning to what is no variable, property or element.
+pub(crate) fn invalid_assignment_target() -> SandboxError {
+    SandboxError::SyntaxError("Invalid left-hand side in assignment".to_string())
+}
+
+/// The ReferenceError for a variable no scope has.
+fn not_defined(name: &str) -> SandboxError {
+    SandboxError::RuntimeError(format!("ReferenceError: {name} is not defined"))
+}
+
+/// The TypeError for setting a property of null or undefined.
+fn cannot_set(target: &JsValue, key: &JsValue) -> SandboxError {
+    SandboxError::RuntimeError(format!(
+        "TypeError: Cannot set properties of {} (setting '{}')",
+        target.to_js_string(),
+        key.to_js_string()
+    ))
+}
+
+/// `key` as an index into an array, if it is one.
+fn array_index(key: &JsValue) -> Option<usize> {
+    match key {
+        JsValue::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 4_294_967_295.0 => {
+            Some(*n as usize)
+        }
+        JsValue::String(text) => text
+            .parse::<usize>()
+            .ok()
+            .filter(|index| index.to_string() == text.as_str()),
+        _ => None,
+    }
 }
 
 /// The TypeError for calling what is not a function, named as V8 names it.
