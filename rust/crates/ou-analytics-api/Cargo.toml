@@ -28,4 +28,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The live tests run the API against a ClickHouse database of their own.
+ou-db-ch = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
 tower.workspace = true

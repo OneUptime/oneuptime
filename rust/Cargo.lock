@@ -1944,6 +1944,7 @@ dependencies = [
  "ou-cache",
  "ou-db-ch",
  "ou-schema-ir",
+ "ou-testkit",
  "ou-wire",
  "parking_lot",
  "serde",
