@@ -598,7 +598,9 @@ impl ComponentRegistry {
             "sleep" => Ok(crate::sleep::run_sleep(args, ctx.logs)),
             "request-approval" => Ok(crate::approval::run_request_approval(args, ctx).await),
             "workflow-run" => Ok(crate::child_workflow::run_workflow_run(args, ctx).await),
-            "runbook-run" => execute_integration_step(component_id, args, ctx, "success").await,
+            "runbook-run" => {
+                crate::integration_step::run_integration_step(component_id, args, ctx).await
+            }
             "log" => Ok(crate::json_steps::run_log(args, ctx.logs)),
 
             // --- 6 HTTP / API Components ---
@@ -636,7 +638,7 @@ impl ComponentRegistry {
             | "alert-from-another-tool"
             | "openstack-propose-fix"
             | "zabbix-update-problem" => {
-                execute_integration_step(component_id, args, ctx, "success").await
+                crate::integration_step::run_integration_step(component_id, args, ctx).await
             }
 
             _ => Err(WorkflowError::BadData(
@@ -805,7 +807,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
             ControlFlow,
             false,
             false,
-            &["success", "error"],
+            &["out", "error"],
             &["inputs"],
             &[],
             &[],
@@ -1176,26 +1178,6 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
 // ============================================================================
 // Integration & Dynamic BaseModel Components
 // ============================================================================
-
-async fn execute_integration_step(
-    component_id: &str,
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-    success_port: &str,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    match ctx
-        .integration_backend
-        .execute_integration(component_id, ctx.project_id, args)
-        .await
-    {
-        Ok(val) => Ok(ComponentRunOutcome::ok(success_port, val)),
-        Err(err) => {
-            let msg = err.to_string();
-            ctx.logs.push(format!("{component_id} failed: {msg}"));
-            Ok(ComponentRunOutcome::ok("error", json!({ "error": msg })))
-        }
-    }
-}
 
 /// Default DNS lookup factory for `ComponentRunContext`.
 pub fn default_dns_lookup() -> Arc<dyn DnsLookup> {
