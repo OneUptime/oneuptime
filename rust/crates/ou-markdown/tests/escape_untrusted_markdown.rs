@@ -192,3 +192,97 @@ fn a_label_cut_inside_a_surrogate_pair_ends_in_a_replacement_character() {
         image(&format!("{}\u{fffd}...", "a".repeat(79)), &address)
     );
 }
+
+#[test]
+fn an_image_without_alt_text_gets_its_address_as_link_text() {
+    // readImageAddress: "<...>" or a run without spaces, an optional title,
+    // then ")"; getImageLinkLabel escapes what it read.
+    let cases = [
+        (" x)", "x"),
+        ("<a b>)", "a b"),
+        ("x \"t\")", "x"),
+        ("a 't')", "a"),
+        ("a (t))", "a"),
+        ("a\t\"t\"\t)", "a"),
+        ("a(b))", "a\\(b\\)"),
+        ("<>)", "image"),
+    ];
+    for (address, label) in cases {
+        assert_eq!(
+            neutralized(&format!("![]({address}")),
+            image(label, address),
+            "{address:?}"
+        );
+    }
+}
+
+#[test]
+fn an_image_whose_address_cannot_be_read_gets_no_link_text() {
+    let cases = [
+        "x",
+        "a b)",
+        "a \"t)",
+        "a(b)",
+        "<a>",
+        "<a<b>)",
+        "<a> \"t\" x)",
+        "a\\",
+    ];
+    for address in cases {
+        assert_eq!(
+            neutralized(&format!("![]({address}")),
+            image("", address),
+            "{address:?}"
+        );
+    }
+}
+
+#[test]
+fn an_image_address_is_read_on_its_line_and_before_the_next_image() {
+    assert_eq!(neutralized("![](a\nb)"), "\\![](a\nb)");
+    assert_eq!(neutralized("![](a ![](b)"), "\\![](a \\![b](b)");
+}
+
+#[test]
+fn an_image_address_is_read_no_further_than_2048_utf16_code_units() {
+    let shortened = format!("{}...", "a".repeat(80));
+    let cases = [
+        ("a".repeat(2044), shortened.as_str()),
+        (format!("{}😀", "a".repeat(2045)), shortened.as_str()),
+        (format!("{}😀", "a".repeat(2046)), ""),
+    ];
+    for (address, label) in cases {
+        let address = format!("{address})");
+        assert_eq!(
+            neutralized(&format!("![]({address}")),
+            image(label, &address)
+        );
+    }
+
+    // Each "é" is one code unit to Node, however many bytes it takes.
+    let address = format!("{}z)", "é".repeat(1100));
+    assert_eq!(
+        neutralized(&format!("![]({address}")),
+        image(&format!("{}...", "é".repeat(80)), &address)
+    );
+}
+
+#[test]
+fn an_image_address_drops_the_backslash_before_punctuation() {
+    // ESCAPED_PUNCTUATION_PATTERN; escapeMarkdownInline then escapes again.
+    assert_eq!(neutralized("![](a\\_b)"), image("a\\_b", "a\\_b)"));
+    assert_eq!(
+        neutralized("![](a\\\\\\!b)"),
+        image("a\\\\\\!b", "a\\\\\\!b)")
+    );
+    assert_eq!(neutralized("![](a\\éb)"), image("a\\\\éb", "a\\éb)"));
+}
+
+#[test]
+fn a_character_across_the_address_scan_limit_is_read_whole() {
+    // The emoji's bytes run across byte 2048 after "![](": the scan used to
+    // cut the text there and panic. Node reads 2048 code units, which end
+    // inside the emoji, so the ")" after it is out of reach: no link text.
+    let address = format!("{}😀)", "a".repeat(2047));
+    assert_eq!(neutralized(&format!("![]({address}")), image("", &address));
+}

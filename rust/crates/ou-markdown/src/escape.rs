@@ -2200,53 +2200,96 @@ fn line_code_spans(source: &str, start: usize, end: usize) -> Vec<(usize, usize)
     spans
 }
 
-fn extract_empty_alt_image_label(source: &str, bang_pos: usize) -> Option<String> {
-    let rest = source.get(bang_pos..)?;
-    if !rest.starts_with("![](") {
-        return None;
-    }
-    let after_open = &rest[4..];
-    let limit = after_open.len().min(IMAGE_ADDRESS_SCAN_MAX_LENGTH);
-    let scan = &after_open[..limit];
-    let bytes = scan.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
-    }
-    if i >= bytes.len() {
-        return None;
-    }
-    let addr_raw = if bytes[i] == b'<' {
-        let start = i + 1;
-        let close = scan[start..].find('>')?;
-        &scan[start..start + close]
-    } else {
-        let start = i;
-        let mut depth = 0usize;
-        let mut end = start;
-        while end < bytes.len() {
-            let b = bytes[end];
-            if b == b'\\' && end + 1 < bytes.len() {
-                end += 2;
-                continue;
-            }
-            if b.is_ascii_whitespace() {
-                break;
-            }
-            if b == b'(' {
-                depth += 1;
-            } else if b == b')' {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-            }
-            end += 1;
+/// The byte offset in `text` that `units` UTF-16 code units after `from`
+/// reach, as JavaScript counts a length: the last character boundary within
+/// them (or the end of `text`).
+fn advance_utf16(text: &str, from: usize, units: usize) -> usize {
+    let mut taken = 0usize;
+    for (offset, ch) in text[from..].char_indices() {
+        taken += ch.len_utf16();
+        if taken > units {
+            return from + offset;
         }
-        &scan[start..end]
+    }
+    text.len()
+}
+
+/// Node's `readImageAddress` (`UntrustedMarkdown.ts`): the address of an
+/// image whose `![](` ends at `start`, read no further than `limit` -
+/// `<...>` or a run without spaces (its parentheses balanced), then an
+/// optional title, then `)` - with the backslash before ASCII punctuation
+/// dropped. `None` when that cannot be read before `limit`.
+fn read_image_address(source: &str, start: usize, limit: usize) -> Option<String> {
+    let bytes = source.as_bytes();
+    let skip_spaces = |mut pos: usize| {
+        while pos < limit && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        pos
+    };
+    let find_before_limit = |byte: u8, from: usize| (from..limit).find(|&idx| bytes[idx] == byte);
+
+    let mut pos = skip_spaces(start);
+    let address = if bytes.get(pos) == Some(&b'<') {
+        let close = find_before_limit(b'>', pos + 1)?;
+        let address = &source[pos + 1..close];
+        if address.contains('<') {
+            return None;
+        }
+        pos = close + 1;
+        address
+    } else {
+        let address_start = pos;
+        let mut depth = 0usize;
+        while pos < limit {
+            match bytes[pos] {
+                b' ' | b'\t' => break,
+                // The backslash and what it escapes, whatever that is.
+                b'\\' => {
+                    pos += 1 + source[pos + 1..].chars().next().map_or(1, char::len_utf8);
+                    continue;
+                }
+                b'(' => depth += 1,
+                b')' if depth == 0 => break,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            pos += 1;
+        }
+        if depth != 0 || pos > limit {
+            return None;
+        }
+        &source[address_start..pos]
     };
 
-    Some(image_link_label(addr_raw))
+    pos = skip_spaces(pos);
+    if let Some(&opener @ (b'"' | b'\'' | b'(')) = bytes.get(pos) {
+        let closer = if opener == b'(' { b')' } else { opener };
+        pos = skip_spaces(find_before_limit(closer, pos + 1)? + 1);
+    }
+    if pos >= limit || bytes[pos] != b')' {
+        return None;
+    }
+    Some(unescape_ascii_punctuation(address))
+}
+
+/// `text` with the backslash before each ASCII punctuation character dropped,
+/// as Node's `ESCAPED_PUNCTUATION_PATTERN` (`/\\([!-/:-@[-`{-~])/g`) does.
+fn unescape_ascii_punctuation(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(&next) = chars
+            .peek()
+            .filter(|next| ch == '\\' && next.is_ascii_punctuation())
+        {
+            out.push(next);
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// `text` without the markers Node's lexer probe puts into a text
@@ -2376,14 +2419,8 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
     let mut next_completion = 0usize;
     let mut next_paragraph_end = 0usize;
 
-    // Node's findWithoutLexing: the line of the last opener, its code spans,
-    // and the first of them that does not end before the opener - all only
-    // move forward, as the openers do.
     let bytes = source.as_bytes();
-    let mut line_idx = 0usize;
-    let mut spans_of_line = None;
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    let mut span_idx = 0usize;
+    let mut images: Vec<usize> = Vec::new();
     let mut search_from = 0usize;
     while let Some(rel) = source[search_from..].find("![") {
         let bang = search_from + rel;
@@ -2402,10 +2439,19 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
             || completions
                 .get(next_completion)
                 .is_some_and(|&c| c < paragraph_ends[next_paragraph_end]);
-        if !is_completable {
-            continue;
+        if is_completable {
+            images.push(bang);
         }
+    }
 
+    // Node's findWithoutLexing: the line of the last opener, its code spans,
+    // and the first of them that does not end before the opener - all only
+    // move forward, as the openers do.
+    let mut line_idx = 0usize;
+    let mut spans_of_line = None;
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut span_idx = 0usize;
+    for (order, &bang) in images.iter().enumerate() {
         while lines[line_idx].1 < bang {
             line_idx += 1;
         }
@@ -2434,12 +2480,19 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
                 delete_len: 0,
                 insert: "\\".to_owned(),
             });
-            if let Some(label) = extract_empty_alt_image_label(&source, bang) {
-                edits.push(Edit {
-                    position: bang + 2,
-                    delete_len: 0,
-                    insert: label,
-                });
+            // "![](": an image with no alt text, whose link would have no
+            // text to see or click, gets its address - read on its line,
+            // before the next image - as its text.
+            if source[bang..].starts_with("![](") {
+                let end = images.get(order + 1).map_or(le, |&next| next.min(le));
+                let limit = advance_utf16(&source[..end], bang + 4, IMAGE_ADDRESS_SCAN_MAX_LENGTH);
+                if let Some(address) = read_image_address(&source, bang + 4, limit) {
+                    edits.push(Edit {
+                        position: bang + 2,
+                        delete_len: 0,
+                        insert: image_link_label(&address),
+                    });
+                }
             }
         }
     }
