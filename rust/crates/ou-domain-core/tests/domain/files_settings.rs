@@ -6,6 +6,7 @@ use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_domain_core::files_settings::RECHARGE_CANNOT_BE_PAID_MESSAGE;
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
     DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
@@ -1863,77 +1864,72 @@ async fn balance(fx: &Fixture, project: &str) -> Res<i64> {
         .sms_or_call_balance_cents)
 }
 
-/// The owner of a project, or somebody who manages its billing, adds
-/// between 20 and 1000 to its SMS and call balance, signed in themselves;
-/// a number or a numeric string is taken, for the project the request
-/// names or the one in its body.
+/// The owner of a project, or somebody who manages its billing, asks to
+/// add between 20 and 1000 to its SMS and call balance, as Node checks it.
+/// Node adds the amount only once the project's card - or its cloud
+/// marketplace - has paid it; this server cannot take that payment yet, so
+/// every recharge is refused and no balance is given away.
 #[tokio::test]
-async fn a_projects_owner_recharges_its_sms_and_call_balance() -> TestResult {
+async fn a_recharge_adds_nothing_while_the_server_cannot_take_its_payment() -> TestResult {
     let fx = Fixture::new()?;
-    let reply = fx
-        .post(RECHARGE)
-        .by_owner()
-        .json(json!({ "amount": 25 }))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "recharged": true, "amount": 25.0, "balanceInCents": 7500 })
-    );
-    let reply = fx
-        .post(RECHARGE)
-        .bearer(&fx.owner)
-        .json(json!({ "amount": " 1000 ", "projectId": PROJECT }))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "recharged": true, "amount": 1000.0, "balanceInCents": 107500 })
-    );
     grant(&fx.resolver, MEMBER, PROJECT, &["ManageProjectBilling"]);
-    let reply = fx
-        .post(RECHARGE)
-        .by_member()
-        .json(json!({ "amount": 20.5 }))
+    let typed = json!({ "_type": "ObjectID", "value": PROJECT });
+    for (call, body) in [
+        (
+            fx.post(RECHARGE).by_owner(),
+            json!({ "amount": 25, "projectId": PROJECT }),
+        ),
+        (
+            fx.post(RECHARGE).by_owner(),
+            json!({ "amount": " 1000.75 ", "projectId": typed }),
+        ),
+        (
+            fx.post(RECHARGE).by_member(),
+            json!({ "amount": { "_type": "PositiveNumber", "value": 20 }, "projectId": PROJECT }),
+        ),
+        (
+            fx.post(RECHARGE).with_api_key(),
+            json!({ "amount": "0x20", "projectId": PROJECT }),
+        ),
+    ] {
+        call.json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, RECHARGE_CANNOT_BE_PAID_MESSAGE);
+    }
+    assert_eq!(balance(&fx, PROJECT).await?, 5000);
+
+    let free = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    free.post(RECHARGE)
+        .by_owner()
+        .json(json!({ "amount": 25, "projectId": PROJECT }))
         .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "recharged": true, "amount": 20.5, "balanceInCents": 109550 })
-    );
-    let reply = fx
-        .post(RECHARGE)
-        .by_master()
-        .json(json!({ "amount": 30, "projectId": OTHER_PROJECT }))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "recharged": true, "amount": 30.0, "balanceInCents": 8000 })
-    );
-    assert_eq!(balance(&fx, PROJECT).await?, 109550);
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Billing is not enabled");
     Ok(())
 }
 
-/// A recharge is refused to anybody but a signed-in person who may manage
-/// the project's billing, for an amount that is not a number from 20 to
-/// 1000, and for a project that is not named or not there. The balance
-/// stays as it was.
+/// A recharge is refused to anybody who is not a member of the project the
+/// body names holding its owner's or billing permission - a master admin
+/// included, as Node asks the project's own permissions - for an amount
+/// that is not a number from 20 to 1000 as Node reads it (text read by
+/// `parseInt`), and for a project that is not named. The balance stays as
+/// it was.
 #[tokio::test]
 async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> TestResult {
     let fx = Fixture::new()?;
-    let fifty = json!({ "amount": 50 });
+    let fifty = json!({ "amount": 50, "projectId": PROJECT });
     for (call, status, message) in [
         (
             fx.post(RECHARGE).json(fifty.clone()),
             StatusCode::UNAUTHORIZED,
             SIGN_IN_FIRST,
-        ),
-        (
-            fx.post(RECHARGE).with_api_key().json(fifty.clone()),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "A logged-in user session is required.",
         ),
         (
             fx.post(RECHARGE)
@@ -1950,33 +1946,45 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
         (
             fx.post(RECHARGE).by_outsider().json(fifty.clone()),
             StatusCode::BAD_REQUEST,
-            NO_RECHARGE_PERMISSION,
+            "Permission for this user not found",
+        ),
+        (
+            fx.post(RECHARGE).by_master().json(fifty.clone()),
+            StatusCode::BAD_REQUEST,
+            "Permission for this user not found",
         ),
         (
             fx.post(RECHARGE)
                 .by_owner()
                 .json(json!({ "amount": 50, "projectId": OTHER_PROJECT })),
             StatusCode::BAD_REQUEST,
-            NO_RECHARGE_PERMISSION,
+            "Permission for this user not found",
         ),
         (
-            fx.post(RECHARGE).bearer(&fx.owner).json(fifty.clone()),
+            fx.post(RECHARGE).by_owner().json(json!({ "amount": 50 })),
             StatusCode::BAD_REQUEST,
             "Invalid projectId",
         ),
         (
             fx.post(RECHARGE)
                 .by_owner()
-                .json(json!({ "amount": 50, "projectId": "not-a-project" })),
+                .json(json!({ "amount": 50, "projectId": "" })),
             StatusCode::BAD_REQUEST,
             "Invalid projectId",
         ),
         (
             fx.post(RECHARGE)
-                .by_master()
-                .json(json!({ "amount": 50, "projectId": UNKNOWN_PROJECT })),
-            StatusCode::NOT_FOUND,
-            "Project not found.",
+                .by_owner()
+                .json(json!({ "amount": 50, "projectId": 7 })),
+            StatusCode::BAD_REQUEST,
+            "Permission for this user not found",
+        ),
+        (
+            fx.post(RECHARGE)
+                .by_owner()
+                .json(json!({ "amount": 50, "projectId": ["not", "an", "id"] })),
+            StatusCode::BAD_REQUEST,
+            "Invalid projectId",
         ),
         (
             fx.post(RECHARGE).by_owner().raw(b"[50]"),
@@ -1986,18 +1994,36 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
     ] {
         call.send().await?.assert_error(status, message);
     }
+    // A master admin is held to what the project gave them.
+    grant(&fx.resolver, MASTER, PROJECT, &["ProjectMember"]);
+    fx.post(RECHARGE)
+        .by_master()
+        .json(fifty.clone())
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, NO_RECHARGE_PERMISSION);
     for (amount, message) in [
         (json!(null), "Invalid amount"),
         (json!("fifty"), "Invalid amount"),
+        (json!(" "), "Invalid amount"),
+        (json!("-"), "Invalid amount"),
+        (json!("0x"), "Invalid amount"),
         (json!(true), "Invalid amount"),
         (json!(0), "Invalid amount"),
-        (json!(-25), "Invalid amount"),
+        (json!("-0"), "Invalid amount"),
+        (
+            json!({ "_type": "Nonsense", "value": 50 }),
+            "Invalid amount",
+        ),
+        (json!({ "_type": "Port", "value": 50 }), "Invalid amount"),
+        (json!(-25), "Amount cannot be less than 20"),
+        (json!("+19.99"), "Amount cannot be less than 20"),
         (json!(1000.01), "Amount cannot be greater than 1000"),
-        (json!("19.99"), "Amount cannot be less than 20"),
+        (json!("0X3E9"), "Amount cannot be greater than 1000"),
     ] {
         fx.post(RECHARGE)
             .by_owner()
-            .json(json!({ "amount": amount }))
+            .json(json!({ "amount": amount, "projectId": PROJECT }))
             .send()
             .await?
             .assert_error(StatusCode::BAD_REQUEST, message);

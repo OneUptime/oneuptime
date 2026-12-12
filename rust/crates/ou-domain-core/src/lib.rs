@@ -459,15 +459,24 @@ pub(crate) fn assert_credential_can_write(props: &InteractionProps) -> Result<()
 }
 
 /// Checks whether the caller holds any of `allowed_permissions` in `project_id`,
-/// strictly honoring team `BLOCK` rows (`is_block_permission = true`).
+/// strictly honoring team `BLOCK` rows (`is_block_permission = true`); a
+/// master admin holds them all (Node's `assertPermittedInProject`).
 pub(crate) fn holds_any_project_permission(
     props: &InteractionProps,
     project_id: &str,
     allowed_permissions: &[&str],
 ) -> bool {
-    if props.is_root || props.is_master_admin {
-        return true;
-    }
+    props.is_root || props.is_master_admin || holds_any_of(props, project_id, allowed_permissions)
+}
+
+/// Whether the caller themself holds any of `allowed_permissions` in
+/// `project_id` (Node's `CallerPermission.holdsAnyOf`): what the project
+/// gave them, a master admin's included, honoring team `BLOCK` rows.
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    allowed_permissions: &[&str],
+) -> bool {
     let Some(access) = props.tenant_access(project_id) else {
         return false;
     };

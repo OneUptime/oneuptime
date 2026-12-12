@@ -12,7 +12,7 @@ use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_project_permission,
+    assert_tenant_scoped, authenticate, generate_random_secret_uuid, holds_any_of,
     is_project_member, master_api_key_hash, no_cache_json, no_store_json, parse_json_object,
     parse_uuid, secret_hint, DomainError,
 };
@@ -25,7 +25,7 @@ use axum::{Json, Router};
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_db_pg::InteractionProps;
 use ou_http_kit::verify_sha256_signature;
-use ou_wire::HEADER_TENANT_ID;
+use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1345,6 +1345,12 @@ async fn handle_option_usage(
 // NotificationAPI (Recharge bounds 20..=1000 & Auto-Recharge State)
 // ============================================================================
 
+/// A project's owner, or whoever manages its billing, recharges its SMS
+/// and call balance (Node's `POST /notification/recharge`), checked as Node
+/// checks it. Node then charges the project's card - or the cloud
+/// marketplace that bills it - and only once paid adds the amount
+/// (`NotificationService.chargeAndCredit`). This server cannot take that
+/// payment yet, so it adds nothing: a balance is never given away.
 async fn notification_recharge(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1353,17 +1359,14 @@ async fn notification_recharge(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_authenticated_user(&props)?;
+    assert_credentials_present(&props)?;
     assert_credential_can_write(&props)?;
 
-    let amount = match payload.get("amount") {
-        Some(Value::Number(n)) => n.as_f64(),
-        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-    .filter(|a| a.is_finite() && *a > 0.0)
-    .ok_or_else(|| DomainError::BadData("Invalid amount".to_string()))?;
-
+    let amount = payload
+        .get("amount")
+        .and_then(recharge_amount)
+        .filter(|amount| *amount != 0.0 && !amount.is_nan())
+        .ok_or_else(|| DomainError::BadData("Invalid amount".to_string()))?;
     if amount > 1000.0 {
         return Err(DomainError::BadData(
             "Amount cannot be greater than 1000".to_string(),
@@ -1375,14 +1378,17 @@ async fn notification_recharge(
         ));
     }
 
-    let project_id_raw = payload
+    let project_id = payload
         .get("projectId")
-        .and_then(Value::as_str)
-        .or(props.tenant_id.as_deref())
+        .and_then(wire_text)
+        .filter(|id| !id.is_empty())
         .ok_or_else(|| DomainError::BadData("Invalid projectId".to_string()))?;
-    let project_id = parse_uuid(project_id_raw, "Invalid projectId")?;
-
-    if !holds_any_project_permission(
+    if props.tenant_access(&project_id).is_none() {
+        return Err(DomainError::BadData(
+            "Permission for this user not found".to_string(),
+        ));
+    }
+    if !holds_any_of(
         &props,
         &project_id,
         &["ProjectOwner", "ManageProjectBilling"],
@@ -1392,20 +1398,62 @@ async fn notification_recharge(
                 .to_string(),
         ));
     }
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData("Billing is not enabled".to_string()));
+    }
+    Err(DomainError::BadData(
+        RECHARGE_CANNOT_BE_PAID_MESSAGE.to_string(),
+    ))
+}
 
-    let mut project = state
-        .store
-        .get_project(&project_id)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
-    let cents = (amount * 100.0).round() as i64;
-    project.sms_or_call_balance_cents = project.sms_or_call_balance_cents.saturating_add(cents);
-    state.store.upsert_project(project.clone()).await?;
-    Ok(Json(json!({
-        "recharged": true,
-        "amount": amount,
-        "balanceInCents": project.sms_or_call_balance_cents,
-    })))
+/// What a recharge answers while this server cannot take its payment.
+pub const RECHARGE_CANNOT_BE_PAID_MESSAGE: &str = "This server cannot take the payment for a recharge yet, so no balance was added and nothing was charged.";
+
+/// The amount a recharge asks for, read as Node reads `amount`
+/// (`JSONFunctions.deserializeValue`): a number, a `PositiveNumber`, or text
+/// read as JavaScript's `parseInt` reads it; anything else is no amount.
+fn recharge_amount(value: &Value) -> Option<f64> {
+    match deserialize_value(value, false).ok()? {
+        WireValue::Number(number) => number.as_f64(),
+        WireValue::TaggedNumber {
+            object_type: ObjectType::PositiveNumber,
+            value,
+        } => Some(value as f64),
+        WireValue::String(text) => Some(parse_int(&text)),
+        _ => None,
+    }
+}
+
+/// JavaScript's `parseInt(text)`: the integer `text` begins with, after
+/// white space and a sign, in hexadecimal after `0x`; NaN when there is none.
+fn parse_int(text: &str) -> f64 {
+    let text = text.trim_start();
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (radix, digits) = match text.get(..2) {
+        Some("0x" | "0X") => (16, &text[2..]),
+        _ => (10, text),
+    };
+    let leading: Vec<u32> = digits.chars().map_while(|c| c.to_digit(radix)).collect();
+    if leading.is_empty() {
+        return f64::NAN;
+    }
+    sign * leading.into_iter().fold(0.0, |total, digit| {
+        total * f64::from(radix) + f64::from(digit)
+    })
+}
+
+/// A JSON value's text as Node's `toString()` of what
+/// `JSONFunctions.deserializeValue` makes of it: a string, a tagged value's
+/// own text (an `ObjectID`'s, say), or a number's digits.
+fn wire_text(value: &Value) -> Option<String> {
+    match deserialize_value(value, false).ok()? {
+        WireValue::String(text) | WireValue::TaggedString { value: text, .. } => Some(text),
+        WireValue::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
 }
 
 /// What Auto Recharge of the project's SMS and call balance would do now
