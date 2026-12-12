@@ -35,6 +35,23 @@ pub const COOKIE_USER_TOKEN: &str = "user-token";
 /// Audit label recorded for instance-wide Master API Key calls.
 pub const MASTER_API_KEY_AUDIT_NAME: &str = "Master API Key";
 
+/// `ExceptionMessages.UserBlocked`.
+const USER_BLOCKED_MESSAGE: &str =
+    "Your account has been blocked. Please contact your administrator.";
+/// `ExceptionMessages.ProjectBlocked`: the dashboard tells a blocked project's `403` from any
+/// other by this message, and shows the project's notice instead of the Forbidden page.
+const PROJECT_BLOCKED_MESSAGE: &str =
+    "This project has been blocked. Please contact your administrator.";
+/// `SsoAuthorizationException`'s message: the dashboard offers the SSO sign-in by it.
+const SSO_REQUIRED_MESSAGE: &str = "SSO Authorization Required";
+/// `TenantNotFoundException` as `UserMiddleware` raises it for a project that does not exist.
+const TENANT_NOT_FOUND_MESSAGE: &str = "Invalid tenantId";
+/// `MultiTenantQuery.WITH_PROJECT_MESSAGE`.
+const WITH_PROJECT_MESSAGE: &str = "A request is made in one project, or across all of your projects with the 'is-multi-tenant-query' header - not both. Please leave out the header to work in the project this request names, or the project ID to read across your projects.";
+/// What `UserMiddleware` answers for every access token it cannot use, whatever the reason.
+const INVALID_ACCESS_TOKEN_MESSAGE: &str =
+    "AccessToken is invalid or expired. Please refresh your token.";
+
 /// Extracted HTTP request metadata fed into `authenticate_request`.
 #[derive(Debug, Clone, Default)]
 pub struct AuthRequestInput {
@@ -273,6 +290,29 @@ fn extract_request_id(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+fn user_blocked() -> DbError {
+    DbError::NotAuthenticated(USER_BLOCKED_MESSAGE.to_string())
+}
+
+fn project_blocked() -> DbError {
+    DbError::Forbidden(PROJECT_BLOCKED_MESSAGE.to_string())
+}
+
+fn tenant_not_found() -> DbError {
+    DbError::TenantNotFound(TENANT_NOT_FOUND_MESSAGE.to_string())
+}
+
+/// Node answers every access token it cannot use alike (`401`, one message), whatever the
+/// resolver found wrong with it; a lookup that failed is still answered as itself.
+fn invalid_access_token(err: DbError) -> DbError {
+    match err {
+        DbError::NotAuthenticated(_) => {
+            DbError::NotAuthenticated(INVALID_ACCESS_TOKEN_MESSAGE.to_string())
+        }
+        other => other,
+    }
+}
+
 /// Full authentication & tenant-resolution pipeline executing exact OneUptime middleware precedence.
 pub async fn authenticate_request(
     resolver: &dyn AuthResolver,
@@ -301,9 +341,7 @@ async fn authenticate(
     let raw_tenant = extract_project_id_raw(input);
     let multi_tenant = is_multi_tenant_header(&input.headers);
     if raw_tenant.is_some() && multi_tenant {
-        return Err(DbError::BadData(
-            "Cannot specify both a tenant/project ID and is-multi-tenant-query.".to_string(),
-        ));
+        return Err(DbError::BadData(WITH_PROJECT_MESSAGE.to_string()));
     }
     let validated_tenant = match raw_tenant {
         Some(raw) => Some(validate_uuid(&raw)?.to_string()),
@@ -345,16 +383,14 @@ async fn authenticate_mcp_delegation(
     })?;
     let claims = resolver.verify_mcp_delegation(raw_token).await?;
     if resolver.is_user_blocked(&claims.user_id).await? {
-        return Err(DbError::NotAuthenticated(
-            "User account is blocked.".to_string(),
-        ));
+        return Err(user_blocked());
     }
     let project = resolver
         .get_project(&claims.project_id)
         .await?
         .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
     if project.is_blocked {
-        return Err(DbError::Forbidden("This project is blocked.".to_string()));
+        return Err(project_blocked());
     }
 
     let Some(tenant_perms) = resolver
@@ -428,7 +464,7 @@ async fn authenticate_api_key(
                 .await?
                 .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
             if project.is_blocked {
-                return Err(DbError::Forbidden("This project is blocked.".to_string()));
+                return Err(project_blocked());
             }
             let mut props =
                 InteractionProps::for_api_key(&project_id, &api_key_id, Some(api_key_name));
@@ -456,9 +492,9 @@ async fn authenticate_anonymous(
         let project = resolver
             .get_project(&tid)
             .await?
-            .ok_or_else(|| DbError::TenantNotFound("Tenant not found.".to_string()))?;
+            .ok_or_else(tenant_not_found)?;
         if project.is_blocked {
-            return Err(DbError::Forbidden("This project is blocked.".to_string()));
+            return Err(project_blocked());
         }
         props.tenant_id = Some(tid);
         props.current_plan = project.current_plan;
@@ -475,11 +511,12 @@ async fn authenticate_session(
     validated_tenant: Option<String>,
     multi_tenant: bool,
 ) -> Result<InteractionProps, DbError> {
-    let session = resolver.resolve_user_session(token).await?;
+    let session = resolver
+        .resolve_user_session(token)
+        .await
+        .map_err(invalid_access_token)?;
     if resolver.is_user_blocked(&session.user_id).await? {
-        return Err(DbError::NotAuthenticated(
-            "User account is blocked.".to_string(),
-        ));
+        return Err(user_blocked());
     }
 
     let mut props = if session.is_master_admin {
@@ -497,18 +534,16 @@ async fn authenticate_session(
         let project = resolver
             .get_project(tid)
             .await?
-            .ok_or_else(|| DbError::TenantNotFound("Tenant not found.".to_string()))?;
+            .ok_or_else(tenant_not_found)?;
         if project.is_blocked && !session.is_master_admin {
-            return Err(DbError::Forbidden("This project is blocked.".to_string()));
+            return Err(project_blocked());
         }
         if project.requires_sso && !session.is_master_admin {
             let sso = resolver
                 .check_project_sso(&session.user_id, tid, &input.headers)
                 .await?;
             if sso == SsoCheckStatus::Awaited {
-                return Err(DbError::SsoRequired(
-                    "SSO sign-in is required to access this project.".to_string(),
-                ));
+                return Err(DbError::SsoRequired(SSO_REQUIRED_MESSAGE.to_string()));
             }
         }
         props.tenant_id = Some(tid.clone());
@@ -595,6 +630,7 @@ struct InMemoryAuthState {
     projects: HashMap<String, ProjectAuthState>,
     blocked_users: HashSet<String>,
     revoked_sessions: HashSet<String>,
+    session_lookup_failure: Option<String>,
     sso_satisfied: HashSet<(String, String)>,
     global_perms: HashMap<String, UserGlobalAccessPermission>,
     tenant_perms: HashMap<(String, String), UserTenantAccessPermission>,
@@ -693,6 +729,11 @@ impl InMemoryAuthResolver {
             .insert(session_id.into().to_ascii_lowercase());
     }
 
+    /// Makes every session lookup fail as an unreachable session store does (`None` mends it).
+    pub fn fail_session_lookups(&self, message: Option<String>) {
+        self.state.write().session_lookup_failure = message;
+    }
+
     /// Marks `(user_id, project_id)` as having satisfied SSO.
     pub fn mark_sso_satisfied(&self, user_id: impl Into<String>, project_id: impl Into<String>) {
         self.state.write().sso_satisfied.insert((
@@ -768,6 +809,9 @@ impl AuthResolver for InMemoryAuthResolver {
 
     async fn resolve_user_session(&self, raw_token: &str) -> Result<UserSessionClaims, DbError> {
         let s = self.state.read();
+        if let Some(message) = &s.session_lookup_failure {
+            return Err(DbError::Database(message.clone()));
+        }
         let claims: UserSessionClaims =
             verify_hs256_jwt(raw_token.trim(), &s.jwt_secret).map_err(|_| {
                 DbError::NotAuthenticated("Invalid or expired access token.".to_string())
@@ -1504,6 +1548,205 @@ mod tests {
             401
         );
 
+        Ok(())
+    }
+
+    /// Signs a live session for `user_id` with `resolver`'s secret.
+    fn bearer(
+        resolver: &InMemoryAuthResolver,
+        user_id: &str,
+        is_master_admin: bool,
+    ) -> Result<HeaderValue, Box<dyn std::error::Error>> {
+        let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.into(),
+            session_id: Some(format!("session-of-{user_id}")),
+            is_master_admin,
+            exp: Some(chrono::Utc::now().timestamp() + 3600),
+        })?;
+        Ok(HeaderValue::from_str(&format!("Bearer {jwt}"))?)
+    }
+
+    /// A request carrying `headers`.
+    fn request(headers: &[(&'static str, HeaderValue)]) -> AuthRequestInput {
+        let mut input = AuthRequestInput::default();
+        for (name, value) in headers {
+            input.headers.append(*name, value.clone());
+        }
+        input
+    }
+
+    /// What `authenticate_request` refuses `input` with: its status and message.
+    async fn refusal(
+        resolver: &InMemoryAuthResolver,
+        input: &AuthRequestInput,
+    ) -> Result<(u16, String), Box<dyn std::error::Error>> {
+        let err = authenticate_request(resolver, input)
+            .await
+            .err()
+            .ok_or("the request was let in")?;
+        Ok((err.http_status(), err.to_string()))
+    }
+
+    #[tokio::test]
+    async fn refusals_carry_the_messages_node_sends() -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let p1 = HeaderValue::from_static(P1);
+        let p2 = HeaderValue::from_static(P2);
+
+        // A project the person must sign in to with SSO: the dashboard offers the SSO sign-in
+        // only on this exact message.
+        let member = bearer(&resolver, U1, false)?;
+        let sso = refusal(
+            &resolver,
+            &request(&[
+                ("authorization", member.clone()),
+                (HEADER_TENANT_ID, p2.clone()),
+            ]),
+        )
+        .await?;
+        assert_eq!(sso, (406, "SSO Authorization Required".to_string()));
+
+        // A project that does not exist.
+        let unknown = refusal(
+            &resolver,
+            &request(&[
+                ("authorization", member.clone()),
+                (
+                    HEADER_TENANT_ID,
+                    HeaderValue::from_static("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+                ),
+            ]),
+        )
+        .await?;
+        assert_eq!(unknown, (405, "Invalid tenantId".to_string()));
+
+        // One project, or all of them: never both.
+        let both = refusal(
+            &resolver,
+            &request(&[
+                (HEADER_TENANT_ID, p1.clone()),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+            ]),
+        )
+        .await?;
+        assert_eq!(both, (400, WITH_PROJECT_MESSAGE.to_string()));
+        assert!(both
+            .1
+            .starts_with("A request is made in one project, or across all"));
+
+        // Every token that cannot be used answers alike, whatever was wrong with it.
+        let expired = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: Some(1),
+        })?;
+        let revoked = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: Some("signed-out-session".into()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        resolver.revoke_session("signed-out-session");
+        for token in [
+            "Bearer not.a.jwt".to_string(),
+            format!("Bearer {expired}"),
+            format!("Bearer {revoked}"),
+        ] {
+            let refused = refusal(
+                &resolver,
+                &request(&[("authorization", HeaderValue::from_str(&token)?)]),
+            )
+            .await?;
+            assert_eq!(
+                refused,
+                (
+                    401,
+                    "AccessToken is invalid or expired. Please refresh your token.".to_string()
+                )
+            );
+        }
+
+        // A session store that cannot be read is not an invalid token: it fails as itself.
+        resolver.fail_session_lookups(Some("the session store is down".into()));
+        let down = refusal(
+            &resolver,
+            &request(&[("authorization", bearer(&resolver, U1, false)?)]),
+        )
+        .await?;
+        assert_eq!(down, (500, "the session store is down".to_string()));
+        resolver.fail_session_lookups(None);
+
+        // A blocked person, by session and by MCP client.
+        let blocked_user = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        resolver.block_user(blocked_user);
+        resolver.add_mcp_token(
+            "mcp-of-blocked-user",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: blocked_user.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let user_blocked_message =
+            "Your account has been blocked. Please contact your administrator.".to_string();
+        let by_session = refusal(
+            &resolver,
+            &request(&[("authorization", bearer(&resolver, blocked_user, false)?)]),
+        )
+        .await?;
+        assert_eq!(by_session, (401, user_blocked_message.clone()));
+        let by_mcp = refusal(
+            &resolver,
+            &request(&[(
+                HEADER_MCP_DELEGATION,
+                HeaderValue::from_static("mcp-of-blocked-user"),
+            )]),
+        )
+        .await?;
+        assert_eq!(by_mcp, (401, user_blocked_message));
+
+        // A blocked project, by session, API key, MCP client and anonymously: the dashboard
+        // shows the project's notice, not the Forbidden page, only on this exact message.
+        resolver.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: true,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.add_mcp_token(
+            "mcp-of-member",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777778".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: U1.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let project_blocked = (
+            403,
+            "This project has been blocked. Please contact your administrator.".to_string(),
+        );
+        for input in [
+            request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                (HEADER_TENANT_ID, p1.clone()),
+            ]),
+            request(&[(HEADER_API_KEY, HeaderValue::from_static(K1))]),
+            request(&[(
+                HEADER_MCP_DELEGATION,
+                HeaderValue::from_static("mcp-of-member"),
+            )]),
+            request(&[(HEADER_TENANT_ID, p1.clone())]),
+        ] {
+            assert_eq!(refusal(&resolver, &input).await?, project_blocked);
+        }
         Ok(())
     }
 }
