@@ -459,7 +459,10 @@ describe("PUT an incident's postmortem", () => {
 
     expect(postmortemNotificationsQueued()).toEqual([]);
     expect(postmortemFeedItems()).toHaveLength(1);
-    expect(postmortemFeedItems()[0]).toContain("add a canary stage");
+    expect(postmortemFeedItems()[0]).toContain("Postmortem Note updated");
+    // A link to the postmortem, never the postmortem itself (#13704).
+    expect(postmortemFeedItems()[0]).toContain("[View postmortem](");
+    expect(postmortemFeedItems()[0]).not.toContain("add a canary stage");
   });
 
   test("taking it off the status page tells nobody, and publishing it again tells them again", async () => {

@@ -46,9 +46,13 @@ import { describe, expect, test } from "@jest/globals";
  *     filter gets with no metricAlias) would wait for every point to cross;
  *   - a window entirely below the threshold meets Healthy, which recovers;
  *   - an empty window - the sweep posts nothing for zero usage, or when it
- *     cannot read the counters - meets NEITHER, which is how an open alert
- *     resolves after midnight when nothing more is uploaded, rather than
- *     staying open on stale data.
+ *     cannot read the counters - never breaches, and meets Healthy, which
+ *     counts it as 0% (Treat As Zero, #13785). After midnight, when nothing
+ *     more is uploaded, that is what resolves the open alert AND brings the
+ *     monitor back to its default status. Meeting neither would resolve the
+ *     alert but keep the monitor on the status the breach gave it, until an
+ *     upload writes a reading again (#13804; what MonitorResource does with
+ *     each is MonitorResourceSessionReplayBudgetReset.test.ts).
  */
 
 const DAILY_NEARLY_SPENT: string =
@@ -284,20 +288,21 @@ describe("session replay budget templates, through the real criteria evaluation"
 
     /*
      * No point in the window: zero usage (the sweep writes nothing at 0), or
-     * counters the sweep could not read. Neither criteria is met - never a
-     * breach from missing data, and not Healthy either.
+     * counters the sweep could not read. Never a breach from missing data;
+     * Healthy counts it as 0%, so the monitor comes back after midnight
+     * without waiting for the day's first upload.
      */
-    test("[] meets neither criteria", async () => {
+    test("[] never breaches, and meets Healthy as 0%", async () => {
       for (const templateId of [DAILY_NEARLY_SPENT, DAILY_SPENT]) {
         const evaluation: Evaluation = await evaluateTemplate(templateId, []);
 
-        expect(outcomeOf(evaluation)).toBe("neither");
-        expect(evaluation.response.rootCause).toBeNull();
+        expect(outcomeOf(evaluation)).toBe("healthy");
+        expect(evaluation.response.rootCause).toContain("Healthy");
         expect(criteriaResultFor(evaluation, evaluation.breach)?.met).toBe(
           false,
         );
         expect(criteriaResultFor(evaluation, evaluation.healthy)?.met).toBe(
-          false,
+          true,
         );
       }
     });
@@ -326,7 +331,7 @@ describe("session replay budget templates, through the real criteria evaluation"
       },
       { samples: [0], outcome: "healthy" },
       { samples: [5], outcome: "healthy" },
-      { samples: [], outcome: "neither" },
+      { samples: [], outcome: "healthy" },
     ] as Array<{ samples: Array<number>; outcome: Outcome }>)(
       "$samples -> $outcome",
       async (testCase: { samples: Array<number>; outcome: Outcome }) => {
@@ -366,11 +371,12 @@ describe("session replay budget templates, through the real criteria evaluation"
   });
 
   /*
-   * Missing data is never a breach. The templates leave the no-data policy
-   * unset, which the evaluator reads as Ignore - the setting the docs tell
-   * anyone building their own budget monitor to keep.
+   * Missing data is never a breach: the breach criteria leaves the no-data
+   * policy unset, which the evaluator reads as Ignore. Healthy, which only
+   * brings the monitor back, treats it as zero. The docs tell anyone
+   * building their own budget monitor to do the same.
    */
-  test("leaves the no-data policy at Ignore on both criteria", () => {
+  test("ignores missing data on the breach criteria, and counts it as 0% on Healthy", () => {
     for (const templateId of [
       DAILY_NEARLY_SPENT,
       DAILY_SPENT,
@@ -384,16 +390,19 @@ describe("session replay budget templates, through the real criteria evaluation"
       // The breach and Healthy criteria, each with its options written.
       expect(instances).toHaveLength(2);
 
+      const [breach, healthy]: Array<MonitorCriteriaInstance> = instances;
+
       for (const instance of instances) {
         expect(instance.data?.filters[0]?.metricMonitorOptions).toBeDefined();
-
-        const policy: NoDataPolicy | undefined =
-          instance.data?.filters[0]?.metricMonitorOptions?.onNoDataPolicy;
-
-        expect(policy === undefined || policy === NoDataPolicy.Ignore).toBe(
-          true,
-        );
       }
+
+      expect(
+        breach!.data?.filters[0]?.metricMonitorOptions?.onNoDataPolicy ||
+          NoDataPolicy.Ignore,
+      ).toBe(NoDataPolicy.Ignore);
+      expect(
+        healthy!.data?.filters[0]?.metricMonitorOptions?.onNoDataPolicy,
+      ).toBe(NoDataPolicy.TreatAsZero);
     }
   });
 
@@ -416,7 +425,7 @@ describe("session replay budget templates, through the real criteria evaluation"
       "healthy",
     );
     expect(outcomeOf(await evaluate({ step: restored, samples: [] }))).toBe(
-      "neither",
+      "healthy",
     );
   });
 });

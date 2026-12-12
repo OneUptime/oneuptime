@@ -123,6 +123,14 @@ npm run update
 
 在 AWS Marketplace、Microsoft Marketplace 或 Google Cloud Marketplace 上购买的 OneUptime Enterprise 无需许可证密钥：市场订阅即是许可证，并按小时为每位用户计费。请参阅[云市场](/docs/installation/cloud-marketplaces)。
 
+### 您的许可证页面
+
+OneUptime 签发您的许可证时，会通过电子邮件向许可证的每位联系人发送一个指向许可证页面的链接。在该页面上，您可以查看许可证、其用户以及使用它的安装，复制或下载许可证密钥，创建离线许可证令牌，并按步骤应用许可证。
+
+每个链接只供收件人本人使用，有效期为 14 天。要获取新链接，请打开 [oneuptime.com/accounts/enterprise-license](https://oneuptime.com/accounts/enterprise-license) 并输入您的电子邮件地址：链接只会发送给许可证的联系人。要添加或移除联系人，请写信至 [sales@oneuptime.com](mailto:sales@oneuptime.com)。
+
+在许可证过期之前，OneUptime 会通过电子邮件通知其联系人以及与它同步的安装的主管理员：提前数周，然后在过期前 14 天、7 天和 1 天。如果许可证过期，他们会在当天、宽限期结束前一周以及宽限期结束时收到通知。每条提醒只发送一次。当您的安装的用户数超过许可证允许的数量时（每周最多一次），以及许可证续订时，他们也会收到通知：在线激活的安装会自动获取续订，与网络隔离的安装则需要新的离线许可证令牌。
+
 ### 在线激活（许可证密钥）
 
 :::steps
@@ -140,7 +148,7 @@ npm run update
 
 :::steps
 1. 以主管理员身份登录，打开 **Admin Dashboard > 设置 > 许可证**，切换到离线激活并记下 **实例 ID**。
-2. 向 OneUptime（[sales@oneuptime.com](mailto:sales@oneuptime.com)）申请该实例 ID 的离线许可证令牌。
+2. 在[您的许可证页面](#您的许可证页面)上为该实例 ID 创建离线许可证令牌，或向 OneUptime（[sales@oneuptime.com](mailto:sales@oneuptime.com)）申请。
 3. 将令牌粘贴到令牌字段中并激活。
 :::
 

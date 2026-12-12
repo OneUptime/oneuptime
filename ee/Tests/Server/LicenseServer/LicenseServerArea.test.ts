@@ -39,9 +39,11 @@ import {
  *   billing off   no routers, no cron jobs, the signing key is never parsed
  *                 (and is removed from the environment if it leaked there);
  *   billing on    the license API with its CRUD, the EnterpriseLicenseInstance
- *                 CRUD and the offline-token route - routes only, rate limits
- *                 on the anonymous ones - both license crons, and a signing
- *                 mode chosen at init.
+ *                 CRUD, the offline-token route, the customer's license page,
+ *                 the master admins' customer access routes and the read of
+ *                 what the customer was sent (#13779) - routes only, rate
+ *                 limits on the anonymous ones - the three license crons, and
+ *                 a signing mode chosen at init.
  *
  * Billing is read when each hook is CALLED, so one loaded module is flipped
  * between the two within a test. RunCron is captured, so job registration
@@ -235,12 +237,22 @@ describe("LicenseServer area", () => {
       setTestBillingEnabled(true);
     });
 
-    test("contributes three routers: the license API, the instance CRUD, the offline-token route", () => {
+    test("contributes six routers: the license API, the instance CRUD, the offline-token route, the license page, customer access and the customer activity read", () => {
       const routers: Array<ExpressRouter> = getApiRouters();
 
-      expect(routers).toHaveLength(3);
+      expect(routers).toHaveLength(6);
 
-      const [licenseApi, instanceCrud, offlineToken] = routers as [
+      const [
+        licenseApi,
+        instanceCrud,
+        offlineToken,
+        licensePage,
+        customerAccess,
+        customerActivity,
+      ] = routers as [
+        ExpressRouter,
+        ExpressRouter,
+        ExpressRouter,
         ExpressRouter,
         ExpressRouter,
         ExpressRouter,
@@ -277,6 +289,77 @@ describe("LicenseServer area", () => {
       ).toEqual([
         "POST /enterprise-license/:enterpriseLicenseId/offline-token",
       ]);
+      expect(
+        routesOf(licensePage).map((route: RouteSummary): string => {
+          return `${route.method} ${route.path}`;
+        }),
+      ).toEqual([
+        "POST /enterprise-license-page/details",
+        "POST /enterprise-license-page/license-key",
+        "POST /enterprise-license-page/offline-token",
+        "POST /enterprise-license-page/request-link",
+      ]);
+      expect(
+        routesOf(customerAccess).map((route: RouteSummary): string => {
+          return `${route.method} ${route.path}`;
+        }),
+      ).toEqual([
+        "POST /enterprise-license/:enterpriseLicenseId/send-license-email",
+        "POST /enterprise-license/:enterpriseLicenseId/revoke-page-links",
+      ]);
+      expect(
+        routesOf(customerActivity).map((route: RouteSummary): string => {
+          return `${route.method} ${route.path}`;
+        }),
+      ).toEqual(
+        expect.arrayContaining(["POST /enterprise-license-activity/get-list"]),
+      );
+    });
+
+    // A link's token: what lets anybody in, so nothing reads it but the page.
+    test("serves the license page's links through no CRUD route", () => {
+      for (const router of getApiRouters()) {
+        for (const route of routesOf(router)) {
+          expect(route.path).not.toContain("enterprise-license-access-link");
+        }
+      }
+    });
+
+    test("limits each of the license page's token routes per token and address before anything else runs, with no sign-in", () => {
+      for (const path of [
+        "/enterprise-license-page/details",
+        "/enterprise-license-page/license-key",
+        "/enterprise-license-page/offline-token",
+      ]) {
+        const route: RouteSummary | undefined = findRoute(
+          getApiRouters(),
+          "POST",
+          path,
+        );
+
+        expect({ path, handlers: route?.handlers.length }).toEqual({
+          path,
+          handlers: 2,
+        });
+        expect(route?.handlers[0]).toBe(
+          LicenseServerRateLimit.getMiddleware(
+            LicenseServerRateLimitBucket.LicensePage,
+          ),
+        );
+      }
+    });
+
+    test("keeps sending the license email and revoking the page's links behind the master admin check", () => {
+      const routers: Array<ExpressRouter> = getApiRouters();
+
+      for (const path of [
+        "/enterprise-license/:enterpriseLicenseId/send-license-email",
+        "/enterprise-license/:enterpriseLicenseId/revoke-page-links",
+      ]) {
+        expect(findRoute(routers, "POST", path)?.handlers[0]).toBe(
+          MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware,
+        );
+      }
     });
 
     test("every router holds routes only - no router.use() layer that could shadow core routes", () => {
@@ -358,7 +441,7 @@ describe("LicenseServer area", () => {
       ).toBeDefined();
     });
 
-    test("registers both license crons, whose names the loader reserves placeholders for", async () => {
+    test("registers the three license crons, whose names the loader reserves placeholders for", async () => {
       await LicenseServerArea.registerWorkerJobs?.();
 
       expect([...mockRegisteredJobNames].sort()).toEqual(
@@ -366,6 +449,7 @@ describe("LicenseServer area", () => {
       );
       expect([...LICENSE_SERVER_JOB_NAMES].sort()).toEqual([
         "EnterpriseLicense:ReconcileInstanceUsage",
+        "EnterpriseLicense:SendCustomerLicenseEmails",
         "EnterpriseLicense:SendLicenseNotificationEmails",
       ]);
 
@@ -415,7 +499,7 @@ describe("LicenseServer area", () => {
     expect(getApiRouters()).toHaveLength(0);
 
     setTestBillingEnabled(true);
-    expect(getApiRouters()).toHaveLength(3);
+    expect(getApiRouters()).toHaveLength(6);
 
     setTestBillingEnabled(false);
     expect(getApiRouters()).toHaveLength(0);

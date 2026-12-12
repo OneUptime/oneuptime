@@ -41,6 +41,8 @@ flowchart TB
 
 Klikk i etteranalysen, under faktaene, og skriv. Merk ord for å formatere dem: en meny over dem, eller under dem på en berøringsskjerm, tilbyr **Fet**, **Kursiv**, **Gjennomstreket**, **Kode** og **Lenke**. Overskrifter, lister, oppgavelister, tabeller og sitater er blokker. Skriv `/` for å legge til en blokk: **Hendelsestidslinje** setter inn hendelsens tilstandsendringer og notater som en tabell, eldste først, og **Seksjoner for etteranalyse** seksjonene en etteranalyse svarer på, fra sammendraget til lærdommene, hver med en linje som sier hva som hører hjemme der. Så lenge etteranalysen er tom, tilbyr **Begynn med**, under den, det samme, og i tillegg en mal eller et utkast fra OneUptime AI: se [Start fra en mal eller et KI-utkast](#start-fra-en-mal-eller-et-ki-utkast).
 
+Klikk på en lenke for å følge den: et kort under den viser hvor den fører, og et klikk på adressen åpner den i en ny fane. Ved siden av adressen endrer **Rediger lenke** hvor den fører, og **Fjern lenke** lar ordene stå igjen som vanlig tekst. Ctrl+klikk (⌘+klikk på en Mac) eller et klikk med midtre museknapp åpner en lenke med en gang, det samme gjør Alt+Enter (⌥↵ på en Mac) med markøren i lenken. Alle som bare kan lese etteranalysen, åpner en lenke med et klikk.
+
 ### Skriv den sammen
 
 Alle som har etteranalysen åpen, kan skrive den samtidig: hver endring vises for de andre mens den skrives, med markøren og navnet til den som skriver. Kortets overskrift viser hvem andre som har den åpen, og om endringene dine er tatt vare på: **Lagrer…**, deretter **Lagret**.
@@ -52,7 +54,7 @@ Skjermbilder, rapporter og tidslinjer hører hjemme på kortet **Publisering**, 
 
 Det finnes ingen Lagre-knapp: hver endring tas vare på mens den skrives. Hendelsens etteranalysenotat oppdateres tre sekunder etter at skrivingen stopper opp, og minst hvert 20. sekund mens den pågår, slik at statussiden, OneUptime AI og API-et leser det teamet ditt skrev. De første ordene flytter etteranalysens status fra **Ikke startet** til **Utkast**: se [Slik flytter en etteranalyse seg](#slik-flytter-en-etteranalyse-seg).
 
-En redigeringsøkt avsluttes når ingen har redigert etteranalysen på to minutter. En økt som endret den, registreres én gang i hendelsens feed, med etteranalysen slik den lyder da, og postes i hendelsens Slack- eller Microsoft Teams-kanal hvis den har en. Den tas også vare på som en versjon: se [Versjonshistorikk](#versjonshistorikk). Så lenge etteranalysen ikke er publisert, får ingen abonnent på statussiden høre om den.
+En redigeringsøkt avsluttes når ingen har redigert etteranalysen på to minutter. En økt som endret den, registreres én gang i hendelsens feed, med etteranalysen slik den lyder da, og postes i hendelsens Slack- eller Microsoft Teams-kanal hvis den har en. Den tas også vare på som en versjon: se [Versjonshistorikk](#versjonshistorikk). Så lenge etteranalysen ikke er publisert, får ingen abonnent på statussiden høre om den. The entry is one line with a link to the postmortem, rather than the postmortem itself.
 
 Å skrive en etteranalyse krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med tillatelsen Edit Incident. Alle som kan lese hendelsen, kan lese etteranalysen. Den som ikke kan skrive den, ser **Kun visning** i kortets overskrift, og etteranalysen slik den er skrevet.
 
@@ -70,7 +72,7 @@ Diskuter etteranalysen der den skrives. **Kommentarer**, ved siden av etteranaly
 For å nevne noen skriver du `@` og en del av navnet, i etteranalysen eller i en kommentar, og velger personen blant personene i prosjektet. Personen får beskjed på e-post og push, med ordene rundt omtalen og en lenke til etteranalysen, med mindre vedkommende endrer innstillingen **Nevnt i en etteranalyse** under **Brukerinnstillinger → Varslingsinnstillinger**, på fanen **Hendelser**.
 
 - En kommentar varsler personene den nevner, innen et minutt, hver av dem én gang, også når den redigeres senere.
-- Etteranalysen varsler dem når redigeringsøkten avsluttes, så et navn som skrives og slettes igjen, varsler ingen, og den som den har nevnt før, varsles ikke på nytt.
+- Etteranalysen varsler dem når redigeringsøkten avsluttes, så et navn som skrives og slettes igjen, varsler ingen, og den som den har nevnt før, varsles ikke på nytt. The message names the person who mentioned them, even when others edited the postmortem after them.
 - Bare medlemmer av prosjektet som kan lese hendelsen, får beskjed, aldri personen som nevnte dem.
 
 Å kommentere krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med den tilsvarende tillatelsen for kommentarer på etteranalyser: Create Postmortem Comment for å kommentere og svare, Edit Postmortem Comment for å redigere dine egne kommentarer og løse eller gjenåpne tråder, og Delete Postmortem Comment for å slette dine egne. Å lese kommentarer krever det samme som å lese hendelsen. Kommentarene til en privat hendelse er, som hendelsen selv, bare synlige for brukerne som eier den, medlemmene av teamene som eier den, Prosjektadministratorer og Prosjekteiere.

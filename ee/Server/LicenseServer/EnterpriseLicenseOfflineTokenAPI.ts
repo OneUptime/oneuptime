@@ -15,6 +15,8 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
 import EnterpriseLicenseAPI from "./EnterpriseLicenseAPI";
 import LicenseSigner, { LicenseSigningState } from "./LicenseSigner";
+import LicenseActivity from "./CustomerAccess/LicenseActivity";
+import EnterpriseLicenseActivityType from "Common/Types/EnterpriseLicense/EnterpriseLicenseActivityType";
 
 /*
  * POST /enterprise-license/:enterpriseLicenseId/offline-token {instanceId}
@@ -70,6 +72,18 @@ export default class EnterpriseLicenseOfflineTokenAPI {
                 "environment"
               ],
             });
+
+          /*
+           * On the license's activity, beside those its customer issues on
+           * their license page (CustomerAccess, #13779): the installation,
+           * never the token.
+           */
+          await LicenseActivity.record({
+            licenseId: new ObjectID(body.licenseId),
+            activityType: EnterpriseLicenseActivityType.OfflineTokenIssued,
+            instanceId: body.instanceId,
+            licenseExpiresAt: new Date(body.expiresAt),
+          });
 
           return Response.sendJsonObjectResponse(req, res, {
             token: body.token,

@@ -4153,14 +4153,17 @@ home:
   # Requests (no limits) so Home is Burstable rather than BestEffort and, crucially,
   # so the HorizontalPodAutoscaler has a CPU request to compute utilization against
   # — without it the HPA reports "missing request for cpu" and cannot scale Home.
+  # Home runs the Rust `oneuptime-home` binary (~30 MiB idle RSS), so 128Mi gives
+  # generous headroom.
   resources:
     requests:
       cpu: 300m
-      memory: 512Mi
+      memory: 128Mi
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
   preStopSleepSeconds:
-  # Override the automatic Node.js heap ceiling (MB).
+  # Retained for backward compatibility with older values files (unused by the
+  # Rust `oneuptime-home` server).
   nodeMaxHeapMb:
   nodeSelector: {}
   podSecurityContext: {}

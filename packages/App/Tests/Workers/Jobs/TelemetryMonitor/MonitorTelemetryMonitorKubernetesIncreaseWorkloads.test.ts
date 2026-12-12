@@ -773,7 +773,7 @@ describe("CrashLoopBackOff Detection scoped to a workload", () => {
         );
       }
       expect(judged.rootCause).toContain(
-        "The sum of Container Restarts was 5, above the 0 threshold.",
+        "The sum of Container Restarts was 5, above the 1 threshold.",
       );
     },
   );
@@ -854,7 +854,7 @@ describe("CrashLoopBackOff Detection scoped to a workload", () => {
 
     expect(judged.response.seriesBreakdown).toHaveLength(1);
     expect(judged.rootCause).toContain(
-      "The sum of Container Restarts was 5, above the 0 threshold.",
+      "The sum of Container Restarts was 5, above the 1 threshold.",
     );
   });
 

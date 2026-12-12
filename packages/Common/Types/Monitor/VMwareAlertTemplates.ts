@@ -1027,6 +1027,12 @@ const clusterHostNotEffectiveTemplate: VMwareAlertTemplate =
     fireFilterType: FilterType.GreaterThan,
     fireValue: 0,
     recoverFilterType: FilterType.EqualTo,
+    /*
+     * vcenterreceiver omits the `effective="false"` series once every host
+     * in the cluster is effective again, matching vcenter.datacenter.*.count
+     * below. Without TreatAsZero recovery stays stuck Offline.
+     */
+    recoverWhenAbsent: true,
     incidentTitle: (args: VMwareAlertTemplateArgs): string => {
       return `[VMware] CRITICAL: Cluster Host Not Effective - ${args.monitorName}`;
     },

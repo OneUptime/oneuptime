@@ -6,6 +6,7 @@ import AlertState from "../../../../Models/DatabaseModels/AlertState";
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../../../Models/DatabaseModels/IncidentEpisode";
 import IncidentState from "../../../../Models/DatabaseModels/IncidentState";
+import OnCallDutyPolicy from "../../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyExecutionLog from "../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import ScheduledMaintenance from "../../../../Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "../../../../Models/DatabaseModels/ScheduledMaintenanceState";
@@ -20,6 +21,9 @@ import IncidentService from "../../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../../Server/Services/IncidentStateService";
 import IncidentStateTimelineService from "../../../../Server/Services/IncidentStateTimelineService";
 import OnCallDutyPolicyExecutionLogService from "../../../../Server/Services/OnCallDutyPolicyExecutionLogService";
+import OnCallDutyPolicyService from "../../../../Server/Services/OnCallDutyPolicyService";
+import logger from "../../../../Server/Utils/Logger";
+import { WorkspaceOnCallPoliciesExecution } from "../../../../Server/Utils/Workspace/WorkspaceExecuteOnCallPolicyForm";
 import ScheduledMaintenanceService from "../../../../Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "../../../../Server/Services/ScheduledMaintenanceStateService";
 import ScheduledMaintenanceStateTimelineService from "../../../../Server/Services/ScheduledMaintenanceStateTimelineService";
@@ -1942,6 +1946,298 @@ describe("WorkspaceMemberActions.executeOnCallPolicy", (): void => {
         props: memberProps,
       }),
     ).rejects.toThrow("does not exist");
+  });
+});
+
+/*
+ * EXECUTE SEVERAL ON-CALL POLICIES FROM A CHAT (#13651).
+ *
+ * Slack's and Microsoft Teams' Execute On-Call Policy pick one policy or
+ * several, and each picked gets its own run, as the Dashboard's dialog
+ * starts them: one after the other, in the order picked, as the member. A
+ * refusal of one does not stop the next, and says why in its own words.
+ */
+describe("WorkspaceMemberActions.executeOnCallPolicies", (): void => {
+  // The alert the policies page about, as the member reads it.
+  const ALERT_KIND: RecordKind = RECORD_KINDS[1]!;
+
+  // Each policy's name as the member reads it, by id; none for any other.
+  function stubPolicyNames(names: Record<string, string>): AnySpy {
+    return jest
+      .spyOn(OnCallDutyPolicyService, "findOneById")
+      .mockImplementation((async (findOneById: { id: ObjectID }) => {
+        const name: string | undefined = names[findOneById.id.toString()];
+
+        if (!name) {
+          return null;
+        }
+
+        const policy: OnCallDutyPolicy = new OnCallDutyPolicy();
+        policy.id = findOneById.id;
+        policy.name = name;
+        return policy;
+      }) as never) as AnySpy;
+  }
+
+  // The create refuses the runs of `refused` with what each says.
+  function stubCreateRefusing(refused: Map<string, unknown>): AnySpy {
+    return (
+      jest.spyOn(OnCallDutyPolicyExecutionLogService, "create") as AnySpy
+    ).mockImplementation(async (createBy: unknown): Promise<unknown> => {
+      const data: Record<string, unknown> = (
+        createBy as { data: Record<string, unknown> }
+      ).data;
+      const error: unknown = refused.get(String(data["onCallDutyPolicyId"]));
+
+      if (error) {
+        throw error;
+      }
+
+      return data;
+    });
+  }
+
+  // Each run created: its policy and the record that triggered it.
+  function runsOf(createSpy: AnySpy): Array<{
+    policy: string;
+    alert: string;
+    props: DatabaseCommonInteractionProps;
+  }> {
+    return createSpy.mock.calls.map(
+      (
+        call: Array<any>,
+      ): {
+        policy: string;
+        alert: string;
+        props: DatabaseCommonInteractionProps;
+      } => {
+        const createBy: {
+          data: Record<string, unknown>;
+          props: DatabaseCommonInteractionProps;
+        } = call[0];
+
+        return {
+          policy: String(createBy.data["onCallDutyPolicyId"]),
+          alert: String(createBy.data["triggeredByAlertId"]),
+          props: createBy.props,
+        };
+      },
+    );
+  }
+
+  test("starts each policy picked as the member, one after the other in the order picked, and says each started", async (): Promise<void> => {
+    const readSpy: AnySpy = ALERT_KIND.stubRead(ObjectID.generate());
+    const createSpy: AnySpy = createOf(OnCallDutyPolicyExecutionLogService)();
+    const alertId: ObjectID = ObjectID.generate();
+    const policies: Array<ObjectID> = [
+      ObjectID.generate(),
+      ObjectID.generate(),
+      ObjectID.generate(),
+    ];
+
+    const execution: WorkspaceOnCallPoliciesExecution =
+      await WorkspaceMemberActions.executeOnCallPolicies({
+        event: { type: WorkspaceEventType.Alert, id: alertId },
+        onCallDutyPolicyIds: policies,
+        props: memberProps,
+      });
+
+    expect(execution).toEqual({ started: policies, notStarted: [] });
+    expect(runsOf(createSpy)).toEqual(
+      policies.map((policyId: ObjectID) => {
+        return {
+          policy: policyId.toString(),
+          alert: alertId.toString(),
+          props: memberProps,
+        };
+      }),
+    );
+    // The alert is read as the member for its runs.
+    expect(readSpy).toHaveBeenCalled();
+    for (const call of readSpy.mock.calls) {
+      expect(call[0].props).toBe(memberProps);
+    }
+  });
+
+  test("a policy picked twice is started once", async (): Promise<void> => {
+    ALERT_KIND.stubRead(ObjectID.generate());
+    const createSpy: AnySpy = createOf(OnCallDutyPolicyExecutionLogService)();
+    const payments: ObjectID = ObjectID.generate();
+    const database: ObjectID = ObjectID.generate();
+
+    const execution: WorkspaceOnCallPoliciesExecution =
+      await WorkspaceMemberActions.executeOnCallPolicies({
+        event: { type: WorkspaceEventType.Alert, id: ObjectID.generate() },
+        onCallDutyPolicyIds: [
+          payments,
+          database,
+          new ObjectID(payments.toString()),
+        ],
+        props: memberProps,
+      });
+
+    expect(execution.started).toEqual([payments, database]);
+    expect(
+      runsOf(createSpy).map((run: { policy: string }): string => {
+        return run.policy;
+      }),
+    ).toEqual([payments.toString(), database.toString()]);
+  });
+
+  test("a refused policy does not stop the next: it is named as the member reads it, with what refused it", async (): Promise<void> => {
+    ALERT_KIND.stubRead(ObjectID.generate());
+    const checkout: ObjectID = ObjectID.generate();
+    const payments: ObjectID = ObjectID.generate();
+    const database: ObjectID = ObjectID.generate();
+    const refusal: BadDataException = new BadDataException(
+      "This alert is resolved, so no on-call policy can be started for it.",
+    );
+    const createSpy: AnySpy = stubCreateRefusing(
+      new Map<string, unknown>([[payments.toString(), refusal]]),
+    );
+    const namesSpy: AnySpy = stubPolicyNames({
+      [payments.toString()]: "Payments on-call",
+    });
+    const errorLog: AnySpy = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {}) as never) as AnySpy;
+
+    const execution: WorkspaceOnCallPoliciesExecution =
+      await WorkspaceMemberActions.executeOnCallPolicies({
+        event: { type: WorkspaceEventType.Alert, id: ObjectID.generate() },
+        onCallDutyPolicyIds: [checkout, payments, database],
+        props: memberProps,
+      });
+
+    expect(createSpy).toHaveBeenCalledTimes(3);
+    expect(execution).toEqual({
+      started: [checkout, database],
+      notStarted: [
+        { policyId: payments, name: "Payments on-call", error: refusal },
+      ],
+    });
+    // Its name read as the member: nobody learns a name they may not read.
+    expect(namesSpy).toHaveBeenCalledTimes(1);
+    expect(namesSpy.mock.calls[0]![0].props).toBe(memberProps);
+    // Nothing is logged here: the chat decides (logOnCallPolicyFaults).
+    expect(errorLog).not.toHaveBeenCalled();
+  });
+
+  test("what is not a refusal does not stop the next either, and is kept as it was thrown", async (): Promise<void> => {
+    ALERT_KIND.stubRead(ObjectID.generate());
+    const checkout: ObjectID = ObjectID.generate();
+    const payments: ObjectID = ObjectID.generate();
+    const fault: Error = new Error("Connection terminated unexpectedly");
+    stubCreateRefusing(
+      new Map<string, unknown>([[checkout.toString(), fault]]),
+    );
+    stubPolicyNames({ [checkout.toString()]: "Checkout on-call" });
+    const errorLog: AnySpy = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {}) as never) as AnySpy;
+
+    const execution: WorkspaceOnCallPoliciesExecution =
+      await WorkspaceMemberActions.executeOnCallPolicies({
+        event: { type: WorkspaceEventType.Alert, id: ObjectID.generate() },
+        onCallDutyPolicyIds: [checkout, payments],
+        props: memberProps,
+      });
+
+    expect(execution).toEqual({
+      started: [payments],
+      notStarted: [
+        { policyId: checkout, name: "Checkout on-call", error: fault },
+      ],
+    });
+    /*
+     * Logged by the chat once it knows several were picked
+     * (logOnCallPolicyFaults); one picked is thrown, and logged where the
+     * chat logs any press that failed - never twice.
+     */
+    expect(errorLog).not.toHaveBeenCalled();
+  });
+
+  test("a refused policy whose name cannot be read is kept without one", async (): Promise<void> => {
+    ALERT_KIND.stubRead(ObjectID.generate());
+    const payments: ObjectID = ObjectID.generate();
+    const checkout: ObjectID = ObjectID.generate();
+    const refusal: NotAuthorizedException = new NotAuthorizedException(
+      "You do not have permission to execute an on-call policy.",
+    );
+    stubCreateRefusing(
+      new Map<string, unknown>([[payments.toString(), refusal]]),
+    );
+    jest
+      .spyOn(OnCallDutyPolicyService, "findOneById")
+      .mockRejectedValue(new NotAuthorizedException("No read permission."));
+
+    const execution: WorkspaceOnCallPoliciesExecution =
+      await WorkspaceMemberActions.executeOnCallPolicies({
+        event: { type: WorkspaceEventType.Alert, id: ObjectID.generate() },
+        onCallDutyPolicyIds: [payments, checkout],
+        props: memberProps,
+      });
+
+    expect(execution).toEqual({
+      started: [checkout],
+      notStarted: [{ policyId: payments, name: null, error: refusal }],
+    });
+  });
+
+  test("one policy picked and refused reads no name: its refusal is all the chat tells", async (): Promise<void> => {
+    ALERT_KIND.stubRead(ObjectID.generate());
+    const payments: ObjectID = ObjectID.generate();
+    const refusal: BadDataException = new BadDataException(
+      "This on-call policy has no escalation rules, so it pages nobody.",
+    );
+    stubCreateRefusing(
+      new Map<string, unknown>([[payments.toString(), refusal]]),
+    );
+    const nameSpy: AnySpy = stubPolicyNames({
+      [payments.toString()]: "Payments on-call",
+    });
+
+    const execution: WorkspaceOnCallPoliciesExecution =
+      await WorkspaceMemberActions.executeOnCallPolicies({
+        event: { type: WorkspaceEventType.Alert, id: ObjectID.generate() },
+        // Picked twice is still one policy.
+        onCallDutyPolicyIds: [payments, payments],
+        props: memberProps,
+      });
+
+    expect(execution).toEqual({
+      started: [],
+      notStarted: [{ policyId: payments, name: null, error: refusal }],
+    });
+    expect(nameSpy).not.toHaveBeenCalled();
+  });
+
+  test("an alert the member may not read starts no policy, and each says why", async (): Promise<void> => {
+    ALERT_KIND.stubRead(null);
+    stubPolicyNames({});
+    const createSpy: AnySpy = createOf(OnCallDutyPolicyExecutionLogService)();
+    const policies: Array<ObjectID> = [
+      ObjectID.generate(),
+      ObjectID.generate(),
+    ];
+
+    const execution: WorkspaceOnCallPoliciesExecution =
+      await WorkspaceMemberActions.executeOnCallPolicies({
+        event: { type: WorkspaceEventType.Alert, id: ObjectID.generate() },
+        onCallDutyPolicyIds: policies,
+        props: memberProps,
+      });
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(execution.started).toEqual([]);
+    expect(
+      execution.notStarted.map((notStarted: { error: unknown }): string => {
+        return (notStarted.error as Error).message;
+      }),
+    ).toEqual([
+      "Could not change this alert: the alert was not found. It may have been deleted.",
+      "Could not change this alert: the alert was not found. It may have been deleted.",
+    ]);
   });
 });
 

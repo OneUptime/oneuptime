@@ -69,6 +69,7 @@ import {
   getMobileKeySurfaceRefusalMessage,
 } from "../Utils/Telemetry/TelemetryIngestionKeyGuard";
 import type TelemetryIngestAttribution from "../Utils/Telemetry/TelemetryIngestAttribution";
+import type TelemetryIngestionBudgetBatchMeter from "../Utils/Telemetry/TelemetryIngestionBudgetBatchMeter";
 import TelemetryIngestUnknownKeyRefusals, {
   UnknownIngestionKeyRefusal,
 } from "../Utils/Telemetry/TelemetryIngestUnknownKeyRefusals";
@@ -132,6 +133,17 @@ export interface TelemetryRequest extends ExpressRequest {
    * ingest services ask it about each resource and settle it once done.
    */
   telemetryIngestAttribution?: TelemetryIngestAttribution | null | undefined;
+
+  /*
+   * On the copy a queue worker processes: accumulates billable ClickHouse row
+   * bytes built for this batch so project, key, team and label daily budgets
+   * reconcile to stored/billed bytes instead of wire payload bytes. Null when
+   * the batch has neither a budget charge to settle nor attribution.
+   */
+  telemetryIngestionBudgetMeter?:
+    | TelemetryIngestionBudgetBatchMeter
+    | null
+    | undefined;
 
   /*
    * Set by a producer that built the body itself as OTLP JSON: strings,

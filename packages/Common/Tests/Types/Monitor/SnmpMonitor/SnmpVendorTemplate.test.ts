@@ -41,6 +41,23 @@ describe("SnmpVendorTemplateUtil", () => {
     test("returns undefined for an unknown id", () => {
       expect(SnmpVendorTemplateUtil.getById("does-not-exist")).toBeUndefined();
     });
+
+    test("documents MikroTik RouterOS mtxrHlTemperature units as tenths of a degree Celsius", () => {
+      const mikrotik: SnmpVendorTemplate | undefined =
+        SnmpVendorTemplateUtil.getById("mikrotik-routeros");
+
+      expect(mikrotik).toBeDefined();
+
+      const tempOid: SnmpOid | undefined = mikrotik!.oids.find(
+        (oid: SnmpOid) => {
+          return oid.oid === "1.3.6.1.4.1.14988.1.1.3.10.0";
+        },
+      );
+
+      expect(tempOid).toBeDefined();
+      expect(tempOid!.name).toBe("Temperature (0.1 C)");
+      expect(tempOid!.description).toContain("tenths of a degree Celsius");
+    });
   });
 
   describe("mergeOids", () => {

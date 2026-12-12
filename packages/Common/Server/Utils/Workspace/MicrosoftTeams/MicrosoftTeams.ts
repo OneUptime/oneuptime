@@ -2109,24 +2109,83 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           );
         }
 
+        const replyToMessageId: string | undefined =
+          data.workspaceMessagePayload.replyToMessageIdByChannelId?.[
+            channel.id
+          ] || data.workspaceMessagePayload.replyToMessageId;
+
+        const sendChunksToChannel: (
+          targetReplyToMessageId: string | undefined,
+        ) => Promise<WorkspaceThread | undefined> = async (
+          targetReplyToMessageId: string | undefined,
+        ): Promise<WorkspaceThread | undefined> => {
+          let firstChunk: WorkspaceThread | undefined;
+          let lastChunk: WorkspaceThread | undefined;
+
+          for (let index: number = 0; index < adaptiveCards.length; index++) {
+            lastChunk = await this.sendCardShowingImagesIfTeamsTakesThem({
+              adaptiveCard: adaptiveCards[index]!,
+              adaptiveCardWithoutImages: adaptiveCardsWithoutImages[index]!,
+              destination: channel.id,
+              send: (adaptiveCard: JSONObject): Promise<WorkspaceThread> => {
+                return this.sendAdaptiveCardToChannel({
+                  authToken: data.authToken,
+                  teamId: data.workspaceMessagePayload.teamId!,
+                  workspaceChannel: channel,
+                  adaptiveCard: adaptiveCard,
+                  projectId: data.projectId,
+                  summary: data.workspaceMessagePayload.text,
+                  replyToMessageId: targetReplyToMessageId,
+                });
+              },
+            });
+
+            if (!firstChunk) {
+              firstChunk = lastChunk;
+            }
+          }
+
+          if (
+            firstChunk &&
+            lastChunk &&
+            firstChunk.threadId &&
+            firstChunk.threadId !== lastChunk.threadId
+          ) {
+            return {
+              ...lastChunk,
+              firstThreadId: firstChunk.threadId,
+            };
+          }
+
+          return lastChunk;
+        };
+
         // Send each adaptive card chunk to the channel
         let lastThread: WorkspaceThread | undefined;
-        for (let index: number = 0; index < adaptiveCards.length; index++) {
-          lastThread = await this.sendCardShowingImagesIfTeamsTakesThem({
-            adaptiveCard: adaptiveCards[index]!,
-            adaptiveCardWithoutImages: adaptiveCardsWithoutImages[index]!,
-            destination: channel.id,
-            send: (adaptiveCard: JSONObject): Promise<WorkspaceThread> => {
-              return this.sendAdaptiveCardToChannel({
-                authToken: data.authToken,
-                teamId: data.workspaceMessagePayload.teamId!,
-                workspaceChannel: channel,
-                adaptiveCard: adaptiveCard,
-                projectId: data.projectId,
-                summary: data.workspaceMessagePayload.text,
-              });
+
+        try {
+          lastThread = await sendChunksToChannel(replyToMessageId);
+        } catch (replyErr) {
+          if (!replyToMessageId || !this.isMessageGoneError(replyErr)) {
+            throw replyErr;
+          }
+
+          logger.warn(
+            `Microsoft Teams thread root ${replyToMessageId} in channel ${channel.id} was not found; posting top-level instead.`,
+            {
+              projectId: data.projectId.toString(),
+              channelId: channel.id,
             },
-          });
+          );
+
+          lastThread = await sendChunksToChannel(undefined);
+
+          if (lastThread) {
+            lastThread = {
+              ...lastThread,
+              fellBackFromDeletedThread: true,
+            };
+          }
         }
 
         post.succeeded();
@@ -2274,6 +2333,8 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
      * card. Without it Teams says only that a card was sent.
      */
     summary?: string | undefined;
+    // Thread root message ID in the channel to post as a reply under.
+    replyToMessageId?: string | undefined;
   }): Promise<WorkspaceThread> {
     if (!data.projectId) {
       throw new BadDataException(
@@ -2422,7 +2483,9 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
           name: "OneUptime Bot",
         },
         conversation: {
-          id: data.workspaceChannel.id,
+          id: data.replyToMessageId
+            ? `${data.workspaceChannel.id};messageid=${data.replyToMessageId}`
+            : data.workspaceChannel.id,
           name: data.workspaceChannel.name,
           isGroup: true,
           conversationType: "channel",
@@ -2974,7 +3037,7 @@ export default class MicrosoftTeamsUtil extends WorkspaceBase {
         : undefined;
 
       conversation = {
-        id: `${data.location.channelId};messageid=${data.messageId}`,
+        id: `${data.location.channelId};messageid=${data.location.parentMessageId || data.messageId}`,
         isGroup: true,
         conversationType: "channel",
         tenantId: tenantId,

@@ -16,6 +16,7 @@ import MonitorLatestArrivals from "../../../Server/Utils/Monitor/MonitorLatestAr
 import MultiTenantQuery from "../../../Server/Utils/MultiTenantQuery";
 import RealtimeAccessChanges from "../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import Response from "../../../Server/Utils/Response";
+import PermissionSnapshots from "../../../Server/Utils/UserPermission/PermissionSnapshots";
 import Entities from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
@@ -28,9 +29,12 @@ import JSONFunctions from "../../../Types/JSONFunctions";
 import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
+import { PROJECT_PERMISSIONS_HASH_HEADER } from "../../../Types/PermissionSnapshot";
 import ListResult from "../../../Types/BaseDatabase/ListResult";
 import API from "../../../UI/Utils/API/API";
+import PermissionSnapshotRefresh from "../../../UI/Utils/API/PermissionSnapshotRefresh";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import PermissionUtil from "../../../UI/Utils/Permission";
 import { showProjectInTab } from "../../Helpers/TabProjectPermissions";
 import { getJestSpyOn } from "../../Spy";
 import { jest } from "@jest/globals";
@@ -132,10 +136,14 @@ export interface AcrossProjectsListRequest {
   userId: ObjectID;
 }
 
-// The Dashboard's own handling of an answer's headers: it keeps the permission snapshots they carry.
+/*
+ * The Dashboard's own handling of an answer's headers: it fetches the
+ * permission snapshots they name by their hashes, and keeps them.
+ */
 type AnswerHeadersHandler = {
   onResponseSuccessHeaders: (
     headers: Dictionary<string>,
+    requestHeaders?: Dictionary<string> | undefined,
   ) => Promise<Dictionary<string>>;
 };
 
@@ -145,6 +153,8 @@ export default class PostgresListRouteHarness {
   private dataSource: DataSource | null = null;
   // The headers the last answer set (res.set), by name.
   private lastAnswerHeaders: Dictionary<string> = {};
+  // The request the last answer answered, as its middlewares read it.
+  private lastAnsweredRequest: ExpressRequest | null = null;
   /*
    * The dashboard's reads routed through the server (routeModelAPIReads,
    * routeHomeOverviewPosts), in the order they were sent: each waits for the
@@ -822,8 +832,9 @@ export default class PostgresListRouteHarness {
       }
     }
 
-    // What the middlewares told the browser: its permission snapshots among them.
+    // What the middlewares told the browser: the hashes of its permission snapshots among them.
     this.lastAnswerHeaders = {};
+    this.lastAnsweredRequest = data.req;
 
     for (const call of jest.mocked(res.set).mock.calls as Array<
       Array<unknown>
@@ -1017,13 +1028,16 @@ export default class PostgresListRouteHarness {
    *
    * The dashboard's read code decides what to ask for by the reader's
    * permission snapshot - a column they may not read is left out of a
-   * select (PermissionGate.canReadColumn) - and that snapshot is what the
-   * server's answers carry in their permission headers (UserAuthorization),
-   * kept by the Dashboard's own API code. One read through a list route
-   * the app registers, as the reader, and its answer's headers handed to
-   * that code, in a tab that shows the project: PermissionGate then reads
-   * this reader's permissions as the server holds them, as a page does
-   * once its first answer has landed. forgetReaderPermissions forgets them.
+   * select (PermissionGate.canReadColumn). The server's answers name that
+   * snapshot by its hash (UserAuthorization), and the Dashboard's own API
+   * code fetches it from GET /api/permission-snapshot and keeps it
+   * (#13705). One read through a list route the app registers, as the
+   * reader, and its answer's headers handed to that code, in a tab that
+   * shows the project; its fetch is answered as the server answers it, for
+   * the request the read made (PermissionSnapshotAPI). PermissionGate then
+   * reads this reader's permissions as the server holds them, as a page
+   * does once its first answer has landed. forgetReaderPermissions forgets
+   * them.
    */
   public async keepReaderPermissions(data: {
     // A list route the suite registers: "/service".
@@ -1041,23 +1055,55 @@ export default class PostgresListRouteHarness {
       projectId: data.projectId,
     });
 
-    if (!this.lastAnswerHeaders["project-permissions"]) {
+    const answeredRequest: ExpressRequest | null = this.lastAnsweredRequest;
+
+    if (
+      !this.lastAnswerHeaders[PROJECT_PERMISSIONS_HASH_HEADER] ||
+      !answeredRequest
+    ) {
       throw new Error(
-        `${data.path}/get-list carried no project permissions to keep.`,
+        `${data.path}/get-list named no project permissions to keep.`,
       );
     }
 
     showProjectInTab(data.projectId);
 
-    await (API as unknown as AnswerHeadersHandler).onResponseSuccessHeaders({
-      ...this.lastAnswerHeaders,
+    /*
+     * The browser's GET /api/permission-snapshot, answered for the request
+     * the read made, and read as API reads every answer (HTTPResponse).
+     */
+    const fetchSnapshots: { mockRestore: () => void } = getJestSpyOn(
+      API,
+      "fetchPermissionSnapshots",
+    ).mockImplementation(async (): Promise<JSONObject> => {
+      return JSONFunctions.deserialize(
+        PermissionSnapshots.toAnswer(
+          PermissionSnapshots.ofRequest(answeredRequest),
+        ),
+      );
     });
+
+    try {
+      await (API as unknown as AnswerHeadersHandler).onResponseSuccessHeaders(
+        { ...this.lastAnswerHeaders },
+        { tenantid: data.projectId.toString() },
+      );
+    } finally {
+      fetchSnapshots.mockRestore();
+    }
+
+    if (!PermissionUtil.getProjectPermissions(data.projectId.toString())) {
+      throw new Error(
+        `The project permissions ${data.path}/get-list named were not kept.`,
+      );
+    }
   }
 
   // Forgets every permission snapshot the browser kept, and the project its tab showed.
   public forgetReaderPermissions(): void {
     window.localStorage.clear();
     window.sessionStorage.clear();
+    PermissionSnapshotRefresh.reset();
   }
 }
 

@@ -1,0 +1,17 @@
+[package]
+name = "ou-geoip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+maxminddb.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

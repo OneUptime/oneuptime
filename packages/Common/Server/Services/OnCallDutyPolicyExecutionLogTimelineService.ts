@@ -12,6 +12,7 @@ import {
   OnCallPageNotificationNews,
   getOnCallPageAnsweredChannels,
   getOnCallPageChannelsOut,
+  getOnCallPageChannelsOutOrSending,
   getOnCallPageNotificationNews,
 } from "../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import { EntityManager } from "typeorm";
@@ -401,9 +402,11 @@ export class Service extends DatabaseService<Model> {
 
   /*
    * The channels a step's own entry names (OnCallFeedText): for a page
-   * sent, the ones its notifications went out by; for one acknowledged or
-   * escalated, the one the person answered from. A step that reached nobody
-   * names none.
+   * sent, the ones its notifications are going out by - on their way or
+   * out, as the entry is written the moment they are handed to their
+   * senders, and says the page is under way ("is paging Nitin via SMS and
+   * email", #13776); for one acknowledged or escalated, the one the person
+   * answered from. A step that reached nobody names none.
    */
   private getStepChannels(
     status: OnCallDutyExecutionLogTimelineStatus,
@@ -411,7 +414,7 @@ export class Service extends DatabaseService<Model> {
   ): Array<OnCallPageChannel> {
     switch (status) {
       case OnCallDutyExecutionLogTimelineStatus.NotificationSent:
-        return getOnCallPageChannelsOut(notifications);
+        return getOnCallPageChannelsOutOrSending(notifications);
       case OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged:
         return getOnCallPageAnsweredChannels(notifications, "acknowledged");
       case OnCallDutyExecutionLogTimelineStatus.PassedOn:
@@ -704,11 +707,11 @@ export class Service extends DatabaseService<Model> {
   /*
    * ONE NOTIFICATION OF A PERSON'S PAGE, TOLD OF AFTER THE PAGE'S OWN ENTRY
    * (OnCallFeedText.getStepNotificationMarkdown): one their On-Call Rules
-   * sent later - "paged Nitin again via phone call" -, one that could not
-   * be sent - "could not page Nitin via SMS" - or a call they did not pick
-   * up - "Nitin did not answer the phone call" - each channel once a page
-   * (getOnCallPageNotificationNews). Asked for by the notification's own
-   * hooks (UserOnCallLogTimelineService).
+   * sent later - "is paging Nitin again via phone call" -, one that could
+   * not be sent - "could not page Nitin via SMS" - or a call they did not
+   * pick up - "Nitin did not answer the phone call" - each channel once a
+   * page (getOnCallPageNotificationNews). Asked for by the notification's
+   * own hooks (UserOnCallLogTimelineService).
    *
    * Never throws: a feed entry is no reason for a notification not to go
    * out, or for its status not to be saved.
@@ -835,11 +838,15 @@ export class Service extends DatabaseService<Model> {
    * read the run can read its steps, while each notification
    * (UserOnCallLogTimeline) can be read by its own person only.
    *
-   * Worked out again from all of the step's notifications, as the feed's
-   * entry names them (getOnCallPageChannelsOut), whenever one of them is
-   * written or changes status (UserOnCallLogTimelineService's hooks) - never
-   * just added to: one sent later by a new channel joins the list, and one
-   * that could not be sent after all leaves it.
+   * Worked out again from all of the step's notifications - the ones that
+   * went out (getOnCallPageChannelsOut) - whenever one of them is written
+   * or changes status (UserOnCallLogTimelineService's hooks), never just
+   * added to: one joins the list once its provider takes it, and one that
+   * could not be sent after all leaves it. One still on its way is not
+   * listed (#13776): the list says how the page reached its person, as the
+   * docs' Notified Via does, and a notification handed to its sender may
+   * yet fail - while the feed's entry, written the moment it is handed
+   * over, names it as the page under way.
    *
    * The step's row is held while the list is worked out and written, so
    * notifications that change at once take turns: each reads the

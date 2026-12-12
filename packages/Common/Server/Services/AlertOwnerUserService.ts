@@ -20,6 +20,7 @@ import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { mdText, MarkdownText } from "../../Utils/Markdown/FeedMarkdown";
 import AlertOnCallRulesOnOwnerChange from "../Utils/Alert/AlertOnCallRulesOnOwnerChange";
+import WorkspaceCreatedCardFacts from "../Utils/Workspace/WorkspaceCreatedCardFacts";
 
 export class Service extends ProjectReferencesService<Model> {
   // countBy rewrites the query as onBeforeFind does: list and count run at once.
@@ -231,6 +232,8 @@ export class Service extends ProjectReferencesService<Model> {
           workspaceNotification: {
             sendWorkspaceNotification: true,
             leadWithAuthor: true,
+            // What it says, which the record's Created card may say already (#13787).
+            createdCardFacts: [WorkspaceCreatedCardFacts.ownerUser(userId)],
           },
         });
       }

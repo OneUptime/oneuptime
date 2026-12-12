@@ -253,6 +253,10 @@ describe("DataObservabilityAlertTemplates", () => {
     );
     expect(getFilters(recovery!)[0]!.filterType).toBe(FilterType.GreaterThan);
     expect(getFilters(recovery!)[0]!.value).toBe(-50);
+    // Truncated tables (< 1,000 rows) stop emitting RowCountChangePercent.
+    expect(getFilters(recovery!)[0]!.metricMonitorOptions?.onNoDataPolicy).toBe(
+      NoDataPolicy.TreatAsZero,
+    );
   });
 
   test("Row Count Unusually Low compares each table with its own baseline", () => {

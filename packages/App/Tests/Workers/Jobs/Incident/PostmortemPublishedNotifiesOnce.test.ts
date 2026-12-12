@@ -758,10 +758,11 @@ describe("a postmortem published from the Edit Postmortem form", () => {
     await runTheJob();
 
     expect(sent()).toEqual(sentTimes(1));
-    // The status page shows the edit; the incident feed records it, once.
+    // The status page shows the edit; the incident feed records it, once, with a link to the postmortem (#13786).
     expect(incident.postmortemNote).toBe(EDITED_NOTE);
     expect(postmortemNoteFeedItems()).toHaveLength(1);
-    expect(postmortemNoteFeedItems()[0]).toContain("Add a canary stage");
+    expect(postmortemNoteFeedItems()[0]).toContain("Postmortem Note updated");
+    expect(postmortemNoteFeedItems()[0]).toContain("/postmortem");
   });
 
   test("taking it off the status page tells nobody; publishing it again tells them a second time", async () => {

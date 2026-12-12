@@ -118,7 +118,7 @@ flowchart TB
 | Cluster Health Error | Критический | `ceph_health_status`, Max, последняя минута | 2 или больше: `HEALTH_ERR` | Ниже 1,8: `HEALTH_WARN` или лучше |
 | Cluster Health Warning | Предупреждение | `ceph_health_status`, Max | 1 или больше: `HEALTH_WARN` или хуже | Ниже 0,9: `HEALTH_OK` |
 | Monitor Quorum Degraded | Критический | `ceph_mon_quorum_status`, Min по `ceph_daemon`, последняя минута | Монитор опускается ниже 1 и выпадает из кворума. Один инцидент на монитор | Снова 1 |
-| Slow Operations | Предупреждение | `ceph_healthcheck_slow_ops`, Max | Выше 0: активна проверка `SLOW_OPS` кластера | При 0 |
+| Slow Operations | Предупреждение | `ceph_healthcheck_slow_ops`, Max | Выше 0: активна проверка `SLOW_OPS` кластера | At 0 or the check clears |
 | Daemon Slow Operations | Предупреждение | `ceph_daemon_health_metrics` для `type = SLOW_OPS`, Max по `ceph_daemon` | Выше 0. Один инцидент на OSD или монитор | Ряд исчезает |
 | Daemon Crash | Критический | `ceph_health_detail` для `name = RECENT_CRASH`, Max | Проверка активна: есть неархивированные сбои демонов. У mgr нет метрики `ceph_crash_*`, поэтому это единственный сигнал о сбоях | Сбои архивированы |
 | Monitor Clock Skew | Предупреждение | `ceph_health_detail` для `name = MON_CLOCK_SKEW`, Max | Проверка активна: часы мониторов расходятся сильнее допустимого (по умолчанию 0,05 с) | Проверка исчезает |

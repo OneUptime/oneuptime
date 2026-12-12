@@ -212,7 +212,7 @@ Gli avvisi di un PowerStore arrivano come log, quindi i loro modelli sono monito
 | Modello | Categoria | Gravità | Osserva | Scatta quando |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Disponibilità | Critico | `netapp_cluster_new_status`, Count, ultimi 10 minuti | Nessun dato per tutta la finestra — l'agente o Harvest si è fermato, oppure il cluster ha smesso di rispondere a Harvest; rientra quando i dati tornano ad arrivare |
-| Cluster Not Healthy | Salute dell'array | Avviso | `netapp_cluster_new_status`, Max, ultimi 10 minuti | < 1 — ONTAP segnala il cluster come non integro; rientra a ≥ 1 |
+| Cluster Not Healthy | Salute dell'array | Avviso | `netapp_cluster_new_status`, Min, ultimi 10 minuti | < 1 — ONTAP segnala il cluster come non integro; rientra a ≥ 1 |
 | System Health Alert | Salute dell'array | Avviso | `netapp_health_support_alerts`, Max per `name`, ultimi 5 minuti | > 0 — il monitor di integrità del sistema di ONTAP ha generato un avviso (un percorso mancante verso uno shelf, un problema di connettività di un nodo). Un incidente per avviso; rientra quando ONTAP lo risolve |
 | Emergency EMS Event | Salute dell'array | Critico | `netapp_ems_events` filtrata su `severity=emergency`, Max per `message`, ultima 1 ora, qualsiasi lettura | > 0 — ONTAP ha registrato un evento di emergenza. Un incidente per evento; rientra quando passa un'ora senza un altro |
 | Alert EMS Event | Salute dell'array | Critico | `netapp_ems_events` filtrata su `severity=alert`, Max per `message`, ultima 1 ora, qualsiasi lettura | > 0 — ONTAP ha registrato un evento di allerta (una ventola guasta); rientra quando passa un'ora senza un altro |
@@ -225,22 +225,22 @@ Gli avvisi di un PowerStore arrivano come log, quindi i loro modelli sono monito
 | High Read Latency | Prestazioni | Avviso | `netapp_cluster_read_latency`, Avg, ultimi 15 minuti | > 10000 µs (10 ms); rientra a ≤ 9000 |
 | High Write Latency | Prestazioni | Avviso | `netapp_cluster_write_latency`, Avg, ultimi 15 minuti | > 10000 µs (10 ms); rientra a ≤ 9000 |
 | Volume Latency Above 20 ms | Prestazioni | Avviso | `netapp_volume_read_latency`, Avg per `volume` e `svm`, ultimi 15 minuti | > 20000 µs; rientra a ≤ 18000 |
-| Node Not Healthy | Hardware | Critico | `netapp_node_new_status`, Max per `node`, ultimi 10 minuti | < 1 — ONTAP segnala il nodo come non integro; rientra a ≥ 1 |
+| Node Not Healthy | Hardware | Critico | `netapp_node_new_status`, Min per `node`, ultimi 10 minuti | < 1 — ONTAP segnala il nodo come non integro; rientra a ≥ 1 |
 | Takeover Not Possible | Hardware | Critico | `netapp_health_ha_alerts`, Max per `node`, ultimi 5 minuti | > 0 — un nodo non può eseguire il takeover del suo partner HA, quindi un guasto metterebbe offline lo storage di quel partner; rientra quando torna a poterlo fare |
 | Disk Failed | Hardware | Critico | `netapp_health_disk_alerts` filtrata su `container_type=broken`, Max per `disk`, ultimi 5 minuti | > 0 — un disco è rotto; rientra quando viene sostituito |
 | Shelf Fault | Hardware | Critico | `netapp_health_shelf_alerts` filtrata su `severity=error`, Max per `shelf`, ultimi 5 minuti | > 0 — ONTAP segnala un errore su uno shelf di dischi (un alimentatore, un modulo, un percorso); rientra quando ONTAP lo risolve |
 | Node Fan Failed | Hardware | Avviso | `netapp_node_failed_fan`, Max per `node`, ultimi 10 minuti | > 0 ventole guaste; rientra a ≤ 0 |
 | Node Power Supply Failed | Hardware | Critico | `netapp_node_failed_power`, Max per `node`, ultimi 10 minuti | > 0 alimentatori guasti; rientra a ≤ 0 |
-| Shelf Power Supply Failed | Hardware | Critico | `netapp_shelf_psu_status`, Max per `shelf`, ultimi 10 minuti | < 1 — un alimentatore di uno shelf non è in stato normale; rientra a ≥ 1 |
-| Shelf Fan Failed | Hardware | Avviso | `netapp_shelf_fan_status`, Max per `shelf`, ultimi 10 minuti | < 1 — una ventola di uno shelf non è in stato normale; rientra a ≥ 1 |
+| Shelf Power Supply Failed | Hardware | Critico | `netapp_shelf_psu_status`, Min per `shelf`, ultimi 10 minuti | < 1 — un alimentatore di uno shelf non è in stato normale; rientra a ≥ 1 |
+| Shelf Fan Failed | Hardware | Avviso | `netapp_shelf_fan_status`, Min per `shelf`, ultimi 10 minuti | < 1 — una ventola di uno shelf non è in stato normale; rientra a ≥ 1 |
 | Ethernet Port Down | Hardware | Avviso | `netapp_health_network_ethernet_port_alerts`, Max per `port` e `node`, ultimi 5 minuti | > 0 — una porta Ethernet abilitata è inattiva; rientra quando il suo collegamento torna attivo |
 | FC Port Link Failures | Hardware | Avviso | `netapp_fcp_link_failure`, Max per `port` e `node`, ultimi 15 minuti | > 0 — il collegamento di una porta Fibre Channel si è interrotto nella finestra; rientra a ≤ 0 |
 | SnapMirror Behind Schedule | Replica | Avviso | `netapp_snapmirror_lag_time` diviso per `netapp_snapmirror_schedule_seconds`, Max per `destination_location`, ultimi 15 minuti | > 1.5 — il ritardo di una relazione supera una volta e mezza l'intervallo della sua pianificazione (per una oraria, 90 minuti); rientra a ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replica | Critico | `netapp_snapmirror_labels` filtrata su `healthy=false`, Max per `destination_location`, ultimi 5 minuti | > 0 — ONTAP segnala la relazione come non integra, con il motivo nella sua etichetta `unhealthy_reason`; rientra quando ONTAP la segnala come integra |
 | SnapMirror Lag Above 1 Day | Replica | Avviso | `netapp_snapmirror_lag_time`, Max per `destination_location`, ultimi 15 minuti | > 86400 s, qualunque sia la sua pianificazione; rientra a ≤ 77760 |
-| Aggregate Offline | Disponibilità | Critico | `netapp_aggr_new_status`, Max per `aggr`, ultimi 10 minuti | < 1 — un aggregato non è online, quindi nessuno dei suoi volumi è raggiungibile; rientra a ≥ 1 |
-| Volume Offline | Disponibilità | Avviso | `netapp_volume_new_status`, Max per `volume` e `svm`, ultimi 10 minuti | < 1 — un volume non è online; rientra a ≥ 1 |
-| LUN Offline | Disponibilità | Critico | `netapp_lun_new_status`, Max per `lun`, `volume` e `svm`, ultimi 10 minuti | < 1 — una LUN non è online, e i suoi host hanno perso il disco; rientra a ≥ 1 |
+| Aggregate Offline | Disponibilità | Critico | `netapp_aggr_new_status`, Min per `aggr`, ultimi 10 minuti | < 1 — un aggregato non è online, quindi nessuno dei suoi volumi è raggiungibile; rientra a ≥ 1 |
+| Volume Offline | Disponibilità | Avviso | `netapp_volume_new_status`, Min per `volume` e `svm`, ultimi 10 minuti | < 1 — un volume non è online; rientra a ≥ 1 |
+| LUN Offline | Disponibilità | Critico | `netapp_lun_new_status`, Min per `lun`, `volume` e `svm`, ultimi 10 minuti | < 1 — una LUN non è online, e i suoi host hanno perso il disco; rientra a ≥ 1 |
 | SVM Stopped | Disponibilità | Avviso | `netapp_svm_labels` filtrata su `state=stopped` e `type=data`, Max per `svm`, ultimi 10 minuti | > 0 — una SVM di dati è arrestata; rientra quando torna in esecuzione. Le SVM che ONTAP tiene per sé non vengono mai osservate |
 
 ### PowerMax
@@ -276,7 +276,7 @@ Gli avvisi di un PowerStore arrivano come log, quindi i loro modelli sono monito
 | Capacity Above 80% | Capacità | Avviso | `powerscale_ifs_used_percent`, Max, ultimi 15 minuti | > 80, contando lo spazio riservato ai virtual hot spare; rientra a ≤ 72 |
 | Capacity Above 90% | Capacità | Critico | `powerscale_ifs_used_percent`, Max, ultimi 5 minuti | > 90 — il cluster è vicino a rifiutare le scritture; rientra a ≤ 81 |
 | Quota Near Its Limit | Capacità | Avviso | `powerscale_quota_used_percent`, Max per `quota`, ultimi 15 minuti | > 90 del suo limite rigido, o del suo limite flessibile quando non ne ha uno. Un incidente per quota; rientra a ≤ 81 |
-| Quota Full | Capacità | Critico | `powerscale_quota_used_percent`, Max per `quota`, ultimi 5 minuti | ≥ 100 — le scritture sotto il percorso della quota falliscono a un limite rigido. Un incidente per quota; rientra a < 90 |
+| Quota Full | Capacità | Critico | `powerscale_quota_used_percent`, Max per `quota`, ultimi 15 minuti | ≥ 100 — le scritture sotto il percorso della quota falliscono a un limite rigido. Un incidente per quota; rientra a < 90 |
 | High Protocol Latency | Prestazioni | Avviso | `powerscale_protocol_latency_microseconds`, Max per `protocol`, ultimi 10 minuti | > 20000 µs (20 ms) sul nodo più lento. Un incidente per protocollo; rientra a ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

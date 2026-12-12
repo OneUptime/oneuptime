@@ -320,6 +320,7 @@ function renderModelled(host, listens, overrides = {}) {
   const containerEnv = containerEnvironment({ HOST: host });
   const environment = {
     ...containerEnv,
+    NGINX_RESOLVER_VALID: overrides.NGINX_RESOLVER_VALID || "30s",
     SERVER_INGEST_HOSTNAME:
       overrides.SERVER_INGEST_HOSTNAME ||
       overrides.SERVER_APP_HOSTNAME ||

@@ -1,6 +1,7 @@
 import { CaretBelowPageHeader } from "./CaretBelowPageHeader";
 import { isCaretInSight } from "./InSight";
 import { KeepCaretInPlace } from "./KeepCaretInPlace";
+import { OpenLinks } from "./OpenLinks";
 import SuggestionMenuStore, {
   SuggestionCaretRect,
   SuggestionMenuState,
@@ -56,6 +57,9 @@ export type {
  *     trailing paragraph added by each editor on its own;
  *   - checklists, tables, inline images (a width kept in the address, as
  *     every OneUptime Markdown image keeps it);
+ *   - links, followed from the postmortem in a tab of their own with
+ *     Ctrl+click (Cmd+click on a Mac), a middle click or Alt+Enter
+ *     (OpenLinks), or from the card under the link the caret is in;
  *   - a mention of a person ("@"), and the "/" menu of blocks;
  *   - a comment's highlight (CommentMark), which marks the words a thread
  *     was left on, moves with them, and is never published;
@@ -511,6 +515,7 @@ export const buildCollaborativeEditorExtensions: (
     extensions.push(PageEscape.configure({ onEscape: options.onEscape }));
   }
 
+  extensions.push(OpenLinks);
   extensions.push(KeepCaretInPlace);
   extensions.push(CaretBelowPageHeader);
 

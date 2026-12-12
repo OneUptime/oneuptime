@@ -6,6 +6,7 @@ import {
   MentionCandidate,
   SlashCommandItem,
 } from "./CollaborativeEditorExtensions";
+import { getLinkOpenedBy } from "./OpenLinks";
 import SelectionMenu from "./SelectionMenu";
 import SuggestionMenu from "./SuggestionMenu";
 import SuggestionMenuStore from "./SuggestionMenuStore";
@@ -43,6 +44,9 @@ import React, {
  *     italic, strikethrough, code, a link and Comment; Markdown shortcuts as
  *     typed ("## ", "- ", "[] ", "> ", three backticks), "@" to mention
  *     someone, "/" for every block.
+ *   - A link opens in a new tab with Ctrl+click (Cmd+click on a Mac), a
+ *     middle click or Alt+Enter (OpenLinks), or from the card under it once
+ *     the caret is in it (SelectionMenu); read-only, with a click.
  *   - Comment, on the selected words, hands them to the page, which starts
  *     the thread and marks the words with it; a press on words a thread is
  *     on opens that thread. Only open threads are highlighted.
@@ -288,7 +292,7 @@ const CollaborativeEditor: FunctionComponent<ComponentProps> = (
    * A press on words a thread is on opens it, a press anywhere else in the
    * document lets the open one go, and Mod-Alt-M comments on the selected
    * words, as in other editors. Heard on the document itself, which handles
-   * its own keys and presses.
+   * its own keys and presses. A press that opens a link does only that.
    */
   useEffect(() => {
     const element: HTMLElement | null = editor ? editor.view.dom : null;
@@ -298,6 +302,10 @@ const CollaborativeEditor: FunctionComponent<ComponentProps> = (
     }
 
     const onClick: (event: MouseEvent) => void = (event: MouseEvent): void => {
+      if (editor && getLinkOpenedBy(editor.view, event)) {
+        return;
+      }
+
       const threadId: string | null = getOpenThreadAt(
         event.target,
         propsRef.current.openThreadIds,

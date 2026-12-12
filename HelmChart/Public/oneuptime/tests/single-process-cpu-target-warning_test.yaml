@@ -361,7 +361,7 @@ tests:
         notMatchRegexRaw:
           pattern: "with probes\\.one"
 
-  - it: home - warns through the HPA once it requests more than one CPU's worth
+  - it: home runs the multi-threaded Rust binary, so a multi-CPU request is no warning
     set:
       autoscaling.enabled: true
       home.enabled: true
@@ -369,10 +369,10 @@ tests:
       autoscaling.targetCPUUtilizationPercentage: 70
     asserts:
       - template: templates/NOTES.txt
-        matchRegexRaw:
-          pattern: "\\n  - autoscaling\\.targetCPUUtilizationPercentage is 70 with home\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+        notMatchRegexRaw:
+          pattern: "with home\\."
 
-  - it: home - its stock 300m request leaves the default target of 80 alone
+  - it: home - its stock 300m/128Mi request leaves the default target of 80 alone
     set:
       autoscaling.enabled: true
       home.enabled: true

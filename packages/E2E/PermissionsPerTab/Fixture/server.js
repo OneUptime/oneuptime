@@ -5,12 +5,15 @@
  * (Common/UI/Utils/API) to this server, as JSON over the wire.
  *
  * This server plays the API's part in it, as Common/Server/Middleware/
- * UserAuthorization does: every answer about a project carries the
- * signed-in person's permission snapshot in that project, and its hash, in
- * the `project-permissions` and `project-permissions-hash` headers - unless
- * the request's own `project-permissions-hash` says the browser already has
- * that snapshot - and the person's global snapshot the same way. The
- * person is Project Owner in one project and Viewer in the other.
+ * UserAuthorization does: every answer about a project names the
+ * signed-in person's permission snapshot in that project by its hash, in
+ * the `project-permissions-hash` header - unless the request's own
+ * `project-permissions-hash` says the browser already has that snapshot -
+ * and the person's global snapshot the same way. The browser fetches a
+ * snapshot it does not have from GET /api/permission-snapshot
+ * (Common/Server/API/PermissionSnapshotAPI, #13705), which this server
+ * answers too. The person is Project Owner in one project and Viewer in
+ * the other.
  *
  * Driven from the spec:
  *   POST /__fixture/hold?project=<id>     hold every answer about that
@@ -92,7 +95,10 @@ const environment = {
 
 const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Permissions per tab</title><script>window.process={env:${JSON.stringify(environment)}};window.global=window;</script><script src="/tailwind.js"></script><script>tailwind.config={darkMode:"class",theme:{extend:{fontFamily:{display:["Inter","sans-serif"],body:["Inter","sans-serif"]}}}};</script><style>@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:block;src:url('/fonts/InterVariable.woff2') format('woff2');}body{margin:0;background:var(--ou-background-primary,#f8fafc)}*{box-sizing:border-box;font-family:Inter,ui-sans-serif,system-ui,sans-serif}</style></head><body><div id="root"></div><script type="module" src="/dist/Fixture.js"></script></body></html>`;
 
-// --- The permission headers, as Server/Middleware/UserAuthorization writes them.
+/*
+ * --- The permission snapshots, as Server/Utils/UserPermission/
+ * PermissionSnapshots serializes and hashes them.
+ */
 
 const objectId = (id) => {
   return { _type: "ObjectID", value: id };
@@ -256,6 +262,28 @@ const answerFor = (route, project, body) => {
   return null;
 };
 
+/*
+ * GET /api/permission-snapshot: the person's global snapshot and, for the
+ * project the request's tenantid names, theirs there - each beside the hash
+ * an answer's header names it by.
+ */
+const permissionSnapshotAnswer = (project) => {
+  const globalValue = globalSnapshot();
+
+  return {
+    globalPermissions: {
+      snapshot: JSON.parse(globalValue),
+      hash: hashOf(globalValue),
+    },
+    projectPermissions: project
+      ? {
+          snapshot: JSON.parse(projectSnapshot(project)),
+          hash: hashOf(projectSnapshot(project)),
+        }
+      : null,
+  };
+};
+
 const answerApi = async (request, response, url) => {
   const route = url.pathname.replace(/^\/api\//, "");
   const tenantId = header(request, "tenantid").toLowerCase();
@@ -271,7 +299,7 @@ const answerApi = async (request, response, url) => {
     projectHash: sentProjectHash,
     globalHash: sentGlobalHash,
     projectHashMatched: false,
-    sentProjectSnapshot: false,
+    namedProjectSnapshot: false,
   };
   requests.push(record);
 
@@ -279,7 +307,14 @@ const answerApi = async (request, response, url) => {
     await waitWhileHeld(tenantId);
   }
 
-  const answer = project ? answerFor(route, project, body) : null;
+  const isSnapshotFetch =
+    request.method === "GET" && route === "permission-snapshot";
+
+  const answer = isSnapshotFetch
+    ? permissionSnapshotAnswer(project)
+    : project
+      ? answerFor(route, project, body)
+      : null;
 
   if (!answer) {
     unexpected.push(`${request.method} ${url.pathname} (${tenantId})`);
@@ -289,25 +324,24 @@ const answerApi = async (request, response, url) => {
     return;
   }
 
+  // The snapshots themselves never go in a header: their hashes do.
   const headers = {};
 
-  const globalValue = globalSnapshot();
-  const globalHash = hashOf(globalValue);
+  const globalHash = hashOf(globalSnapshot());
 
   if (sentGlobalHash !== globalHash) {
-    headers["global-permissions"] = globalValue;
     headers["global-permissions-hash"] = globalHash;
   }
 
-  const projectValue = projectSnapshot(project);
-  const projectHash = hashOf(projectValue);
+  if (project) {
+    const projectHash = hashOf(projectSnapshot(project));
 
-  record.projectHashMatched = sentProjectHash === projectHash;
+    record.projectHashMatched = sentProjectHash === projectHash;
 
-  if (!record.projectHashMatched) {
-    headers["project-permissions"] = projectValue;
-    headers["project-permissions-hash"] = projectHash;
-    record.sentProjectSnapshot = true;
+    if (!record.projectHashMatched) {
+      headers["project-permissions-hash"] = projectHash;
+      record.namedProjectSnapshot = true;
+    }
   }
 
   sendJson(response, 200, answer, headers);

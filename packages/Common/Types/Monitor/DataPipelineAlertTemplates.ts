@@ -84,6 +84,13 @@ interface PipelineTemplateSpec {
   threshold: number;
   // AnyValue for a run, an event; AllValues for lateness, a state.
   evaluation: EvaluateOverTimeType;
+  /*
+   * Sparse run-event metrics emit nothing between runs, so an AllValues
+   * recovery over Past1Hour without TreatAsZero leaves the monitor stuck
+   * Offline once the failing/slow run leaves the window (and permanently
+   * wedged on pipelines whose normal runs do not span the whole hour).
+   */
+  recoverWhenNoData?: boolean | undefined;
   criteriaName: string;
   criteriaDescription: string;
   incidentDescription: string;
@@ -162,14 +169,24 @@ function buildTemplate(spec: PipelineTemplateSpec): DataPipelineAlertTemplate {
         },
       );
 
-      // Recovered once every value is back on the healthy side of the threshold.
+      /*
+       * Recovered once every value is back on the healthy side of the
+       * threshold. Sparse run-event metrics emit nothing between runs, so
+       * they recover via MaximumValue + TreatAsZero: while any breaching run
+       * is in the window Unhealthy (evaluated first) matches; once it leaves
+       * the window, 0, 1, or more healthy samples all return the monitor
+       * Online without failing AllValues window coverage.
+       */
       const healthy: MonitorCriteriaInstance = buildHealthyCriteriaInstance({
         onlineMonitorStatusId: args.onlineMonitorStatusId,
         metricAlias: METRIC_ALIAS,
         filterType: getRecoveryFilterType(spec.filterType),
         value: spec.threshold,
         recoveryValue: spec.threshold,
-        metricAggregationType: EvaluateOverTimeType.AllValues,
+        metricAggregationType: spec.recoverWhenNoData
+          ? EvaluateOverTimeType.MaximumValue
+          : EvaluateOverTimeType.AllValues,
+        treatNoDataAsZero: spec.recoverWhenNoData,
       });
 
       const criteria: MonitorCriteria = new MonitorCriteria();
@@ -194,6 +211,7 @@ const runFailedTemplate: DataPipelineAlertTemplate = buildTemplate({
   filterType: FilterType.GreaterThan,
   threshold: 0,
   evaluation: EvaluateOverTimeType.AnyValue,
+  recoverWhenNoData: true,
   criteriaName: "A run failed",
   criteriaDescription:
     "Triggers when a run of the pipeline in the last hour failed or was aborted.",
@@ -214,6 +232,7 @@ const runUnusuallyLongTemplate: DataPipelineAlertTemplate = buildTemplate({
   filterType: FilterType.GreaterThanOrEqualTo,
   threshold: UNUSUALLY_LONG_RATIO,
   evaluation: EvaluateOverTimeType.AnyValue,
+  recoverWhenNoData: true,
   criteriaName: "A run took unusually long",
   criteriaDescription:
     "Triggers when a run of the pipeline has taken twice its typical time or more.",

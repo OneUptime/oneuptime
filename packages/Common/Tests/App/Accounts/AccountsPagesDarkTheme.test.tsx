@@ -26,6 +26,7 @@ import ModelAPI, {
   ModelAPIHttpResponse,
 } from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
+import SensitiveUrlToken from "../../../UI/Utils/SensitiveUrlToken";
 import UiAnalytics from "../../../UI/Utils/Analytics";
 import UserUtil from "../../../UI/Utils/User";
 import ThemeUtil, { Theme } from "../../../UI/Utils/Theme";
@@ -153,6 +154,7 @@ import LoginWithSSOPage from "../../../../App/FeatureSet/Accounts/src/Pages/Logi
 import LoginWithProjectSsoPage, {
   PROJECT_SSO_NO_PROVIDER_TEST_ID,
 } from "../../../../App/FeatureSet/Accounts/src/Pages/LoginWithProjectSso";
+import EnterpriseLicensePage from "../../../../App/FeatureSet/Accounts/src/Pages/EnterpriseLicense";
 import MarketplacePurchasePage from "../../../../App/FeatureSet/Accounts/src/Pages/MarketplacePurchase";
 import McpAuthorizePage from "../../../../App/FeatureSet/Accounts/src/Pages/McpAuthorize";
 import MobilePasskeyPage from "../../../../App/FeatureSet/Accounts/src/Pages/MobilePasskey";
@@ -905,6 +907,85 @@ describe("pages other apps send a person to", () => {
     draw(<MarketplacePurchasePage />, "/accounts/marketplace");
 
     expect(await screen.findByText("AWS Marketplace")).toBeInTheDocument();
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  // #13779: the page an Enterprise license's contact opens from their email.
+  test("an Enterprise license's page asking for a link", async () => {
+    jest.spyOn(SensitiveUrlToken, "read").mockReturnValue("");
+
+    draw(<EnterpriseLicensePage />, "/accounts/enterprise-license");
+
+    expect(
+      await screen.findByTestId("enterprise-license-request-link"),
+    ).toBeInTheDocument();
+    expect(lightOnlyColours()).toEqual([]);
+  });
+
+  test("an Enterprise license's page: the license, its key, how to apply it, its installations", async () => {
+    const now: number = Date.now();
+    const day: number = 24 * 60 * 60 * 1000;
+
+    jest.spyOn(SensitiveUrlToken, "read").mockReturnValue("ab".repeat(32));
+    apiPostAnswer = (): HTTPResponse<JSONObject> => {
+      return new HTTPResponse<JSONObject>(
+        200,
+        {
+          companyName: "Acme Inc",
+          maskedLicenseKey: "acme••••6789",
+          // Expiring soon and an evaluation: the page's warning colours too.
+          expiresAt: new Date(now + 10 * day).toISOString(),
+          graceEndsAt: new Date(now + 40 * day).toISOString(),
+          isEvaluation: true,
+          userLimit: 100,
+          userCount: 130,
+          installations: [
+            {
+              host: "oneuptime.acme.com",
+              version: "14.2.0",
+              userCount: 130,
+              lastReportedAt: new Date(now - day).toISOString(),
+            },
+          ],
+          canIssueOfflineTokens: true,
+          offlineInstallations: [
+            {
+              instanceId: "3f2b6c1e-8d4a-4b7e-9c0f-1a2b3c4d5e6f",
+              lastIssuedAt: new Date(now - day).toISOString(),
+            },
+          ],
+          offlineInstallationsLeft: 9,
+          viewerEmail: "ada@acme.example",
+          linkExpiresAt: new Date(now + 14 * day).toISOString(),
+        },
+        {},
+      );
+    };
+
+    draw(<EnterpriseLicensePage />, "/accounts/enterprise-license");
+
+    expect(
+      await screen.findByTestId("enterprise-license-page"),
+    ).toBeInTheDocument();
+    // The tabs have chosen their first tab: a click now is not undone.
+    await waitFor(() => {
+      expect(screen.getByTestId("tab-Online")).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+    expect(lightOnlyColours()).toEqual([]);
+
+    // The offline tab: the token form and the GitOps snippets folded under it.
+    const user: UserEvent = setupUser();
+
+    await act(async () => {
+      await user.click(screen.getByTestId("tab-Offline (Air-Gapped)"));
+    });
+
+    expect(
+      await screen.findByTestId("enterprise-license-offline-token-form"),
+    ).toBeInTheDocument();
     expect(lightOnlyColours()).toEqual([]);
   });
 

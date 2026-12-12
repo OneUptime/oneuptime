@@ -6,9 +6,15 @@ import EnterpriseLicenseInstanceService, {
 import type { ExpressRouter } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import EnterpriseLicenseInstance from "Common/Models/DatabaseModels/EnterpriseLicenseInstance";
+import EnterpriseLicenseActivity from "Common/Models/DatabaseModels/EnterpriseLicenseActivity";
+import EnterpriseLicenseActivityService, {
+  Service as EnterpriseLicenseActivityServiceType,
+} from "Common/Server/Services/EnterpriseLicenseActivityService";
 import EnterpriseArea from "../Types/EnterpriseArea";
 import EnterpriseLicenseAPI from "./EnterpriseLicenseAPI";
 import EnterpriseLicenseOfflineTokenAPI from "./EnterpriseLicenseOfflineTokenAPI";
+import EnterpriseLicenseCustomerAccessAPI from "./CustomerAccess/EnterpriseLicenseCustomerAccessAPI";
+import EnterpriseLicensePageAPI from "./CustomerAccess/EnterpriseLicensePageAPI";
 import LicenseSigner, {
   ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY_ENV,
 } from "./LicenseSigner";
@@ -25,15 +31,20 @@ import LicenseSigner, {
  *   init()               parses the license signing key (EdDSA or legacy)
  *   getApiRouters()      the license API + its generic CRUD for the Admin
  *                        Dashboard, the EnterpriseLicenseInstance CRUD the
- *                        license view lists, and the offline-token route
- *   registerWorkerJobs() license notification emails and the hourly
- *                        instance-usage reconciliation
+ *                        license view lists, the offline-token route, the
+ *                        customer's license page, the master admins'
+ *                        customer access routes and the read of what the
+ *                        customer was sent
+ *   registerWorkerJobs() license notification emails, the license emails
+ *                        to customers and the hourly instance-usage
+ *                        reconciliation
  */
 
 // The cron jobs registerWorkerJobs() registers (their RunCron names).
 export const LICENSE_SERVER_JOB_NAMES: ReadonlyArray<string> = [
   "EnterpriseLicense:ReconcileInstanceUsage",
   "EnterpriseLicense:SendLicenseNotificationEmails",
+  "EnterpriseLicense:SendCustomerLicenseEmails",
 ];
 
 export const initLicenseServer: () => Promise<void> =
@@ -79,6 +90,23 @@ export const getLicenseServerApiRouters: () => Array<ExpressRouter> =
         EnterpriseLicenseInstanceService,
       ).getRouter(),
       new EnterpriseLicenseOfflineTokenAPI().getRouter(),
+      /*
+       * What a license's customer is told, and their license page
+       * (CustomerAccess, #13779): the page's own routes, which anybody can
+       * call with a link's token, and the master admins' - sending the
+       * license email, revoking the page's links, and reading what the
+       * customer was sent and did. The links themselves have no CRUD
+       * route: nothing reads them but the page.
+       */
+      new EnterpriseLicensePageAPI().getRouter(),
+      new EnterpriseLicenseCustomerAccessAPI().getRouter(),
+      new BaseAPI<
+        EnterpriseLicenseActivity,
+        EnterpriseLicenseActivityServiceType
+      >(
+        EnterpriseLicenseActivity,
+        EnterpriseLicenseActivityService,
+      ).getRouter(),
     ];
   };
 
@@ -97,6 +125,8 @@ export const registerLicenseServerWorkerJobs: () => Promise<void> =
     require("./Jobs/ReconcileInstanceUsage");
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     require("./Jobs/SendLicenseNotificationEmails");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    require("./Jobs/SendCustomerLicenseEmails");
   };
 
 const LicenseServerArea: EnterpriseArea = {

@@ -212,7 +212,7 @@ Die eigenen Warnungen eines PowerStore kommen als Protokolle an, daher sind ihre
 | Template | Kategorie | Schweregrad | Beobachtet | Löst aus, wenn |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Verfügbarkeit | Kritisch | `netapp_cluster_new_status`, Count, letzte 10 Minuten | Keine Daten im gesamten Fenster — der Agent oder Harvest läuft nicht mehr, oder der Cluster antwortet Harvest nicht mehr; erholt sich, wenn wieder Daten eintreffen |
-| Cluster Not Healthy | Array-Zustand | Warnung | `netapp_cluster_new_status`, Max, letzte 10 Minuten | < 1 — ONTAP meldet den Cluster als nicht fehlerfrei; erholt sich bei ≥ 1 |
+| Cluster Not Healthy | Array-Zustand | Warnung | `netapp_cluster_new_status`, Min, letzte 10 Minuten | < 1 — ONTAP meldet den Cluster als nicht fehlerfrei; erholt sich bei ≥ 1 |
 | System Health Alert | Array-Zustand | Warnung | `netapp_health_support_alerts`, Max pro `name`, letzte 5 Minuten | > 0 — die Systemzustandsüberwachung von ONTAP hat eine Warnung ausgelöst (ein fehlender Pfad zu einem Shelf, ein Konnektivitätsproblem eines Knotens). Ein Vorfall pro Warnung; erholt sich, wenn ONTAP sie aufhebt |
 | Emergency EMS Event | Array-Zustand | Kritisch | `netapp_ems_events` gefiltert auf `severity=emergency`, Max pro `message`, letzte 1 Stunde, beliebiger Messwert | > 0 — ONTAP hat ein Ereignis der Stufe emergency protokolliert. Ein Vorfall pro Ereignis; erholt sich, wenn eine Stunde ohne weiteres Ereignis vergeht |
 | Alert EMS Event | Array-Zustand | Kritisch | `netapp_ems_events` gefiltert auf `severity=alert`, Max pro `message`, letzte 1 Stunde, beliebiger Messwert | > 0 — ONTAP hat ein Ereignis der Stufe alert protokolliert (ein Lüfter ist ausgefallen); erholt sich, wenn eine Stunde ohne weiteres Ereignis vergeht |
@@ -225,22 +225,22 @@ Die eigenen Warnungen eines PowerStore kommen als Protokolle an, daher sind ihre
 | High Read Latency | Leistung | Warnung | `netapp_cluster_read_latency`, Avg, letzte 15 Minuten | > 10000 µs (10 ms); erholt sich bei ≤ 9000 |
 | High Write Latency | Leistung | Warnung | `netapp_cluster_write_latency`, Avg, letzte 15 Minuten | > 10000 µs (10 ms); erholt sich bei ≤ 9000 |
 | Volume Latency Above 20 ms | Leistung | Warnung | `netapp_volume_read_latency`, Avg pro `volume` und `svm`, letzte 15 Minuten | > 20000 µs; erholt sich bei ≤ 18000 |
-| Node Not Healthy | Hardware | Kritisch | `netapp_node_new_status`, Max pro `node`, letzte 10 Minuten | < 1 — ONTAP meldet den Knoten als nicht fehlerfrei; erholt sich bei ≥ 1 |
+| Node Not Healthy | Hardware | Kritisch | `netapp_node_new_status`, Min pro `node`, letzte 10 Minuten | < 1 — ONTAP meldet den Knoten als nicht fehlerfrei; erholt sich bei ≥ 1 |
 | Takeover Not Possible | Hardware | Kritisch | `netapp_health_ha_alerts`, Max pro `node`, letzte 5 Minuten | > 0 — ein Knoten kann seinen HA-Partner nicht übernehmen, ein Ausfall würde den Speicher dieses Partners also offline nehmen; erholt sich, sobald er es wieder kann |
 | Disk Failed | Hardware | Kritisch | `netapp_health_disk_alerts` gefiltert auf `container_type=broken`, Max pro `disk`, letzte 5 Minuten | > 0 — ein Datenträger ist defekt; erholt sich, wenn er ersetzt ist |
 | Shelf Fault | Hardware | Kritisch | `netapp_health_shelf_alerts` gefiltert auf `severity=error`, Max pro `shelf`, letzte 5 Minuten | > 0 — ONTAP meldet einen Fehler an einem Festplatten-Shelf (ein Netzteil, ein Modul, ein Pfad); erholt sich, wenn ONTAP ihn aufhebt |
 | Node Fan Failed | Hardware | Warnung | `netapp_node_failed_fan`, Max pro `node`, letzte 10 Minuten | > 0 ausgefallene Lüfter; erholt sich bei ≤ 0 |
 | Node Power Supply Failed | Hardware | Kritisch | `netapp_node_failed_power`, Max pro `node`, letzte 10 Minuten | > 0 ausgefallene Netzteile; erholt sich bei ≤ 0 |
-| Shelf Power Supply Failed | Hardware | Kritisch | `netapp_shelf_psu_status`, Max pro `shelf`, letzte 10 Minuten | < 1 — das Netzteil eines Shelfs ist nicht normal; erholt sich bei ≥ 1 |
-| Shelf Fan Failed | Hardware | Warnung | `netapp_shelf_fan_status`, Max pro `shelf`, letzte 10 Minuten | < 1 — der Lüfter eines Shelfs ist nicht normal; erholt sich bei ≥ 1 |
+| Shelf Power Supply Failed | Hardware | Kritisch | `netapp_shelf_psu_status`, Min pro `shelf`, letzte 10 Minuten | < 1 — das Netzteil eines Shelfs ist nicht normal; erholt sich bei ≥ 1 |
+| Shelf Fan Failed | Hardware | Warnung | `netapp_shelf_fan_status`, Min pro `shelf`, letzte 10 Minuten | < 1 — der Lüfter eines Shelfs ist nicht normal; erholt sich bei ≥ 1 |
 | Ethernet Port Down | Hardware | Warnung | `netapp_health_network_ethernet_port_alerts`, Max pro `port` und `node`, letzte 5 Minuten | > 0 — ein aktivierter Ethernet-Port ist ausgefallen; erholt sich, wenn seine Verbindung wieder aktiv ist |
 | FC Port Link Failures | Hardware | Warnung | `netapp_fcp_link_failure`, Max pro `port` und `node`, letzte 15 Minuten | > 0 — die Verbindung eines Fibre-Channel-Ports ist im Fenster ausgefallen; erholt sich bei ≤ 0 |
 | SnapMirror Behind Schedule | Replikation | Warnung | `netapp_snapmirror_lag_time` geteilt durch `netapp_snapmirror_schedule_seconds`, Max pro `destination_location`, letzte 15 Minuten | > 1.5 — eine Beziehung ist mehr als anderthalb Zeitplanintervalle im Rückstand (bei einem stündlichen Zeitplan 90 Minuten); erholt sich bei ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replikation | Kritisch | `netapp_snapmirror_labels` gefiltert auf `healthy=false`, Max pro `destination_location`, letzte 5 Minuten | > 0 — ONTAP meldet die Beziehung als fehlerhaft, mit dem Grund in ihrem Label `unhealthy_reason`; erholt sich, wenn ONTAP sie als fehlerfrei meldet |
 | SnapMirror Lag Above 1 Day | Replikation | Warnung | `netapp_snapmirror_lag_time`, Max pro `destination_location`, letzte 15 Minuten | > 86400 s, unabhängig von ihrem Zeitplan; erholt sich bei ≤ 77760 |
-| Aggregate Offline | Verfügbarkeit | Kritisch | `netapp_aggr_new_status`, Max pro `aggr`, letzte 10 Minuten | < 1 — ein Aggregat ist nicht online, daher ist keines seiner Volumes erreichbar; erholt sich bei ≥ 1 |
-| Volume Offline | Verfügbarkeit | Warnung | `netapp_volume_new_status`, Max pro `volume` und `svm`, letzte 10 Minuten | < 1 — ein Volume ist nicht online; erholt sich bei ≥ 1 |
-| LUN Offline | Verfügbarkeit | Kritisch | `netapp_lun_new_status`, Max pro `lun`, `volume` und `svm`, letzte 10 Minuten | < 1 — eine LUN ist nicht online, und ihre Hosts haben den Datenträger verloren; erholt sich bei ≥ 1 |
+| Aggregate Offline | Verfügbarkeit | Kritisch | `netapp_aggr_new_status`, Min pro `aggr`, letzte 10 Minuten | < 1 — ein Aggregat ist nicht online, daher ist keines seiner Volumes erreichbar; erholt sich bei ≥ 1 |
+| Volume Offline | Verfügbarkeit | Warnung | `netapp_volume_new_status`, Min pro `volume` und `svm`, letzte 10 Minuten | < 1 — ein Volume ist nicht online; erholt sich bei ≥ 1 |
+| LUN Offline | Verfügbarkeit | Kritisch | `netapp_lun_new_status`, Min pro `lun`, `volume` und `svm`, letzte 10 Minuten | < 1 — eine LUN ist nicht online, und ihre Hosts haben den Datenträger verloren; erholt sich bei ≥ 1 |
 | SVM Stopped | Verfügbarkeit | Warnung | `netapp_svm_labels` gefiltert auf `state=stopped` und `type=data`, Max pro `svm`, letzte 10 Minuten | > 0 — eine Daten-SVM ist gestoppt; erholt sich, wenn sie wieder läuft. Die SVMs, die ONTAP für sich selbst behält, werden nie überwacht |
 
 ### PowerMax
@@ -276,7 +276,7 @@ Die eigenen Warnungen eines PowerStore kommen als Protokolle an, daher sind ihre
 | Capacity Above 80% | Kapazität | Warnung | `powerscale_ifs_used_percent`, Max, letzte 15 Minuten | > 80, einschließlich des für virtuelle Hot Spares zurückgehaltenen Platzes; erholt sich bei ≤ 72 |
 | Capacity Above 90% | Kapazität | Kritisch | `powerscale_ifs_used_percent`, Max, letzte 5 Minuten | > 90 — der Cluster steht kurz davor, Schreibvorgänge abzulehnen; erholt sich bei ≤ 81 |
 | Quota Near Its Limit | Kapazität | Warnung | `powerscale_quota_used_percent`, Max pro `quota`, letzte 15 Minuten | > 90 seines Hard-Limits oder, wenn es keines hat, seines Soft-Limits. Ein Vorfall pro Kontingent; erholt sich bei ≤ 81 |
-| Quota Full | Kapazität | Kritisch | `powerscale_quota_used_percent`, Max pro `quota`, letzte 5 Minuten | ≥ 100 — Schreibvorgänge unter dem Pfad des Kontingents schlagen bei einem Hard-Limit fehl. Ein Vorfall pro Kontingent; erholt sich bei < 90 |
+| Quota Full | Kapazität | Kritisch | `powerscale_quota_used_percent`, Max pro `quota`, letzte 15 Minuten | ≥ 100 — Schreibvorgänge unter dem Pfad des Kontingents schlagen bei einem Hard-Limit fehl. Ein Vorfall pro Kontingent; erholt sich bei < 90 |
 | High Protocol Latency | Leistung | Warnung | `powerscale_protocol_latency_microseconds`, Max pro `protocol`, letzte 10 Minuten | > 20000 µs (20 ms) auf dem langsamsten Knoten. Ein Vorfall pro Protokoll; erholt sich bei ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

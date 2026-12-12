@@ -244,6 +244,8 @@ describe("alerts sent through it", () => {
       casesOpened: 2,
       // None of their addresses is the project's own (#11519).
       ownAddressBans: 0,
+      // The billable bytes of the rows stored, for the daily budgets (#13793).
+      storedBytes: expect.any(Number),
     });
 
     expect(inserted).toHaveLength(4);

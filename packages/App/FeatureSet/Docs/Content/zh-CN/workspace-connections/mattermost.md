@@ -108,6 +108,8 @@ Mattermost 没有可供 OneUptime 将您引导过去的登录页面，因此 One
 
 规则创建的频道以其记录命名：事件 INC-42 得到 `inc-42`。Mattermost 只接受小写字母、数字、`-` 和 `_`，最多 64 个字符，并且必须以字母或数字开头和结尾；规则表单会在您输入时显示名称。如果已有同名频道（例如已归档的频道），OneUptime 会加上 `-2`、`-3` 等。私密事件、警报或片段会获得私密频道。
 
+规则为事件、警报、片段或维护事件创建的频道，会在标头中写明记录的进展，就像 Slack 频道在主题中写明一样：参见 [频道主题](/docs/workspace-connections/slack#频道主题)。Mattermost 会在频道中记下标头的每次更改。要把标头交给人来管理，请在规则的 **目标** 步骤中，于 **更多字段** 下关闭 **保持频道标头为最新**。
+
 要发布到现有频道，请输入其网址中显示的名称，例如 `chat.example.com/team/channels/incidents` 中的 `incidents`，或输入其显示名称。OneUptime 第一次在公开频道发布时会自行加入。在规则向私密频道发布之前，请先在 Mattermost 中将机器人添加到该频道。当机器人属于多个团队时，规则还会选择其频道所在的团队：请参阅 [多个团队](#多个团队)。
 
 人员通过其已连接的 Mattermost 账户加入规则的频道；否则，当您的服务器向机器人显示电子邮件地址时（ **System Console** > **Site Configuration** > **Users and Teams** > **Show Email Address** ），通过使用其电子邮件地址的 Mattermost 账户加入。OneUptime 会在频道中用一条消息列出它无法添加的所有人，并附上连接其账户的链接。

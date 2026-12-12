@@ -585,7 +585,8 @@ const clusterStoppedReportingTemplate: KubernetesAlertTemplate = {
 const crashLoopBackOffTemplate: KubernetesAlertTemplate = {
   id: "k8s-crashloopbackoff",
   name: "CrashLoopBackOff Detection",
-  summary: "A container restarts within 15 minutes and is mostly not ready.",
+  summary:
+    "A container restarts more than once within 15 minutes and is mostly not ready.",
   /*
    * No backticks in here. `template.description` is rendered as raw JSX
    * text on the recommendation card
@@ -593,7 +594,7 @@ const crashLoopBackOffTemplate: KubernetesAlertTemplate = {
    * <p>, not markdown), so a code span would show up as literal backticks.
    */
   description:
-    "Alert when a container restarts within fifteen minutes and was ready for less than half of them: the kubelet keeps restarting a container that keeps crashing, with a growing back-off, and it is not ready in between. Reads k8s.container.restarts.increase, the restarts since the agent's previous sample of the container, so every restart counts however far apart the samples are, and the average of k8s.container.ready. A recreated pod starts a new count and is not a restart. An older Kubernetes agent does not send the increase: upgrade the agent first. One incident per container.",
+    "Alert when a container restarts more than once within fifteen minutes and was ready for less than half of them: the kubelet keeps restarting a container that keeps crashing, with a growing back-off, and it is not ready in between. Requiring at least two restarts prevents a single one-off restart from paging as a crash loop, while still catching loops at the kubelet's 5-minute back-off cap. Reads k8s.container.restarts.increase, the restarts since the agent's previous sample of the container, so every restart counts however far apart the samples are, and the average of k8s.container.ready. A recreated pod starts a new count and is not a restart. An older Kubernetes agent does not send the increase: upgrade the agent first. One incident per container.",
   category: "Workload",
   severity: "Critical",
   getMonitorStep: (args: KubernetesAlertTemplateArgs): MonitorStep => {
@@ -684,7 +685,13 @@ const crashLoopBackOffTemplate: KubernetesAlertTemplate = {
         monitorName: args.monitorName,
         metricAlias,
         filterType: FilterType.GreaterThan,
-        value: 0,
+        /*
+         * More than 1 restart (at least 2) in 15 minutes: a single restart
+         * (one-off OOMKill, slow startup, or a restart right before pod
+         * deletion) is not a crash loop, whereas even a loop at the kubelet's
+         * 5-minute back-off cap restarts 2-3 times in 15 minutes.
+         */
+        value: 1,
         /*
          * Sum, not the sustained AllValues default: each sample is ONE
          * MINUTE'S restarts and most minutes of a crash loop have none, so
@@ -697,7 +704,10 @@ const crashLoopBackOffTemplate: KubernetesAlertTemplate = {
           {
             /*
              * Ready for less than half the window. The same container,
-             * because both filters are evaluated per series.
+             * because both filters are evaluated per series. Average also
+             * checks freshness (MetricMonitorCriteria), so a deleted pod
+             * whose series stopped reporting cannot fire minutes later as
+             * its earlier healthy buckets age off the window.
              */
             metricAlias: readyAlias,
             filterType: FilterType.LessThan,
@@ -721,16 +731,22 @@ const crashLoopBackOffTemplate: KubernetesAlertTemplate = {
          * lives in the block SeriesContextEnricher appends to the
          * description.
          */
-        incidentDescription: `A container restarted within the last fifteen minutes and was ready for less than half of them — the signature of a CrashLoopBackOff: the kubelet keeps restarting a container that keeps crashing, waiting longer each time. The alert clears once the container stops restarting for fifteen minutes or stays ready. Common causes: a crash on startup, a missing config map or secret, an OOMKill against the container's memory limit, or a failing liveness probe. The affected namespace, pod and container are named under "Affected resource" below, with the kubectl commands to inspect them — including the previous instance's logs — under "Start here".`,
-        criteriaName: "CrashLoopBackOff - Restarts in 15 min > 0, Ready < 50%",
+        incidentDescription: `A container restarted more than once within the last fifteen minutes and was ready for less than half of them — the signature of a CrashLoopBackOff: the kubelet keeps restarting a container that keeps crashing, waiting longer each time. The alert clears once the container stops restarting for fifteen minutes or stays ready. Common causes: a crash on startup, a missing config map or secret, an OOMKill against the container's memory limit, or a failing liveness probe. The affected namespace, pod and container are named under "Affected resource" below, with the kubectl commands to inspect them — including the previous instance's logs — under "Start here".`,
+        criteriaName: "CrashLoopBackOff - Restarts in 15 min > 1, Ready < 50%",
         criteriaDescription:
-          "Triggers when a container restarts within the monitoring window, counted from the restarts the agent sends with each sample, and the container was ready for less than half of it.",
+          "Triggers when a container restarts more than once within the monitoring window, counted from the restarts the agent sends with each sample, and the container was ready for less than half of it.",
       }),
       onlineCriteriaInstance: buildOnlineCriteriaInstance({
         onlineMonitorStatusId: args.onlineMonitorStatusId,
         metricAlias,
         filterType: FilterType.LessThanOrEqualTo,
-        value: 0,
+        value: 1,
+        /*
+         * Clear once 0 restarts remain in the 15-minute window (an integer
+         * threshold rather than the 10% dead band's 0.9), or once readiness
+         * stays at or above 55%.
+         */
+        recoveryValue: 0,
         // Must match the unhealthy side: a sum of per-minute restarts.
         metricAggregationType: EvaluateOverTimeType.Sum,
         /*
@@ -1516,7 +1532,7 @@ const apiServerThrottlingTemplate: KubernetesAlertTemplate = {
   summary:
     "The API server holds 200 or more requests at once. Needs control plane metrics.",
   description:
-    "Alert when the Kubernetes API server holds 200 or more concurrent in-flight requests for the whole window — the state in which it starts rejecting requests with 429. Requires the agent's control-plane scrape: set controlPlane.enabled and point controlPlane.apiServer.endpoints at an API server address the collector pod can actually reach (the chart's default, localhost:6443, is the collector's own loopback and scrapes nothing).",
+    "Alert when the Kubernetes API server holds 200 or more concurrent in-flight requests for the whole window — the state in which it starts rejecting requests with 429. Requires the agent's control-plane scrape: set controlPlane.enabled=true (which scrapes the in-cluster API server at kubernetes.default.svc:443 by default, or point controlPlane.apiServer.endpoints at your API server address).",
   category: "ControlPlane",
   severity: "Critical",
   getMonitorStep: (args: KubernetesAlertTemplateArgs): MonitorStep => {
@@ -2457,7 +2473,7 @@ const clusterDailyCostTemplate: KubernetesAlertTemplate = {
   id: "k8s-cluster-daily-cost",
   name: "Cluster Daily Cost Over Budget",
   summary: `The cluster costs more than ${KUBERNETES_CLUSTER_DAILY_COST_BUDGET} a day: a starting budget to set to your own.`,
-  description: `Alert when what the cluster cost over the past day passes a budget, ${KUBERNETES_CLUSTER_DAILY_COST_BUDGET} in the cluster's currency (USD unless the cost agent says otherwise) until you set your own. Sums oneuptime.kubernetes.cost.total, what each hour cost, idle capacity included, as the cluster's cost engine priced it. An hour's cost arrives about an hour after it closes, so the window holds about the last 22 hours. Needs the Kubernetes agent's cost monitoring, on by default except on the gke-autopilot and eks-fargate presets.`,
+  description: `Alert when what the cluster cost over the past day passes a budget, ${KUBERNETES_CLUSTER_DAILY_COST_BUDGET} in the cluster's currency (USD unless the cost agent says otherwise) until you set your own. Sums oneuptime.kubernetes.cost.total, what each hour cost, idle capacity included, as the cluster's cost engine priced it. An hour's cost arrives about an hour after it closes, so the window holds about the last 22 hours. Needs the Kubernetes agent's cost monitoring (off by default; enable with cost.enabled=true, cost.enabled=auto, or profile=full; stays off on gke-autopilot and eks-fargate under auto).`,
   category: "Cost",
   severity: "Warning",
   getMonitorStep: (args: KubernetesAlertTemplateArgs): MonitorStep => {
@@ -2513,7 +2529,7 @@ const namespaceDailyCostTemplate: KubernetesAlertTemplate = {
   id: "k8s-namespace-daily-cost",
   name: "Namespace Daily Cost Over Budget",
   summary: `A namespace costs more than ${KUBERNETES_NAMESPACE_DAILY_COST_BUDGET} a day: a starting budget to set to your own.`,
-  description: `Alert when what a namespace cost over the past day passes a budget, ${KUBERNETES_NAMESPACE_DAILY_COST_BUDGET} in the cluster's currency (USD unless the cost agent says otherwise) until you set your own. Sums oneuptime.kubernetes.cost.workload, what each workload cost each hour, per namespace: idle capacity is never charged to one. An hour's cost arrives about an hour after it closes, so the window holds about the last 22 hours. One incident per namespace; a Namespace scope watches only the one you name. Needs the Kubernetes agent's cost monitoring, on by default except on the gke-autopilot and eks-fargate presets.`,
+  description: `Alert when what a namespace cost over the past day passes a budget, ${KUBERNETES_NAMESPACE_DAILY_COST_BUDGET} in the cluster's currency (USD unless the cost agent says otherwise) until you set your own. Sums oneuptime.kubernetes.cost.workload, what each workload cost each hour, per namespace: idle capacity is never charged to one. An hour's cost arrives about an hour after it closes, so the window holds about the last 22 hours. One incident per namespace; a Namespace scope watches only the one you name. Needs the Kubernetes agent's cost monitoring (off by default; enable with cost.enabled=true, cost.enabled=auto, or profile=full; stays off on gke-autopilot and eks-fargate under auto).`,
   category: "Cost",
   severity: "Warning",
   getMonitorStep: (args: KubernetesAlertTemplateArgs): MonitorStep => {
@@ -2570,7 +2586,7 @@ const highIdleCostTemplate: KubernetesAlertTemplate = {
   id: "k8s-high-idle-cost",
   name: "High Idle Spend",
   summary: `More than ${KUBERNETES_IDLE_COST_SHARE_THRESHOLD}% of what the cluster cost over the past day was idle capacity.`,
-  description: `Alert when more than ${KUBERNETES_IDLE_COST_SHARE_THRESHOLD}% of the cluster's cost over the past day paid for capacity no workload used. Divides oneuptime.kubernetes.cost.idle, node capacity nothing requested or used plus cost the engine could not allocate, by oneuptime.kubernetes.cost.total, hour by hour, and averages the hours. ${KUBERNETES_IDLE_COST_SHARE_THRESHOLD}% is where the Costs page's Idle % turns red. Fewer or smaller nodes, or a cluster autoscaler that scales down, bring it down. Needs the Kubernetes agent's cost monitoring, on by default except on the gke-autopilot and eks-fargate presets.`,
+  description: `Alert when more than ${KUBERNETES_IDLE_COST_SHARE_THRESHOLD}% of the cluster's cost over the past day paid for capacity no workload used. Divides oneuptime.kubernetes.cost.idle, node capacity nothing requested or used plus cost the engine could not allocate, by oneuptime.kubernetes.cost.total, hour by hour, and averages the hours. ${KUBERNETES_IDLE_COST_SHARE_THRESHOLD}% is where the Costs page's Idle % turns red. Fewer or smaller nodes, or a cluster autoscaler that scales down, bring it down. Needs the Kubernetes agent's cost monitoring (off by default; enable with cost.enabled=true, cost.enabled=auto, or profile=full; stays off on gke-autopilot and eks-fargate under auto).`,
   category: "Cost",
   severity: "Warning",
   getMonitorStep: (args: KubernetesAlertTemplateArgs): MonitorStep => {

@@ -1,3 +1,8 @@
+import DatastoreFailures, {
+  Datastore,
+  DatastoreFailure,
+} from "Common/Server/Infrastructure/DatastoreFailure";
+import GracefulShutdown from "Common/Server/Utils/GracefulShutdown";
 import logger from "Common/Server/Utils/Logger";
 import Sleep from "Common/Types/Sleep";
 
@@ -22,6 +27,16 @@ import Sleep from "Common/Types/Sleep";
 // The wait after each failed round, in seconds. The last one repeats.
 export const CONNECT_RETRY_DELAYS_SECONDS: Array<number> = [5, 10, 20, 40, 60];
 
+/*
+ * Transient PostgreSQL startup waits (refused, timeout, starting up) log at
+ * WARN for this many rounds and within this grace window before escalating to
+ * ERROR, so routine container recreations and host reboots do not trip ERROR
+ * log alerts while misconfigurations (wrong password, missing database, TLS)
+ * still log at ERROR immediately.
+ */
+export const STARTUP_TRANSIENT_WARN_ROUNDS: number = 3;
+export const STARTUP_TRANSIENT_WARN_WINDOW_MS: number = 60 * 1000;
+
 const LOG_ATTRIBUTES: { service: string } = { service: "ingress" };
 
 export default class PostgresConnection {
@@ -35,19 +50,41 @@ export default class PostgresConnection {
         await Sleep.sleep(milliseconds);
       });
 
+    const startedAt: number = Date.now();
+
     for (let failedRounds: number = 0; ; failedRounds++) {
       try {
         await data.connect();
-      } catch {
+      } catch (error) {
+        if (GracefulShutdown.isInProgress()) {
+          logger.info(
+            "The certificate sidecar stopped waiting for PostgreSQL: shutting down.",
+            LOG_ATTRIBUTES,
+          );
+          return;
+        }
+
         const delaySeconds: number =
           CONNECT_RETRY_DELAYS_SECONDS[
             Math.min(failedRounds, CONNECT_RETRY_DELAYS_SECONDS.length - 1)
           ]!;
 
-        logger.error(
-          `The certificate sidecar could not connect to PostgreSQL. It tries again in ${delaySeconds} seconds. nginx keeps serving with the certificates on disk.`,
-          LOG_ATTRIBUTES,
+        const failure: DatastoreFailure = DatastoreFailures.classify(
+          Datastore.Postgres,
+          error,
         );
+        const withinTransientGrace: boolean =
+          DatastoreFailures.isTransientStartupFailure(failure) &&
+          failedRounds < STARTUP_TRANSIENT_WARN_ROUNDS &&
+          Date.now() - startedAt < STARTUP_TRANSIENT_WARN_WINDOW_MS;
+
+        const message: string = `The certificate sidecar could not connect to PostgreSQL. It tries again in ${delaySeconds} seconds. nginx keeps serving with the certificates on disk.`;
+
+        if (withinTransientGrace) {
+          logger.warn(message, LOG_ATTRIBUTES);
+        } else {
+          logger.error(message, LOG_ATTRIBUTES);
+        }
 
         await sleep(delaySeconds * 1000);
         continue;

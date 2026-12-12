@@ -439,7 +439,7 @@ describe("the enqueue counts a batch once", () => {
     expect(deleteBody).not.toHaveBeenCalled();
   });
 
-  test("a batch a gate already counted is not counted again", async () => {
+  test("a batch a gate already counted is not counted again, and carries its charge so the worker can settle stored ClickHouse row bytes", async () => {
     await TelemetryQueueService.addLogIngestJob(
       request({ body: Buffer.from("raw"), charge: charge() }),
     );
@@ -447,7 +447,14 @@ describe("the enqueue counts a batch once", () => {
     expect(admit).not.toHaveBeenCalled();
     expect(chargePending).not.toHaveBeenCalled();
     expect(Queue.addJob).toHaveBeenCalledTimes(1);
-    expect(enqueuedJob()?.ingestionBudgetCharge).toBeUndefined();
+    expect(enqueuedJob()?.ingestionBudgetCharge).toEqual(
+      expect.objectContaining({
+        dayId: "20261109T0000Z",
+        signalSlug: "logs",
+        countedBytes: 120,
+        isExact: true,
+      }),
+    );
   });
 
   test("a batch a gate decided without counting (no budget) is queued as it is", async () => {
@@ -523,8 +530,13 @@ describe("the enqueue counts a batch once", () => {
       bytes: Buffer.byteLength(JSON.stringify(body)),
       isExact: true,
     });
-    // Counted exactly: nothing for the worker to settle.
-    expect(enqueuedJob()?.ingestionBudgetCharge).toBeUndefined();
+    // Carries the charge so the worker can settle stored ClickHouse row bytes.
+    expect(enqueuedJob()?.ingestionBudgetCharge).toEqual(
+      expect.objectContaining({
+        countedBytes: Buffer.byteLength(JSON.stringify(body)),
+        isExact: true,
+      }),
+    );
   });
 
   test("a compatible endpoint's batch checked at the door is counted at its body decompressed, not at the OTLP JSON it became", async () => {
@@ -590,8 +602,10 @@ describe("the enqueue counts a batch once", () => {
       bytes: 42,
       isExact: true,
     });
-    // Counted exactly: nothing for the worker to settle.
-    expect(enqueuedJob()?.ingestionBudgetCharge).toBeUndefined();
+    // Carries the charge so the worker can settle stored ClickHouse row bytes.
+    expect(enqueuedJob()?.ingestionBudgetCharge).toEqual(
+      expect.objectContaining({ countedBytes: 42, isExact: true }),
+    );
     expect(enqueuedJob()?.ingestBytes).toBe(42);
     expect(enqueuedJob()?.bodyFormat).toBe(OtelPayloadFormat.Json);
     expect(enqueuedJob()?.bodyEncoding).toBe("zstd");
@@ -783,6 +797,151 @@ describe("the worker settles a compressed body's real size", () => {
       expect(recordLoss).toHaveBeenCalledTimes(1);
     } finally {
       recordLoss.mockRestore();
+    }
+  });
+  test("settles stored ClickHouse row bytes when the ingest service records them on the batch meter (including exact wire charges)", async () => {
+    processLogsFromQueue.mockImplementationOnce(
+      async (req: {
+        telemetryIngestionBudgetMeter?: {
+          recordRow: (data: {
+            tableName: string;
+            row: Record<string, unknown>;
+          }) => number;
+        } | null;
+      }) => {
+        req.telemetryIngestionBudgetMeter?.recordRow({
+          tableName: "LogItemV2",
+          row: {
+            projectId: PROJECT_ID,
+            primaryEntityId: PROJECT_ID,
+            primaryEntityType: "OpenTelemetry",
+            body: "a".repeat(20_000),
+          },
+        });
+      },
+    );
+
+    const exactCharge: TelemetryIngestionBudgetJobCharge = {
+      ...jobCharge,
+      isExact: true,
+    };
+
+    readBody.mockResolvedValue(plain);
+
+    await capturedHandler!({
+      id: "job-stored-1",
+      name: "ProcessTelemetry",
+      data: {
+        type: TelemetryType.Logs,
+        projectId: PROJECT_ID,
+        bodyKey: "telemetry:body:k",
+        bodyFormat: OtelPayloadFormat.Json,
+        bodyEncoding: "none",
+        productType: ProductType.Logs,
+        requestHeaders: {},
+        ingestionTimestamp: new Date(),
+        ingestionBudgetCharge: exactCharge,
+      } as TelemetryIngestJobData,
+      attemptsMade: 0,
+    });
+
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    const call: { charge: unknown; storedBytes?: number } = reconcile.mock
+      .calls[0]![0] as { charge: unknown; storedBytes?: number };
+    expect(call.charge).toEqual(exactCharge);
+    expect(call.storedBytes).toBeGreaterThan(20_000);
+  });
+
+  test("settles storedBytes=0 when all records in the batch were dropped by a drop filter", async () => {
+    processLogsFromQueue.mockImplementationOnce(
+      async (req: {
+        telemetryIngestionBudgetMeter?: {
+          recordDroppedRows: () => void;
+        } | null;
+      }) => {
+        req.telemetryIngestionBudgetMeter?.recordDroppedRows();
+      },
+    );
+
+    await runJob({ attemptsMade: 0, withCharge: true });
+
+    expect(reconcile).toHaveBeenCalledWith({
+      charge: jobCharge,
+      storedBytes: 0,
+    });
+  });
+
+  test("settles stored ClickHouse row bytes for Syslog, FluentLogs, and SecurityEvents jobs", async () => {
+    const syslogMock: jest.Mock =
+      SyslogIngestService.processSyslogFromQueue as unknown as jest.Mock;
+    const fluentMock: jest.Mock =
+      FluentLogsIngestService.processFluentLogsFromQueue as unknown as jest.Mock;
+    const securityMock: jest.Mock = (
+      await import(
+        "../../FeatureSet/Telemetry/Services/SecurityEventsIngestService"
+      )
+    ).default.processSecurityEventsFromQueue as unknown as jest.Mock;
+
+    for (const [type, mockFn, tableName, signalSlug] of [
+      [TelemetryType.Syslog, syslogMock, "LogItemV2", "logs"],
+      [TelemetryType.FluentLogs, fluentMock, "LogItemV2", "logs"],
+      [
+        TelemetryType.SecurityEvents,
+        securityMock,
+        "SecurityEventV2",
+        "security-events",
+      ],
+    ] as Array<[TelemetryType, jest.Mock, string, string]>) {
+      jest.clearAllMocks();
+      reconcile.mockResolvedValue(undefined);
+      getProjectConfig.mockResolvedValue(null);
+
+      mockFn.mockImplementationOnce(
+        async (req: {
+          telemetryIngestionBudgetMeter?: {
+            recordRow: (data: {
+              tableName: string;
+              row: Record<string, unknown>;
+            }) => number;
+          } | null;
+        }) => {
+          req.telemetryIngestionBudgetMeter?.recordRow({
+            tableName: tableName,
+            row: {
+              projectId: PROJECT_ID,
+              primaryEntityId: PROJECT_ID,
+              primaryEntityType: "OpenTelemetry",
+              body: "x".repeat(1500),
+            },
+          });
+        },
+      );
+
+      const batchCharge: TelemetryIngestionBudgetJobCharge = {
+        ...jobCharge,
+        signalSlug: signalSlug,
+        isExact: true,
+      };
+
+      await capturedHandler!({
+        id: `job-${type}`,
+        name: "ProcessTelemetry",
+        data: {
+          type: type,
+          projectId: PROJECT_ID,
+          requestBody: { messages: ["hi"], entries: [], events: [] },
+          requestHeaders: {},
+          ingestionTimestamp: new Date(),
+          ingestionBudgetCharge: batchCharge,
+        } as TelemetryIngestJobData,
+        attemptsMade: 0,
+      });
+
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      const call: { charge: unknown; storedBytes?: number } = reconcile.mock
+        .calls[0]![0] as { charge: unknown; storedBytes?: number };
+      expect(call.charge).toEqual(batchCharge);
+      expect(call.storedBytes).toBeGreaterThan(1500);
     }
   });
 });

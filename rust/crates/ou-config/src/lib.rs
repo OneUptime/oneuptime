@@ -1,0 +1,978 @@
+//! Configuration, `config.env` / `*_FILE` secret expansion, strict `EnvParse`
+//! parity, and `APP_ROLE` / `ENABLED_FEATURES` resolution for OneUptime Rust
+//! binaries.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::Path;
+use thiserror::Error;
+
+/// Errors produced when loading or validating startup configuration.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ConfigError {
+    /// Reading a dotenv file or `*_FILE` secret failed.
+    #[error("failed to read configuration file '{path}': {reason}")]
+    FileRead {
+        /// Path that could not be read.
+        path: String,
+        /// Underlying error reason.
+        reason: String,
+    },
+    /// A required setting was missing or invalid.
+    #[error("invalid configuration for '{key}': {reason}")]
+    InvalidValue {
+        /// Environment variable name.
+        key: String,
+        /// Explanation of why the value was rejected.
+        reason: String,
+    },
+}
+
+/// A non-fatal configuration fallback warning (matches `ENVIRONMENT_CONFIG_WARNINGS`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigWarning {
+    /// Environment variable name.
+    pub key: String,
+    /// Human-readable reason the default was used instead.
+    pub message: String,
+}
+
+/// Environment key-value store supporting dotenv loading and `*_FILE` secret expansion.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvSource {
+    values: BTreeMap<String, String>,
+}
+
+impl EnvSource {
+    /// Creates an empty `EnvSource`.
+    pub fn new() -> Self {
+        Self {
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// Creates an `EnvSource` from an iterator of key-value pairs.
+    pub fn from_pairs<I, K, V>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let mut values = BTreeMap::new();
+        for (k, v) in iter {
+            values.insert(k.into(), v.into());
+        }
+        Self { values }
+    }
+
+    /// Reads the current process environment and expands any `*_FILE` entries.
+    pub fn from_process_env() -> Result<Self, ConfigError> {
+        let mut source = Self::from_pairs(std::env::vars());
+        source.expand_secret_files()?;
+        Ok(source)
+    }
+
+    /// Loads key=value pairs from a `config.env`-style file (ignoring blank lines and `#` comments).
+    /// Existing keys in `self` take precedence over file defaults.
+    pub fn load_dotenv_file(&mut self, path: &Path) -> Result<(), ConfigError> {
+        let raw = fs::read_to_string(path).map_err(|err| ConfigError::FileRead {
+            path: path.display().to_string(),
+            reason: err.to_string(),
+        })?;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let stripped = trimmed.strip_prefix("export ").unwrap_or(trimmed).trim();
+            if let Some((raw_key, raw_val)) = stripped.split_once('=') {
+                let key = raw_key.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                let val = unquote_env_value(raw_val.trim());
+                self.values.entry(key.to_string()).or_insert(val);
+            }
+        }
+        Ok(())
+    }
+
+    /// Exact list of settings eligible for `NAME_FILE` secret expansion, matching
+    /// `SECRETS_READ_FROM_FILES` in `packages/Common/Server/Utils/SecretFiles.ts`
+    /// plus `DATABASE_PASSWORD`.
+    pub const SECRETS_READ_FROM_FILES: &[&str] = &[
+        "DATABASE_PASSWORD",
+        "ENCRYPTION_SECRET",
+        "ENCRYPTION_SECRET_PREVIOUS",
+        "ONEUPTIME_SECRET",
+        "REGISTER_PROBE_KEY",
+        "CLICKHOUSE_PASSWORD",
+        "VALKEY_PASSWORD",
+        "VALKEY_SENTINEL_PASSWORD",
+        "VALKEY_QUEUE_PASSWORD",
+        "VALKEY_QUEUE_SENTINEL_PASSWORD",
+        "GLOBAL_EMAIL_SMTP_PASSWORD",
+        "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
+        "GLOBAL_EMAIL_SENDGRID_API_KEY",
+        "GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY",
+        "GLOBAL_EMAIL_MAILGUN_API_KEY",
+        "GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN",
+        "GLOBAL_EMAIL_RESEND_API_KEY",
+        "GLOBAL_TWILIO_AUTH_TOKEN",
+        "VAPID_PRIVATE_KEY",
+        "LETS_ENCRYPT_ACCOUNT_KEY",
+    ];
+
+    /// Expands `NAME_FILE=/path/to/secret` into `NAME` for every setting in
+    /// `SECRETS_READ_FROM_FILES`. When `NAME_FILE` is set, the file wins over `NAME`,
+    /// and unreadable or empty files return an error, matching `SecretFiles.ts`.
+    pub fn expand_secret_files(&mut self) -> Result<(), ConfigError> {
+        for &setting in Self::SECRETS_READ_FROM_FILES {
+            let file_key = format!("{setting}_FILE");
+            let Some(file_path) = self.get_non_empty(&file_key) else {
+                continue;
+            };
+            let content = fs::read_to_string(&file_path).map_err(|err| ConfigError::FileRead {
+                path: file_path.clone(),
+                reason: err.to_string(),
+            })?;
+            let cleaned = content.trim().to_string();
+            if cleaned.is_empty() {
+                return Err(ConfigError::InvalidValue {
+                    key: file_key,
+                    reason: format!("secret file '{file_path}' is empty"),
+                });
+            }
+            self.values.insert(setting.to_string(), cleaned);
+        }
+        Ok(())
+    }
+
+    /// Inserts or overwrites a key-value entry.
+    pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) {
+        self.values.insert(key.into(), value.into());
+    }
+
+    /// Gets the raw value for `key`, if present.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.values.get(key).map(String::as_str)
+    }
+
+    /// Gets a trimmed non-empty string, or `None`.
+    pub fn get_non_empty(&self, key: &str) -> Option<String> {
+        self.get(key)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToString::to_string)
+    }
+
+    /// Parses a strict integer (`/^-?\d+$/`) with optional inclusive `[min, max]` bounds.
+    /// Records a warning and returns `default` if invalid.
+    pub fn parse_int(
+        &self,
+        key: &str,
+        default: i64,
+        min: Option<i64>,
+        max: Option<i64>,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> i64 {
+        let Some(raw) = self.get_non_empty(key) else {
+            return default;
+        };
+        if !is_strict_integer(&raw) {
+            warnings.push(ConfigWarning {
+                key: key.to_string(),
+                message: format!("invalid integer '{raw}', falling back to {default}"),
+            });
+            return default;
+        }
+        let Ok(parsed) = raw.parse::<i64>() else {
+            warnings.push(ConfigWarning {
+                key: key.to_string(),
+                message: format!("integer out of range '{raw}', falling back to {default}"),
+            });
+            return default;
+        };
+        if min.is_some_and(|lo| parsed < lo) {
+            warnings.push(ConfigWarning {
+                key: key.to_string(),
+                message: format!("value {parsed} below minimum, falling back to {default}"),
+            });
+            return default;
+        }
+        if max.is_some_and(|hi| parsed > hi) {
+            warnings.push(ConfigWarning {
+                key: key.to_string(),
+                message: format!("value {parsed} above maximum, falling back to {default}"),
+            });
+            return default;
+        }
+        parsed
+    }
+
+    /// Parses a TCP port (`1..=65535`), rejecting Kubernetes `tcp://...` service variables
+    /// (matches `parsePortEnvVar`).
+    pub fn parse_port(&self, key: &str, default: u16, warnings: &mut Vec<ConfigWarning>) -> u16 {
+        let Some(raw) = self.get_non_empty(key) else {
+            return default;
+        };
+        if raw.contains("://") {
+            warnings.push(ConfigWarning {
+                key: key.to_string(),
+                message: format!(
+                    "ignoring service URI '{raw}' for port setting, falling back to {default}"
+                ),
+            });
+            return default;
+        }
+        let parsed = self.parse_int(key, i64::from(default), Some(1), Some(65535), warnings);
+        u16::try_from(parsed).unwrap_or(default)
+    }
+
+    /// Parses a boolean value. When `exact_true` is `true`, only exact lowercase `"true"`
+    /// evaluates to `true` (matching `parseBooleanEnvVar({ isExact: true })`).
+    pub fn parse_bool(
+        &self,
+        key: &str,
+        default: bool,
+        exact_true: bool,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> bool {
+        let Some(raw) = self.get(key) else {
+            return default;
+        };
+        if exact_true {
+            return raw == "true";
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return default;
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => true,
+            "false" | "0" | "no" => false,
+            _ => {
+                warnings.push(ConfigWarning {
+                    key: key.to_string(),
+                    message: format!("invalid boolean '{trimmed}', falling back to {default}"),
+                });
+                default
+            }
+        }
+    }
+
+    /// Parses an enum string against a list of allowed lowercase values.
+    pub fn parse_enum<'a>(
+        &self,
+        key: &str,
+        allowed: &[&'a str],
+        default: &'a str,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> &'a str {
+        let Some(raw) = self.get_non_empty(key) else {
+            return default;
+        };
+        let lower = raw.to_ascii_lowercase();
+        for &candidate in allowed {
+            if candidate == lower {
+                return candidate;
+            }
+        }
+        warnings.push(ConfigWarning {
+            key: key.to_string(),
+            message: format!("unrecognized value '{raw}', falling back to '{default}'"),
+        });
+        default
+    }
+}
+
+fn unquote_env_value(raw: &str) -> String {
+    if raw.len() >= 2
+        && ((raw.starts_with('"') && raw.ends_with('"'))
+            || (raw.starts_with('\'') && raw.ends_with('\'')))
+    {
+        raw[1..raw.len() - 1].to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn is_strict_integer(raw: &str) -> bool {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Supported `oneuptime` process roles (`APP_ROLE` / `--role`), matching
+/// `packages/App/Utils/AppRole.ts` plus Rust multi-role binary extensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppRole {
+    /// All core backend feature sets (default).
+    All,
+    /// API & frontend serving without background workers.
+    Api,
+    /// Telemetry ingestion role (`["telemetry"]`).
+    Ingest,
+    /// Telemetry writer role (`["telemetry"]`).
+    TelemetryWriter,
+    /// Background workers, workflow, and runbook execution.
+    Worker,
+    /// High-priority worker role (`["workers"]`).
+    CriticalWorker,
+    /// Status-page serving (`["frontend", "identity", "base-api"]`).
+    StatusPage,
+    /// Native probe daemon role.
+    Probe,
+    /// Marketing site & blog (`ou-home`) role.
+    Home,
+}
+
+impl AppRole {
+    /// Parses a role string (trimmed, ASCII case-insensitive).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "api" => Some(Self::Api),
+            "ingest" => Some(Self::Ingest),
+            "telemetry-writer" => Some(Self::TelemetryWriter),
+            "worker" => Some(Self::Worker),
+            "critical-worker" => Some(Self::CriticalWorker),
+            "status-page" => Some(Self::StatusPage),
+            "probe" => Some(Self::Probe),
+            "home" => Some(Self::Home),
+            _ => None,
+        }
+    }
+
+    /// Canonical kebab-case string representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Api => "api",
+            Self::Ingest => "ingest",
+            Self::TelemetryWriter => "telemetry-writer",
+            Self::Worker => "worker",
+            Self::CriticalWorker => "critical-worker",
+            Self::StatusPage => "status-page",
+            Self::Probe => "probe",
+            Self::Home => "home",
+        }
+    }
+
+    /// Returns the default enabled feature sets for this role.
+    pub fn default_features(self) -> Vec<FeatureSet> {
+        match self {
+            Self::All => FeatureSet::all_app_features().to_vec(),
+            Self::Api => vec![
+                FeatureSet::Identity,
+                FeatureSet::Notification,
+                FeatureSet::BaseApi,
+                FeatureSet::Mcp,
+                FeatureSet::Frontend,
+                FeatureSet::Docs,
+                FeatureSet::Install,
+                FeatureSet::ApiReference,
+            ],
+            Self::Ingest | Self::TelemetryWriter => vec![FeatureSet::Telemetry],
+            Self::Worker => vec![
+                FeatureSet::Workers,
+                FeatureSet::Workflow,
+                FeatureSet::Runbook,
+            ],
+            Self::CriticalWorker => vec![FeatureSet::Workers],
+            Self::StatusPage => vec![
+                FeatureSet::Frontend,
+                FeatureSet::Identity,
+                FeatureSet::BaseApi,
+            ],
+            Self::Probe => vec![FeatureSet::Probe],
+            Self::Home => vec![FeatureSet::Home],
+        }
+    }
+}
+
+impl fmt::Display for AppRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Feature sets matching `AppFeatureSetName` in `packages/App/Index.ts` plus Rust roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FeatureSet {
+    /// Identity & SSO routes.
+    Identity,
+    /// Notification delivery & templates.
+    Notification,
+    /// Generic CRUD BaseAPI routes.
+    BaseApi,
+    /// Model Context Protocol server.
+    Mcp,
+    /// Frontend static app hosting.
+    Frontend,
+    /// Documentation site.
+    Docs,
+    /// Install scripts & routes.
+    Install,
+    /// API reference site.
+    ApiReference,
+    /// Background workers.
+    Workers,
+    /// Telemetry ingest & query APIs.
+    Telemetry,
+    /// Workflow engine.
+    Workflow,
+    /// Runbook engine.
+    Runbook,
+    /// Native probe runner.
+    Probe,
+    /// Marketing & blog site (`ou-home`).
+    Home,
+}
+
+impl FeatureSet {
+    /// Returns the 12 core `packages/App` feature sets in exact boot order.
+    pub fn all_app_features() -> &'static [Self] {
+        &[
+            Self::Identity,
+            Self::Notification,
+            Self::BaseApi,
+            Self::Mcp,
+            Self::Frontend,
+            Self::Docs,
+            Self::Install,
+            Self::ApiReference,
+            Self::Workers,
+            Self::Telemetry,
+            Self::Workflow,
+            Self::Runbook,
+        ]
+    }
+
+    /// Parses a feature set name (trimmed, ASCII case-insensitive).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "identity" => Some(Self::Identity),
+            "notification" => Some(Self::Notification),
+            "base-api" => Some(Self::BaseApi),
+            "mcp" => Some(Self::Mcp),
+            "frontend" => Some(Self::Frontend),
+            "docs" => Some(Self::Docs),
+            "install" => Some(Self::Install),
+            "api-reference" => Some(Self::ApiReference),
+            "workers" => Some(Self::Workers),
+            "telemetry" => Some(Self::Telemetry),
+            "workflow" => Some(Self::Workflow),
+            "runbook" => Some(Self::Runbook),
+            "probe" => Some(Self::Probe),
+            "home" => Some(Self::Home),
+            _ => None,
+        }
+    }
+
+    /// Canonical kebab-case string representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::Notification => "notification",
+            Self::BaseApi => "base-api",
+            Self::Mcp => "mcp",
+            Self::Frontend => "frontend",
+            Self::Docs => "docs",
+            Self::Install => "install",
+            Self::ApiReference => "api-reference",
+            Self::Workers => "workers",
+            Self::Telemetry => "telemetry",
+            Self::Workflow => "workflow",
+            Self::Runbook => "runbook",
+            Self::Probe => "probe",
+            Self::Home => "home",
+        }
+    }
+}
+
+/// Validated runtime configuration parsed from `config.env` / environment variables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    /// Active process role (`APP_ROLE` or CLI override).
+    pub role: AppRole,
+    /// Active feature sets (`ENABLED_FEATURES` override, else role defaults).
+    pub enabled_features: BTreeSet<FeatureSet>,
+    /// HTTP bind address host (default `"0.0.0.0"`).
+    pub bind_host: String,
+    /// HTTP listen port (`PORT` / `HOME_PORT` for home role; default `3002` or `1444`).
+    pub port: u16,
+    /// Public host (`HOST`, default `"localhost"`).
+    pub host: String,
+    /// Public HTTP scheme (`HTTP_PROTOCOL`, `"http"` or `"https"`).
+    pub http_protocol: String,
+    /// Product display name (`PRODUCT_NAME`, default `"OneUptime"`).
+    pub product_name: String,
+    /// Optional PostgreSQL connection URL or assembled host/port/db config.
+    pub database_host: Option<String>,
+    /// PostgreSQL port (default `5432`).
+    pub database_port: u16,
+    /// PostgreSQL database name (default `"oneuptime"`).
+    pub database_name: String,
+    /// Optional ClickHouse host.
+    pub clickhouse_host: Option<String>,
+    /// ClickHouse HTTP port (default `8123`).
+    pub clickhouse_port: u16,
+    /// Whether ClickHouse connection failures at boot are non-fatal.
+    pub clickhouse_connect_non_fatal: bool,
+    /// Optional Valkey/Redis host (when set, enables HA cache/lock/pubsub mode).
+    pub valkey_host: Option<String>,
+    /// Valkey/Redis port (default `6379`).
+    pub valkey_port: u16,
+    /// Whether schema migrations run on boot (`RUN_DATABASE_MIGRATIONS_ON_BOOT`, default `true`).
+    pub run_database_migrations_on_boot: bool,
+    /// Whether queue workers are disabled (`DISABLE_QUEUE_WORKERS`, default `false`).
+    pub disable_queue_workers: bool,
+    /// Overall graceful shutdown timeout in milliseconds (default `25_000`).
+    pub graceful_shutdown_timeout_ms: u64,
+    /// Structured JSON log output (`LOG_FORMAT=json`).
+    pub json_logs: bool,
+    /// Non-fatal parse warnings collected while reading settings.
+    pub warnings: Vec<ConfigWarning>,
+}
+
+impl AppConfig {
+    /// Loads and validates `AppConfig` from an `EnvSource`, with an optional CLI role override.
+    pub fn from_env(
+        env: &EnvSource,
+        role_override: Option<AppRole>,
+        port_override: Option<u16>,
+    ) -> Result<Self, ConfigError> {
+        let mut warnings = Vec::new();
+
+        let role = match role_override {
+            Some(explicit) => explicit,
+            None => match env.get_non_empty("APP_ROLE") {
+                Some(raw) => match AppRole::parse(&raw) {
+                    Some(parsed) => parsed,
+                    None => {
+                        warnings.push(ConfigWarning {
+                            key: "APP_ROLE".to_string(),
+                            message: format!(
+                                "unrecognized APP_ROLE '{raw}', falling back to 'all'"
+                            ),
+                        });
+                        AppRole::All
+                    }
+                },
+                None => AppRole::All,
+            },
+        };
+
+        let enabled_features = match env.get_non_empty("ENABLED_FEATURES") {
+            Some(raw) => {
+                let mut set = BTreeSet::new();
+                for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    match FeatureSet::parse(token) {
+                        Some(fs) => {
+                            set.insert(fs);
+                        }
+                        None => {
+                            return Err(ConfigError::InvalidValue {
+                                key: "ENABLED_FEATURES".to_string(),
+                                reason: format!("unknown feature set '{token}'"),
+                            });
+                        }
+                    }
+                }
+                set
+            }
+            None => role.default_features().into_iter().collect(),
+        };
+
+        let default_port = if role == AppRole::Home { 1444 } else { 3002 };
+        let port = match port_override {
+            Some(p) => {
+                if p == 0 {
+                    return Err(ConfigError::InvalidValue {
+                        key: "PORT".to_string(),
+                        reason: "port must be between 1 and 65535".to_string(),
+                    });
+                }
+                p
+            }
+            None => {
+                if role == AppRole::Home && env.get_non_empty("PORT").is_none() {
+                    env.parse_port("HOME_PORT", default_port, &mut warnings)
+                } else {
+                    env.parse_port("PORT", default_port, &mut warnings)
+                }
+            }
+        };
+
+        let bind_host = env
+            .get_non_empty("BIND_HOST")
+            .unwrap_or_else(|| "0.0.0.0".to_string());
+        let host = env
+            .get_non_empty("HOST")
+            .unwrap_or_else(|| "localhost".to_string());
+        let http_protocol = env
+            .parse_enum("HTTP_PROTOCOL", &["http", "https"], "http", &mut warnings)
+            .to_string();
+        let product_name = env
+            .get_non_empty("PRODUCT_NAME")
+            .unwrap_or_else(|| "OneUptime".to_string());
+
+        let database_host = env.get_non_empty("DATABASE_HOST");
+        let database_port = env.parse_port("DATABASE_PORT", 5432, &mut warnings);
+        let database_name = env
+            .get_non_empty("DATABASE_NAME")
+            .unwrap_or_else(|| "oneuptime".to_string());
+
+        let clickhouse_host = env.get_non_empty("CLICKHOUSE_HOST");
+        let clickhouse_port = env.parse_port("CLICKHOUSE_PORT", 8123, &mut warnings);
+        let clickhouse_connect_non_fatal =
+            env.parse_bool("CLICKHOUSE_CONNECT_NON_FATAL", false, false, &mut warnings)
+                || matches!(role, AppRole::Ingest | AppRole::StatusPage);
+
+        let valkey_host = env
+            .get_non_empty("VALKEY_HOST")
+            .or_else(|| env.get_non_empty("REDIS_HOST"));
+        let valkey_port = if env.get_non_empty("VALKEY_PORT").is_some() {
+            env.parse_port("VALKEY_PORT", 6379, &mut warnings)
+        } else {
+            env.parse_port("REDIS_PORT", 6379, &mut warnings)
+        };
+
+        let run_database_migrations_on_boot = env.parse_bool(
+            "RUN_DATABASE_MIGRATIONS_ON_BOOT",
+            true,
+            false,
+            &mut warnings,
+        );
+        let disable_queue_workers =
+            env.parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
+
+        let shutdown_ms = env.parse_int(
+            "GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS",
+            25_000,
+            Some(1_000),
+            Some(600_000),
+            &mut warnings,
+        );
+        let graceful_shutdown_timeout_ms = u64::try_from(shutdown_ms).unwrap_or(25_000);
+
+        let log_format = env.parse_enum("LOG_FORMAT", &["text", "json"], "text", &mut warnings);
+        let json_logs = log_format == "json";
+
+        Ok(Self {
+            role,
+            enabled_features,
+            bind_host,
+            port,
+            host,
+            http_protocol,
+            product_name,
+            database_host,
+            database_port,
+            database_name,
+            clickhouse_host,
+            clickhouse_port,
+            clickhouse_connect_non_fatal,
+            valkey_host,
+            valkey_port,
+            run_database_migrations_on_boot,
+            disable_queue_workers,
+            graceful_shutdown_timeout_ms,
+            json_logs,
+            warnings,
+        })
+    }
+
+    /// Returns `true` if `feature` is active in this process.
+    pub fn is_feature_enabled(&self, feature: FeatureSet) -> bool {
+        self.enabled_features.contains(&feature)
+    }
+
+    /// Returns `true` when worker role runs without the notification feature set.
+    pub fn needs_notification_hooks(&self) -> bool {
+        self.is_feature_enabled(FeatureSet::Workers)
+            && !self.is_feature_enabled(FeatureSet::Notification)
+    }
+
+    /// Returns `true` when worker role runs without the docs feature set.
+    pub fn needs_docs_reader(&self) -> bool {
+        self.is_feature_enabled(FeatureSet::Workers) && !self.is_feature_enabled(FeatureSet::Docs)
+    }
+
+    /// Returns `true` when worker role runs without the runbook feature set.
+    pub fn needs_runbook_hooks(&self) -> bool {
+        self.is_feature_enabled(FeatureSet::Workers)
+            && !self.is_feature_enabled(FeatureSet::Runbook)
+    }
+
+    /// Returns `true` if Valkey/Redis HA mode is configured.
+    pub fn has_valkey_configured(&self) -> bool {
+        self.valkey_host.is_some()
+    }
+
+    /// Returns the public base URL (`{http_protocol}://{host}`).
+    pub fn base_url(&self) -> String {
+        format!("{}://{}", self.http_protocol, self.host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn env_source_dotenv_and_secret_file_expansion() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let env_file = dir.path().join("config.env");
+        let secret_file = dir.path().join("db_pass.txt");
+        fs::write(&secret_file, "s3cr3t-value\r\n")?;
+        fs::write(
+            &env_file,
+            format!(
+                "# comment line\n\nexport HOST=\"oneuptime.local\"\nPORT='3002'\nPLAIN=hello\n=ignored\nNO_EQUALS_LINE\nDATABASE_PASSWORD_FILE={}\nEMPTY_FILE=   \n_FILE=ignored\n",
+                secret_file.display()
+            ),
+        )?;
+
+        let mut env = EnvSource::new();
+        env.set("PLAIN", "existing-wins");
+        env.load_dotenv_file(&env_file)?;
+        env.expand_secret_files()?;
+
+        assert_eq!(env.get("HOST"), Some("oneuptime.local"));
+        assert_eq!(env.get("PORT"), Some("3002"));
+        assert_eq!(env.get("PLAIN"), Some("existing-wins"));
+        assert_eq!(env.get("DATABASE_PASSWORD"), Some("s3cr3t-value"));
+
+        // Existing value is replaced when NAME_FILE is set (file wins per SecretFiles.ts)
+        let secret_file_2 = dir.path().join("enc_secret.txt");
+        fs::write(&secret_file_2, "  file-wins-secret  \n")?;
+        env.set("ENCRYPTION_SECRET", "env-value");
+        env.set(
+            "ENCRYPTION_SECRET_FILE",
+            secret_file_2.display().to_string(),
+        );
+        env.expand_secret_files()?;
+        assert_eq!(env.get("ENCRYPTION_SECRET"), Some("file-wins-secret"));
+
+        // Non-allowlisted *_FILE vars (such as LLVM_PROFILE_FILE) are ignored
+        env.set("LLVM_PROFILE_FILE", "/nonexistent/%p-%m.profraw");
+        env.expand_secret_files()?;
+
+        // Empty secret file produces InvalidValue error
+        let empty_secret = dir.path().join("empty.txt");
+        fs::write(&empty_secret, "   \n")?;
+        env.set("ONEUPTIME_SECRET_FILE", empty_secret.display().to_string());
+        assert!(matches!(
+            env.expand_secret_files(),
+            Err(ConfigError::InvalidValue { .. })
+        ));
+        env.set("ONEUPTIME_SECRET_FILE", "");
+
+        // Missing file for allowlisted setting produces FileRead error
+        let other_secret = dir.path().join("missing_should_not_be_read.txt");
+        env.set(
+            "CLICKHOUSE_PASSWORD_FILE",
+            other_secret.display().to_string(),
+        );
+        let err = env.expand_secret_files();
+        assert!(matches!(err, Err(ConfigError::FileRead { .. })));
+
+        // Missing dotenv file produces FileRead error
+        let missing_env = env.load_dotenv_file(&dir.path().join("does-not-exist.env"));
+        assert!(matches!(missing_env, Err(ConfigError::FileRead { .. })));
+
+        // Exercise from_process_env
+        let proc_env = EnvSource::from_process_env()?;
+        let _ = format!("{proc_env:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn strict_env_parsers_and_warnings() {
+        let env = EnvSource::from_pairs([
+            ("GOOD_INT", "-42"),
+            ("BAD_INT", "12abc"),
+            ("OVERFLOW_INT", "999999999999999999999999999"),
+            ("LOW_INT", "0"),
+            ("HIGH_INT", "100"),
+            ("K8S_PORT", "tcp://10.0.0.1:5432"),
+            ("GOOD_PORT", "8080"),
+            ("BOOL_YES", "YES"),
+            ("BOOL_NO", "0"),
+            ("BOOL_BLANK", "   "),
+            ("BOOL_BAD", "maybe"),
+            ("BOOL_EXACT_TRUE", "true"),
+            ("BOOL_EXACT_UPPER", "TRUE"),
+            ("ENUM_GOOD", "HTTPS"),
+            ("ENUM_BAD", "ftp"),
+        ]);
+        let mut warnings = Vec::new();
+
+        assert_eq!(env.parse_int("MISSING", 7, None, None, &mut warnings), 7);
+        assert_eq!(
+            env.parse_int("GOOD_INT", 7, Some(-50), Some(0), &mut warnings),
+            -42
+        );
+        assert_eq!(env.parse_int("BAD_INT", 7, None, None, &mut warnings), 7);
+        assert_eq!(
+            env.parse_int("OVERFLOW_INT", 7, None, None, &mut warnings),
+            7
+        );
+        assert_eq!(env.parse_int("LOW_INT", 7, Some(1), None, &mut warnings), 7);
+        assert_eq!(
+            env.parse_int("HIGH_INT", 7, None, Some(50), &mut warnings),
+            7
+        );
+
+        assert_eq!(env.parse_port("MISSING_PORT", 3002, &mut warnings), 3002);
+        assert_eq!(env.parse_port("K8S_PORT", 5432, &mut warnings), 5432);
+        assert_eq!(env.parse_port("GOOD_PORT", 3002, &mut warnings), 8080);
+
+        assert!(!env.parse_bool("MISSING_BOOL", false, false, &mut warnings));
+        assert!(env.parse_bool("BOOL_YES", false, false, &mut warnings));
+        assert!(!env.parse_bool("BOOL_NO", true, false, &mut warnings));
+        assert!(env.parse_bool("BOOL_BLANK", true, false, &mut warnings));
+        assert!(env.parse_bool("BOOL_BAD", true, false, &mut warnings));
+        assert!(env.parse_bool("BOOL_EXACT_TRUE", false, true, &mut warnings));
+        assert!(!env.parse_bool("BOOL_EXACT_UPPER", false, true, &mut warnings));
+
+        assert_eq!(
+            env.parse_enum("MISSING_ENUM", &["http", "https"], "http", &mut warnings),
+            "http"
+        );
+        assert_eq!(
+            env.parse_enum("ENUM_GOOD", &["http", "https"], "http", &mut warnings),
+            "https"
+        );
+        assert_eq!(
+            env.parse_enum("ENUM_BAD", &["http", "https"], "http", &mut warnings),
+            "http"
+        );
+
+        assert_eq!(warnings.len(), 7);
+        let cloned = warnings.clone();
+        assert_eq!(cloned, warnings);
+    }
+
+    #[test]
+    fn roles_feature_sets_and_app_config() -> Result<(), Box<dyn std::error::Error>> {
+        let all_roles = [
+            AppRole::All,
+            AppRole::Api,
+            AppRole::Ingest,
+            AppRole::TelemetryWriter,
+            AppRole::Worker,
+            AppRole::CriticalWorker,
+            AppRole::StatusPage,
+            AppRole::Probe,
+            AppRole::Home,
+        ];
+        for role in all_roles {
+            assert_eq!(AppRole::parse(role.as_str()), Some(role));
+            assert_eq!(role.to_string(), role.as_str());
+            assert!(!role.default_features().is_empty());
+        }
+        assert_eq!(AppRole::parse("unknown"), None);
+
+        let all_features = [
+            FeatureSet::Identity,
+            FeatureSet::Notification,
+            FeatureSet::BaseApi,
+            FeatureSet::Mcp,
+            FeatureSet::Frontend,
+            FeatureSet::Docs,
+            FeatureSet::Install,
+            FeatureSet::ApiReference,
+            FeatureSet::Workers,
+            FeatureSet::Telemetry,
+            FeatureSet::Workflow,
+            FeatureSet::Runbook,
+            FeatureSet::Probe,
+            FeatureSet::Home,
+        ];
+        for fs in all_features {
+            assert_eq!(FeatureSet::parse(fs.as_str()), Some(fs));
+        }
+        assert_eq!(FeatureSet::parse("nope"), None);
+
+        // Default config
+        let default_cfg = AppConfig::from_env(&EnvSource::new(), None, None)?;
+        assert_eq!(default_cfg.role, AppRole::All);
+        assert_eq!(default_cfg.port, 3002);
+        assert_eq!(default_cfg.base_url(), "http://localhost");
+        assert!(!default_cfg.has_valkey_configured());
+        assert!(!default_cfg.needs_notification_hooks());
+        assert!(!default_cfg.needs_docs_reader());
+        assert!(!default_cfg.needs_runbook_hooks());
+        assert!(!default_cfg.clickhouse_connect_non_fatal);
+
+        // Home role uses HOME_PORT when PORT unset
+        let home_env = EnvSource::from_pairs([
+            ("APP_ROLE", "home"),
+            ("HOME_PORT", "1445"),
+            ("HOST", "oneuptime.com"),
+            ("HTTP_PROTOCOL", "https"),
+            ("VALKEY_HOST", "valkey"),
+            ("VALKEY_PORT", "6380"),
+            ("LOG_FORMAT", "json"),
+        ]);
+        let home_cfg = AppConfig::from_env(&home_env, None, None)?;
+        assert_eq!(home_cfg.role, AppRole::Home);
+        assert_eq!(home_cfg.port, 1445);
+        assert_eq!(home_cfg.base_url(), "https://oneuptime.com");
+        assert!(home_cfg.has_valkey_configured());
+        assert_eq!(home_cfg.valkey_port, 6380);
+        assert!(home_cfg.json_logs);
+
+        // Critical worker needs notification, docs, and runbook hooks
+        let worker_env = EnvSource::from_pairs([
+            ("APP_ROLE", "critical-worker"),
+            ("REDIS_HOST", "redis"),
+            ("REDIS_PORT", "6379"),
+        ]);
+        let worker_cfg = AppConfig::from_env(&worker_env, None, Some(4000))?;
+        assert_eq!(worker_cfg.port, 4000);
+        assert!(worker_cfg.needs_notification_hooks());
+        assert!(worker_cfg.needs_docs_reader());
+        assert!(worker_cfg.needs_runbook_hooks());
+        assert!(worker_cfg.has_valkey_configured());
+
+        // Ingest role sets clickhouse_connect_non_fatal
+        let ingest_cfg = AppConfig::from_env(&EnvSource::new(), Some(AppRole::Ingest), None)?;
+        assert!(ingest_cfg.clickhouse_connect_non_fatal);
+
+        // Unknown APP_ROLE warns and falls back to All
+        let bad_role_env = EnvSource::from_pairs([("APP_ROLE", "bogus")]);
+        let bad_role_cfg = AppConfig::from_env(&bad_role_env, None, None)?;
+        assert_eq!(bad_role_cfg.role, AppRole::All);
+        assert_eq!(bad_role_cfg.warnings.len(), 1);
+
+        // Explicit ENABLED_FEATURES override
+        let feat_env = EnvSource::from_pairs([("ENABLED_FEATURES", "identity, base-api")]);
+        let feat_cfg = AppConfig::from_env(&feat_env, None, None)?;
+        assert!(feat_cfg.is_feature_enabled(FeatureSet::Identity));
+        assert!(feat_cfg.is_feature_enabled(FeatureSet::BaseApi));
+        assert!(!feat_cfg.is_feature_enabled(FeatureSet::Workers));
+
+        // Invalid ENABLED_FEATURES returns error
+        let bad_feat_env = EnvSource::from_pairs([("ENABLED_FEATURES", "identity,bogus")]);
+        assert!(matches!(
+            AppConfig::from_env(&bad_feat_env, None, None),
+            Err(ConfigError::InvalidValue { .. })
+        ));
+
+        // Port 0 override returns error
+        assert!(matches!(
+            AppConfig::from_env(&EnvSource::new(), None, Some(0)),
+            Err(ConfigError::InvalidValue { .. })
+        ));
+
+        Ok(())
+    }
+}

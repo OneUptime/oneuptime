@@ -1,5 +1,6 @@
 import PostmortemCollaboration, {
   getMentionContext,
+  groupMentionsByAuthor,
   mergeOutgoingEvent,
 } from "../../../../Server/Utils/Realtime/PostmortemCollaboration";
 import Realtime from "../../../../Server/Utils/Realtime";
@@ -42,12 +43,16 @@ import IncidentPostmortemDocumentService, {
 } from "../../../../Server/Services/IncidentPostmortemDocumentService";
 import IncidentPostmortemVersionService from "../../../../Server/Services/IncidentPostmortemVersionService";
 import IncidentService from "../../../../Server/Services/IncidentService";
+import ProjectService from "../../../../Server/Services/ProjectService";
+import TeamMemberService from "../../../../Server/Services/TeamMemberService";
+import UserNotificationSettingService from "../../../../Server/Services/UserNotificationSettingService";
 import UserService from "../../../../Server/Services/UserService";
 import PostmortemMentionNotifications, {
   PostmortemMentionPlace,
 } from "../../../../Server/Utils/Incident/PostmortemMentionNotifications";
 import logger from "../../../../Server/Utils/Logger";
 import Incident from "../../../../Models/DatabaseModels/Incident";
+import Project from "../../../../Models/DatabaseModels/Project";
 import User from "../../../../Models/DatabaseModels/User";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Email from "../../../../Types/Email";
@@ -99,9 +104,10 @@ import * as Y from "yjs";
  *     into one, a page's cursor as it last was;
  *   - the postmortem is written back 3 seconds after the last edit, 20 at
  *     most, and its editing session settled 2 minutes after;
- *   - a session that closes tells the people it newly mentions, with the
- *     words around them, and - when it changed the postmortem - says so in
- *     the feed and keeps a version.
+ *   - a session that closes tells the people it newly mentions, each as
+ *     the person whose edit mentioned them (#13703), with the words around
+ *     them, and - when it changed the postmortem - says so in the feed and
+ *     keeps a version.
  *
  * Every service is stood in for; Realtime's delivery is watched.
  */
@@ -2649,6 +2655,118 @@ describe("the words around a mention", () => {
   });
 });
 
+/*
+ * The people a closed session newly mentions, by who mentioned them
+ * (#13703): never simply as whoever edited last.
+ */
+describe("who mentioned whom, once a session closes", () => {
+  const DAVE: string = "d4444444-4444-4444-8444-44444444444d";
+
+  test("each as the person whose edit mentioned them: one group each, in the order their first person comes", () => {
+    expect(
+      groupMentionsByAuthor({
+        userIds: [CAROL, ALICE, DAVE],
+        mentionedByUserIds: { [CAROL]: BOB, [ALICE]: DAVE, [DAVE]: BOB },
+        editorUserIds: [new ObjectID(BOB), new ObjectID(DAVE)],
+      }),
+    ).toEqual([
+      { mentionedByUserId: new ObjectID(BOB), userIds: [CAROL, DAVE] },
+      { mentionedByUserId: new ObjectID(DAVE), userIds: [ALICE] },
+    ]);
+  });
+
+  test("a person who mentioned themselves is in their own group, for the message to leave them out", () => {
+    expect(
+      groupMentionsByAuthor({
+        userIds: [ALICE, BOB],
+        mentionedByUserIds: { [ALICE]: BOB, [BOB]: BOB },
+        editorUserIds: [new ObjectID(BOB)],
+      }),
+    ).toEqual([
+      { mentionedByUserId: new ObjectID(BOB), userIds: [ALICE, BOB] },
+    ]);
+  });
+
+  test("someone no edit said who mentioned: the session's one editor's, or no one's when it had several, or none", () => {
+    expect(
+      groupMentionsByAuthor({
+        userIds: [CAROL],
+        mentionedByUserIds: {},
+        editorUserIds: [new ObjectID(BOB)],
+      }),
+    ).toEqual([{ mentionedByUserId: new ObjectID(BOB), userIds: [CAROL] }]);
+
+    expect(
+      groupMentionsByAuthor({
+        userIds: [CAROL, DAVE],
+        mentionedByUserIds: { [DAVE]: ALICE },
+        editorUserIds: [new ObjectID(ALICE), new ObjectID(BOB)],
+      }),
+    ).toEqual([
+      { mentionedByUserId: null, userIds: [CAROL] },
+      { mentionedByUserId: new ObjectID(ALICE), userIds: [DAVE] },
+    ]);
+
+    expect(
+      groupMentionsByAuthor({
+        userIds: [CAROL],
+        mentionedByUserIds: {},
+        editorUserIds: [],
+      }),
+    ).toEqual([{ mentionedByUserId: null, userIds: [CAROL] }]);
+  });
+
+  test("one editor named twice is still the one editor", () => {
+    expect(
+      groupMentionsByAuthor({
+        userIds: [CAROL],
+        mentionedByUserIds: {},
+        editorUserIds: [new ObjectID(BOB), new ObjectID(BOB.toUpperCase())],
+      }),
+    ).toEqual([{ mentionedByUserId: new ObjectID(BOB), userIds: [CAROL] }]);
+  });
+
+  test("an edit is believed only of someone who edited in the session", () => {
+    expect(
+      groupMentionsByAuthor({
+        userIds: [CAROL],
+        mentionedByUserIds: { [CAROL]: DAVE },
+        editorUserIds: [new ObjectID(BOB)],
+      }),
+    ).toEqual([{ mentionedByUserId: new ObjectID(BOB), userIds: [CAROL] }]);
+
+    expect(
+      groupMentionsByAuthor({
+        userIds: [CAROL],
+        mentionedByUserIds: { [CAROL]: DAVE },
+        editorUserIds: [new ObjectID(ALICE), new ObjectID(BOB)],
+      }),
+    ).toEqual([{ mentionedByUserId: null, userIds: [CAROL] }]);
+  });
+
+  test("ids in any case, each person as given", () => {
+    expect(
+      groupMentionsByAuthor({
+        userIds: [CAROL.toUpperCase()],
+        mentionedByUserIds: { [CAROL]: BOB.toUpperCase() },
+        editorUserIds: [new ObjectID(ALICE), new ObjectID(BOB.toUpperCase())],
+      }),
+    ).toEqual([
+      { mentionedByUserId: new ObjectID(BOB), userIds: [CAROL.toUpperCase()] },
+    ]);
+  });
+
+  test("no one newly mentioned: no groups", () => {
+    expect(
+      groupMentionsByAuthor({
+        userIds: [],
+        mentionedByUserIds: { [CAROL]: BOB },
+        editorUserIds: [new ObjectID(BOB)],
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("settling an editing session", () => {
   const LAST_EDITOR: ObjectID = new ObjectID(BOB);
   let closeQuestions: Array<{
@@ -2678,6 +2796,7 @@ describe("settling an editing session", () => {
       state: mentioningDocument(),
       mentionedUserIdsBefore: [],
       mentionedUserIds: [],
+      mentionedByUserIds: {},
       ...overrides,
     };
   };
@@ -2800,10 +2919,12 @@ describe("settling an editing session", () => {
     expect(feedItems[0]!["userId"]).toBeUndefined();
   });
 
-  test("the people it newly mentions are told, as its last editor, with the words around them", async () => {
+  test("the people it newly mentions are told as the person whose edit mentioned them, with the words around them", async () => {
+    // Alice's edit mentioned Bob; Bob edited after her, and last (#13703).
     closed = session({
       mentionedUserIdsBefore: [ALICE],
       mentionedUserIds: [ALICE, BOB],
+      mentionedByUserIds: { [BOB]: ALICE },
     });
 
     await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
@@ -2813,11 +2934,320 @@ describe("settling an editing session", () => {
         projectId: new ObjectID(TENANT_ID),
         incidentId: new ObjectID(INCIDENT_ID),
         userIds: [BOB],
+        mentionedByUserId: new ObjectID(ALICE),
+        place: PostmortemMentionPlace.Postmortem,
+        text: "Follow up with @Bob",
+      },
+    ]);
+  });
+
+  test("people mentioned by several: one message for each who mentioned someone, as them, with the words around their own mention", async () => {
+    closed = session({
+      editorUserIds: [new ObjectID(CAROL), LAST_EDITOR],
+      mentionedUserIds: [ALICE, BOB],
+      mentionedByUserIds: { [ALICE]: CAROL, [BOB]: BOB },
+    });
+
+    await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
+
+    expect(mentions).toEqual([
+      {
+        projectId: new ObjectID(TENANT_ID),
+        incidentId: new ObjectID(INCIDENT_ID),
+        userIds: [ALICE],
+        mentionedByUserId: new ObjectID(CAROL),
+        place: PostmortemMentionPlace.Postmortem,
+        text: "Root cause found by @Alice Example.",
+      },
+      {
+        projectId: new ObjectID(TENANT_ID),
+        incidentId: new ObjectID(INCIDENT_ID),
+        // Bob's mention of himself: told as Bob, who is never told of his own.
+        userIds: [BOB],
         mentionedByUserId: LAST_EDITOR,
         place: PostmortemMentionPlace.Postmortem,
         text: "Follow up with @Bob",
       },
     ]);
+  });
+
+  test("someone no edit said who mentioned, in a session of one editor: told as that editor", async () => {
+    closed = session({
+      editorUserIds: [LAST_EDITOR],
+      mentionedUserIds: [ALICE],
+      mentionedByUserIds: {},
+    });
+
+    await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
+
+    expect(mentions).toHaveLength(1);
+    expect(mentions[0]!["userIds"]).toEqual([ALICE]);
+    expect(mentions[0]!["mentionedByUserId"]).toEqual(LAST_EDITOR);
+  });
+
+  test("someone no edit said who mentioned, in a session of several editors: told as no one in particular, never as its last editor", async () => {
+    closed = session({
+      editorUserIds: [new ObjectID(ALICE), LAST_EDITOR],
+      mentionedUserIds: [CAROL],
+      mentionedByUserIds: {},
+    });
+
+    await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
+
+    expect(mentions).toHaveLength(1);
+    expect(mentions[0]!["userIds"]).toEqual([CAROL]);
+    expect(mentions[0]!["mentionedByUserId"]).toBeNull();
+  });
+
+  test("an edit is believed only of someone who edited in the session", async () => {
+    // Carol did not edit in this session: what names her is left over.
+    closed = session({
+      editorUserIds: [new ObjectID(ALICE), LAST_EDITOR],
+      mentionedUserIds: [BOB],
+      mentionedByUserIds: { [BOB]: CAROL },
+    });
+
+    await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
+
+    expect(mentions).toHaveLength(1);
+    expect(mentions[0]!["mentionedByUserId"]).toBeNull();
+  });
+
+  test("one message failing: logged, and the others still sent", async () => {
+    const told: Array<Array<string>> = [];
+    jest
+      .spyOn(PostmortemMentionNotifications, "notify")
+      .mockImplementation((async (data: { userIds: Array<string> }) => {
+        if (data.userIds.includes(ALICE)) {
+          throw new Error("Email is down for Alice's message.");
+        }
+
+        told.push(data.userIds);
+        return [];
+      }) as never);
+    closed = session({
+      editorUserIds: [new ObjectID(CAROL), LAST_EDITOR],
+      mentionedUserIds: [ALICE, BOB],
+      mentionedByUserIds: { [ALICE]: CAROL, [BOB]: BOB },
+    });
+
+    await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
+
+    expect(logger.error).toHaveBeenCalled();
+    expect(told).toEqual([[BOB]]);
+    expect(feedItems).toHaveLength(1);
+    expect(versions).toHaveLength(1);
+  });
+
+  /*
+   * The issue (#13703), end to end through the messages: User B pastes a
+   * table that mentions User A, then User C and User B, and User A edits
+   * after them, last. Each message names User B, and User B is sent
+   * nothing for mentioning themselves.
+   */
+  describe("who is sent what", () => {
+    const NAMES: Record<string, string> = {
+      [ALICE]: "User A",
+      [BOB]: "User B",
+      [CAROL]: "User C",
+    };
+    const INCIDENT: string = "Incident INC-7 (Checkout is down)";
+    let sent: Array<{ to: string; subject: string; message: string }>;
+
+    // The table of the issue: the owner first, then the collaborators.
+    const ownersTable: () => Uint8Array = (): Uint8Array => {
+      const mention: (id: string) => DocumentNode = (
+        id: string,
+      ): DocumentNode => {
+        return {
+          type: DocumentNodeType.Mention,
+          attrs: { id: id, label: NAMES[id]! },
+        };
+      };
+      const cell: (
+        type: DocumentNodeType,
+        content: Array<DocumentNode>,
+      ) => DocumentNode = (
+        type: DocumentNodeType,
+        content: Array<DocumentNode>,
+      ): DocumentNode => {
+        return {
+          type: type,
+          content: [{ type: DocumentNodeType.Paragraph, content: content }],
+        };
+      };
+
+      const yDoc: Y.Doc = new Y.Doc();
+      applyDocumentToYFragment({
+        fragment: getDocumentFragment(yDoc),
+        document: createDocument([
+          {
+            type: DocumentNodeType.Table,
+            content: [
+              {
+                type: DocumentNodeType.TableRow,
+                content: [
+                  cell(DocumentNodeType.TableHeader, [createTextNode("Owner")]),
+                  cell(DocumentNodeType.TableHeader, [
+                    createTextNode("Collaborators"),
+                  ]),
+                ],
+              },
+              {
+                type: DocumentNodeType.TableRow,
+                content: [
+                  cell(DocumentNodeType.TableCell, [mention(ALICE)]),
+                  cell(DocumentNodeType.TableCell, [
+                    mention(CAROL),
+                    createTextNode(", "),
+                    mention(BOB),
+                  ]),
+                ],
+              },
+            ],
+          },
+        ]),
+      });
+      return Y.encodeStateAsUpdate(yDoc);
+    };
+
+    beforeEach(() => {
+      sent = [];
+
+      // The messages themselves, not a stand-in for them.
+      jest.spyOn(PostmortemMentionNotifications, "notify").mockRestore();
+
+      jest
+        .spyOn(TeamMemberService, "filterUsersToProjectMembers")
+        .mockImplementation((async (data: { users: Array<User> }) => {
+          return data.users;
+        }) as never);
+      jest
+        .spyOn(PostmortemMentionNotifications, "canReadIncident")
+        .mockResolvedValue(true as never);
+      jest
+        .spyOn(PostmortemMentionNotifications, "getPostmortemUrl")
+        .mockResolvedValue("https://oneuptime.example.com/postmortem" as never);
+      jest
+        .spyOn(IncidentService, "findOneById")
+        .mockImplementation((async () => {
+          const incident: Incident = new Incident();
+          incident._id = INCIDENT_ID;
+          incident.title = "Checkout is down";
+          incident.incidentNumberWithPrefix = "INC-7";
+          return incident;
+        }) as never);
+      jest
+        .spyOn(ProjectService, "findOneById")
+        .mockImplementation((async () => {
+          const project: Project = new Project();
+          project.name = "Storefront";
+          return project;
+        }) as never);
+      jest.spyOn(UserService, "findOneById").mockImplementation((async (data: {
+        id: ObjectID;
+      }) => {
+        const user: User = new User();
+        user._id = data.id.toString();
+        user.name = new Name(NAMES[data.id.toString()]!);
+        user.email = new Email(`${data.id.toString()}@example.com`);
+        return user;
+      }) as never);
+      jest
+        .spyOn(UserNotificationSettingService, "ensureSettingExistsForUser")
+        .mockResolvedValue(undefined as never);
+      jest
+        .spyOn(UserNotificationSettingService, "sendUserNotification")
+        .mockImplementation((async (data: {
+          userId: ObjectID;
+          emailEnvelope: { subject?: string; vars?: Record<string, string> };
+        }) => {
+          sent.push({
+            to: data.userId.toString(),
+            subject: data.emailEnvelope.subject || "",
+            message: data.emailEnvelope.vars?.["message"] || "",
+          });
+        }) as never);
+    });
+
+    test("User B's mentions are sent as User B, though User A edited last, and User B is sent nothing for their own", async () => {
+      closed = session({
+        editorUserIds: [new ObjectID(BOB), new ObjectID(ALICE)],
+        lastEditedByUserId: new ObjectID(ALICE),
+        state: ownersTable(),
+        mentionedUserIds: [ALICE, CAROL, BOB],
+        mentionedByUserIds: { [ALICE]: BOB, [CAROL]: BOB, [BOB]: BOB },
+      });
+
+      await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
+
+      expect(
+        sent.map((message: { to: string; subject: string }) => {
+          return { to: message.to, subject: message.subject };
+        }),
+      ).toEqual([
+        {
+          to: ALICE,
+          subject: `User B mentioned you in the postmortem of ${INCIDENT}`,
+        },
+        {
+          to: CAROL,
+          subject: `User B mentioned you in the postmortem of ${INCIDENT}`,
+        },
+      ]);
+      // With the words around the mention: the table that mentions them.
+      expect(sent[0]!.message).toContain("@User A");
+    });
+
+    test("people mentioned by different people: each sent the name of the one who mentioned them", async () => {
+      closed = session({
+        editorUserIds: [new ObjectID(CAROL), new ObjectID(BOB)],
+        lastEditedByUserId: new ObjectID(BOB),
+        state: ownersTable(),
+        mentionedUserIds: [ALICE, CAROL],
+        mentionedByUserIds: { [ALICE]: CAROL, [CAROL]: BOB },
+      });
+
+      await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
+
+      expect(
+        sent.map((message: { to: string; subject: string }) => {
+          return { to: message.to, subject: message.subject };
+        }),
+      ).toEqual([
+        {
+          to: ALICE,
+          subject: `User C mentioned you in the postmortem of ${INCIDENT}`,
+        },
+        {
+          to: CAROL,
+          subject: `User B mentioned you in the postmortem of ${INCIDENT}`,
+        },
+      ]);
+    });
+
+    test("someone no one can be named for: sent as Someone, never as another editor", async () => {
+      closed = session({
+        editorUserIds: [new ObjectID(BOB), new ObjectID(ALICE)],
+        lastEditedByUserId: new ObjectID(ALICE),
+        state: ownersTable(),
+        mentionedUserIds: [CAROL],
+        mentionedByUserIds: {},
+      });
+
+      await PostmortemCollaboration.settle(new ObjectID(INCIDENT_ID));
+
+      expect(
+        sent.map((message: { to: string; subject: string }) => {
+          return { to: message.to, subject: message.subject };
+        }),
+      ).toEqual([
+        {
+          to: CAROL,
+          subject: `Someone mentioned you in the postmortem of ${INCIDENT}`,
+        },
+      ]);
+    });
   });
 
   test("people it mentioned before are not told again, even by a session that changed nothing else", async () => {

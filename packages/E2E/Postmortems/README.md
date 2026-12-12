@@ -34,7 +34,11 @@ postmortem now and restoring one; and, while nothing is written, **Start
 with**'s Postmortem Sections, Apply Template and Generate with AI as white
 bordered buttons, and no discussion beside it until **Comments** asks for
 one. Selected words bring the menu over them (bold, italic, strikethrough,
-code, link, Comment) in place of a toolbar. `collaborator=bob` has Bob Jones join: his picture shows
+code, link, Comment) in place of a toolbar. A link (#13701): a click shows the
+card under it, whose address opens it in a new tab, cut loose from the page,
+beside **Edit Link** and **Remove Link**; Ctrl+click (⌘+click on a Mac), a
+middle click or Alt+Enter opens it at once; a viewer opens it with a click.
+`collaborator=bob` has Bob Jones join: his picture shows
 beside the save status, his cursor in his colour with his name, and the
 sentence he types arrives as he types it. Words selected and **Comment**
 pressed open a thread on them; `@` lists the project's people; `/` lists the
@@ -62,7 +66,8 @@ Screenshots are saved under `output/playwright/postmortems-ui/` at the
 repository root: `list.png`, `list-not-started.png`, `row-status-menu.png`,
 `bulk-dialog.png`, `list-empty.png`, `list-phone.png`, `list-dark.png`,
 `list-german.png`, `tab-written.png`, `tab-live-collaboration.png`,
-`tab-selection-menu.png`, `tab-comment.png`, `tab-mention.png`,
+`tab-selection-menu.png`, `tab-link-card.png`, `tab-comment.png`,
+`tab-mention.png`,
 `tab-slash-menu.png`, `tab-history.png`, `tab-full-screen.png`,
 `tab-full-screen-slash-menu.png`, `tab-full-screen-scrolled.png`,
 `tab-full-screen-phone.png`, `tab-full-screen-dark.png`,

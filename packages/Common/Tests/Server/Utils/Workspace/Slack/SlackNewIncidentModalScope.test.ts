@@ -1072,11 +1072,13 @@ describe("Execute On-Call Policy pickers ask first, then offer what the member m
       );
       expect(modal.actionId).toBe(picker.submit);
       expect(modal.blocks).toHaveLength(1);
+      // One policy or several (#13651).
       expect(modal.blocks[0]).toMatchObject({
         _type: "WorkspaceDropdownBlock",
         blockId: "onCallPolicy",
-        label: "On-Call Policy",
-        placeholder: "Select On-Call Policy",
+        label: "On-Call Policies",
+        placeholder: "Select On-Call Policies",
+        multiSelect: true,
       });
     },
   );

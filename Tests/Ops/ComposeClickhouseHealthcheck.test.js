@@ -38,7 +38,15 @@ const {
 } = require("./Utils/ComposePorts");
 const ReplacePlaceholderSecrets = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
-const CHECK = ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping"];
+const CHECK = [
+  "CMD",
+  "wget",
+  "-q",
+  "-O",
+  "-",
+  "http://127.0.0.1:8123/ping",
+  "http://127.0.0.1:9182/ready",
+];
 const TIMING = {
   interval: "10s",
   timeout: "5s",
@@ -137,6 +145,44 @@ describe("the port the check asks", () => {
       expect(files.length).toBeGreaterThan(0);
       for (const contents of files) {
         expect(contents).not.toMatch(/<http_port>|<listen_host>/);
+      }
+    },
+  );
+
+  test.each([
+    [
+      "Clickhouse/config.d/cluster.xml",
+      () => {
+        return fs.readFileSync(
+          path.join(REPO_ROOT, "Clickhouse", "config.d", "cluster.xml"),
+          "utf8",
+        );
+      },
+    ],
+    [
+      "compose.quickstart.yml clickhouse_cluster",
+      () => {
+        return quickstart.configs.clickhouse_cluster.content;
+      },
+    ],
+  ])(
+    "%s enables only the embedded Keeper /ready endpoint on port 9182",
+    (_label, readCluster) => {
+      const xml = readCluster();
+
+      expect(xml).toContain("<http_control>");
+      expect(xml).toContain("<port>9182</port>");
+      expect(xml).toContain("<endpoint>/ready</endpoint>");
+      expect(xml).toContain("<type>ready</type>");
+      // Least privilege: do not mount dashboard, commands, storage or jemalloc.
+      for (const disallowed of [
+        "<type>dashboard</type>",
+        "<type>commands</type>",
+        "<type>storage</type>",
+        "<type>jemalloc</type>",
+        "<defaults",
+      ]) {
+        expect(xml).not.toContain(disallowed);
       }
     },
   );
@@ -277,7 +323,10 @@ describeRuntime("the ClickHouse docker-compose.yml runs, for real", () => {
     expect(passed.length).toBeGreaterThan(0);
     expect(health.Log[health.Log.length - 1].ExitCode).toBe(0);
     for (const check of passed) {
-      expect(check.Output).toBe("Ok.\n");
+      expect(check.Output.startsWith("Ok.\n")).toBe(true);
+      const keeperStatus = JSON.parse(check.Output.slice("Ok.\n".length));
+      expect(keeperStatus.status).toBe("ok");
+      expect(keeperStatus.details.hasLeader).toBe(true);
     }
   });
 

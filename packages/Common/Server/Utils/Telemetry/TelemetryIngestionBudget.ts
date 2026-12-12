@@ -308,26 +308,54 @@ export default class TelemetryIngestionBudget {
   }
 
   /*
-   * The worker has inflated a body counted at an estimate: add the
-   * difference to the day it was counted on. Best effort, never throws.
+   * Settle a batch's counted bytes against its final size in the worker.
+   *
+   *   - When `storedBytes` is provided (the billable ClickHouse row bytes the
+   *     ingest service built, matching TelemetryUsageBillingService /
+   *     TelemetryUsageIngestTracker), settle against `storedBytes` even when
+   *     `charge.isExact` is true: an exact uncompressed OTLP or gRPC wire
+   *     payload still expands 5x-50x once shared resource attributes are
+   *     denormalized onto every ClickHouse row, or shrinks when drop filters
+   *     or team/label budgets discard rows.
+   *   - Otherwise (fallback when stored row bytes were not measured), settle a
+   *     compressed body's arrival estimate against `decodedBytes` only when
+   *     `charge.isExact` is not true.
+   *
+   * Best effort, never throws.
    */
   public static async reconcile(data: {
     charge: TelemetryIngestionBudgetJobCharge;
-    decodedBytes: number;
+    decodedBytes?: number | undefined;
+    storedBytes?: number | undefined;
     now?: Date | undefined;
   }): Promise<void> {
     try {
-      // Counted at its size: nothing to settle.
-      if (data.charge.isExact === true) {
-        return;
+      let targetBytes: number;
+
+      if (data.storedBytes !== undefined) {
+        if (!Number.isFinite(data.storedBytes) || data.storedBytes < 0) {
+          return;
+        }
+
+        targetBytes = Math.floor(data.storedBytes);
+      } else {
+        // Counted at its wire size and no stored row size provided: nothing to settle.
+        if (data.charge.isExact === true) {
+          return;
+        }
+
+        if (
+          data.decodedBytes === undefined ||
+          !Number.isFinite(data.decodedBytes) ||
+          data.decodedBytes < 0
+        ) {
+          return;
+        }
+
+        targetBytes = Math.floor(data.decodedBytes);
       }
 
-      if (!Number.isFinite(data.decodedBytes) || data.decodedBytes < 0) {
-        return;
-      }
-
-      const delta: number =
-        Math.floor(data.decodedBytes) - Math.floor(data.charge.countedBytes);
+      const delta: number = targetBytes - Math.floor(data.charge.countedBytes);
 
       if (delta === 0) {
         return;
@@ -342,7 +370,7 @@ export default class TelemetryIngestionBudget {
       });
     } catch (err) {
       logger.warn(
-        "TelemetryIngestionBudget: could not settle a compressed body's size against its budget",
+        "TelemetryIngestionBudget: could not settle a batch's size against its budget",
       );
       logger.warn(err);
     }

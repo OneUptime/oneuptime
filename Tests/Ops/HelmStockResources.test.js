@@ -44,16 +44,10 @@ const WORKLOADS = new Set([
 /*
  * The OneUptime images that run Node.js, by repository name; each sizes its
  * heap to its memory limit with the rule of its package.json start script.
- * Their init containers run a shell loop, not Node.js.
+ * Their init containers run a shell loop, not Node.js. Home runs the Rust
+ * `oneuptime-home` binary and is not a Node.js image.
  */
-const NODE_IMAGES = new Set([
-  "app",
-  "home",
-  "nginx",
-  "probe",
-  "runner",
-  "test-server",
-]);
+const NODE_IMAGES = new Set(["app", "nginx", "probe", "runner", "test-server"]);
 const NODE_PACKAGES = ["App", "Home", "Nginx", "Probe", "Runner", "TestServer"];
 
 // What a stock install can turn on without a profile.

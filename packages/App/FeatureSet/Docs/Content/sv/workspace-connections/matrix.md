@@ -85,6 +85,7 @@ Matrix-aviseringsregler fungerar i alla sju produkter under **Arbetsyta** > **Ma
 
 - **Befintliga rum**: ange rumsnamn, rumsalias (`#ops:matrix.internal.gov`) eller kanoniska rums-ID:n (`!roomid:matrix.internal.gov`) separerade med komma.
 - **Automatiska incidentrum**: OneUptime skapar ett Matrix-rum per incident, larm, episod eller underhållshändelse med projektets standardinställning för rumsynlighet (som standard privat, endast inbjudan), bjuder in deltagare som har kopplat sina Matrix-konton och lägger till en knapp **Öppna i Matrix** samt ett medlemskort **Matrix-rum** på postens sida.
+- **Rumsämnen**: ett rum som OneUptime skapar för en incident, ett larm, en episod eller en underhållshändelse säger i sitt ämne hur posten ligger till och ändras när den gör det, som en Slack-kanals ämne gör: se [Kanalämnen](/docs/workspace-connections/slack#kanalämnen). Om du vill lämna ämnet åt människor slår du av **Håll kanalens ämne uppdaterat** under **Fler fält** i regelns steg **Mål**.
 - **Formaterade meddelanden**: OneUptime skickar varje uppdatering med både `body` i ren text och rensad `org.matrix.custom.html` i `formatted_body`, och neutraliserar `@room` i citerade incidenttitlar eller -beskrivningar så att obetrodd text aldrig aviserar ett helt rum.
 
 ## Botkommandon och Appservice

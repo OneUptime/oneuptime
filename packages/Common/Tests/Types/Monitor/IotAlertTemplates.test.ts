@@ -18,7 +18,14 @@ import {
 } from "../../../Types/Monitor/CriteriaFilter";
 import { getIoTMetricByMetricName } from "../../../Types/Monitor/IotMetricCatalog";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
+import RollingTimeUtil from "../../../Types/RollingTime/RollingTimeUtil";
 import ObjectID from "../../../Types/ObjectID";
+import MetricMonitorCriteria, {
+  MetricSeriesEvaluationResult,
+} from "../../../Server/Utils/Monitor/Criteria/MetricMonitorCriteria";
+import DataToProcess from "../../../Server/Utils/Monitor/DataToProcess";
+import MetricMonitorResponse from "../../../Types/Monitor/MetricMonitor/MetricMonitorResponse";
+import MetricSeriesFingerprint from "../../../Utils/Metrics/MetricSeriesFingerprint";
 
 /*
  * The IoT templates carry decisions the container templates don't, and each
@@ -437,16 +444,26 @@ describe("IotAlertTemplates", () => {
   );
 
   test.each(IOT_TEMPLATES)(
-    "$id fires with $fireAggregation and recovers with AllValues",
+    "$id fires with $fireAggregation and recovers with the matching aggregation",
     (tc: IoTTemplateCase) => {
       expect(
         getUnhealthyFilter(tc.id).metricMonitorOptions.metricAggregationType,
       ).toBe(tc.fireAggregation);
 
-      // Recovery is always strictly the stronger quantifier.
+      /*
+       * Continuous templates recover with AllValues; iot-device-offline uses
+       * judgeLatestReading: true (trimming each reporting device down to its
+       * single newest sample in a 30-minute window), so its Healthy filter
+       * must use AnyValue rather than AllValues or MetricWindowCoverage
+       * rejects the lone recent reading as StartsLate forever.
+       */
       expect(
         getHealthyFilter(tc.id).metricMonitorOptions.metricAggregationType,
-      ).toBe(EvaluateOverTimeType.AllValues);
+      ).toBe(
+        tc.id === "iot-device-offline"
+          ? EvaluateOverTimeType.AnyValue
+          : EvaluateOverTimeType.AllValues,
+      );
     },
   );
 
@@ -671,5 +688,55 @@ describe("IotAlertTemplates", () => {
         expect(healthyValue).not.toBe(tc.threshold);
       }
     }
+  });
+
+  test("regression: iot-device-offline recovers cleanly on a 1-point latest reading inside a 30-minute window", async () => {
+    const step: MonitorStep =
+      getIoTAlertTemplateById("iot-device-offline")!.getMonitorStep(
+        buildArgs(),
+      );
+    const healthyFilter: any =
+      step.data!.monitorCriteria.data!.monitorCriteriaInstanceArray[1]!.data!
+        .filters[0]!;
+    const now: Date = new Date(Date.UTC(2026, 9, 16, 12, 30, 30));
+    const labels: { "device.id": string } = { "device.id": "sensor-42" };
+    const response: MetricMonitorResponse = {
+      projectId: ObjectID.generate(),
+      monitorId: ObjectID.generate(),
+      metricViewConfig: MonitorStep.getMetricsViewConfig(step)!,
+      metricResult: [],
+      startAndEndDate: RollingTimeUtil.convertToStartAndEndDate(
+        RollingTime.Past30Minutes,
+        now,
+      ),
+      seriesBreakdown: [
+        {
+          fingerprint: MetricSeriesFingerprint.computeFingerprint(labels),
+          labels: labels,
+          // keepLatestReadings leaves only the newest bucket (30s ago).
+          aggregatedResults: [
+            {
+              data: [
+                {
+                  timestamp: new Date(Date.UTC(2026, 9, 16, 12, 30, 0)),
+                  value: 1,
+                  attributes: labels,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const [evaluation]: Array<MetricSeriesEvaluationResult> =
+      await MetricMonitorCriteria.evaluateAllSeries({
+        dataToProcess: response as DataToProcess,
+        criteriaFilter: healthyFilter,
+        monitorStep: step,
+      });
+
+    expect(evaluation!.rootCause).not.toBeNull();
+    expect(evaluation!.context.windowWait).toBeUndefined();
   });
 });

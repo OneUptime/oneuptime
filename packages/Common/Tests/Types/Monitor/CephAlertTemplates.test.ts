@@ -547,7 +547,7 @@ const EXPECTED_TEMPLATES: Array<CephTemplateExpectation> = [
         { alias: "slow_ops", filterType: FilterType.EqualTo, value: 0 },
       ],
       condition: FilterCondition.Any,
-      treatNoDataAsZero: false,
+      treatNoDataAsZero: true,
     },
   },
   /*

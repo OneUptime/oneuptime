@@ -18,9 +18,11 @@ import {
   CriteriaFilter,
   EvaluateOverTimeType,
   FilterType,
+  NoDataPolicy,
 } from "../../../Types/Monitor/CriteriaFilter";
 import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData";
 import MetricsAggregationType from "../../../Types/Metrics/MetricsAggregationType";
+import MetricsViewConfig from "../../../Types/Metrics/MetricsViewConfig";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
 import MonitorRecommendationCatalog from "../../../Types/Monitor/Recommendation/MonitorRecommendationCatalog";
 import {
@@ -30,6 +32,7 @@ import {
 import MonitorRecommendationUtil from "../../../Types/Monitor/Recommendation/MonitorRecommendationUtil";
 import SeriesLabelDisplay from "../../../Types/Monitor/SeriesContext/SeriesLabelDisplay";
 import ObjectID from "../../../Types/ObjectID";
+import { evaluateTemplateCriteria } from "./Utils/TemplateCriteriaEvaluation";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -140,11 +143,21 @@ describe("DataPipelineAlertTemplates", () => {
 
     test("recovers on exactly the values that do not breach", () => {
       const [breach, recovery] = getInstances(step);
+      const isSparseRunEvent: boolean =
+        template.id === "data-pipeline-run-failed" ||
+        template.id === "data-pipeline-run-unusually-long";
 
       expect(getFilter(recovery!).value).toBe(getFilter(breach!).value);
       expect(
         getFilter(recovery!).metricMonitorOptions?.metricAggregationType,
-      ).toBe(EvaluateOverTimeType.AllValues);
+      ).toBe(
+        isSparseRunEvent
+          ? EvaluateOverTimeType.MaximumValue
+          : EvaluateOverTimeType.AllValues,
+      );
+      expect(getFilter(recovery!).metricMonitorOptions?.onNoDataPolicy).toBe(
+        isSparseRunEvent ? NoDataPolicy.TreatAsZero : undefined,
+      );
     });
 
     test("survives a round trip through JSON", () => {
@@ -184,6 +197,72 @@ describe("DataPipelineAlertTemplates", () => {
       undefined,
     );
     expect(getFilter(recovery!).filterType).toBe(FilterType.LessThan);
+  });
+
+  test("sparse run-event templates fire on a single bad run and recover on either an empty window or a single healthy run", async () => {
+    const failedStep: MonitorStep = getStep("data-pipeline-run-failed");
+    const failedViewConfig: MetricsViewConfig =
+      failedStep.data!.metricMonitor!.metricViewConfig;
+
+    expect(
+      await evaluateTemplateCriteria({
+        step: failedStep,
+        viewConfig: failedViewConfig,
+        samplesByAlias: { pipeline: [1] },
+        windowMinutes: 60,
+      }),
+    ).toEqual({ breached: true, healthy: false });
+
+    expect(
+      await evaluateTemplateCriteria({
+        step: failedStep,
+        viewConfig: failedViewConfig,
+        samplesByAlias: { pipeline: [] },
+        windowMinutes: 60,
+      }),
+    ).toEqual({ breached: false, healthy: true });
+
+    expect(
+      await evaluateTemplateCriteria({
+        step: failedStep,
+        viewConfig: failedViewConfig,
+        samplesByAlias: { pipeline: [0] },
+        windowMinutes: 60,
+      }),
+    ).toEqual({ breached: false, healthy: true });
+
+    const longRunStep: MonitorStep = getStep(
+      "data-pipeline-run-unusually-long",
+    );
+    const longRunViewConfig: MetricsViewConfig =
+      longRunStep.data!.metricMonitor!.metricViewConfig;
+
+    expect(
+      await evaluateTemplateCriteria({
+        step: longRunStep,
+        viewConfig: longRunViewConfig,
+        samplesByAlias: { pipeline: [2.5] },
+        windowMinutes: 60,
+      }),
+    ).toEqual({ breached: true, healthy: false });
+
+    expect(
+      await evaluateTemplateCriteria({
+        step: longRunStep,
+        viewConfig: longRunViewConfig,
+        samplesByAlias: { pipeline: [] },
+        windowMinutes: 60,
+      }),
+    ).toEqual({ breached: false, healthy: true });
+
+    expect(
+      await evaluateTemplateCriteria({
+        step: longRunStep,
+        viewConfig: longRunViewConfig,
+        samplesByAlias: { pipeline: [1.0] },
+        windowMinutes: 60,
+      }),
+    ).toEqual({ breached: false, healthy: true });
   });
 
   test("Pipeline Is Late fires on lateness sustained for the window", () => {

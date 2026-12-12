@@ -212,7 +212,7 @@ De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun t
 | Template | Categorie | Ernst | Houdt in de gaten | Gaat af als |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Beschikbaarheid | Kritiek | `netapp_cluster_new_status`, Count, laatste 10 minuten | Geen gegevens gedurende het hele venster — de agent of Harvest is gestopt, of het cluster antwoordt Harvest niet meer; herstelt als er weer gegevens binnenkomen |
-| Cluster Not Healthy | Arraygezondheid | Waarschuwing | `netapp_cluster_new_status`, Max, laatste 10 minuten | < 1 — ONTAP meldt het cluster als niet gezond; herstelt bij ≥ 1 |
+| Cluster Not Healthy | Arraygezondheid | Waarschuwing | `netapp_cluster_new_status`, Min, laatste 10 minuten | < 1 — ONTAP meldt het cluster als niet gezond; herstelt bij ≥ 1 |
 | System Health Alert | Arraygezondheid | Waarschuwing | `netapp_health_support_alerts`, Max per `name`, laatste 5 minuten | > 0 — de systeemgezondheidsmonitor van ONTAP gaf een waarschuwing (een ontbrekend pad naar een shelf, een connectiviteitsprobleem van een node). Eén incident per waarschuwing; herstelt als ONTAP haar opheft |
 | Emergency EMS Event | Arraygezondheid | Kritiek | `netapp_ems_events` gefilterd op `severity=emergency`, Max per `message`, venster van 1 uur, elke meting | > 0 — ONTAP registreerde een noodgebeurtenis. Eén incident per gebeurtenis; herstelt als er een uur voorbijgaat zonder nieuwe |
 | Alert EMS Event | Arraygezondheid | Kritiek | `netapp_ems_events` gefilterd op `severity=alert`, Max per `message`, venster van 1 uur, elke meting | > 0 — ONTAP registreerde een alert-gebeurtenis (een ventilator viel uit); herstelt als er een uur voorbijgaat zonder nieuwe |
@@ -225,22 +225,22 @@ De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun t
 | High Read Latency | Prestaties | Waarschuwing | `netapp_cluster_read_latency`, Avg, laatste 15 minuten | > 10000 µs (10 ms); herstelt bij ≤ 9000 |
 | High Write Latency | Prestaties | Waarschuwing | `netapp_cluster_write_latency`, Avg, laatste 15 minuten | > 10000 µs (10 ms); herstelt bij ≤ 9000 |
 | Volume Latency Above 20 ms | Prestaties | Waarschuwing | `netapp_volume_read_latency`, Avg per `volume` en `svm`, laatste 15 minuten | > 20000 µs; herstelt bij ≤ 18000 |
-| Node Not Healthy | Hardware | Kritiek | `netapp_node_new_status`, Max per `node`, laatste 10 minuten | < 1 — ONTAP meldt de node als niet gezond; herstelt bij ≥ 1 |
+| Node Not Healthy | Hardware | Kritiek | `netapp_node_new_status`, Min per `node`, laatste 10 minuten | < 1 — ONTAP meldt de node als niet gezond; herstelt bij ≥ 1 |
 | Takeover Not Possible | Hardware | Kritiek | `netapp_health_ha_alerts`, Max per `node`, laatste 5 minuten | > 0 — een node kan zijn HA-partner niet overnemen, dus een storing zou de opslag van die partner offline halen; herstelt als dat weer kan |
 | Disk Failed | Hardware | Kritiek | `netapp_health_disk_alerts` gefilterd op `container_type=broken`, Max per `disk`, laatste 5 minuten | > 0 — een schijf is kapot; herstelt als hij is vervangen |
 | Shelf Fault | Hardware | Kritiek | `netapp_health_shelf_alerts` gefilterd op `severity=error`, Max per `shelf`, laatste 5 minuten | > 0 — ONTAP meldt een fout op een shelf (een voeding, een module, een pad); herstelt als ONTAP de fout opheft |
 | Node Fan Failed | Hardware | Waarschuwing | `netapp_node_failed_fan`, Max per `node`, laatste 10 minuten | > 0 defecte ventilatoren; herstelt bij ≤ 0 |
 | Node Power Supply Failed | Hardware | Kritiek | `netapp_node_failed_power`, Max per `node`, laatste 10 minuten | > 0 defecte voedingen; herstelt bij ≤ 0 |
-| Shelf Power Supply Failed | Hardware | Kritiek | `netapp_shelf_psu_status`, Max per `shelf`, laatste 10 minuten | < 1 — een voeding van een shelf is niet normaal; herstelt bij ≥ 1 |
-| Shelf Fan Failed | Hardware | Waarschuwing | `netapp_shelf_fan_status`, Max per `shelf`, laatste 10 minuten | < 1 — een ventilator van een shelf is niet normaal; herstelt bij ≥ 1 |
+| Shelf Power Supply Failed | Hardware | Kritiek | `netapp_shelf_psu_status`, Min per `shelf`, laatste 10 minuten | < 1 — een voeding van een shelf is niet normaal; herstelt bij ≥ 1 |
+| Shelf Fan Failed | Hardware | Waarschuwing | `netapp_shelf_fan_status`, Min per `shelf`, laatste 10 minuten | < 1 — een ventilator van een shelf is niet normaal; herstelt bij ≥ 1 |
 | Ethernet Port Down | Hardware | Waarschuwing | `netapp_health_network_ethernet_port_alerts`, Max per `port` en `node`, laatste 5 minuten | > 0 — een ingeschakelde Ethernet-poort is offline; herstelt als zijn link weer up is |
 | FC Port Link Failures | Hardware | Waarschuwing | `netapp_fcp_link_failure`, Max per `port` en `node`, laatste 15 minuten | > 0 — de link van een Fibre Channel-poort viel uit in het venster; herstelt bij ≤ 0 |
 | SnapMirror Behind Schedule | Replicatie | Waarschuwing | `netapp_snapmirror_lag_time` gedeeld door `netapp_snapmirror_schedule_seconds`, Max per `destination_location`, laatste 15 minuten | > 1.5 — een relatie loopt meer dan anderhalf schema-interval achter (bij een uurlijks schema 90 minuten); herstelt bij ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replicatie | Kritiek | `netapp_snapmirror_labels` gefilterd op `healthy=false`, Max per `destination_location`, laatste 5 minuten | > 0 — ONTAP meldt de relatie als ongezond, met de reden in het label `unhealthy_reason`; herstelt als ONTAP haar als gezond meldt |
 | SnapMirror Lag Above 1 Day | Replicatie | Waarschuwing | `netapp_snapmirror_lag_time`, Max per `destination_location`, laatste 15 minuten | > 86400 s, ongeacht het schema; herstelt bij ≤ 77760 |
-| Aggregate Offline | Beschikbaarheid | Kritiek | `netapp_aggr_new_status`, Max per `aggr`, laatste 10 minuten | < 1 — een aggregaat is niet online, dus geen van zijn volumes is bereikbaar; herstelt bij ≥ 1 |
-| Volume Offline | Beschikbaarheid | Waarschuwing | `netapp_volume_new_status`, Max per `volume` en `svm`, laatste 10 minuten | < 1 — een volume is niet online; herstelt bij ≥ 1 |
-| LUN Offline | Beschikbaarheid | Kritiek | `netapp_lun_new_status`, Max per `lun`, `volume` en `svm`, laatste 10 minuten | < 1 — een LUN is niet online, en zijn hosts zijn de schijf kwijt; herstelt bij ≥ 1 |
+| Aggregate Offline | Beschikbaarheid | Kritiek | `netapp_aggr_new_status`, Min per `aggr`, laatste 10 minuten | < 1 — een aggregaat is niet online, dus geen van zijn volumes is bereikbaar; herstelt bij ≥ 1 |
+| Volume Offline | Beschikbaarheid | Waarschuwing | `netapp_volume_new_status`, Min per `volume` en `svm`, laatste 10 minuten | < 1 — een volume is niet online; herstelt bij ≥ 1 |
+| LUN Offline | Beschikbaarheid | Kritiek | `netapp_lun_new_status`, Min per `lun`, `volume` en `svm`, laatste 10 minuten | < 1 — een LUN is niet online, en zijn hosts zijn de schijf kwijt; herstelt bij ≥ 1 |
 | SVM Stopped | Beschikbaarheid | Waarschuwing | `netapp_svm_labels` gefilterd op `state=stopped` en `type=data`, Max per `svm`, laatste 10 minuten | > 0 — een data-SVM is gestopt; herstelt als hij weer draait. De SVM's die ONTAP voor zichzelf houdt, worden nooit bewaakt |
 
 ### PowerMax
@@ -276,7 +276,7 @@ De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun t
 | Capacity Above 80% | Capaciteit | Waarschuwing | `powerscale_ifs_used_percent`, Max, laatste 15 minuten | > 80, inclusief de ruimte die voor virtuele hot spares wordt achtergehouden; herstelt bij ≤ 72 |
 | Capacity Above 90% | Capaciteit | Kritiek | `powerscale_ifs_used_percent`, Max, laatste 5 minuten | > 90 — het cluster staat op het punt schrijfacties te weigeren; herstelt bij ≤ 81 |
 | Quota Near Its Limit | Capaciteit | Waarschuwing | `powerscale_quota_used_percent`, Max per `quota`, laatste 15 minuten | > 90 van zijn harde limiet, of van zijn zachte limiet als het er geen heeft. Eén incident per quotum; herstelt bij ≤ 81 |
-| Quota Full | Capaciteit | Kritiek | `powerscale_quota_used_percent`, Max per `quota`, laatste 5 minuten | ≥ 100 — schrijfacties onder het pad van het quotum mislukken bij een harde limiet. Eén incident per quotum; herstelt bij < 90 |
+| Quota Full | Capaciteit | Kritiek | `powerscale_quota_used_percent`, Max per `quota`, laatste 15 minuten | ≥ 100 — schrijfacties onder het pad van het quotum mislukken bij een harde limiet. Eén incident per quotum; herstelt bij < 90 |
 | High Protocol Latency | Prestaties | Waarschuwing | `powerscale_protocol_latency_microseconds`, Max per `protocol`, laatste 10 minuten | > 20000 µs (20 ms) op de traagste node. Eén incident per protocol; herstelt bij ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

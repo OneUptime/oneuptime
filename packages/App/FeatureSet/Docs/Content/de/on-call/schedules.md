@@ -35,7 +35,7 @@ flowchart TB
     carol -->|"zurück zur ersten"| alice
 ```
 
-**Wer wechselt sich ab?** ist optional. Bleibt die Frage leer, beginnt der Plan ohne Ebenen: Er setzt niemanden in Bereitschaft, bis Sie auf seiner Seite **Ebenen** eine Ebene hinzufügen. Gefragt wird nur, wer Ebenen hinzufügen darf.
+**Wer wechselt sich ab?** ist optional. Bleibt die Frage leer, beginnt der Plan ohne Ebenen: Er setzt niemanden in Bereitschaft, bis Sie auf seiner Seite **Ebenen** eine Ebene hinzufügen. Diese Seite öffnet sich mit **Layer 1**, bereit zum Ausfüllen, und gespeichert wird erst, wenn Sie auf **Änderungen speichern** klicken. Gefragt wird nur, wer Ebenen hinzufügen darf.
 
 Alles andere liegt unter **Weitere Felder**, eingeklappt, bis Sie es öffnen:
 
@@ -68,11 +68,11 @@ flowchart TB
 | Feld | Was es festlegt |
 | --- | --- |
 | **Ebenenname** | Was die Ebene abdeckt, etwa „Werktags primär“. |
-| **Rotation beginnt am** | Datum und Uhrzeit, zu denen die Rotation der Ebene beginnt. |
-| **Rotieren alle** | Wie oft die Bereitschaft an die nächste Person der Ebene übergeht. |
-| **Erste Übergabezeit** | Die erste Übergabe an die nächste Person, zum Beginn oder danach. Spätere Übergaben folgen in jedem Rotationsintervall. |
-| **Einschränkungen** | Die Stunden, in denen die Ebene Bereitschaft hat (**Aktive Stunden**): **Keine Einschränkungen**, **Bestimmte Tageszeiten** oder **Bestimmte Zeiten der Woche**, in der Zeitzone des Plans. Außerhalb davon übernehmen die unteren Ebenen. |
+| **Turnus** | Wie lange jede Schicht dauert: **Täglich**, **Wöchentlich** oder **Benutzerdefiniert**, mit der Dauer unter **Rotieren alle**. |
+| **Übergabetag und -zeit** | Wann jede Schicht an die nächste Person übergeht: Tag und Uhrzeit bei Schichten, die in Wochen zählen, sonst nur die **Übergabezeit**. |
+| **Aktive Stunden** | Die Stunden, in denen die Ebene Bereitschaft hat, in der Zeitzone des Plans: **24/7**, **Geschäftszeiten (Mo–Fr, 9:00–17:00)**, **Abends werktags & Wochenenden**, **Nur Werktags** oder **Benutzerdefiniert**, für **Bestimmte Tageszeiten** oder **Bestimmte Zeiten der Woche**. Außerhalb davon übernehmen die unteren Ebenen. |
 | **Feiertage** | Ein Feiertagskalender, an dessen Feiertagen die Ebene frei hat, oder **Keine: auch an Feiertagen in Bereitschaft**. Siehe [Feiertage](#feiertage). |
+| **Gültig ab** | Unter **Weitere Felder**: wann die erste Person der Ebene in Bereitschaft geht. |
 
 Ein Zeitfenster unter **Bestimmte Zeiten der Woche** reicht vom Tag und der Uhrzeit unter **Von:** bis zum Tag und der Uhrzeit unter **Bis:**, und die Tage, die es anzeigt, sind die Tage seiner Bereitschaft. Ein Zeitfenster, dessen Zeiten auf andere Tage fallen als die, mit denen es gespeichert wurde, etwa eines, das über die API mit auf andere Tage datierten Zeiten geschrieben wurde, oder eines, das gespeichert wurde, bevor sich die Zeitzone seines Plans geändert hat, ist auf seiner Ebene mit **Aktive Stunden zu prüfen** markiert und nennt darunter, mit welchen Tagen es gespeichert wurde. Es bleibt an den angezeigten Tagen in Bereitschaft, und **Änderungen speichern** belässt es dort: Wählen Sie die gemeinten Tage, bevor Sie speichern.
 
@@ -91,7 +91,7 @@ Um zu ändern, welche Ebene zuerst kommt, verwenden Sie die Pfeile auf der Karte
 
 Hat jemand anderes die Ebenen geändert, nachdem Sie die Seite geöffnet haben, werden Ihre Änderungen nicht über seine gespeichert. Die Leiste sagt das, und **Ebenen neu laden** zeigt die Ebenen im aktuellen Stand, damit Sie Ihre Änderungen erneut vornehmen. Auch eine mit **Ebene hinzufügen** angelegte Ebene und eine Änderung an den Einstellungen einer Ebene warten auf **Änderungen speichern**.
 
-Jede Person behält überall dieselbe Farbe, damit Sie ihr auf einen Blick folgen können: auf jeder Ebene, im endgültigen Plan und seinen Vertretungen und auf der **Zeitachse der Bereitschaftspläne**.
+Jede Person hat ihre eigene Farbe, damit Sie ihr auf einen Blick folgen können: auf jeder Ebene, im endgültigen Plan und seinen Vertretungen und auf der **Zeitachse der Bereitschaftspläne**. In einem Plan mit bis zu acht Personen haben keine zwei dieselbe Farbe, und wenn Sie jemanden hinzufügen, ändert sich die Farbe der anderen nie.
 
 ## Wenn jemand abwesend ist
 

@@ -207,7 +207,10 @@ services:
       file: ./docker-compose.base.yml
       service: probe-1
     depends_on:
-      <<: *common-depends-on
+      app:
+        condition: service_healthy
+      ingress:
+        condition: service_healthy
     build:
       context: .
       dockerfile: ./packages/Probe/Dockerfile
@@ -237,7 +240,10 @@ services:
       file: ./docker-compose.base.yml
       service: probe-2
     depends_on:
-      <<: *common-depends-on
+      app:
+        condition: service_healthy
+      ingress:
+        condition: service_healthy
     build:
       context: .
       dockerfile: ./packages/Probe/Dockerfile
@@ -266,7 +272,8 @@ services:
       file: ./docker-compose.base.yml
       service: global-runner
     depends_on:
-      <<: *common-depends-on
+      app:
+        condition: service_healthy
     build:
       context: .
       dockerfile: ./packages/Runner/Dockerfile
@@ -312,7 +319,10 @@ services:
       file: ./docker-compose.base.yml
       service: ingress
     depends_on:
-      <<: *common-depends-on
+      postgres:
+        condition: service_healthy
+      app:
+        condition: service_healthy
 
   # e2e tests
   e2e:

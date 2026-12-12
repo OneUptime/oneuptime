@@ -90,9 +90,13 @@ const TEMPLATES_THAT_NAME_THE_PRODUCT: ReadonlyArray<string> = [
  */
 const EMAILS_ABOUT_ONEUPTIME_ITSELF: ReadonlyArray<string> = [
   "EnterpriseLicenseExpiryReminder",
+  "EnterpriseLicensePageLink",
+  "EnterpriseLicenseReady",
+  "EnterpriseLicenseRenewed",
   "EnterpriseLicenseUserLimitBreach",
   "Invoice",
   "ProjectSubscriptionOverdue",
+  "TelemetrySpendAlert",
 ];
 
 const WHITESPACE_RUN: RegExp = /\s+/g;
@@ -277,6 +281,42 @@ describe("an installation that is not renamed", () => {
   );
 });
 
+const ATTR_URL_PATTERN: RegExp = /(?:href|src)\s*=\s*["']([^"']+)["']/gi;
+
+function hasLinkToDomain(html: string, domain: string): boolean {
+  const normalizedDomain: string = domain.toLowerCase();
+  const suffix: string = `.${normalizedDomain}`;
+
+  for (const match of html.matchAll(ATTR_URL_PATTERN)) {
+    const raw: string = (match[1] || "").trim();
+    if (!raw) {
+      continue;
+    }
+
+    if (raw.toLowerCase().startsWith("mailto:")) {
+      const addressPart: string =
+        raw.slice("mailto:".length).split("?")[0] || "";
+      const host: string = (addressPart.split("@")[1] || "").toLowerCase();
+      if (host === normalizedDomain || host.endsWith(suffix)) {
+        return true;
+      }
+      continue;
+    }
+
+    try {
+      const parsed: URL = new URL(raw);
+      const host: string = parsed.hostname.toLowerCase();
+      if (host === normalizedDomain || host.endsWith(suffix)) {
+        return true;
+      }
+    } catch {
+      // Relative or non-URL attribute values do not link to an external host.
+    }
+  }
+
+  return false;
+}
+
 describe("a renamed installation", () => {
   test.each(templateNames())(
     "%s never says OneUptime, unless it is about OneUptime's own license or billing",
@@ -302,7 +342,7 @@ describe("a renamed installation", () => {
         // No link to OneUptime's site or support desk either.
         expect({
           template: name,
-          linksToOneUptime: html.includes("oneuptime.com"),
+          linksToOneUptime: hasLinkToDomain(html, "oneuptime.com"),
         }).toEqual({
           template: name,
           linksToOneUptime: false,

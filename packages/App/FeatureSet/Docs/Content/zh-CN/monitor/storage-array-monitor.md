@@ -212,7 +212,7 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | 模板 | 类别 | 严重程度 | 监视内容 | 触发条件 |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | 可用性 | 严重 | `netapp_cluster_new_status`，Count，过去 10 分钟 | 整个窗口内都没有数据 — 代理或 Harvest 已停止，或者集群不再响应 Harvest；再次收到数据时恢复 |
-| Cluster Not Healthy | 阵列健康状况 | 警告 | `netapp_cluster_new_status`，Max，过去 10 分钟 | < 1 — ONTAP 报告集群不健康；≥ 1 时恢复 |
+| Cluster Not Healthy | 阵列健康状况 | 警告 | `netapp_cluster_new_status`，Min，过去 10 分钟 | < 1 — ONTAP 报告集群不健康；≥ 1 时恢复 |
 | System Health Alert | 阵列健康状况 | 警告 | `netapp_health_support_alerts`，按 `name` 取 Max，过去 5 分钟 | > 0 — ONTAP 的系统健康监视器发出了警报(缺少通往磁盘架的路径、节点连接问题)。每个警报一个事件；ONTAP 清除它时恢复 |
 | Emergency EMS Event | 阵列健康状况 | 严重 | `netapp_ems_events` 过滤到 `severity=emergency`，按 `message` 取 Max，过去 1 小时，任一读数 | > 0 — ONTAP 记录了一个紧急级 EMS 事件。每种 EMS 事件各一个事件；一小时内没有再出现同类事件时恢复 |
 | Alert EMS Event | 阵列健康状况 | 严重 | `netapp_ems_events` 过滤到 `severity=alert`，按 `message` 取 Max，过去 1 小时，任一读数 | > 0 — ONTAP 记录了一个警报级 EMS 事件(风扇故障)；一小时内没有再出现同类事件时恢复 |
@@ -225,22 +225,22 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | High Read Latency | 性能 | 警告 | `netapp_cluster_read_latency`，Avg，过去 15 分钟 | > 10000 µs (10 ms)；≤ 9000 时恢复 |
 | High Write Latency | 性能 | 警告 | `netapp_cluster_write_latency`，Avg，过去 15 分钟 | > 10000 µs (10 ms)；≤ 9000 时恢复 |
 | Volume Latency Above 20 ms | 性能 | 警告 | `netapp_volume_read_latency`，按 `volume` 和 `svm` 取 Avg，过去 15 分钟 | > 20000 µs；≤ 18000 时恢复 |
-| Node Not Healthy | 硬件 | 严重 | `netapp_node_new_status`，按 `node` 取 Max，过去 10 分钟 | < 1 — ONTAP 报告节点不健康；≥ 1 时恢复 |
+| Node Not Healthy | 硬件 | 严重 | `netapp_node_new_status`，按 `node` 取 Min，过去 10 分钟 | < 1 — ONTAP 报告节点不健康；≥ 1 时恢复 |
 | Takeover Not Possible | 硬件 | 严重 | `netapp_health_ha_alerts`，按 `node` 取 Max，过去 5 分钟 | > 0 — 某个节点无法接管其 HA 配对节点，因此一旦发生故障，该配对节点的存储就会离线；能够再次接管时恢复 |
 | Disk Failed | 硬件 | 严重 | `netapp_health_disk_alerts` 过滤到 `container_type=broken`，按 `disk` 取 Max，过去 5 分钟 | > 0 — 某个磁盘已损坏；更换后恢复 |
 | Shelf Fault | 硬件 | 严重 | `netapp_health_shelf_alerts` 过滤到 `severity=error`，按 `shelf` 取 Max，过去 5 分钟 | > 0 — ONTAP 报告某个磁盘架出现错误(电源、模块、路径)；ONTAP 清除它时恢复 |
 | Node Fan Failed | 硬件 | 警告 | `netapp_node_failed_fan`，按 `node` 取 Max，过去 10 分钟 | > 0 个故障风扇；≤ 0 时恢复 |
 | Node Power Supply Failed | 硬件 | 严重 | `netapp_node_failed_power`，按 `node` 取 Max，过去 10 分钟 | > 0 个故障电源；≤ 0 时恢复 |
-| Shelf Power Supply Failed | 硬件 | 严重 | `netapp_shelf_psu_status`，按 `shelf` 取 Max，过去 10 分钟 | < 1 — 某个磁盘架的电源不正常；≥ 1 时恢复 |
-| Shelf Fan Failed | 硬件 | 警告 | `netapp_shelf_fan_status`，按 `shelf` 取 Max，过去 10 分钟 | < 1 — 某个磁盘架的风扇不正常；≥ 1 时恢复 |
+| Shelf Power Supply Failed | 硬件 | 严重 | `netapp_shelf_psu_status`，按 `shelf` 取 Min，过去 10 分钟 | < 1 — 某个磁盘架的电源不正常；≥ 1 时恢复 |
+| Shelf Fan Failed | 硬件 | 警告 | `netapp_shelf_fan_status`，按 `shelf` 取 Min，过去 10 分钟 | < 1 — 某个磁盘架的风扇不正常；≥ 1 时恢复 |
 | Ethernet Port Down | 硬件 | 警告 | `netapp_health_network_ethernet_port_alerts`，按 `port` 和 `node` 取 Max，过去 5 分钟 | > 0 — 某个已启用的以太网端口已断开；其链路恢复正常时恢复 |
 | FC Port Link Failures | 硬件 | 警告 | `netapp_fcp_link_failure`，按 `port` 和 `node` 取 Max，过去 15 分钟 | > 0 — 某个光纤通道端口的链路在窗口内发生故障；≤ 0 时恢复 |
 | SnapMirror Behind Schedule | 复制 | 警告 | `netapp_snapmirror_lag_time` 除以 `netapp_snapmirror_schedule_seconds`，按 `destination_location` 取 Max，过去 15 分钟 | > 1.5 — 某个关系落后超过一个半计划间隔(每小时一次的计划为 90 分钟)；≤ 1.35 时恢复 |
 | SnapMirror Relationship Unhealthy | 复制 | 严重 | `netapp_snapmirror_labels` 过滤到 `healthy=false`，按 `destination_location` 取 Max，过去 5 分钟 | > 0 — ONTAP 报告该关系不健康，原因在其 `unhealthy_reason` 标签中；ONTAP 报告其健康时恢复 |
 | SnapMirror Lag Above 1 Day | 复制 | 警告 | `netapp_snapmirror_lag_time`，按 `destination_location` 取 Max，过去 15 分钟 | > 86400 s，无论其计划如何；≤ 77760 时恢复 |
-| Aggregate Offline | 可用性 | 严重 | `netapp_aggr_new_status`，按 `aggr` 取 Max，过去 10 分钟 | < 1 — 某个聚合不在线，因此其所有卷都无法访问；≥ 1 时恢复 |
-| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`，按 `volume` 和 `svm` 取 Max，过去 10 分钟 | < 1 — 某个卷不在线；≥ 1 时恢复 |
-| LUN Offline | 可用性 | 严重 | `netapp_lun_new_status`，按 `lun`、`volume` 和 `svm` 取 Max，过去 10 分钟 | < 1 — 某个 LUN 不在线，其主机已失去该磁盘；≥ 1 时恢复 |
+| Aggregate Offline | 可用性 | 严重 | `netapp_aggr_new_status`，按 `aggr` 取 Min，过去 10 分钟 | < 1 — 某个聚合不在线，因此其所有卷都无法访问；≥ 1 时恢复 |
+| Volume Offline | 可用性 | 警告 | `netapp_volume_new_status`，按 `volume` 和 `svm` 取 Min，过去 10 分钟 | < 1 — 某个卷不在线；≥ 1 时恢复 |
+| LUN Offline | 可用性 | 严重 | `netapp_lun_new_status`，按 `lun`、`volume` 和 `svm` 取 Min，过去 10 分钟 | < 1 — 某个 LUN 不在线，其主机已失去该磁盘；≥ 1 时恢复 |
 | SVM Stopped | 可用性 | 警告 | `netapp_svm_labels` 过滤到 `state=stopped` 和 `type=data`，按 `svm` 取 Max，过去 10 分钟 | > 0 — 某个数据 SVM 已停止；再次运行时恢复。ONTAP 留给自己使用的 SVM 从不被监视 |
 
 ### PowerMax
@@ -276,7 +276,7 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | Capacity Above 80% | 容量 | 警告 | `powerscale_ifs_used_percent`，Max，过去 15 分钟 | > 80，包括为虚拟热备预留的空间；≤ 72 时恢复 |
 | Capacity Above 90% | 容量 | 严重 | `powerscale_ifs_used_percent`，Max，过去 5 分钟 | > 90 — 集群即将拒绝写入；≤ 81 时恢复 |
 | Quota Near Its Limit | 容量 | 警告 | `powerscale_quota_used_percent`，按 `quota` 取 Max，过去 15 分钟 | > 90，相对其硬限制，没有硬限制时相对其软限制。每个配额一个事件；≤ 81 时恢复 |
-| Quota Full | 容量 | 严重 | `powerscale_quota_used_percent`，按 `quota` 取 Max，过去 5 分钟 | ≥ 100 — 在硬限制下，配额路径下的写入会失败。每个配额一个事件；< 90 时恢复 |
+| Quota Full | 容量 | 严重 | `powerscale_quota_used_percent`，按 `quota` 取 Max，过去 15 分钟 | ≥ 100 — 在硬限制下，配额路径下的写入会失败。每个配额一个事件；< 90 时恢复 |
 | High Protocol Latency | 性能 | 警告 | `powerscale_protocol_latency_microseconds`，按 `protocol` 取 Max，过去 10 分钟 | > 20000 µs (20 ms)，在最慢的节点上。每个协议一个事件；≤ 18000 时恢复 |
 
 ### 3PAR / Primera / Alletra

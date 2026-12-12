@@ -1,0 +1,35 @@
+{{> Start this}}
+
+{{> Logo this}}
+
+{{!--
+  A link to an Enterprise license's page, asked for on the page by one of
+  the license's contacts (#13779). Anybody can ask with any address - the
+  page answers the same either way - so the email says when and from where
+  it was asked for, and that it can be ignored.
+--}}
+
+{{> EmailTitle title="Your OneUptime Enterprise license page" }}
+
+{{> InfoBlock plainInfo=(concat "Here is the link you asked for, to the OneUptime Enterprise license page for " companyName ".")}}
+
+{{> ButtonBlock buttonUrl=licensePageUrl buttonText="View Your License"}}
+
+{{> LinkBlock linkUrl=licensePageUrl linkLabel="Or copy and paste this link into your browser:"}}
+
+{{> InfoBlock plainInfo=(concat "The link works for " linkValidDays " days. Whoever has it can see your license key, so please do not forward it.")}}
+
+{{#if requestedAt}}
+{{> InfoBlock info="Details of the request:"}}
+
+{{> DetailBoxStart this }}
+{{> DetailBoxField title="Requested at:" plainText=requestedAt }}
+{{> RequestOriginFields this }}
+{{> DetailBoxEnd this }}
+{{/if}}
+
+{{> InfoBlock plainInfo="If you didn't ask for this link, you can safely ignore this email."}}
+
+{{> Footer this }}
+
+{{> End this}}

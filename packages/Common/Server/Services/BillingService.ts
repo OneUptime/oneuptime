@@ -535,10 +535,10 @@ export class BillingService extends BaseService {
 
     if (productType === ProductType.Profiles) {
       if (this.isTestEnvironment()) {
-        return "price_1TGwUpANuQdJ93r7b9qxa5Se";
+        return "price_1UlTZsANuQdJ93r7XlW5NWZd";
       }
 
-      return "price_1TGwTDANuQdJ93r7s0jKRxaT";
+      return "price_1UlTYIANuQdJ93r72wmKNWNQ";
     }
 
     if (productType === ProductType.SessionReplay) {

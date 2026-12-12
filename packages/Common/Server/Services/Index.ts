@@ -325,6 +325,8 @@ import GlobalOidcProjectService from "./GlobalOidcProjectService";
 import PromoCodeService from "./PromoCodeService";
 import EnterpriseLicenseService from "./EnterpriseLicenseService";
 import EnterpriseLicenseInstanceService from "./EnterpriseLicenseInstanceService";
+import EnterpriseLicenseAccessLinkService from "./EnterpriseLicenseAccessLinkService";
+import EnterpriseLicenseActivityService from "./EnterpriseLicenseActivityService";
 import OpenSourceDeploymentService from "./OpenSourceDeploymentService";
 import MarketplaceSubscriptionService from "./MarketplaceSubscriptionService";
 import MarketplaceUsageReportService from "./MarketplaceUsageReportService";
@@ -720,6 +722,8 @@ const services: Array<BaseService> = [
   PromoCodeService,
   EnterpriseLicenseService,
   EnterpriseLicenseInstanceService,
+  EnterpriseLicenseAccessLinkService,
+  EnterpriseLicenseActivityService,
   OpenSourceDeploymentService,
   MarketplaceSubscriptionService,
   MarketplaceUsageReportService,

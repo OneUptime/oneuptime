@@ -483,7 +483,7 @@ describe("Kubernetes summed templates show the total they judged", () => {
     );
     // The criteria line says the same of the series it describes.
     expect(result.rootCause).toMatch(
-      /The sum of Container Restarts was [45], above the 0 threshold\./,
+      /The sum of Container Restarts was [45], above the 1 threshold\./,
     );
     // Never the worst single minute.
     expect(affectedResourcesSection(result.rootCause)).not.toContain("**3**");
@@ -898,7 +898,7 @@ describe("summed templates, swept over seeded windows", () => {
       });
       const shouldFire: Array<string> = Array.from(totals.entries())
         .filter(([, total]: [string, number]): boolean => {
-          return total > 0;
+          return crashLoop ? total > 1 : total > 0;
         })
         .map(([name]: [string, number]): string => {
           return name;

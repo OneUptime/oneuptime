@@ -1,5 +1,5 @@
 {{- if and $.Values.home.enabled (not $.Values.deployment.disableDeployments) }}
-{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "512Mi") }}
+{{- $homeStockResources := dict "requests" (dict "cpu" "300m" "memory" "128Mi") }}
 {{- $homeEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "home" "Configured" $.Values.home.resources "StockDefault" $homeStockResources) | fromYaml }}
 {{- $homeExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.home.extraVolumes "Root" $) }}
 {{- $homeExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.home.extraVolumeMounts "Root" $) }}
@@ -120,7 +120,6 @@ spec:
               value: {{ $.Values.home.disableTelemetryCollection | quote }}
             - name: ENABLE_PROFILING
               value: {{ $.Values.home.enableProfiling | quote }}
-            {{- include "oneuptime.env.nodeMaxHeapMb" (dict "NodeMaxHeapMb" $.Values.home.nodeMaxHeapMb "Resources" $homeEffResources) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.Values.home.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "PreStopSleepSeconds" $.Values.home.preStopSleepSeconds "DefaultPreStopSleepSeconds" ($.Values.deployment.preStopSleepSeconds | default 10) "ExtraEnv" $homeExtraEnv) | nindent 12 }}
             {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $homeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $homeExtraEnv }}

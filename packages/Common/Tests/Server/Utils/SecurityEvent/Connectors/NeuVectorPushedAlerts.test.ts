@@ -272,6 +272,8 @@ describe("PushedConnectionAlerts with NeuVector", () => {
       detections: 3,
       casesOpened: 3,
       ownAddressBans: 0,
+      // The billable bytes of the rows stored, for the daily budgets (#13793).
+      storedBytes: expect.any(Number),
     });
 
     expect(inserted).toHaveLength(7);

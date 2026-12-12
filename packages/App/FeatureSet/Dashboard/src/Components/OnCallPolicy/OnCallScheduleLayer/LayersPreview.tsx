@@ -4,7 +4,12 @@ import FinalScheduleSummary from "./FinalScheduleSummary";
 import OnCallHoursSuggestion, {
   OnCallHoursSuggestionProps,
 } from "./OnCallHoursSuggestion";
-import { getColorForUserId } from "./LayerUserColors";
+import PersonColors, {
+  PersonColorRequest,
+  getOverridePeople,
+  getSchedulePeople,
+} from "./LayerUserColors";
+import PersonColorScope, { useExtendedPersonColors } from "./PersonColorScope";
 import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
@@ -212,6 +217,12 @@ export interface ComponentProps {
    * own form, say, has no switch to send anybody to.
    */
   onCallHoursSuggestion?: OnCallHoursSuggestionProps | undefined;
+  /*
+   * Told everyone's colours on this preview whenever they change, for a page
+   * that shows the schedule's people beside it (the Overview's user groups)
+   * in the same colours.
+   */
+  onPersonColorsChange?: ((colors: PersonColors) => void) | undefined;
 }
 
 /*
@@ -498,6 +509,51 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     return { ...scheduleUsersById, ...overrideUserInfo };
   }, [scheduleUsersById, overrideUserInfo]);
 
+  /*
+   * Everyone's colour on this preview: the page's, when it coloured the
+   * schedule already (the Layers page), and the schedule's people after it,
+   * then the substitutes the overrides bring - so nobody on the calendar,
+   * the legend, the summary or the overrides card shares a colour while one
+   * is free (LayerUserColors).
+   */
+  const schedulePeople: PersonColorRequest = useMemo(() => {
+    const layerIds: Array<string> = props.layers.map(
+      (layer: OnCallDutyPolicyScheduleLayer): string => {
+        return layer.id?.toString() || "";
+      },
+    );
+
+    for (const layerId in props.allLayerUsers) {
+      if (!layerIds.includes(layerId)) {
+        layerIds.push(layerId);
+      }
+    }
+
+    return getSchedulePeople(
+      layerIds.map(
+        (layerId: string): Array<OnCallDutyPolicyScheduleLayerUser> => {
+          return props.allLayerUsers[layerId] || [];
+        },
+      ),
+    );
+  }, [props.layers, props.allLayerUsers]);
+
+  const overridePeople: PersonColorRequest = useMemo(() => {
+    return getOverridePeople(overrideRecords);
+  }, [overrideRecords]);
+
+  const colors: PersonColors = useExtendedPersonColors(
+    schedulePeople,
+    overridePeople,
+  );
+
+  const onPersonColorsChange: ((colors: PersonColors) => void) | undefined =
+    props.onPersonColorsChange;
+
+  useEffect(() => {
+    onPersonColorsChange?.(colors);
+  }, [colors, onPersonColorsChange]);
+
   const uniqueUsers: Array<UserColorAssignment> = useMemo(() => {
     const seen: Set<string> = new Set<string>();
     const result: Array<UserColorAssignment> = [];
@@ -512,7 +568,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         userId,
         name: getUserDisplayName(info),
         email: info.email,
-        color: getColorForUserId(userId),
+        color: colors.getColor(userId),
       });
     }
 
@@ -528,7 +584,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         userId: routeId,
         name: getUserDisplayName(info),
         email: info?.email || "",
-        color: getColorForUserId(routeId),
+        color: colors.getColor(routeId),
         coveringLabel: describeSubstituteCoverage({
           substituteUserId: routeId,
           records: overrideRecords,
@@ -538,7 +594,13 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     }
 
     return result;
-  }, [scheduleUsersById, overrideRecords, overrideUserInfo, allUsersById]);
+  }, [
+    scheduleUsersById,
+    overrideRecords,
+    overrideUserInfo,
+    allUsersById,
+    colors,
+  ]);
 
   /*
    * Build the LayerProps array once from the current layers/users. Shared by
@@ -788,7 +850,9 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
 
         previewEvent.shiftUserId = displayedUserId;
         previewEvent.shiftUserName = getUserDisplayName(displayedInfo);
-        previewEvent.color = getColorForUserId(displayedUserId);
+        // The person's colour, and the ink that reads on it (4.5:1 or more).
+        previewEvent.color = colors.getColor(displayedUserId);
+        previewEvent.textColor = colors.getInk(displayedUserId);
 
         if (!meta) {
           /*
@@ -841,7 +905,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
           timezone: viewAsTimezone,
           isSkip: UserOverrideUtil.isSkipMeta(meta),
         });
-        previewEvent.accentColor = getColorForUserId(meta.originalUserId);
+        previewEvent.accentColor = colors.getColor(meta.originalUserId);
         previewEvent.className = OVERRIDE_EVENT_CLASS_NAME;
         previewEvent.overrideOriginalUserName = originalName;
         previewEvent.overrideIsSkip = UserOverrideUtil.isSkipMeta(meta);
@@ -867,6 +931,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     allUsersById,
     policyNameById,
     viewAsTimezone,
+    colors,
   ]);
 
   /*
@@ -1199,7 +1264,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     windowWidth: typeof window === "undefined" ? undefined : window.innerWidth,
   });
 
-  return (
+  const preview: ReactElement = (
     <div
       ref={previewRef}
       id={props.id}
@@ -1494,7 +1559,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
                   <span
                     className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
                     style={{
-                      backgroundColor: getColorForUserId(shiftUserId),
+                      backgroundColor: colors.getColor(shiftUserId),
                     }}
                   />
                   <span className="min-w-0 truncate text-sm font-semibold text-gray-900">
@@ -1616,6 +1681,8 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       )}
     </div>
   );
+
+  return <PersonColorScope colors={colors}>{preview}</PersonColorScope>;
 };
 
 export default LayersPreview;

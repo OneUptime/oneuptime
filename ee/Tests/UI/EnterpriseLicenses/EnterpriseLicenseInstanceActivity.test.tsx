@@ -20,6 +20,7 @@ import { MemoryRouter } from "react-router-dom";
 import EnterpriseLicenseView from "../../../AdminDashboard/EnterpriseLicenses/Pages/View/Index";
 import AdminModelAPI from "@oneuptime/admin-dashboard/Utils/ModelAPI";
 import EnterpriseLicense from "Common/Models/DatabaseModels/EnterpriseLicense";
+import EnterpriseLicenseActivity from "Common/Models/DatabaseModels/EnterpriseLicenseActivity";
 import EnterpriseLicenseInstance from "Common/Models/DatabaseModels/EnterpriseLicenseInstance";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import OneUptimeDate from "Common/Types/Date";
@@ -258,6 +259,17 @@ beforeEach(() => {
     .spyOn(AdminModelAPI, "getList")
     .mockImplementation(async (data: unknown): Promise<never> => {
       const request: ListRequest = data as ListRequest;
+
+      // The page's Customer Activity table (#13779): nothing sent yet.
+      if ((request.modelType as unknown) === EnterpriseLicenseActivity) {
+        return {
+          data: [],
+          count: 0,
+          skip: request.skip,
+          limit: request.limit,
+        } as never;
+      }
+
       listRequests.push(request);
 
       if (request.modelType !== EnterpriseLicenseInstance) {
@@ -437,7 +449,18 @@ describe("Enterprise license instance Last Activity", () => {
       currentUserCount: 100,
     };
 
-    fireEvent.click(screen.getByRole("button", { name: /more/i }));
+    // The instances card's own menu: the Customer Activity card has one too.
+    const instancesCard: HTMLElement | null = getRow().closest(
+      "[data-testid='card']",
+    );
+
+    if (!instancesCard) {
+      throw new Error("The instances table is not in a card");
+    }
+
+    fireEvent.click(
+      within(instancesCard).getByRole("button", { name: /more/i }),
+    );
     fireEvent.click(screen.getByText("Refresh"));
 
     await waitFor(() => {

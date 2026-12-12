@@ -183,6 +183,27 @@ const FINISHED_SUBSCRIPTION_STATUSES: Array<Stripe.Subscription.Status> = [
 const STATUSES_REFUSING_PAYMENT_METHOD_UPDATE: Array<Stripe.Subscription.Status> =
   ["incomplete"];
 
+/*
+ * Default footer printed on Stripe PDF invoices so metered telemetry line items
+ * billed in $0.01 units are self-explanatory and point straight to the in-app
+ * Usage & Budgets page.
+ */
+export const DEFAULT_STRIPE_INVOICE_FOOTER: string =
+  "Telemetry ingest is billed in $0.01 units based on GB ingested and retention days (pro-rated from $0.10/GB for 15-day retention, 7-day minimum). View daily usage by service or host and set daily ingestion caps in Project Settings > Telemetry & APM > Usage.";
+
+/*
+ * Retired flat-rate (licensed) Profiles Ingest Stripe prices created before
+ * Profiles moved to legacy usage-based (metered) prices. Existing metered
+ * subscriptions still carrying one of these items get a flat $0.01/month
+ * charge even with zero usage and fail createUsageRecord; strip it without
+ * proration whenever we touch the subscription.
+ */
+export const RETIRED_LICENSED_METERED_PRICE_IDS: ReadonlySet<string> =
+  new Set<string>([
+    "price_1TGwTDANuQdJ93r7s0jKRxaT", // Live Profiles Ingest (licensed)
+    "price_1TGwUpANuQdJ93r7b9qxa5Se", // Test Profiles Ingest (licensed)
+  ]);
+
 export class StripeBillingProvider implements BillingProvider {
   private stripe: Stripe = new Stripe(BillingPrivateKey, {
     apiVersion: "2022-08-01",
@@ -214,6 +235,9 @@ export class StripeBillingProvider implements BillingProvider {
         email: data.email.toString(),
         metadata: {
           id: data.id.toString(),
+        },
+        invoice_settings: {
+          footer: DEFAULT_STRIPE_INVOICE_FOOTER,
         },
       });
     return customer.id;
@@ -818,7 +842,57 @@ export class StripeBillingProvider implements BillingProvider {
       );
     }
 
+    await this.removeRetiredLicensedItemsFromMeteredSubscription(subscription, {
+      addedNewItem: !pricingExists,
+      beforeUsageWrite: options?.beforeUsageWrite,
+    });
+
     // complete.
+  }
+
+  private async removeRetiredLicensedItemsFromMeteredSubscription(
+    subscription: Stripe.Subscription,
+    options: {
+      addedNewItem: boolean;
+      beforeUsageWrite?: (() => Promise<void>) | undefined;
+    },
+  ): Promise<void> {
+    const items: Array<Stripe.SubscriptionItem> =
+      subscription.items?.data || [];
+    const retiredItems: Array<Stripe.SubscriptionItem> = items.filter(
+      (item: Stripe.SubscriptionItem): boolean => {
+        const priceId: string | undefined = item.price?.id;
+        return Boolean(
+          priceId && RETIRED_LICENSED_METERED_PRICE_IDS.has(priceId),
+        );
+      },
+    );
+
+    if (retiredItems.length === 0) {
+      return;
+    }
+
+    let remainingItemCount: number =
+      items.length + (options.addedNewItem ? 1 : 0);
+
+    for (const retiredItem of retiredItems) {
+      // Never delete the last remaining item on a subscription.
+      if (remainingItemCount <= 1) {
+        break;
+      }
+
+      try {
+        await options.beforeUsageWrite?.();
+        await this.stripe.subscriptionItems.del(retiredItem.id, {
+          proration_behavior: "none",
+        });
+        remainingItemCount -= 1;
+      } catch (err) {
+        logger.warn(
+          `StripeBillingProvider: could not remove retired licensed item ${retiredItem.id} (${retiredItem.price?.id}) from metered subscription ${subscription.id}: ${err}`,
+        );
+      }
+    }
   }
 
   /*
@@ -2957,10 +3031,12 @@ export class StripeBillingProvider implements BillingProvider {
       const description: string | undefined =
         stripeInvoice.description || undefined;
 
-      // Build dashboard link
+      // Build dashboard links
       let dashboardLink: string | undefined = undefined;
+      let usageLink: string | undefined = undefined;
       if (projectId && DashboardClientUrl) {
         dashboardLink = `${DashboardClientUrl.toString()}/dashboard/${projectId.toString()}/settings/billing`;
+        usageLink = `${DashboardClientUrl.toString()}/dashboard/${projectId.toString()}/settings/usage-history`;
       }
 
       for (const toEmail of toEmails) {
@@ -2979,6 +3055,7 @@ export class StripeBillingProvider implements BillingProvider {
                 description: description || "",
                 invoicePdfUrl: invoicePdfUrl || "",
                 dashboardLink: dashboardLink || "",
+                usageLink: usageLink || "",
               },
               subject: `Invoice #${invoiceNumber} from OneUptime`,
               isSubjectLiteral: true,

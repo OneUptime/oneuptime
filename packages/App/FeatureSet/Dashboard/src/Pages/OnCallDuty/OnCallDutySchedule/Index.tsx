@@ -30,6 +30,8 @@ import {
 import ProjectUtil from "Common/UI/Utils/Project";
 import ScheduleSubscribeCard from "../../../Components/OnCallPolicy/CalendarFeed/ScheduleSubscribeCard";
 import ScheduleUserGroupsCard from "../../../Components/OnCallPolicy/UserGroups/ScheduleUserGroupsCard";
+import PersonColors from "../../../Components/OnCallPolicy/OnCallScheduleLayer/LayerUserColors";
+import PersonColorScope from "../../../Components/OnCallPolicy/OnCallScheduleLayer/PersonColorScope";
 import { SCHEDULE_EDIT_BUTTON_TEXT } from "../../../Components/OnCallPolicy/OnCallScheduleLayer/ScheduleOverviewCopy";
 import UsedByCard from "../../../Components/UsedBy/UsedByCard";
 import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
@@ -66,6 +68,13 @@ const OnCallDutyScheduleView: FunctionComponent<
 
   // How many layers the schedule has, once FinalPreview has read them.
   const [layerCount, setLayerCount] = React.useState<number | null>(null);
+  /*
+   * Everyone's colours on the Final Schedule, so the user groups below show
+   * the people on call in the same colours as the calendar.
+   */
+  const [personColors, setPersonColors] = React.useState<PersonColors>(
+    PersonColors.NOBODY,
+  );
 
   // Nothing to follow before anybody takes turns.
   const hasLayers: boolean = layerCount !== null && layerCount > 0;
@@ -226,6 +235,7 @@ const OnCallDutyScheduleView: FunctionComponent<
         onShowOnCallHoursSwitch={(): void => {
           showOnCallHoursSwitch({ takesFocusFrom: document.activeElement });
         }}
+        onPersonColorsChange={setPersonColors}
       />
 
       {/*
@@ -244,10 +254,12 @@ const OnCallDutyScheduleView: FunctionComponent<
            * The Slack user groups and Microsoft Teams tags that hold whoever
            * is on call here: beside the roster they mirror.
            */}
-          <ScheduleUserGroupsCard
-            scheduleId={modelId}
-            scheduleName={onCallSchedule?.name?.toString() || ""}
-          />
+          <PersonColorScope colors={personColors}>
+            <ScheduleUserGroupsCard
+              scheduleId={modelId}
+              scheduleName={onCallSchedule?.name?.toString() || ""}
+            />
+          </PersonColorScope>
 
           <ScheduleSubscribeCard
             scheduleId={modelId}

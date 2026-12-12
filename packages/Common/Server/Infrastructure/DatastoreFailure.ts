@@ -407,6 +407,23 @@ export default class DatastoreFailures {
     return failure.kind !== DatastoreFailureKind.Unknown;
   }
 
+  /*
+   * Whether this failure is expected while a datastore container is still
+   * starting up or being recreated (connection refused, unreachable/timeout,
+   * host not found yet, still starting, too many connections) rather than a
+   * configuration or disk problem (wrong credentials, missing database, TLS,
+   * disk full, unknown).
+   */
+  public static isTransientStartupFailure(failure: DatastoreFailure): boolean {
+    return (
+      failure.kind === DatastoreFailureKind.Starting ||
+      failure.kind === DatastoreFailureKind.Refused ||
+      failure.kind === DatastoreFailureKind.Unreachable ||
+      failure.kind === DatastoreFailureKind.HostNotFound ||
+      failure.kind === DatastoreFailureKind.TooManyConnections
+    );
+  }
+
   // "authentication failed (WRONGPASS)": the reason and its code.
   public static describe(failure: DatastoreFailure): string {
     return failure.code

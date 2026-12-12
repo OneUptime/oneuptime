@@ -79,7 +79,10 @@
          * "magic-link-login" is a sign-in link: a status page private
          * user's (Common/Types/StatusPage/StatusPageMagicLink), and an
          * account's, /accounts/magic-link-login/<token>
-         * (Common/Types/Accounts/MagicLink).
+         * (Common/Types/Accounts/MagicLink). "enterprise-license" is the
+         * link to an Enterprise license's page, emailed to one of its
+         * contacts: /accounts/enterprise-license/<token>
+         * (Common/Types/EnterpriseLicense/EnterpriseLicensePage).
          */
         var TOKEN_ROUTES = [
             "reset-password",
@@ -87,8 +90,19 @@
             "verify-email",
             "unsubscribe",
             "update-subscription",
-            "magic-link-login"
+            "magic-link-login",
+            "enterprise-license"
         ];
+
+        /*
+         * Pages that show a secret once their token has opened them: the
+         * Enterprise license page shows the license key (#13779). No tag
+         * runs on them at all - the flag below keeps the Google tag from
+         * loading - and product analytics stays off
+         * (oneUptimeProductAnalyticsDisabled, which Common/Utils/Analytics.ts
+         * reads before it starts), so nothing records what they show.
+         */
+        var SECRET_PAGE_PATHS = ["/accounts/enterprise-license"];
 
         /*
          * Query parameters that hold a credential or an email address,
@@ -129,6 +143,22 @@
             return false;
         }
 
+        /* True on a page that shows a secret, with or without its token. */
+        function showsSecret(pathname) {
+            var path = String(pathname || "");
+
+            for (var i = 0; i < SECRET_PAGE_PATHS.length; i++) {
+                if (
+                    path === SECRET_PAGE_PATHS[i] ||
+                    path.indexOf(SECRET_PAGE_PATHS[i] + "/") === 0
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         /*
          * True when this query string holds a credential or an email address:
          * one of SENSITIVE_QUERY_PARAMETERS, or an "@" in any parameter's
@@ -151,6 +181,18 @@
         }
 
         var pending = true;
+
+        /*
+         * First of all, so that nothing after it can stop it: a page that
+         * shows a secret starts no product analytics.
+         */
+        try {
+            if (showsSecret(win.location.pathname)) {
+                win.oneUptimeProductAnalyticsDisabled = true;
+            }
+        } catch (_secretPageError) {
+            win.oneUptimeProductAnalyticsDisabled = true;
+        }
 
         try {
             var url = new URL(win.location.href);
@@ -191,7 +233,8 @@
              */
             pending =
                 carriesToken(win.location.pathname) ||
-                carriesSensitiveQuery(win.location.search);
+                carriesSensitiveQuery(win.location.search) ||
+                showsSecret(win.location.pathname);
         } catch (_bootstrapError) {
             /* Fail closed: something went wrong, so assume the token is exposed. */
             pending = true;

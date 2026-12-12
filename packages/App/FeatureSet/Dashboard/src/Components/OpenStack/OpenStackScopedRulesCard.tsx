@@ -24,6 +24,7 @@ import Card from "Common/UI/Components/Card/Card";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
@@ -134,8 +135,9 @@ export interface ComponentProps {
 
 interface AddFormValues {
   scope?: unknown;
-  teams?: Array<unknown> | undefined;
-  users?: Array<unknown> | undefined;
+  // The Owners picker's picks, by their ids: the teams and the people.
+  ownerTeams?: Array<unknown> | undefined;
+  ownerUsers?: Array<unknown> | undefined;
   labels?: Array<unknown> | undefined;
 }
 
@@ -498,8 +500,8 @@ const OpenStackScopedRulesCard: FunctionComponent<ComponentProps> = (
       scope,
       mode: props.mode,
       cloudName: cloud?.name,
-      teamIds: idsOf(values.teams),
-      userIds: idsOf(values.users),
+      teamIds: idsOf(values.ownerTeams),
+      userIds: idsOf(values.ownerUsers),
       labelIds: idsOf(values.labels),
     });
   };
@@ -665,28 +667,16 @@ const OpenStackScopedRulesCard: FunctionComponent<ComponentProps> = (
                 : []),
               ...(isOwner
                 ? [
-                    {
-                      field: { teams: true },
-                      title: "Teams",
-                      fieldType: FormFieldSchemaType.MultiSelectDropdown,
-                      dropdownModal: {
-                        type: Team,
-                        labelField: "name",
-                        valueField: "_id",
-                      },
-                      required: false,
-                    },
-                    {
-                      field: { users: true },
-                      title: "Users",
-                      fieldType: FormFieldSchemaType.MultiSelectDropdown,
-                      dropdownModal: {
-                        type: User,
-                        labelField: "name",
-                        valueField: "_id",
-                      },
-                      required: false,
-                    },
+                    /*
+                     * One Owners picker of the project's people and teams,
+                     * as every form that asks for owners has (#13790). The
+                     * Users dropdown it replaces listed the User model,
+                     * which offers a project member only their own account,
+                     * and a master admin every account on the instance.
+                     */
+                    getOwnersFormField<AddFormValues>({
+                      required: true,
+                    }),
                   ]
                 : [
                     {

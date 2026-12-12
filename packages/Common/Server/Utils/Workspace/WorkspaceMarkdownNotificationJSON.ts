@@ -58,12 +58,23 @@ export const STORED_WORKSPACE_NOTIFICATION_FIELDS: Readonly<
   notWantedUpdateKinds: true,
   mentioning: true,
   /*
+   * Whether a threaded update should also echo to the channel feed when the
+   * rule broadcasts key updates (such as an on-call alarm).
+   */
+  broadcastInThread: true,
+  /*
    * Tells the code that sent the message where it was posted: a function
    * of the server that made it, which stops with it.
    */
   onPosted: false,
   // A message that announces its record - its Created message - is never kept.
   announcesRecord: false,
+  /*
+   * What of the record's Created card the message says
+   * (WorkspaceCreatedCardFacts): the server that posts it asks whether the
+   * card showed it all.
+   */
+  createdCardFacts: true,
 };
 
 // What the stored message is kept under: anything else is not one.
@@ -78,12 +89,14 @@ const BOOLEAN_FIELDS: ReadonlyArray<WorkspaceNotificationField> = [
   "sendWorkspaceNotification",
   "mentioning",
   "onlyRecordChannels",
+  "broadcastInThread",
 ];
 const LIST_FIELDS: ReadonlyArray<WorkspaceNotificationField> = [
   "appendMessageBlocks",
   "updateKinds",
   "alsoWantedUpdateKinds",
   "notWantedUpdateKinds",
+  "createdCardFacts",
 ];
 
 export default class WorkspaceMarkdownNotificationJSON {

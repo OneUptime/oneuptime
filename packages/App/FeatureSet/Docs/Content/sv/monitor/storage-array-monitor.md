@@ -212,7 +212,7 @@ En PowerStores egna larm kommer som loggar, så deras mallar är monitorer av ty
 | Mall | Kategori | Allvarlighetsgrad | Bevakar | Utlöser när |
 | --- | --- | --- | --- | --- |
 | Array Stopped Reporting | Tillgänglighet | Kritisk | `netapp_cluster_new_status`, Count, senaste 10 minuterna | Inga data under hela fönstret — agenten eller Harvest har stoppat, eller så har klustret slutat svara Harvest; återhämtar när data kommer in igen |
-| Cluster Not Healthy | Arrayhälsa | Varning | `netapp_cluster_new_status`, Max, senaste 10 minuterna | < 1 — ONTAP rapporterar klustret som ej felfritt; återhämtar vid ≥ 1 |
+| Cluster Not Healthy | Arrayhälsa | Varning | `netapp_cluster_new_status`, Min, senaste 10 minuterna | < 1 — ONTAP rapporterar klustret som ej felfritt; återhämtar vid ≥ 1 |
 | System Health Alert | Arrayhälsa | Varning | `netapp_health_support_alerts`, Max per `name`, senaste 5 minuterna | > 0 — ONTAP:s systemhälsoövervakning har skickat ut ett larm (en saknad sökväg till en hylla, ett anslutningsproblem för en nod). En incident per larm; återhämtar när ONTAP rensar det |
 | Emergency EMS Event | Arrayhälsa | Kritisk | `netapp_ems_events` filtrerat till `severity=emergency`, Max per `message`, senaste 1 timmen, minst en avläsning | > 0 — ONTAP har loggat en händelse på nivån emergency. En incident per händelse; återhämtar när en timme går utan någon ny |
 | Alert EMS Event | Arrayhälsa | Kritisk | `netapp_ems_events` filtrerat till `severity=alert`, Max per `message`, senaste 1 timmen, minst en avläsning | > 0 — ONTAP har loggat en händelse på nivån alert (en fläkt har gått sönder); återhämtar när en timme går utan någon ny |
@@ -225,22 +225,22 @@ En PowerStores egna larm kommer som loggar, så deras mallar är monitorer av ty
 | High Read Latency | Prestanda | Varning | `netapp_cluster_read_latency`, Avg, senaste 15 minuterna | > 10000 µs (10 ms); återhämtar vid ≤ 9000 |
 | High Write Latency | Prestanda | Varning | `netapp_cluster_write_latency`, Avg, senaste 15 minuterna | > 10000 µs (10 ms); återhämtar vid ≤ 9000 |
 | Volume Latency Above 20 ms | Prestanda | Varning | `netapp_volume_read_latency`, Avg per `volume` och `svm`, senaste 15 minuterna | > 20000 µs; återhämtar vid ≤ 18000 |
-| Node Not Healthy | Hårdvara | Kritisk | `netapp_node_new_status`, Max per `node`, senaste 10 minuterna | < 1 — ONTAP rapporterar noden som ej felfri; återhämtar vid ≥ 1 |
+| Node Not Healthy | Hårdvara | Kritisk | `netapp_node_new_status`, Min per `node`, senaste 10 minuterna | < 1 — ONTAP rapporterar noden som ej felfri; återhämtar vid ≥ 1 |
 | Takeover Not Possible | Hårdvara | Kritisk | `netapp_health_ha_alerts`, Max per `node`, senaste 5 minuterna | > 0 — en nod kan inte ta över sin HA-partner, så ett fel skulle ta partnerns lagring offline; återhämtar när den kan igen |
 | Disk Failed | Hårdvara | Kritisk | `netapp_health_disk_alerts` filtrerat till `container_type=broken`, Max per `disk`, senaste 5 minuterna | > 0 — en disk är trasig; återhämtar när den har bytts |
 | Shelf Fault | Hårdvara | Kritisk | `netapp_health_shelf_alerts` filtrerat till `severity=error`, Max per `shelf`, senaste 5 minuterna | > 0 — ONTAP rapporterar ett fel på en diskhylla (ett nätaggregat, en modul, en sökväg); återhämtar när ONTAP rensar det |
 | Node Fan Failed | Hårdvara | Varning | `netapp_node_failed_fan`, Max per `node`, senaste 10 minuterna | > 0 trasiga fläktar; återhämtar vid ≤ 0 |
 | Node Power Supply Failed | Hårdvara | Kritisk | `netapp_node_failed_power`, Max per `node`, senaste 10 minuterna | > 0 trasiga nätaggregat; återhämtar vid ≤ 0 |
-| Shelf Power Supply Failed | Hårdvara | Kritisk | `netapp_shelf_psu_status`, Max per `shelf`, senaste 10 minuterna | < 1 — en hyllas nätaggregat är inte i normalt tillstånd; återhämtar vid ≥ 1 |
-| Shelf Fan Failed | Hårdvara | Varning | `netapp_shelf_fan_status`, Max per `shelf`, senaste 10 minuterna | < 1 — en hyllas fläkt är inte i normalt tillstånd; återhämtar vid ≥ 1 |
+| Shelf Power Supply Failed | Hårdvara | Kritisk | `netapp_shelf_psu_status`, Min per `shelf`, senaste 10 minuterna | < 1 — en hyllas nätaggregat är inte i normalt tillstånd; återhämtar vid ≥ 1 |
+| Shelf Fan Failed | Hårdvara | Varning | `netapp_shelf_fan_status`, Min per `shelf`, senaste 10 minuterna | < 1 — en hyllas fläkt är inte i normalt tillstånd; återhämtar vid ≥ 1 |
 | Ethernet Port Down | Hårdvara | Varning | `netapp_health_network_ethernet_port_alerts`, Max per `port` och `node`, senaste 5 minuterna | > 0 — en aktiverad Ethernet-port är nere; återhämtar när dess länk är uppe igen |
 | FC Port Link Failures | Hårdvara | Varning | `netapp_fcp_link_failure`, Max per `port` och `node`, senaste 15 minuterna | > 0 — länken på en Fibre Channel-port föll bort under fönstret; återhämtar vid ≤ 0 |
 | SnapMirror Behind Schedule | Replikering | Varning | `netapp_snapmirror_lag_time` delat med `netapp_snapmirror_schedule_seconds`, Max per `destination_location`, senaste 15 minuterna | > 1.5 — en relation ligger mer än ett och ett halvt schemaintervall efter (för ett schema per timme 90 minuter); återhämtar vid ≤ 1.35 |
 | SnapMirror Relationship Unhealthy | Replikering | Kritisk | `netapp_snapmirror_labels` filtrerat till `healthy=false`, Max per `destination_location`, senaste 5 minuterna | > 0 — ONTAP rapporterar relationen som ej felfri, med orsaken i dess etikett `unhealthy_reason`; återhämtar när ONTAP rapporterar den som felfri |
 | SnapMirror Lag Above 1 Day | Replikering | Varning | `netapp_snapmirror_lag_time`, Max per `destination_location`, senaste 15 minuterna | > 86400 s, oavsett schema; återhämtar vid ≤ 77760 |
-| Aggregate Offline | Tillgänglighet | Kritisk | `netapp_aggr_new_status`, Max per `aggr`, senaste 10 minuterna | < 1 — ett aggregat är inte online, så ingen av dess volymer kan nås; återhämtar vid ≥ 1 |
-| Volume Offline | Tillgänglighet | Varning | `netapp_volume_new_status`, Max per `volume` och `svm`, senaste 10 minuterna | < 1 — en volym är inte online; återhämtar vid ≥ 1 |
-| LUN Offline | Tillgänglighet | Kritisk | `netapp_lun_new_status`, Max per `lun`, `volume` och `svm`, senaste 10 minuterna | < 1 — en LUN är inte online, och dess värdar har förlorat disken; återhämtar vid ≥ 1 |
+| Aggregate Offline | Tillgänglighet | Kritisk | `netapp_aggr_new_status`, Min per `aggr`, senaste 10 minuterna | < 1 — ett aggregat är inte online, så ingen av dess volymer kan nås; återhämtar vid ≥ 1 |
+| Volume Offline | Tillgänglighet | Varning | `netapp_volume_new_status`, Min per `volume` och `svm`, senaste 10 minuterna | < 1 — en volym är inte online; återhämtar vid ≥ 1 |
+| LUN Offline | Tillgänglighet | Kritisk | `netapp_lun_new_status`, Min per `lun`, `volume` och `svm`, senaste 10 minuterna | < 1 — en LUN är inte online, och dess värdar har förlorat disken; återhämtar vid ≥ 1 |
 | SVM Stopped | Tillgänglighet | Varning | `netapp_svm_labels` filtrerat till `state=stopped` och `type=data`, Max per `svm`, senaste 10 minuterna | > 0 — en data-SVM är stoppad; återhämtar när den körs igen. De SVM:ar som ONTAP har för eget bruk bevakas aldrig |
 
 ### PowerMax
@@ -276,7 +276,7 @@ En PowerStores egna larm kommer som loggar, så deras mallar är monitorer av ty
 | Capacity Above 80% | Kapacitet | Varning | `powerscale_ifs_used_percent`, Max, senaste 15 minuterna | > 80, inräknat utrymmet som hålls undan för virtuella hot spares; återhämtar vid ≤ 72 |
 | Capacity Above 90% | Kapacitet | Kritisk | `powerscale_ifs_used_percent`, Max, senaste 5 minuterna | > 90 — klustret är nära att avvisa skrivningar; återhämtar vid ≤ 81 |
 | Quota Near Its Limit | Kapacitet | Varning | `powerscale_quota_used_percent`, Max per `quota`, senaste 15 minuterna | > 90 av dess hårda gräns, eller av dess mjuka gräns när den saknar en hård. En incident per kvot; återhämtar vid ≤ 81 |
-| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, senaste 5 minuterna | ≥ 100 — skrivningar under kvotens sökväg misslyckas vid en hård gräns. En incident per kvot; återhämtar vid < 90 |
+| Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, senaste 15 minuterna | ≥ 100 — skrivningar under kvotens sökväg misslyckas vid en hård gräns. En incident per kvot; återhämtar vid < 90 |
 | High Protocol Latency | Prestanda | Varning | `powerscale_protocol_latency_microseconds`, Max per `protocol`, senaste 10 minuterna | > 20000 µs (20 ms) på den långsammaste noden. En incident per protokoll; återhämtar vid ≤ 18000 |
 
 ### 3PAR / Primera / Alletra

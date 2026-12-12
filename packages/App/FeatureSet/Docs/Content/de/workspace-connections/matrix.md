@@ -85,6 +85,7 @@ Matrix-Benachrichtigungsregeln funktionieren in allen sieben Produkten unter **A
 
 - **Bestehende Räume**: geben Sie Raumnamen, Raum-Aliase (`#ops:matrix.internal.gov`) oder kanonische Raum-IDs (`!roomid:matrix.internal.gov`) durch Kommas getrennt an.
 - **Automatisch erstellte Vorfallsräume**: OneUptime erstellt pro Vorfall, Warnung, Episode oder Wartungsereignis einen Matrix-Raum mit der Standard-Raumsichtbarkeit des Projekts (standardmäßig privat, nur auf Einladung), lädt die Einsatzkräfte ein, die ihr Matrix-Konto verknüpft haben, und zeigt auf der Seite des Datensatzes eine Schaltfläche **In Matrix öffnen** sowie eine Mitgliederkarte **Matrix-Raum**.
+- **Raumthemen**: Ein Raum, den OneUptime für einen Vorfall, eine Warnung, eine Episode oder ein Wartungsereignis erstellt, sagt in seinem Thema, wo der Datensatz steht, und ändert sich mit ihm, wie es das Thema eines Slack-Kanals tut: siehe [Kanalthemen](/docs/workspace-connections/slack#kanalthemen). Um das Thema den Menschen zu überlassen, deaktivieren Sie **Kanalthema aktuell halten** unter **Weitere Felder** im Schritt **Ziel** der Regel.
 - **Formatierte Nachrichten**: OneUptime postet jedes Update sowohl als reinen Text (`body`) als auch als bereinigtes `org.matrix.custom.html` (`formatted_body`) und entschärft `@room` in zitierten Titeln oder Beschreibungen von Vorfällen, sodass nicht vertrauenswürdiger Text nie einen ganzen Raum benachrichtigt.
 
 ## Bot-Befehle und Appservice

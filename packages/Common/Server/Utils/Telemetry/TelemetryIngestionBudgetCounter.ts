@@ -265,10 +265,12 @@ return {0, 0, 0, crossed}
 `;
 
 /*
- * Add the difference between a body's counted size and its real one, once the
- * worker has inflated it, to each day hash that still exists (an expired
- * day's count is never recreated without its expiry). KEYS: the day hashes.
- * ARGV: the delta, now (ms), then each hash's warning bytes (0 for none).
+ * Add the difference between a batch's arrival estimate and its settled size
+ * (either inflated wire size or stored ClickHouse row size) to each day hash
+ * that still exists (an expired day's count is never recreated without its
+ * expiry). Clamps negative totals to 0 so refunds or filtered batches never
+ * leave a negative daily count. KEYS: the day hashes. ARGV: the delta, now
+ * (ms), then each hash's warning bytes (0 for none).
  */
 export const RECONCILE_SCRIPT: string = `
 local delta = tonumber(ARGV[1])
@@ -276,6 +278,10 @@ local now = ARGV[2]
 for i = 1, #KEYS do
   if redis.call('EXISTS', KEYS[i]) == 1 then
     local after = redis.call('HINCRBY', KEYS[i], 'used', delta)
+    if after < 0 then
+      redis.call('HSET', KEYS[i], 'used', 0)
+      after = 0
+    end
     local warn = tonumber(ARGV[2 + i]) or 0
     if warn > 0 and after >= warn then
       redis.call('HSETNX', KEYS[i], 'warnedAt', now)

@@ -118,7 +118,7 @@ Templates read the past 5 minutes unless the table says otherwise. A criteria fi
 | Cluster Health Error | Critical | `ceph_health_status`, Max, past 1 minute | 2 or more: `HEALTH_ERR` | Below 1.8: `HEALTH_WARN` or better |
 | Cluster Health Warning | Warning | `ceph_health_status`, Max | 1 or more: `HEALTH_WARN` or worse | Below 0.9: `HEALTH_OK` |
 | Monitor Quorum Degraded | Critical | `ceph_mon_quorum_status`, Min per `ceph_daemon`, past 1 minute | A monitor drops below 1, out of quorum. One incident per monitor | Back at 1 |
-| Slow Operations | Warning | `ceph_healthcheck_slow_ops`, Max | Above 0: the cluster's `SLOW_OPS` check is active | At 0 |
+| Slow Operations | Warning | `ceph_healthcheck_slow_ops`, Max | Above 0: the cluster's `SLOW_OPS` check is active | At 0 or the check clears |
 | Daemon Slow Operations | Warning | `ceph_daemon_health_metrics` for `type = SLOW_OPS`, Max per `ceph_daemon` | Above 0. One incident per OSD or monitor | The series clears |
 | Daemon Crash | Critical | `ceph_health_detail` for `name = RECENT_CRASH`, Max | The check is active: unarchived daemon crashes exist. The mgr has no `ceph_crash_*` metric, so this is the only crash signal | The crashes are archived |
 | Monitor Clock Skew | Warning | `ceph_health_detail` for `name = MON_CLOCK_SKEW`, Max | The check is active: monitor clocks drift past the allowed skew (default 0.05 s) | The check clears |

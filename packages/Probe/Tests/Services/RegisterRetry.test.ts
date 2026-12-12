@@ -51,6 +51,7 @@ jest.mock("Common/Types/Sleep", () => {
 });
 
 const errorLog: Array<string> = [];
+const warnLog: Array<string> = [];
 
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
@@ -58,7 +59,9 @@ jest.mock("Common/Server/Utils/Logger", () => {
     default: {
       debug: (): void => {},
       info: (): void => {},
-      warn: (): void => {},
+      warn: (value: unknown): void => {
+        warnLog.push(value instanceof Error ? value.message : String(value));
+      },
       error: (value: unknown): void => {
         errorLog.push(value instanceof Error ? value.message : String(value));
       },
@@ -160,6 +163,7 @@ beforeEach(() => {
   postMock.mockReset();
   sleepsInMs.length = 0;
   errorLog.length = 0;
+  warnLog.length = 0;
 });
 
 afterEach(() => {
@@ -202,8 +206,9 @@ describe("a probe started while OneUptime cannot be reached", () => {
     expect(probe.ProbeReadiness.default.isRegistered()).toBe(true);
   });
 
-  test("logs each failure at error, with the cause and when it tries again", async () => {
+  test("logs initial startup retries at warn, then escalates persistent failures to error", async () => {
     answerWith([
+      noAnswer(),
       noAnswer(),
       noAnswer(),
       new HTTPResponse<JSONObject>(200, {}, {}),
@@ -213,9 +218,12 @@ describe("a probe started while OneUptime cannot be reached", () => {
 
     await probe.Register.default.registerProbe();
 
-    expect(errorLog).toEqual([
+    expect(warnLog).toEqual([
       "Failed to register probe with OneUptime at https://oneuptime.example.com/probe-ingest (attempt 1): connect ECONNREFUSED 203.0.113.10:443. Trying again in 30 seconds: the probe keeps trying until OneUptime answers, and /status/ready says it is not registered until then.",
       "Failed to register probe with OneUptime at https://oneuptime.example.com/probe-ingest (attempt 2): connect ECONNREFUSED 203.0.113.10:443. Trying again in 1 minute: the probe keeps trying until OneUptime answers, and /status/ready says it is not registered until then.",
+    ]);
+    expect(errorLog).toEqual([
+      "Failed to register probe with OneUptime at https://oneuptime.example.com/probe-ingest (attempt 3): connect ECONNREFUSED 203.0.113.10:443. Trying again in 2 minutes: the probe keeps trying until OneUptime answers, and /status/ready says it is not registered until then.",
     ]);
   });
 
@@ -255,9 +263,10 @@ describe("a probe started while OneUptime cannot be reached", () => {
 
       expect(postMock).toHaveBeenCalledTimes(2);
       expect(sleepsInMs).toEqual([30_000]);
-      expect(errorLog[0]).toContain(
+      expect(warnLog[0]).toContain(
         `(attempt 1): OneUptime answered HTTP ${statusCode}.`,
       );
+      expect(errorLog).toEqual([]);
     },
   );
 

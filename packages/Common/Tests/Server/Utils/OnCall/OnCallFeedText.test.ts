@@ -46,7 +46,7 @@ describe("a page sent", () => {
         recipient: NITIN,
       }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at escalation rule **first**.`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at escalation rule **first**.`,
     );
   });
 
@@ -61,7 +61,7 @@ describe("a page sent", () => {
         recipient: NITIN,
       }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at escalation rule **first** (schedule **EU primary**), as a member of **Payments**.`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at escalation rule **first** (schedule **EU primary**), as a member of **Payments**.`,
     );
   });
 
@@ -75,7 +75,7 @@ describe("a page sent", () => {
         statusMessage: "Notification sent by SMS",
       }),
     ).toBe(
-      `On-call policy ${POLICY_MD} paged ${NITIN_MD} at escalation rule **first**.\n\nNotification sent by SMS.`,
+      `On-call policy ${POLICY_MD} is paging ${NITIN_MD} at escalation rule **first**.\n\nNotification sent by SMS.`,
     );
   });
 

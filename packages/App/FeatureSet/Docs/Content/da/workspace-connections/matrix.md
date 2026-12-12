@@ -85,6 +85,7 @@ Matrix-notifikationsregler virker i alle syv produkter under **Arbejdsområde** 
 
 - **Eksisterende rum**: angiv rumnavne, rumaliaser (`#ops:matrix.internal.gov`) eller kanoniske rum-id'er (`!roomid:matrix.internal.gov`) adskilt med komma.
 - **Automatiske hændelsesrum**: OneUptime opretter et Matrix-rum pr. hændelse, advarsel, episode eller vedligeholdelseshændelse med projektets standardsynlighed for rum (som standard privat, kun ved invitation), inviterer deltagere, der har tilknyttet deres Matrix-konti, og tilføjer en knap **Åbn i Matrix** samt et medlemskort **Matrix-rum** på postens side.
+- **Rumemner**: et rum, som OneUptime opretter for en hændelse, en advarsel, en episode eller en vedligeholdelseshændelse, siger i sit emne, hvor posten står, og ændres, når den gør, ligesom en Slack-kanals emne gør: se [Kanalemner](/docs/workspace-connections/slack#kanalemner). For at overlade emnet til folk skal du slå **Hold kanalens emne opdateret** fra under **Flere felter** i reglens trin **Destination**.
 - **Formaterede beskeder**: OneUptime sender hver opdatering med både `body` i ren tekst og renset `org.matrix.custom.html` i `formatted_body` og neutraliserer `@room` i citerede hændelsestitler eller -beskrivelser, så ikke-betroet tekst aldrig underretter et helt rum.
 
 ## Botkommandoer og Appservice

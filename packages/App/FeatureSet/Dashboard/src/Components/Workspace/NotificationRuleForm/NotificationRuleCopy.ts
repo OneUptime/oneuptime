@@ -4,6 +4,9 @@ import NotificationRuleInvites, {
 } from "Common/Types/Workspace/NotificationRules/NotificationRuleInvites";
 import IncidentNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
+import WorkspaceChannelTopicSetting, {
+  WorkspaceChannelTopicEventType,
+} from "Common/Utils/Workspace/WorkspaceChannelTopicSetting";
 import {
   MattermostConnectionTeam,
   SlackOrganizationWorkspace,
@@ -538,9 +541,35 @@ export const WHO_JOINS_SECTION_TITLE: string = translationKey(
   "Who joins the channel",
 );
 
-export const WHO_JOINS_SECTION_DESCRIPTION: string = translationKey(
-  "People are added as they join, not only when the channel is created. Someone without a connected Slack account is named in the channel instead.",
-);
+/*
+ * Under it, what the rule's workspace does, in its own words. One sentence
+ * used to say "a connected Slack account" on Mattermost and Matrix rules
+ * too, and was wrong even for Slack (#13801):
+ * - Slack and Mattermost find somebody by the account they connected, or
+ *   else by their email address (findWorkspaceUserIdsToInvite), and name
+ *   whoever they find neither way in a note in the channel
+ *   (ChannelMembersNotAddedNotice).
+ * - Matrix invites, and only the accounts people connected: it finds
+ *   nobody by email address, and its rooms get no such note.
+ * - Microsoft Teams adds nobody: a team's channels are open to all of its
+ *   members.
+ */
+export const WHO_JOINS_SECTION_DESCRIPTIONS: Readonly<
+  Record<WorkspaceType, string>
+> = {
+  [WorkspaceType.Slack]: translationKey(
+    "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.",
+  ),
+  [WorkspaceType.MicrosoftTeams]: translationKey(
+    "Everyone in the team can open the channel: Microsoft Teams shows a team's channels to all of its members.",
+  ),
+  [WorkspaceType.Mattermost]: translationKey(
+    "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.",
+  ),
+  [WorkspaceType.Matrix]: translationKey(
+    "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.",
+  ),
+};
 
 export const ON_CALL_RESPONDERS_TITLE: string = translationKey(
   "On-call responders, as they are paged",
@@ -607,14 +636,6 @@ export const MENTION_ON_CALL_EMPTY_TEXT: string = translationKey(
   "No on-call schedules available.",
 );
 
-/*
- * Microsoft Teams shows a team's channels to everybody in the team, so
- * OneUptime adds nobody to a channel one by one there.
- */
-export const TEAMS_WHO_JOINS_NOTE: string = translationKey(
-  "Everyone in the team can open the channel: Microsoft Teams shows a team's channels to all of its members.",
-);
-
 // What happens to the channel when the record is over.
 export const ARCHIVE_CHANNEL_TITLES: ByChannelEventType = {
   [NotificationRuleEventType.Incident]: translationKey(
@@ -637,6 +658,44 @@ export const ARCHIVE_CHANNEL_TITLES: ByChannelEventType = {
   ),
   [NotificationRuleEventType.OnCallDutyPolicy]: translationKey(
     "Archive the channel when the on-call policy is deleted",
+  ),
+};
+
+/*
+ * The channel's topic, which says where the record stands and changes as
+ * it does (WorkspaceChannelTopic, #13788): a Mattermost channel calls it
+ * its header. Offered where the channel shows one
+ * (WorkspaceChannelTopicSetting): never for Microsoft Teams.
+ */
+export const KEEP_TOPIC_TITLES: Readonly<Record<WorkspaceType, string>> = {
+  [WorkspaceType.Slack]: translationKey("Keep the channel topic up to date"),
+  [WorkspaceType.MicrosoftTeams]: translationKey(
+    "Keep the channel topic up to date",
+  ),
+  [WorkspaceType.Mattermost]: translationKey(
+    "Keep the channel header up to date",
+  ),
+  [WorkspaceType.Matrix]: translationKey("Keep the channel topic up to date"),
+};
+
+// What the switch does, on: what the topic shows.
+export const KEEP_TOPIC_DESCRIPTIONS: Readonly<
+  Record<WorkspaceChannelTopicEventType, string>
+> = {
+  [NotificationRuleEventType.Incident]: translationKey(
+    "Shows the incident's severity, state, Incident Commander and title, and changes when they do.",
+  ),
+  [NotificationRuleEventType.IncidentEpisode]: translationKey(
+    "Shows the episode's severity, state, Incident Commander and title, and changes when they do.",
+  ),
+  [NotificationRuleEventType.Alert]: translationKey(
+    "Shows the alert's severity, state and title, and changes when they do.",
+  ),
+  [NotificationRuleEventType.AlertEpisode]: translationKey(
+    "Shows the episode's severity, state and title, and changes when they do.",
+  ),
+  [NotificationRuleEventType.ScheduledMaintenance]: translationKey(
+    "Shows the event's state and title, and changes when they do.",
   ),
 };
 
@@ -1212,6 +1271,36 @@ export const ARCHIVES_SENTENCES: ByChannelEventType = {
   ),
 };
 
+// The rule keeps the channel's topic up to date (KEEP_TOPIC_TITLES).
+export const KEEPS_TOPIC_SENTENCES: Readonly<Record<WorkspaceType, string>> = {
+  [WorkspaceType.Slack]: translationKey("Keeps the channel topic up to date."),
+  [WorkspaceType.MicrosoftTeams]: translationKey(
+    "Keeps the channel topic up to date.",
+  ),
+  [WorkspaceType.Mattermost]: translationKey(
+    "Keeps the channel header up to date.",
+  ),
+  [WorkspaceType.Matrix]: translationKey("Keeps the channel topic up to date."),
+};
+
+/*
+ * Whether the rule keeps its channel's topic up to date, as it acts: where
+ * the channel shows one, unless the rule's switch is off - a rule saved
+ * before the switch keeps it too (WorkspaceChannelTopicSetting).
+ */
+export function isKeepingChannelTopic(data: {
+  rule: Partial<IncidentNotificationRule> | undefined;
+  eventType: NotificationRuleEventType;
+  workspaceType: WorkspaceType;
+}): boolean {
+  return (
+    WorkspaceChannelTopicSetting.isOffered({
+      workspaceType: data.workspaceType,
+      eventType: data.eventType,
+    }) && WorkspaceChannelTopicSetting.isKeptByRule(data.rule)
+  );
+}
+
 export const POSTS_IN_CHANNELS_SENTENCE: string = translationKey(
   "Posts updates in {{channels}}.",
 );
@@ -1388,6 +1477,21 @@ export function getNotificationRuleSummary(
       }
 
       sentences.push(...getInvitesSentences(input));
+
+      // Not Microsoft Teams either: its channel shows no topic.
+      if (
+        isKeepingChannelTopic({
+          rule: rule,
+          eventType: input.eventType,
+          workspaceType: input.workspaceType,
+        })
+      ) {
+        sentences.push(
+          translator.translateText(
+            KEEPS_TOPIC_SENTENCES[input.workspaceType],
+          ) || "",
+        );
+      }
 
       // Slack only: OneUptime cannot archive a Microsoft Teams channel.
       if (rule.archiveChannelAutomatically) {

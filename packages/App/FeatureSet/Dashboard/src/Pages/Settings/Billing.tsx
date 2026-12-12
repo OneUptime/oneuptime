@@ -49,6 +49,7 @@ import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/Advanc
 import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
 import Card from "Common/UI/Components/Card/Card";
 import MarketplaceUsageCard from "../../Components/Billing/MarketplaceUsageCard";
+import TelemetrySpendingGuardrailsCard from "../../Components/Billing/TelemetrySpendingGuardrailsCard";
 import ProjectPaymentMethods from "../../Utils/ProjectPaymentMethods";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -1399,6 +1400,8 @@ const Settings: FunctionComponent<ComponentProps> = (
           ) : (
             <></>
           )}
+
+          {BILLING_ENABLED ? <TelemetrySpendingGuardrailsCard /> : <></>}
 
           <AdvancedPageSection
             description="Billing address, invoice delivery email, and account balance."

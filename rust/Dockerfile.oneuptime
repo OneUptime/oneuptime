@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch distroless image for the unified `oneuptime` Rust binary (<80 MB target).
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
+
+FROM ${RUST_IMAGE} AS builder
+WORKDIR /src
+RUN apt-get update -qq && apt-get install -y -qq pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+COPY rust/ ./rust/
+COPY packages/Common/Server/Locales/ ./packages/Common/Server/Locales/
+WORKDIR /src/rust
+RUN cargo build --release --bin oneuptime
+
+FROM ${DISTROLESS_IMAGE} AS runtime
+WORKDIR /app
+COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
+ENV PORT=3002 \
+    APP_ROLE=all
+EXPOSE 3002
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/oneuptime"]

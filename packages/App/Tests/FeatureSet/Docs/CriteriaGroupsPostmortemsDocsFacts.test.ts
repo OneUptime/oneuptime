@@ -768,6 +768,13 @@ const SELECTION_MENU: string = readCommonSource(
 const DOCUMENT_PRESENCE: string = readCommonSource(
   "UI/Components/CollaborativeEditor/DocumentPresence.tsx",
 );
+// Following a link in the postmortem (#13701), and the editor's link mark.
+const OPEN_LINKS: string = readCommonSource(
+  "UI/Components/CollaborativeEditor/OpenLinks.ts",
+);
+const COLLABORATIVE_EDITOR_EXTENSIONS: string = readCommonSource(
+  "UI/Components/CollaborativeEditor/CollaborativeEditorExtensions.ts",
+);
 const DOCUMENT_SYNC_SESSION: string = readCommonSource(
   "UI/Components/CollaborativeEditor/DocumentSyncSession.ts",
 );
@@ -4077,6 +4084,74 @@ describe("where a postmortem is written", () => {
     );
   });
 
+  it("follows a link from the card under it, with Ctrl+click (⌘+click), a middle click or Alt+Enter, and with a click for whoever may only read it (#13701)", () => {
+    // The card under the link the caret is in: its address, then Edit Link and Remove Link.
+    expect(SELECTION_MENU).toContain(
+      'export const EDIT_LINK: string = translationKey("Edit Link");',
+    );
+    expect(SELECTION_MENU).toContain(
+      'export const REMOVE_LINK: string = translationKey("Remove Link");',
+    );
+    const card: string = between(
+      SELECTION_MENU,
+      "const renderLinkCard:",
+      "const canFormat: boolean = props.isEditable;",
+    );
+    expect(card).toContain('side="bottom"');
+    expect(card).toContain("label={EDIT_LINK}");
+    expect(card).toContain("label={REMOVE_LINK}");
+    // Remove Link takes the link off its words, which stay.
+    expect(card).toContain("editor.chain().focus().unsetLink().run();");
+    // The address opens the link in a new tab, cut loose from the page.
+    const address: string = between(
+      SELECTION_MENU,
+      "const renderLinkAddress:",
+      "const renderLinkCard:",
+    );
+    expect(address).toContain('target="_blank"');
+    expect(address).toContain('rel="noopener noreferrer"');
+    // For whoever may write the postmortem: a viewer's click is the browser's.
+    expect(
+      compact(
+        between(
+          SELECTION_MENU,
+          "const getLinkOnCard:",
+          "return getLinkAtCaret",
+        ),
+      ),
+    ).toContain(compact("!canFormat ||"));
+
+    // Ctrl+click (Cmd+click on a Mac), a middle click, and Alt+Enter, in a new tab.
+    expect(COLLABORATIVE_EDITOR_EXTENSIONS).toContain(
+      "extensions.push(OpenLinks);",
+    );
+    expect(compact(OPEN_LINKS)).toContain(
+      compact("if (event.button === 1) {\n    return true;\n  }"),
+    );
+    expect(compact(OPEN_LINKS)).toContain(
+      compact("(isApplePlatform ? event.metaKey : event.ctrlKey)"),
+    );
+    expect(compact(OPEN_LINKS)).toContain(
+      compact('event.key === "Enter" &&\n    event.altKey &&'),
+    );
+    expect(OPEN_LINKS).toContain(
+      'window.open(address, "_blank", "noopener,noreferrer");',
+    );
+    expect(OPEN_LINKS).toContain(
+      "if (!view.editable || !isOpenLinkPress(event)) {",
+    );
+    // A viewer's click: every link the editor draws opens in a new tab.
+    expect(compact(COLLABORATIVE_EDITOR_EXTENSIONS)).toContain(
+      compact(
+        'rel: "noopener noreferrer nofollow",\n          target: "_blank",',
+      ),
+    );
+
+    expect(writing).toContain(
+      "To follow a link, click it: a card under it shows where it goes, and clicking the address opens it in a new tab. Beside the address, **Edit Link** changes where it goes and **Remove Link** leaves its words as plain text. Ctrl+click (⌘+click on a Mac) or a middle click opens a link at once, as does Alt+Enter (⌥↵ on a Mac) with the cursor in it. Anyone who can only read the postmortem opens a link with a click.",
+    );
+  });
+
   it("offers Start with under an empty postmortem to whoever may write it: the same blocks, a template and an AI draft", () => {
     const quickStart: string = between(
       POSTMORTEM_WORKSPACE,
@@ -4337,6 +4412,12 @@ describe("where a postmortem is written", () => {
       "incidentFeedEventType: IncidentFeedEventType.PostmortemNote,",
     );
     expect(feedItem).toContain("sendWorkspaceNotification: true,");
+    // One line and a link to the postmortem, never the note itself (#13778).
+    expect(feedItem).toContain("Service.getPostmortemNoteFeedMarkdown({");
+    expect(feedItem).not.toContain("FeedMarkdown.asMarkdown(data.note)");
+    expect(
+      readPackageFile("Common/Server/Services/IncidentService.ts"),
+    ).toContain("[View postmortem](${postmortemLink})");
     // Never one per write-back of the editor.
     expect(compact(noteChanged)).toContain(
       compact(
@@ -4354,7 +4435,7 @@ describe("where a postmortem is written", () => {
       }),
     ).toBe(PostmortemNotificationAction.None);
     expect(postmortems).toContain(
-      "An editing session ends once nobody has edited the postmortem for two minutes. A session that changed it is recorded once in the incident's feed, with the postmortem as it reads then, and posted to the incident's Slack or Microsoft Teams channel when it has one. It is kept as a version too: see [Version history](#version-history). While the postmortem is not published, no status page subscriber hears about it.",
+      "An editing session ends once nobody has edited the postmortem for two minutes. A session that changed it is recorded once in the incident's feed, and posted to the incident's Slack or Microsoft Teams channel when it has one. The entry is one line with a link to the postmortem, rather than the postmortem itself. It is kept as a version too: see [Version history](#version-history). While the postmortem is not published, no status page subscriber hears about it.",
     );
   });
 

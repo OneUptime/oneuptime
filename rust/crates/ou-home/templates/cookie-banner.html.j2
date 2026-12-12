@@ -1,0 +1,115 @@
+
+
+<div id="cookie" class="pointer-events-none fixed inset-x-0 bottom-0 px-6 pb-6 cookie-banner" style="display:none;">
+    <div class="pointer-events-auto ml-auto max-w-xl rounded-xl bg-white p-6 shadow-lg ring-1 ring-gray-900/10">
+        <p class="text-sm leading-6 text-gray-900 my-3">We use cookies the site needs to work. Analytics and advertising
+            cookies help us understand how the site is used and measure our marketing, and you choose whether we use
+            them.</p>
+
+        <p class="text-sm leading-6 text-gray-900 my-3">"Accept all" allows them. "Reject all" turns them off and removes
+            the ones already set. You can change your answer at any time from "Cookie settings" at the bottom of every
+            page.</p>
+
+        <p class="text-sm leading-6 text-gray-900 my-3">Read more in our <a href="/legal/cookies"
+                class="font-semibold text-gray-600">cookie policy</a> and our <a href="/legal/privacy"
+                class="font-semibold text-gray-600">privacy policy</a>.</p>
+        <div class="mt-4 flex items-center gap-x-5">
+            <button onclick="acceptCookies()" type="button"
+                class="rounded-md bg-gray-900 px-3 py-2 text-sm font-semibold text-white shadow-sm hover:bg-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-900">Accept
+                all</button>
+            <button onclick="rejectCookies()" type="button" class="text-sm font-semibold leading-6 text-gray-900">Reject all</button>
+        </div>
+    </div>
+</div>
+
+<!--
+    The buttons here are the only thing that moves the consent state.
+
+    Both go through window.oneUptimeConsent (defined in
+    Common/Server/Views/Partials/AnalyticsConsent.ejs, before any tag loads),
+    which records the answer under 'cookiesAccepted' and acts on it on this
+    page: "Accept all" tells the Google tags already on the page and lets the
+    tags that were waiting for it run, and "Reject all" tells the Google tags,
+    stops PostHog, and removes the measurement cookies and stored attribution.
+    Every later page asks the same helper before anything measuring runs.
+
+    That partial is shared with the docs, sign-up and the dashboard, so the
+    answer given here is the answer those honour too - they are the same origin
+    and read the same key.
+-->
+<script>
+    function setCookieConsent(granted) {
+        /*
+         * The AnalyticsConsent partial is included by every page that includes
+         * this banner, so the helper is always there. Falling back to the raw
+         * write keeps a page that somehow omits it from silently losing the
+         * visitor's answer.
+         */
+        if (window.oneUptimeConsent) {
+            if (granted) {
+                window.oneUptimeConsent.grant();
+            } else {
+                window.oneUptimeConsent.deny();
+            }
+        } else {
+            try {
+                localStorage.setItem('cookiesAccepted', granted ? 'true' : 'false');
+            } catch (e) {
+                // Storage unavailable; the banner still closes for this page.
+            }
+        }
+
+        hideBanner();
+    }
+
+    // Function to accept cookies
+    function acceptCookies() {
+        setCookieConsent(true);
+    }
+
+    // Function to reject cookies
+    function rejectCookies() {
+        setCookieConsent(false);
+    }
+
+    // Function to hide the banner
+    function hideBanner() {
+        document.getElementById('cookie').style.display = 'none';
+    }
+
+    // Function to show the banner
+    function showBanner() {
+        document.getElementById('cookie').style.display = 'block';
+    }
+
+    /*
+     * Withdrawing consent has to be as easy as giving it, and the Cookie
+     * Policy has always promised a settings link in the footer. Until this
+     * existed there was no way to reopen the banner at all: answer it once and
+     * the decision was final.
+     */
+    window.oneUptimeShowCookieSettings = function () {
+        showBanner();
+        return false;
+    };
+
+    function checkCookies () {
+        /*
+         * Shown only while the visitor has not answered. `granted` and
+         * `denied` are both answers — re-asking someone who declined is how a
+         * consent banner turns into a dark pattern.
+         */
+        var state = window.oneUptimeConsent ? window.oneUptimeConsent.state() : 'unset';
+
+        if (state === 'unset') {
+            showBanner();
+        } else {
+            hideBanner();
+        }
+    };
+
+    // Check the user's choice on page load
+    window.onload = checkCookies;
+
+
+</script>

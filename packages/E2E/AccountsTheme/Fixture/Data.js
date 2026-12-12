@@ -183,3 +183,64 @@ export const FORM_SSO_PROVIDER = {
   name: "Okta",
   description: "Acme staff",
 };
+
+/*
+ * An Enterprise license's page on OneUptime Cloud (#13779): the license its
+ * link opens, with dates counted from the moment it is read, so the page
+ * says what it would say on any day the suite runs. license= picks how the
+ * license stands (MockApi.js).
+ */
+export const LICENSE_PAGE_TOKEN = "9f".repeat(32);
+export const LICENSE_KEY = "ou-ent-7Kq2-Vn8x-Rt4m-Hc9w-Zp3s-Lb6d";
+export const LICENSE_INSTANCE_ID = "3f2b6c1e-8d4a-4b7e-9c0f-1a2b3c4d5e6f";
+
+const DAY_IN_MS = 24 * 60 * 60 * 1000;
+
+const daysFromNow = (days) => {
+  return new Date(Date.now() + days * DAY_IN_MS).toISOString();
+};
+
+export const licensePageDetails = (standing) => {
+  const expiresInDays = {
+    expiring: 12,
+    grace: -6,
+    expired: -45,
+  }[standing];
+  const expiresAt = daysFromNow(
+    expiresInDays === undefined ? 214 : expiresInDays,
+  );
+
+  return {
+    companyName: "Acme Corporation",
+    maskedLicenseKey: "ou-e••••Lb6d",
+    expiresAt: expiresAt,
+    graceEndsAt: new Date(
+      new Date(expiresAt).getTime() + 30 * DAY_IN_MS,
+    ).toISOString(),
+    isEvaluation: standing === "evaluation",
+    userLimit: 250,
+    userCount: standing === "limit" ? 263 : 184,
+    installations: [
+      {
+        host: "status.acme.com",
+        version: "18.7.0",
+        userCount: standing === "limit" ? 201 : 152,
+        lastReportedAt: daysFromNow(-0.2),
+      },
+      {
+        host: "oneuptime.staging.acme.com",
+        version: "18.6.2",
+        userCount: 32,
+        lastReportedAt: daysFromNow(-1.1),
+      },
+    ],
+    canIssueOfflineTokens: true,
+    offlineInstallations:
+      standing === "limit"
+        ? [{ instanceId: LICENSE_INSTANCE_ID, lastIssuedAt: daysFromNow(-20) }]
+        : [],
+    offlineInstallationsLeft: standing === "limit" ? 0 : 10,
+    viewerEmail: "it-ops@acme.com",
+    linkExpiresAt: daysFromNow(14),
+  };
+};

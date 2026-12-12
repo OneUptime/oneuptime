@@ -93,6 +93,8 @@ const FriendlyLabelNames: Record<string, string> = {
   process: "Process",
   // A systemd unit, as the collector's systemd receiver names it.
   "systemd.unit.name": "Unit",
+  // A bare-metal hardware component (PSU, drive, thermal sensor) from Redfish BMC.
+  "hw.id": "Hardware Component",
 
   /*
    * --- Proxmox ---

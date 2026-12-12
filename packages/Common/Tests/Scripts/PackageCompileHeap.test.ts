@@ -41,6 +41,10 @@ const SERVER_IMAGE_PACKAGES: Array<string> = [
   "TestServer",
 ];
 
+const RUST_SERVER_IMAGE_BINARIES: Record<string, string> = {
+  Home: "oneuptime-home",
+};
+
 function compileScriptOf(packageName: string): string {
   const manifest: { scripts?: Record<string, string> } = JSON.parse(
     fs.readFileSync(
@@ -89,7 +93,17 @@ describe("a package's compile script", () => {
         "utf8",
       );
 
-      expect(dockerfile).toContain("RUN npm run compile");
+      const rustBinary: string | undefined =
+        RUST_SERVER_IMAGE_BINARIES[packageName];
+
+      if (rustBinary) {
+        expect(dockerfile).toContain(
+          `RUN cargo build --release --bin ${rustBinary}`,
+        );
+      } else {
+        expect(dockerfile).toContain("RUN npm run compile");
+      }
+
       expect(dockerfile).not.toMatch(/RUN (npx )?tsc\b/);
       expect(workflow).toContain(
         `cd packages/${packageName} && npm run compile`,

@@ -1,0 +1,112 @@
+name: Rust Test
+
+# Supersede in-flight runs for the same branch/PR: only the newest commit needs CI.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - "rust/**"
+      - "Scripts/RustCodegen/**"
+      - "docker-compose.rust.yml"
+      - ".github/workflows/rust.yml"
+  schedule:
+    - cron: "19 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    name: Rust Check, Clippy, Nextest, Coverage & Deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native linker and Rust components
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+          rustup toolchain install stable --component clippy,rustfmt,llvm-tools-preview
+          rustup default stable
+
+      - name: Cache Cargo registry, git, and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install cargo-nextest, cargo-deny, cargo-llvm-cov, sccache
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          if ! command -v cargo-nextest >/dev/null 2>&1; then
+            curl -LsSf https://get.nexte.st/latest/linux | tar -xz -C "$HOME/.cargo/bin"
+          fi
+          if ! command -v cargo-llvm-cov >/dev/null 2>&1; then
+            curl -LsSf https://github.com/taiki-e/cargo-llvm-cov/releases/latest/download/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$HOME/.cargo/bin"
+          fi
+          if ! command -v cargo-deny >/dev/null 2>&1; then
+            LATEST_DENY=$(curl -sSf https://api.github.com/repos/EmbarkStudios/cargo-deny/releases/latest | jq -r '.assets[] | select(.name | test("x86_64-unknown-linux-musl.tar.gz$")) | .browser_download_url')
+            curl -LsSf "$LATEST_DENY" | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" --wildcards '*/cargo-deny'
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Format check
+        working-directory: rust
+        run: cargo fmt --all -- --check
+
+      - name: Clippy check
+        working-directory: rust
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit and contract tests with cargo-nextest
+        working-directory: rust
+        run: cargo nextest run --workspace
+
+      - name: Verify coverage with cargo-llvm-cov
+        working-directory: rust
+        run: cargo llvm-cov nextest --workspace --summary-only
+
+      - name: Audit dependencies and licenses with cargo-deny
+        working-directory: rust
+        run: cargo deny check bans licenses sources
+
+  cross-compile-check:
+    name: Cross-Target Compile Check (amd64 & arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross-compilation targets
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          rustup toolchain install stable
+          rustup default stable
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+
+      - name: Check amd64 and arm64 compilation
+        working-directory: rust
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
+          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+        run: |
+          cargo check --workspace --target x86_64-unknown-linux-gnu
+          cargo check --workspace --target aarch64-unknown-linux-gnu

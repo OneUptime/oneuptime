@@ -1523,7 +1523,7 @@ describe(`${KUBERNETES}: the template table`, () => {
     expect(crashLoop.formulas).toEqual([]);
     expect(comparisonOf(primary(crashLoop.first))).toEqual({
       filterType: FilterType.GreaterThan,
-      value: 0,
+      value: 1,
     });
     expect(windowAggregationOf(primary(crashLoop.first))).toBe(
       EvaluateOverTimeType.Sum,

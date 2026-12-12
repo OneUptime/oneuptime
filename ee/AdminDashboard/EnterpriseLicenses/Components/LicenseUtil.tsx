@@ -160,7 +160,7 @@ export const LicenseStatusPill: FunctionComponent<LicenseStatusPillProps> = (
         isUserContent={true}
         color={Yellow}
         size={PillSize.Small}
-        tooltip="Daily expiry reminder emails are going out to the customer's master admins."
+        tooltip="Expiry reminders are going out to the license's contacts and its instances' master admins."
       />
     );
   }

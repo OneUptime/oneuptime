@@ -85,6 +85,7 @@ Matrix-varslingsregler fungerer i alle syv produktene under **Arbeidsområde** >
 
 - **Eksisterende rom**: skriv inn romnavn, romaliaser (`#ops:matrix.internal.gov`) eller kanoniske rom-ID-er (`!roomid:matrix.internal.gov`) adskilt med komma.
 - **Automatiske hendelsesrom**: OneUptime oppretter et Matrix-rom per hendelse, varsel, episode eller vedlikeholdshendelse med prosjektets standard romsynlighet (som standard privat, kun ved invitasjon), inviterer deltakere som har knyttet Matrix-kontoene sine, og legger til en knapp **Åpne i Matrix** og et medlemskort **Matrix-rom** på siden til posten.
+- **Romemner**: et rom som OneUptime oppretter for en hendelse, et varsel, en episode eller en vedlikeholdshendelse, sier i emnet sitt hvor posten står, og endres når den gjør det, slik emnet til en Slack-kanal gjør: se [Kanalemner](/docs/workspace-connections/slack#kanalemner). For å overlate emnet til folk slår du av **Hold kanalens emne oppdatert** under **Flere felt** i regelens **Mål**-steg.
 - **Formaterte meldinger**: OneUptime publiserer hver oppdatering med både `body` i ren tekst og renset `org.matrix.custom.html` i `formatted_body`, og nøytraliserer `@room` i siterte hendelsestitler eller -beskrivelser, slik at upålitelig tekst aldri utløser varsling for et helt rom.
 
 ## Botkommandoer og Appservice

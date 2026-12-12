@@ -30,6 +30,9 @@ import { NotificationRuleUpdateKind } from "../../Types/Workspace/NotificationRu
 import { applyAlertRelatedRecordPrivacyFilter } from "../Utils/Alert/AlertPrivacyFilter";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { WorkflowEventOfRow } from "./DatabaseService";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
+import { ALERT_FEED_EVENTS_ON_CREATED_CARD } from "../Utils/Workspace/WorkspaceCreatedCardEvents";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 
 // The feed entry of one alert moved into a new state with others (createStateChangeFeedItems).
 export interface AlertStateChangeFeedItem {
@@ -246,6 +249,22 @@ export class Service extends ProjectReferencesService<Model> {
       }
 
       // we dont want to throw the error here, as this is a non-critical operation
+    }
+
+    /*
+     * Who is on the alert changed - an owner: its Created card says who
+     * is on it now (#13787), whether or not the entry was written.
+     */
+    if (
+      data.alertId &&
+      data.projectId &&
+      ALERT_FEED_EVENTS_ON_CREATED_CARD.has(data.alertFeedEventType)
+    ) {
+      WorkspaceRecordAnnouncementCard.redrawInBackground({
+        projectId: data.projectId,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Alert,
+        recordId: data.alertId,
+      });
     }
   }
 

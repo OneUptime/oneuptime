@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch distroless image for the standalone `oneuptime-home` marketing & blog server (<50 MB target).
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
+
+FROM ${RUST_IMAGE} AS builder
+WORKDIR /src
+RUN apt-get update -qq && apt-get install -y -qq pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+COPY rust/ ./rust/
+WORKDIR /src/rust
+RUN cargo build --release --bin oneuptime-home
+
+FROM ${DISTROLESS_IMAGE} AS runtime
+WORKDIR /usr/src/app
+COPY --from=builder /src/rust/target/release/oneuptime-home /usr/local/bin/oneuptime-home
+COPY packages/Home/Static/ /usr/src/app/Static/
+COPY packages/Home/Scripts/Install.sh /usr/src/app/Scripts/Install.sh
+COPY compose.quickstart.yml /usr/src/compose.quickstart.yml
+COPY compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json
+COPY packages/Common/Server/Static/Vendor/ /usr/src/Common/Server/Static/Vendor/
+COPY packages/Common/Server/Static/Brand/ /usr/src/Common/Server/Static/Brand/
+ENV PORT=1444 \
+    PRODUCTION=true
+EXPOSE 1444
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/oneuptime-home"]
