@@ -2517,6 +2517,7 @@ dependencies = [
  "ou-crypto",
  "ou-http-kit",
  "ou-schema-ir",
+ "ou-security",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",

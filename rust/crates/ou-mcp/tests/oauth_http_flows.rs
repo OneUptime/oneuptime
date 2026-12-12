@@ -10,6 +10,7 @@ use http_body_util::BodyExt as _;
 use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_mcp::*;
+use ou_security::{InMemoryRateLimitStore, ManualClock, McpOAuthRateLimitConfig};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -67,13 +68,28 @@ fn build_harness(
     checker: Arc<dyn LiveAccessChecker>,
     cimd: CimdResolver,
 ) -> Harness {
-    let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
+    build_harness_counting_with(live, checker, cimd, McpRateLimiter::new(cache))
+}
+
+/// The usual harness, counting requests with `limiter`.
+fn harness_counting_with(limiter: McpRateLimiter) -> Harness {
+    let live = Arc::new(InMemoryLiveAccessChecker::new());
+    build_harness_counting_with(live.clone(), live, CimdResolver::new(), limiter)
+}
+
+fn build_harness_counting_with(
+    live: Arc<InMemoryLiveAccessChecker>,
+    checker: Arc<dyn LiveAccessChecker>,
+    cimd: CimdResolver,
+    limiter: McpRateLimiter,
+) -> Harness {
+    let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "test-signing-key");
     let oauth = Arc::new(McpOAuthServer::new(
         cfg,
         Arc::new(cimd),
         checker,
-        Arc::new(McpRateLimiter::new(cache)),
+        Arc::new(limiter),
     ));
     let api_keys = Arc::new(InMemoryApiKeyVerifier::new());
     api_keys.insert(
@@ -2187,7 +2203,7 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
         McpRateLimitBucket::Revoke,
         McpRateLimitBucket::Authorize,
         McpRateLimitBucket::Consent,
-        McpRateLimitBucket::McpRequestIp,
+        McpRateLimitBucket::McpRequest,
     ] {
         limiter.set_limit_override(bucket, 0);
     }
@@ -2271,11 +2287,15 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
 
 #[tokio::test]
 async fn one_credential_is_counted_wherever_it_comes_from() -> TestResult {
-    let h = harness();
-    h.state
-        .oauth
-        .rate_limiter
-        .set_limit_override(McpRateLimitBucket::McpRequestCredential, 1);
+    // MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW=1
+    let h = harness_counting_with(McpRateLimiter::with_store(
+        Arc::new(InMemoryRateLimitStore::new()),
+        McpOAuthRateLimitConfig {
+            mcp_request_window_seconds: 900,
+            mcp_request_per_ip: 3000,
+            mcp_request_per_key: 1,
+        },
+    ));
     let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
     let mut statuses = Vec::new();
     // The same key, from three addresses and in three spellings (resolveCredentialKey).
@@ -2325,6 +2345,46 @@ async fn one_credential_is_counted_wherever_it_comes_from() -> TestResult {
         .await?;
         assert_eq!(status, StatusCode::OK, "{value}: {body}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_over_its_address_limit_still_counts_against_its_credential() -> TestResult {
+    // One pass counts both, the credential's counter first (ClientRateLimitCounter.count).
+    let h = harness_counting_with(McpRateLimiter::with_store(
+        Arc::new(InMemoryRateLimitStore::new()),
+        McpOAuthRateLimitConfig {
+            mcp_request_window_seconds: 900,
+            mcp_request_per_ip: 1,
+            mcp_request_per_key: 2,
+        },
+    ));
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+    let mut statuses = Vec::new();
+    for address in ["198.51.100.1", "198.51.100.1", "198.51.100.2"] {
+        let (status, _, _) = send(
+            &h.app,
+            Method::POST,
+            "/mcp",
+            &[
+                ("content-type", "application/json".to_string()),
+                ("accept", "application/json, text/event-stream".to_string()),
+                ("x-forwarded-for", address.to_string()),
+                ("x-api-key", "key-1".to_string()),
+            ],
+            Some(ping.clone()),
+        )
+        .await?;
+        statuses.push(status);
+    }
+    assert_eq!(
+        statuses,
+        [
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::TOO_MANY_REQUESTS
+        ]
+    );
     Ok(())
 }
 
@@ -2388,10 +2448,9 @@ async fn registration_is_refused_when_nothing_can_count_it() -> TestResult {
 async fn only_registration_fails_closed() -> TestResult {
     for reads in [false, true] {
         let limiter = McpRateLimiter::new(Arc::new(BrokenCache { reads }));
-        let now = Utc::now();
         assert_eq!(
             limiter
-                .check(McpRateLimitBucket::Register, "198.51.100.1", now)
+                .check(McpRateLimitBucket::Register, "198.51.100.1", None)
                 .await,
             Err(RateLimitRefusal::Unavailable)
         );
@@ -2400,10 +2459,12 @@ async fn only_registration_fails_closed() -> TestResult {
             McpRateLimitBucket::Token,
             McpRateLimitBucket::Revoke,
             McpRateLimitBucket::Consent,
-            McpRateLimitBucket::McpRequestIp,
-            McpRateLimitBucket::McpRequestCredential,
+            McpRateLimitBucket::McpRequest,
         ] {
-            assert_eq!(limiter.check(open, "198.51.100.1", now).await, Ok(()));
+            assert_eq!(
+                limiter.check(open, "198.51.100.1", Some("key")).await,
+                Ok(())
+            );
         }
     }
     Ok(())
@@ -2411,15 +2472,18 @@ async fn only_registration_fails_closed() -> TestResult {
 
 #[tokio::test]
 async fn retry_after_is_the_rest_of_the_window_rounded_up() -> TestResult {
-    let limiter = McpRateLimiter::new(Arc::new(LocalCacheBackend::new(100)));
+    let clock = Arc::new(ManualClock::new(0));
+    let limiter = McpRateLimiter::with_store(
+        Arc::new(InMemoryRateLimitStore::with_clock(clock.clone())),
+        McpOAuthRateLimitConfig::default(),
+    );
     limiter.set_limit_override(McpRateLimitBucket::Token, 0);
     // 1_700_000_100_000 ms is the start of a 15-minute window.
     for (offset_ms, expected) in [(0, 900), (100_500, 800), (899_999, 1)] {
-        let at = chrono::DateTime::from_timestamp_millis(1_700_000_100_000 + offset_ms)
-            .ok_or("timestamp")?;
+        clock.set_ms(1_700_000_100_000 + offset_ms);
         assert_eq!(
             limiter
-                .check(McpRateLimitBucket::Token, "198.51.100.1", at)
+                .check(McpRateLimitBucket::Token, "198.51.100.1", None)
                 .await,
             Err(RateLimitRefusal::TooManyRequests {
                 retry_after_secs: expected

@@ -20,13 +20,18 @@ use ou_base_api::McpDelegationClaims;
 use ou_cache::CacheBackend;
 use ou_crypto::{sign_hs256_jwt, verify_hs256_jwt};
 use ou_http_kit::{send_pinned_request, AllowlistEntry, RetryConfig, SsrfPolicy};
+use ou_security::{
+    count_client_request, seconds_until_window_end, window_index_for, CacheRateLimitStore,
+    ClientCounterSpec, FixedCounterSpec, McpOAuthRateLimit, McpOAuthRateLimitConfig,
+    RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+};
 use parking_lot::RwLock;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 // Tokio's clock, so a test can let a cached metadata document's lifetime pass.
@@ -1261,155 +1266,107 @@ fn max_age_directive(cache_control: &str) -> Option<u64> {
 }
 
 // ============================================================================
-// 6. Rate Limiter (15m Fixed Window, IPv4 & IPv6 /64 Bucketing, Fail-Closed DCR)
+// 6. Rate Limiter (McpOAuthRateLimit: 15m Fixed Windows, Address + IPv6 /64, Fail-Closed DCR)
 // ============================================================================
 
-/// Rate-limit bucket types matching `McpOAuthRateLimit.ts`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum McpRateLimitBucket {
-    /// `/mcp/oauth/authorize`: 300 / 15m (fail-open).
-    Authorize,
-    /// `/mcp/oauth/token`: 1200 / 15m (fail-open).
-    Token,
-    /// `/mcp/oauth/register` (DCR): 60 / 15m (**fail-closed** -> `503` if cache down).
-    Register,
-    /// `/mcp/oauth/revoke`: 600 / 15m (fail-open).
-    Revoke,
-    /// `/mcp/oauth/consent/*`: 600 / 15m (fail-open).
-    Consent,
-    /// `/mcp` JSON-RPC requests per IP: 3000 / 15m (fail-open).
-    McpRequestIp,
-    /// `/mcp` JSON-RPC requests per SHA-256(credential): 1500 / 15m (fail-open).
-    McpRequestCredential,
-}
+/// The rate-limit buckets of Node's `McpOAuthRateLimit` (ou-security's port of them): the five
+/// authorization-server endpoints, and `POST /mcp`, which is counted per address and per
+/// presented credential.
+pub use ou_security::McpOAuthRateLimitBucket as McpRateLimitBucket;
 
-impl McpRateLimitBucket {
-    /// Maximum allowed requests per 15-minute fixed window.
-    pub const fn max_requests(self) -> u64 {
-        match self {
-            Self::Authorize => 300,
-            Self::Token => 1_200,
-            Self::Register => 60,
-            Self::Revoke | Self::Consent => 600,
-            Self::McpRequestIp => 3_000,
-            Self::McpRequestCredential => 1_500,
-        }
-    }
-
-    /// True if cache errors must reject requests with `503 Service Unavailable`.
-    pub const fn is_fail_closed(self) -> bool {
-        matches!(self, Self::Register)
-    }
-
-    const fn key_prefix(self) -> &'static str {
-        match self {
-            Self::Authorize => "mcp:rl:auth",
-            Self::Token => "mcp:rl:token",
-            Self::Register => "mcp:rl:dcr",
-            Self::Revoke => "mcp:rl:revoke",
-            Self::Consent => "mcp:rl:consent",
-            Self::McpRequestIp => "mcp:rl:req:ip",
-            Self::McpRequestCredential => "mcp:rl:req:cred",
-        }
-    }
-}
-
-/// Normalizes a client IP into its rate-limit bucket key (IPv4 exact; IPv6 masked to `/64`).
-pub fn ip_rate_limit_key(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            let masked = Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
-            format!("{masked}/64")
-        }
-    }
-}
-
-/// 15-minute fixed-window rate limiter backed by `ou-cache::CacheBackend`.
+/// Node's `McpOAuthRateLimit`: one fixed-window counter per bucket for the client's address -
+/// and, for an IPv6 client, one for its `/64` as well, with room for ten addresses, since one host
+/// can send from every address of its `/64` - plus, on `POST /mcp`, one for the presented
+/// credential. An IPv6 address that only carries an IPv4 one (IPv4-mapped, NAT64, 6to4, Teredo)
+/// is counted as that IPv4 address.
+///
+/// Counted by ou-security's `count_client_request` (Node's `ClientRateLimitCounter`) in a
+/// `RateLimitStore`, whose increments are atomic, under Node's keys
+/// (`mcpoauth:rl:<bucket>:<client>:<window>`), each kept for two windows from the write that made
+/// it. The budgets are ou-security's (`McpOAuthRateLimit::bucket_limits`), and the
+/// `MCP_REQUEST_RATE_LIMIT_*` settings are read as Node reads them.
+#[derive(Debug)]
 pub struct McpRateLimiter {
-    cache: Arc<dyn CacheBackend>,
-    window_secs: u64,
+    store: Arc<dyn RateLimitStore>,
+    budgets: McpOAuthRateLimit,
     overrides: RwLock<HashMap<McpRateLimitBucket, u64>>,
 }
 
-impl std::fmt::Debug for McpRateLimiter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("McpRateLimiter")
-            .field("window_secs", &self.window_secs)
-            .finish()
-    }
-}
-
 impl McpRateLimiter {
-    /// Creates a 15-minute fixed-window limiter backed by `cache`.
+    /// Counts in `cache`, one increment at a time within this process. Replicas that share one
+    /// cache need its lock as well, to count as one: give them `with_store` and a
+    /// `CacheRateLimitStore::new`.
     pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
+        Self::with_store(
+            Arc::new(CacheRateLimitStore::from_cache(cache)),
+            McpOAuthRateLimitConfig::default(),
+        )
+    }
+
+    /// Counts in `store`, with `config`'s window and limits for `POST /mcp`.
+    pub fn with_store(store: Arc<dyn RateLimitStore>, config: McpOAuthRateLimitConfig) -> Self {
         Self {
-            cache,
-            window_secs: 15 * 60,
+            budgets: McpOAuthRateLimit::new(Arc::clone(&store), config),
+            store,
             overrides: RwLock::new(HashMap::new()),
         }
     }
 
-    /// Overrides the limit for `bucket` (for env tuning or testing).
+    /// Overrides the per-address limit of `bucket`, so a test can reach it in a few requests.
+    /// Node's budgets are fixed (only `POST /mcp`'s are settings), and so are these unless this
+    /// is called.
     pub fn set_limit_override(&self, bucket: McpRateLimitBucket, limit: u64) {
         self.overrides.write().insert(bucket, limit);
     }
 
-    /// Consumes 1 unit from `(bucket, subject)` (`McpOAuthRateLimit.consume`).
+    /// Counts one request in `bucket` from `client_ip` (the resolved address, or `unknown`) and,
+    /// where the bucket counts credentials, `credential_key` (`McpOAuthRateLimit.consume`).
     ///
-    /// Refuses once the window's budget is spent, saying how long until the next window. When
-    /// the counter store cannot be reached, a fail-closed bucket (registration) refuses and every
+    /// Refuses once a window's budget is spent, saying how long until the next window. When the
+    /// counter store cannot be reached, a fail-closed bucket (registration) refuses and every
     /// other bucket lets the request through: a cache blip must not sign connected clients out.
     pub async fn check(
         &self,
         bucket: McpRateLimitBucket,
-        subject: &str,
-        now: DateTime<Utc>,
+        client_ip: &str,
+        credential_key: Option<&str>,
     ) -> Result<(), RateLimitRefusal> {
-        let limit = self
-            .overrides
-            .read()
-            .get(&bucket)
-            .copied()
-            .unwrap_or_else(|| bucket.max_requests());
-        let now_ms = u64::try_from(now.timestamp_millis()).unwrap_or(0);
-        let window_ms = self.window_secs.saturating_mul(1000);
-        let win_id = now_ms / window_ms;
-        let cache_key = format!("{}:{win_id}:{subject}", bucket.key_prefix());
-        let unavailable = || {
-            if bucket.is_fail_closed() {
-                Err(RateLimitRefusal::Unavailable)
-            } else {
-                Ok(())
-            }
+        let (window_seconds, limit, per_key_limit) = self.budgets.bucket_limits(bucket);
+        let limit = self.overrides.read().get(&bucket).copied().unwrap_or(limit);
+        let now_ms = self.store.now_ms();
+        let window = window_index_for(now_ms, window_seconds);
+        let prefix = format!("{}{}:", McpOAuthRateLimit::KEY_PREFIX, bucket.as_str());
+        let credential_counters: Vec<FixedCounterSpec<McpRateLimitBucket>> = per_key_limit
+            .zip(credential_key)
+            .map(|(limit, key)| FixedCounterSpec {
+                scope: bucket,
+                key: format!("{prefix}key:{key}:{window}"),
+                limit,
+            })
+            .into_iter()
+            .collect();
+        let address_counter = ClientCounterSpec {
+            scope: bucket,
+            limit,
+            ipv6_network_limit: None,
+            key_prefix: prefix,
+            window_index: window,
         };
-
-        let current = match self.cache.get(&cache_key).await {
-            Ok(Some(raw)) => raw.parse::<u64>().unwrap_or(0),
-            Ok(None) => 0,
-            Err(_) => return unavailable(),
-        };
-
-        if current >= limit {
-            let remaining_ms = window_ms - now_ms % window_ms;
-            return Err(RateLimitRefusal::TooManyRequests {
-                retry_after_secs: remaining_ms.div_ceil(1000).max(1),
-            });
-        }
-
-        let next = current.saturating_add(1);
-        let stored = self
-            .cache
-            .set(
-                &cache_key,
-                next.to_string(),
-                Duration::from_secs(self.window_secs),
-            )
-            .await;
-        match stored {
-            Ok(()) => Ok(()),
-            Err(_) => unavailable(),
+        let counted = count_client_request(
+            self.store.as_ref(),
+            client_ip,
+            window_seconds.saturating_mul(RATE_LIMIT_TTL_MULTIPLIER),
+            &credential_counters,
+            &[address_counter],
+        )
+        .await;
+        match counted {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(RateLimitRefusal::TooManyRequests {
+                retry_after_secs: seconds_until_window_end(now_ms, window_seconds),
+            }),
+            Err(_) if bucket.fails_closed() => Err(RateLimitRefusal::Unavailable),
+            Err(_) => Ok(()),
         }
     }
 }

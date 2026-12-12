@@ -7,10 +7,10 @@ use crate::catalog::{
     McpToolDescriptor, ToolExecutionContext, WritePolicy,
 };
 use crate::oauth::{
-    ip_rate_limit_key, strip_auth_scheme, AuthenticatedOAuthPrincipal, AuthorizeParams,
-    BearerChallenge, CimdResolver, ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker,
-    McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpRateLimitBucket,
-    McpRateLimiter, OAuthError, RateLimitRefusal, RevocationParams, TokenEndpointParams,
+    strip_auth_scheme, AuthenticatedOAuthPrincipal, AuthorizeParams, BearerChallenge, CimdResolver,
+    ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker, McpOAuthConfig, McpOAuthScope,
+    McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, McpRateLimiter, OAuthError,
+    RateLimitRefusal, RevocationParams, TokenEndpointParams,
     AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, OAUTH_MAX_BODY_BYTES,
     PROTECTED_RESOURCE_WELL_KNOWN_SUFFIX, TOO_MANY_REQUESTS_DESCRIPTION,
 };
@@ -1074,50 +1074,46 @@ fn is_port_suffix(value: &str) -> bool {
         .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The rate-limit subject for this request: the resolved client address, or `unknown` (one
-/// shared bucket, the conservative direction) when none can be established.
-fn client_rate_limit_key(state: &McpState, headers: &HeaderMap, extensions: &Extensions) -> String {
+/// The client this request is counted against: its resolved address, or `unknown` (one shared
+/// counter, the conservative direction) when none can be established (`resolveClientIp`).
+fn rate_limit_client(state: &McpState, headers: &HeaderMap, extensions: &Extensions) -> String {
     let peer = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(addr)| addr.ip());
-    match resolve_client_ip(headers, peer, state.trusted_proxy_hops) {
-        Some(ip) => ip_rate_limit_key(ip),
-        None => "unknown".to_string(),
-    }
+    resolve_client_ip(headers, peer, state.trusted_proxy_hops)
+        .map_or_else(|| "unknown".to_string(), |ip| ip.to_string())
 }
 
-/// Counts a request against its address in `bucket` (Node's `McpOAuthRateLimit` middleware).
+/// Counts a request against its client in `bucket` (Node's `McpOAuthRateLimit` middleware).
 async fn rate_limit(
     state: &McpState,
     bucket: McpRateLimitBucket,
     headers: &HeaderMap,
     extensions: &Extensions,
 ) -> Result<(), RateLimitRefusal> {
-    let ip_key = client_rate_limit_key(state, headers, extensions);
-    state
-        .oauth
-        .rate_limiter
-        .check(bucket, &ip_key, Utc::now())
-        .await
+    let client = rate_limit_client(state, headers, extensions);
+    state.oauth.rate_limiter.check(bucket, &client, None).await
 }
 
-/// Counts a `POST /mcp` request against its address (3000 per window) and, when it carries a
-/// credential, against that credential (1500 per window), as Node's `McpRequest` bucket does.
+/// Counts a `POST /mcp` request against its client (3000 per window) and, when it carries a
+/// credential, against that credential (1500 per window), together, as Node's `McpRequest`
+/// bucket counts them.
 async fn check_mcp_request_rate_limits(
     state: &McpState,
     headers: &HeaderMap,
     extensions: &Extensions,
 ) -> Result<(), RateLimitRefusal> {
-    rate_limit(state, McpRateLimitBucket::McpRequestIp, headers, extensions).await?;
-    match credential_rate_limit_key(headers) {
-        Some(key) => {
-            let limiter = &state.oauth.rate_limiter;
-            limiter
-                .check(McpRateLimitBucket::McpRequestCredential, &key, Utc::now())
-                .await
-        }
-        None => Ok(()),
-    }
+    let client = rate_limit_client(state, headers, extensions);
+    let credential = credential_rate_limit_key(headers);
+    state
+        .oauth
+        .rate_limiter
+        .check(
+            McpRateLimitBucket::McpRequest,
+            &client,
+            credential.as_deref(),
+        )
+        .await
 }
 
 /// The presented credential as a counter key (`McpOAuthRateLimit.resolveCredentialKey`).

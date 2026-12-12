@@ -869,7 +869,7 @@ fn state_and_servers_describe_themselves_without_secrets() {
     assert!(
         described.contains("https://mcp.oneuptime.test/mcp") && !described.contains("signing-key")
     );
-    assert!(described.contains("window_secs: 900"));
+    assert!(described.contains("mcp_request_window_seconds: 900"));
     assert!(format!("{:?}", CimdResolver::default()).contains("entry_count: 0"));
 }
 

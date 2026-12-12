@@ -11,7 +11,7 @@ use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_http_kit::AllowlistEntry;
 use ou_mcp::*;
 use serde_json::{json, Map, Value};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -463,23 +463,17 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .await
         .is_err());
 
-    // 6. Fail-closed DCR rate limiter (returns 503 when cache offline) + IPv6 /64 bucketing
-    assert_eq!(
-        ip_rate_limit_key(IpAddr::V6("2001:db8:abcd:0012::1".parse::<Ipv6Addr>()?)),
-        ip_rate_limit_key(IpAddr::V6(
-            "2001:db8:abcd:0012:ffff::99".parse::<Ipv6Addr>()?
-        ))
-    );
+    // 6. Fail-closed DCR rate limiter (returns 503 when cache offline)
     let failing_rl = Arc::new(McpRateLimiter::new(Arc::new(AlwaysFailingCache)));
     let dcr_err = failing_rl
-        .check(McpRateLimitBucket::Register, "1.2.3.4", t0)
+        .check(McpRateLimitBucket::Register, "1.2.3.4", None)
         .await
         .err()
         .ok_or("expected fail-closed 503")?;
     assert_eq!(dcr_err, ou_mcp::RateLimitRefusal::Unavailable);
     // Fail-open buckets continue working when cache is offline
     assert!(failing_rl
-        .check(McpRateLimitBucket::McpRequestIp, "1.2.3.4", t0)
+        .check(McpRateLimitBucket::McpRequest, "1.2.3.4", Some("key"))
         .await
         .is_ok());
 
