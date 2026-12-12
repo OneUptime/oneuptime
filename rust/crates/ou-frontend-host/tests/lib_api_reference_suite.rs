@@ -1209,3 +1209,45 @@ async fn a_resource_page_shows_its_code_examples() -> TestResult {
     }
     Ok(())
 }
+
+/// Index.ts's pickLanguage: the first language of Accept-Language whose primary subtag is one
+/// the reference has, whatever its weight (Chinese never: its pages are zh-CN and zh-TW), and
+/// English without one. Node reads a repeated header as one, joined with ", ".
+#[tokio::test]
+async fn the_reference_picks_a_language_as_pick_language_does() -> TestResult {
+    let app = reference(true).into_router();
+    for (accept, lang) in [
+        (&[][..], "en"),
+        (&[""][..], "en"),
+        (&["de-DE,de;q=0.9"][..], "de"),
+        (&["zh-CN,zh;q=0.9,en;q=0.8"][..], "en"),
+        (&["zh-TW, fa"][..], "fa"),
+        (&["fr;q=0.1, de;q=0.9"][..], "fr"),
+        (&["nb-NO, da"][..], "da"),
+        (&["ES"][..], "es"),
+        (&[" , ;q=1, ja"][..], "ja"),
+        (&["xx", "hi-IN"][..], "hi"),
+    ] {
+        let headers: Vec<(&str, &str)> = accept
+            .iter()
+            .map(|value| ("accept-language", *value))
+            .collect();
+        let root = answer(&app, get("/reference", &headers)?).await?;
+        assert_eq!(root.status(), StatusCode::FOUND, "{accept:?}");
+        assert_eq!(
+            header_of(&root, "location"),
+            Some(format!("/reference/{lang}/introduction").as_str()),
+            "{accept:?}"
+        );
+        assert!(header_of(&root, "vary")
+            .is_some_and(|vary| vary.split(',').any(|name| name.trim() == "Accept-Language")));
+        let legacy = answer(&app, get("/reference/page-not-found", &headers)?).await?;
+        assert_eq!(legacy.status(), StatusCode::FOUND, "{accept:?}");
+        assert_eq!(
+            header_of(&legacy, "location"),
+            Some(format!("/reference/{lang}/page-not-found").as_str()),
+            "{accept:?}"
+        );
+    }
+    Ok(())
+}

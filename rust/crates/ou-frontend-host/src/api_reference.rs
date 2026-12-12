@@ -6,8 +6,8 @@
 //! (`#13767`).
 
 use crate::docs::{
-    docs_language_direction, is_supported_docs_language, negotiate_docs_language,
-    DEFAULT_DOCS_LANGUAGE, SUPPORTED_DOCS_LANGUAGES,
+    docs_language_direction, is_supported_docs_language, pick_docs_language, DEFAULT_DOCS_LANGUAGE,
+    SUPPORTED_DOCS_LANGUAGES,
 };
 use crate::ingress::{
     accepted_encodings, content_type_for_path, gzip_bytes_level5, PrecompressedEncoding,
@@ -911,6 +911,28 @@ fn redirect(status: StatusCode, location: &str) -> Response {
     (status, headers).into_response()
 }
 
+/// A header value as Node reads it: each byte a character (latin1).
+fn latin1(value: &HeaderValue) -> String {
+    value.as_bytes().iter().copied().map(char::from).collect()
+}
+
+/// A request header as Node reads `req.headers[name]`: a header sent more than once is one
+/// value, its values joined with ", "; one not sent is "".
+fn node_header(headers: &HeaderMap, name: header::HeaderName) -> String {
+    headers
+        .get_all(name)
+        .iter()
+        .map(latin1)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Index.ts's pickLanguage for an address that names no language: the first language of
+/// Accept-Language whose primary subtag the reference has, whatever its weight; else English.
+fn pick_language(headers: &HeaderMap) -> &'static str {
+    pick_docs_language(None, Some(&node_header(headers, header::ACCEPT_LANGUAGE)))
+}
+
 fn with_query(target: &str, uri: &Uri) -> String {
     match uri.query() {
         Some(q) if !q.is_empty() => format!("{target}?{q}"),
@@ -932,11 +954,7 @@ fn reference_not_found_html(lang: &str) -> Response {
 }
 
 async fn reference_root_redirect(headers: HeaderMap) -> Response {
-    let lang = negotiate_docs_language(
-        headers
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|v| v.to_str().ok()),
-    );
+    let lang = pick_language(&headers);
     let mut response = redirect(
         StatusCode::FOUND,
         &format!("/reference/{lang}/introduction"),
@@ -1053,11 +1071,7 @@ async fn reference_static_asset(
 }
 
 async fn reference_legacy_not_found(headers: HeaderMap) -> Response {
-    let lang = negotiate_docs_language(
-        headers
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|v| v.to_str().ok()),
-    );
+    let lang = pick_language(&headers);
     redirect(
         StatusCode::FOUND,
         &format!("/reference/{lang}/page-not-found"),
