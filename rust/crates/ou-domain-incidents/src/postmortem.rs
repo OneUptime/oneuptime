@@ -3,15 +3,16 @@
 //! attachment checks.
 
 use crate::incidents_api::{
-    TableAccess, INCIDENT_EPISODE_PUBLIC_NOTE_READ, INCIDENT_PUBLIC_NOTE_READ,
-    SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ,
+    TableAccess, INCIDENT_EPISODE_PUBLIC_NOTE_READ, INCIDENT_EPISODE_PUBLIC_NOTE_UPDATE,
+    INCIDENT_PUBLIC_NOTE_READ, INCIDENT_PUBLIC_NOTE_UPDATE, SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ,
+    SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE,
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, holds_any_permission, DomainClock, DomainError, FeedItemRecord,
-    FileRecord, IncidentsStore, NoteKind, NoteRecord, PublicNoteApprovalPolicy,
-    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
-    PublicNoteApprovalStepRecord, WriteSource,
+    assert_authenticated_user, assert_credential_can_write, holds_any_permission, DomainClock,
+    DomainError, FeedItemRecord, FileRecord, IncidentsStore, NoteKind, NoteRecord,
+    PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
+    PublicNoteApprovalStatus, PublicNoteApprovalStepRecord, WriteSource,
 };
 use crate::state_timeline::can_access_related_record;
 use chrono::{DateTime, Duration, Utc};
@@ -618,7 +619,9 @@ impl PublicNoteApprovalEngine {
         let user_id = assert_authenticated_user(props, PUBLIC_NOTE_DECIDER_NOT_A_PERSON)?;
         let (project_id, _) = assert_authenticated_project_member(props)?;
         // `readNoteAsReader`: the note is read with the caller's props.
-        public_note_read_access(note_kind)?.assert_held(props, &project_id, "read")?;
+        public_note_access(note_kind)?
+            .read
+            .assert_held(props, &project_id, "read")?;
         let mut note = self
             .readable_note(note_kind, note_id, props, &project_id, caller_team_ids)
             .await?
@@ -728,95 +731,105 @@ impl PublicNoteApprovalEngine {
         Ok(steps)
     }
 
-    /// Resubmits a rejected public note back to step 1 (`PendingApproval`).
+    /// `PublicNoteApprovalEngine.resubmit`: a rejected note, or a rejected edit, sent for
+    /// approval again as it is, by someone who may edit the note. The round starts again at
+    /// the first step.
     pub async fn resubmit(
         &self,
         note_kind: NoteKind,
         note_id: &str,
         props: &InteractionProps,
+        caller_team_ids: &[String],
     ) -> Result<PublicNoteApprovalOutcome, DomainError> {
         let project_id = assert_authenticated_project_principal(props)?;
         let note = self
-            .store
-            .get_note(note_kind, note_id)
-            .await?
-            .filter(|n| n.project_id.eq_ignore_ascii_case(&project_id))
-            .ok_or_else(|| DomainError::NotFound("Public note not found.".to_string()))?;
-
+            .read_note_as_editor(note_kind, note_id, props, &project_id, caller_team_ids)
+            .await?;
+        let request = self.store.get_approval_request(note_kind, &note.id).await?;
+        let state = PublicNoteApprovalState::of(&note, request.as_ref());
+        if state == PublicNoteApprovalState::Published {
+            return Err(DomainError::BadData(NOT_WAITING.to_string()));
+        }
+        // Once the project no longer asks for approval, Node publishes the note here instead;
+        // this port does not publish a note without approval.
         let policy = self
             .store
             .get_approval_policy(&project_id, note_kind)
             .await?
-            .filter(|p| p.is_enabled && !p.steps.is_empty())
+            .filter(|policy| policy.is_enabled)
             .ok_or_else(|| {
                 DomainError::BadData(
                     "Public note approval is not enabled for this project.".to_string(),
                 )
             })?;
+        let mut request = request
+            .filter(|_| {
+                matches!(
+                    state,
+                    PublicNoteApprovalState::Rejected | PublicNoteApprovalState::EditRejected
+                )
+            })
+            .ok_or_else(|| DomainError::BadData(STILL_WAITING.to_string()))?;
 
-        let mut request = self
-            .store
-            .get_approval_request(note_kind, note_id)
-            .await?
-            .ok_or_else(|| {
-                DomainError::BadData("No approval request found for this note.".to_string())
-            })?;
-
-        if request.status != PublicNoteApprovalStatus::Rejected {
-            return Err(DomainError::BadData(
-                "Only a rejected public note can be resubmitted.".to_string(),
-            ));
-        }
-
-        let first_order = policy.steps.iter().map(|s| s.order).min().unwrap_or(1);
         request.status = PublicNoteApprovalStatus::PendingApproval;
-        request.current_step_order = first_order;
+        request.current_step_order = policy.steps.iter().map(|s| s.order).min().unwrap_or(0);
         self.store.upsert_approval_request(request.clone()).await?;
 
         Ok(PublicNoteApprovalOutcome::of(&note, &request))
     }
 
-    /// Discards a pending edit on an already-published public note and restores published state.
+    /// `PublicNoteApprovalEngine.discardEdit`: a waiting or rejected edit of a published note
+    /// dropped by someone who may edit the note; status pages keep the note as it was
+    /// approved.
     pub async fn discard_edit(
         &self,
         note_kind: NoteKind,
         note_id: &str,
         props: &InteractionProps,
+        caller_team_ids: &[String],
     ) -> Result<PublicNoteApprovalOutcome, DomainError> {
         let project_id = assert_authenticated_project_principal(props)?;
         let mut note = self
-            .store
-            .get_note(note_kind, note_id)
-            .await?
-            .filter(|n| n.project_id.eq_ignore_ascii_case(&project_id))
-            .ok_or_else(|| DomainError::NotFound("Public note not found.".to_string()))?;
-
-        if note.pending_edit_note.is_none() {
-            return Err(DomainError::BadData(
-                "This public note has no pending edit to discard.".to_string(),
-            ));
-        }
+            .read_note_as_editor(note_kind, note_id, props, &project_id, caller_team_ids)
+            .await?;
+        let request = self.store.get_approval_request(note_kind, &note.id).await?;
+        let state = PublicNoteApprovalState::of(&note, request.as_ref());
+        let mut request = request
+            .filter(|_| {
+                matches!(
+                    state,
+                    PublicNoteApprovalState::EditWaitingForApproval
+                        | PublicNoteApprovalState::EditRejected
+                )
+            })
+            .ok_or_else(|| DomainError::BadData(NO_EDIT_WAITING.to_string()))?;
 
         note.pending_edit_note = None;
         self.store.upsert_note(note.clone()).await?;
-
-        let mut request = self
-            .store
-            .get_approval_request(note_kind, note_id)
-            .await?
-            .unwrap_or(PublicNoteApprovalRequestRecord {
-                id: Uuid::new_v4().to_string(),
-                project_id,
-                note_kind,
-                note_id: note.id.clone(),
-                status: PublicNoteApprovalStatus::Approved,
-                current_step_order: 1,
-                step_records: Vec::new(),
-            });
         request.status = PublicNoteApprovalStatus::Approved;
         self.store.upsert_approval_request(request.clone()).await?;
 
         Ok(PublicNoteApprovalOutcome::of(&note, &request))
+    }
+
+    /// `readNoteAsEditor`: the note as the caller may edit it, else refused as an update is -
+    /// a read-only credential, then a caller without an update permission on the kind of
+    /// note, then `getUnwrittenByIdError`'s "Incident Public Note not found." for a note they
+    /// cannot see.
+    async fn read_note_as_editor(
+        &self,
+        note_kind: NoteKind,
+        note_id: &str,
+        props: &InteractionProps,
+        project_id: &str,
+        caller_team_ids: &[String],
+    ) -> Result<NoteRecord, DomainError> {
+        let access = public_note_access(note_kind)?;
+        assert_credential_can_write(props)?;
+        access.update.assert_held(props, project_id, "update")?;
+        self.readable_note(note_kind, note_id, props, project_id, caller_team_ids)
+            .await?
+            .ok_or_else(|| DomainError::NotFound(format!("{} not found.", access.singular_name)))
     }
 
     /// Batch status lookup for `POST <base>/approval/notes` (max 100 note IDs).
@@ -919,13 +932,42 @@ const APPROVED_EARLIER_STEP: &str =
     "You approved an earlier step of this public note, so someone else has to approve this one.";
 const REASON_REQUIRED: &str = "Say why the public note is rejected: its author sees the reason.";
 
-/// The read permissions of a kind of public note's table. Node approves public notes only:
-/// an internal note has no approval.
-fn public_note_read_access(note_kind: NoteKind) -> Result<&'static TableAccess, DomainError> {
+const STILL_WAITING: &str = "This public note is already waiting for approval.";
+const NO_EDIT_WAITING: &str = "This public note has no edit waiting for approval.";
+
+/// A kind of public note's table: who may read and update it, and its model's singular name.
+#[derive(Debug)]
+struct PublicNoteAccess {
+    read: &'static TableAccess,
+    update: &'static TableAccess,
+    singular_name: &'static str,
+}
+
+const INCIDENT_PUBLIC_NOTE_ACCESS: PublicNoteAccess = PublicNoteAccess {
+    read: &INCIDENT_PUBLIC_NOTE_READ,
+    update: &INCIDENT_PUBLIC_NOTE_UPDATE,
+    singular_name: "Incident Public Note",
+};
+
+const INCIDENT_EPISODE_PUBLIC_NOTE_ACCESS: PublicNoteAccess = PublicNoteAccess {
+    read: &INCIDENT_EPISODE_PUBLIC_NOTE_READ,
+    update: &INCIDENT_EPISODE_PUBLIC_NOTE_UPDATE,
+    singular_name: "Incident Episode Public Note",
+};
+
+const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_ACCESS: PublicNoteAccess = PublicNoteAccess {
+    read: &SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ,
+    update: &SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE,
+    singular_name: "Maintenance Event Public Note",
+};
+
+/// The table of a kind of public note. Node approves public notes only: an internal note has
+/// no approval.
+fn public_note_access(note_kind: NoteKind) -> Result<&'static PublicNoteAccess, DomainError> {
     match note_kind {
-        NoteKind::IncidentPublicNote => Ok(&INCIDENT_PUBLIC_NOTE_READ),
-        NoteKind::IncidentEpisodePublicNote => Ok(&INCIDENT_EPISODE_PUBLIC_NOTE_READ),
-        NoteKind::ScheduledMaintenancePublicNote => Ok(&SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ),
+        NoteKind::IncidentPublicNote => Ok(&INCIDENT_PUBLIC_NOTE_ACCESS),
+        NoteKind::IncidentEpisodePublicNote => Ok(&INCIDENT_EPISODE_PUBLIC_NOTE_ACCESS),
+        NoteKind::ScheduledMaintenancePublicNote => Ok(&SCHEDULED_MAINTENANCE_PUBLIC_NOTE_ACCESS),
         NoteKind::IncidentInternalNote | NoteKind::AlertInternalNote => Err(DomainError::BadData(
             "Internal notes are not approved: only public notes are.".to_string(),
         )),

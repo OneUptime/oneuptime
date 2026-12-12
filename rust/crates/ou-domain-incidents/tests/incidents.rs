@@ -50,6 +50,7 @@ const KEY_1: &str = "91111111-aaaa-4aaa-8aaa-111111111111";
 const NOTE_1: &str = "b1111111-1111-4111-8111-111111111111";
 const NOTE_2: &str = "b2222222-2222-4222-8222-222222222222";
 const NOTE_3: &str = "b3333333-3333-4333-8333-333333333333";
+const NOTE_4: &str = "b4444444-4444-4444-8444-444444444444";
 const FILE_1: &str = "a1111111-1111-4111-8111-111111111111";
 const FILE_2: &str = "a2222222-2222-4222-8222-222222222222";
 const MON_1: &str = "81111111-1111-4111-8111-111111111111";
@@ -2450,5 +2451,234 @@ async fn deciding_names_the_step_as_node_does() -> TestResult {
         assert_eq!(request.status, PublicNoteApprovalStatus::Approved);
         assert_eq!(request.step_records.len(), 1);
     }
+    Ok(())
+}
+
+const STILL_WAITING: &str = "This public note is already waiting for approval.";
+const NO_EDIT_WAITING: &str = "This public note has no edit waiting for approval.";
+
+/// `PublicNoteApprovalEngine.resubmit` and `discardEdit` read the note as its editor
+/// (`readNoteAsEditor`): a read-only credential, then a caller without an update permission
+/// on the kind of note, are refused as an update is; a note they cannot see is
+/// `getUnwrittenByIdError`'s "Incident Public Note not found.".
+#[tokio::test]
+async fn sending_again_and_withdrawing_take_who_may_edit_the_note() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    w.store
+        .upsert_approval_policy(kind, approval_steps(&[(1, "Comms", &[OWNER], &[])]))
+        .await?;
+    for (note_id, parent) in [(NOTE_1, INC_1), (NOTE_2, INC_2)] {
+        let mut rejected = note(note_id, kind, parent);
+        rejected.is_published = false;
+        w.store.upsert_note(rejected).await?;
+        let mut request = waiting_request(note_id, kind, 1);
+        request.status = PublicNoteApprovalStatus::Rejected;
+        w.store.upsert_approval_request(request).await?;
+    }
+    let viewer = w.sign_in(MEMBER, &["IncidentViewer", "ScheduledMaintenanceViewer"])?;
+    let read_only = w.api_key(KEY_1, &["ProjectOwner"], true)?;
+    for (base, records, titles) in [
+        ("/incident-public-note", "incident public notes", "Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Edit Incident Status Page Note"),
+        ("/incident-episode-public-note", "incident episode public notes", "Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Edit Incident Episode Public Note"),
+        ("/scheduled-maintenance-public-note", "maintenance event public notes", "Project Owner, Project Admin, Project Member, Scheduled Maintenance Admin, Scheduled Maintenance Member, Edit Scheduled Maintenance Status Page Note"),
+    ] {
+        for action in ["resubmit", "discard-edit"] {
+            let uri = format!("{base}/{NOTE_1}/{action}");
+            assert_refused(&w.post(&uri, &viewer, json!({})).await?, StatusCode::UNPROCESSABLE_ENTITY, &refusal("update", records, titles));
+            assert_eq!(w.post(&uri, &read_only, json!({})).await?.0, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        }
+    }
+
+    let editor = w.sign_in(MEMBER, &["EditIncidentPublicNote"])?;
+    let owner = w.owner()?;
+    for (base, name) in [
+        ("/incident-public-note", "Incident Public Note"),
+        (
+            "/incident-episode-public-note",
+            "Incident Episode Public Note",
+        ),
+        (
+            "/scheduled-maintenance-public-note",
+            "Maintenance Event Public Note",
+        ),
+    ] {
+        let answer = w
+            .post(
+                &format!("{base}/b9999999-9999-4999-8999-999999999999/resubmit"),
+                &owner,
+                json!({}),
+            )
+            .await?;
+        assert_refused(
+            &answer,
+            StatusCode::NOT_FOUND,
+            &format!("{name} not found."),
+        );
+    }
+    let answer = w
+        .post(
+            &format!("/incident-public-note/{NOTE_2}/resubmit"),
+            &editor,
+            json!({}),
+        )
+        .await?;
+    assert_refused(
+        &answer,
+        StatusCode::NOT_FOUND,
+        "Incident Public Note not found.",
+    );
+    assert_eq!(
+        w.store
+            .get_approval_request(kind, NOTE_2)
+            .await?
+            .ok_or("request")?
+            .status,
+        PublicNoteApprovalStatus::Rejected
+    );
+
+    let (status, body) = w
+        .post(
+            &format!("/incident-public-note/{NOTE_1}/resubmit"),
+            &editor,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("WaitingForApproval"))
+    );
+    Ok(())
+}
+
+/// What may be sent again or withdrawn (`PublicNoteApprovalEngine.resubmit`,
+/// `discardEdit`): a published note is "not waiting"; only a rejected note (or edit) is sent
+/// again, one that waits "is already waiting"; only a published note's waiting or rejected
+/// edit is withdrawn, which leaves the note as it was approved.
+#[tokio::test]
+async fn sending_again_and_withdrawing_follow_where_the_note_stands() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    w.store
+        .upsert_approval_policy(
+            kind,
+            approval_steps(&[(3, "Comms", &[OWNER], &[]), (5, "Legal", &[OWNER], &[])]),
+        )
+        .await?;
+    // NOTE_1: a new note that waits; NOTE_2: a published note whose edit was rejected after
+    // step 3 approved it; NOTE_3: a published note; NOTE_4: a rejected new note.
+    let mut waiting = note(NOTE_1, kind, INC_1);
+    waiting.is_published = false;
+    w.store.upsert_note(waiting).await?;
+    w.store
+        .upsert_approval_request(waiting_request(NOTE_1, kind, 3))
+        .await?;
+    let mut edited = note(NOTE_2, kind, INC_1);
+    edited.pending_edit_note = Some("We fixed it.".to_string());
+    w.store.upsert_note(edited).await?;
+    let mut edit_rejected = waiting_request(NOTE_2, kind, 5);
+    edit_rejected.status = PublicNoteApprovalStatus::Rejected;
+    w.store.upsert_approval_request(edit_rejected).await?;
+    w.store.upsert_note(note(NOTE_3, kind, INC_1)).await?;
+    let mut rejected = note(NOTE_4, kind, INC_1);
+    rejected.is_published = false;
+    w.store.upsert_note(rejected).await?;
+    let mut rejection = waiting_request(NOTE_4, kind, 5);
+    rejection.status = PublicNoteApprovalStatus::Rejected;
+    w.store.upsert_approval_request(rejection).await?;
+    let editor = w.sign_in(MEMBER, &["EditIncidentPublicNote"])?;
+    let uri = |note_id: &str, action: &str| format!("/incident-public-note/{note_id}/{action}");
+
+    assert_refused(
+        &w.post(&uri(NOTE_3, "resubmit"), &editor, json!({})).await?,
+        StatusCode::BAD_REQUEST,
+        NOT_WAITING,
+    );
+    assert_refused(
+        &w.post(&uri(NOTE_1, "resubmit"), &editor, json!({})).await?,
+        StatusCode::BAD_REQUEST,
+        STILL_WAITING,
+    );
+    for note_id in [NOTE_1, NOTE_3, NOTE_4] {
+        assert_refused(
+            &w.post(&uri(note_id, "discard-edit"), &editor, json!({}))
+                .await?,
+            StatusCode::BAD_REQUEST,
+            NO_EDIT_WAITING,
+        );
+    }
+
+    // Sent again, the edit waits for the first step.
+    let (status, body) = w.post(&uri(NOTE_2, "resubmit"), &editor, json!({})).await?;
+    assert_eq!(
+        (status, body["state"].clone()),
+        (StatusCode::OK, json!("EditWaitingForApproval"))
+    );
+    let request = w
+        .store
+        .get_approval_request(kind, NOTE_2)
+        .await?
+        .ok_or("request")?;
+    assert_eq!(
+        (request.status, request.current_step_order),
+        (PublicNoteApprovalStatus::PendingApproval, 3)
+    );
+    let (status, body) = w
+        .post(&uri(NOTE_2, "discard-edit"), &editor, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "noteId": NOTE_2, "state": "Published", "isPublished": true })
+    );
+    let kept = w.store.get_note(kind, NOTE_2).await?.ok_or("note")?;
+    assert_eq!(
+        (
+            kept.note.as_str(),
+            kept.pending_edit_note,
+            kept.is_published
+        ),
+        ("We are investigating.", None, true)
+    );
+    assert_eq!(
+        w.store
+            .get_approval_request(kind, NOTE_2)
+            .await?
+            .ok_or("request")?
+            .status,
+        PublicNoteApprovalStatus::Approved
+    );
+
+    // Node publishes a note sent again once approval is switched off; this port refuses it
+    // and changes nothing.
+    let mut switched_off = approval_steps(&[(3, "Comms", &[OWNER], &[])]);
+    switched_off.is_enabled = false;
+    w.store.upsert_approval_policy(kind, switched_off).await?;
+    assert_eq!(
+        w.post(&uri(NOTE_4, "resubmit"), &editor, json!({}))
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        w.store
+            .get_approval_request(kind, NOTE_4)
+            .await?
+            .ok_or("request")?
+            .status,
+        PublicNoteApprovalStatus::Rejected
+    );
+    assert!(
+        !w.store
+            .get_note(kind, NOTE_4)
+            .await?
+            .ok_or("note")?
+            .is_published
+    );
     Ok(())
 }

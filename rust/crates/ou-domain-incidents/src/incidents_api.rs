@@ -503,6 +503,51 @@ pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ: TableAccess = TableAcce
     ],
 };
 
+/// `IncidentPublicNote` update permissions.
+pub(crate) const INCIDENT_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
+    records: "incident public notes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        ("EditIncidentPublicNote", "Edit Incident Status Page Note"),
+    ],
+};
+
+/// `IncidentEpisodePublicNote` update permissions.
+pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
+    records: "incident episode public notes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("IncidentAdmin", "Incident Admin"),
+        ("IncidentMember", "Incident Member"),
+        (
+            "EditIncidentEpisodePublicNote",
+            "Edit Incident Episode Public Note",
+        ),
+    ],
+};
+
+/// `ScheduledMaintenancePublicNote` update permissions.
+pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
+    records: "maintenance event public notes",
+    permissions: &[
+        ("ProjectOwner", "Project Owner"),
+        ("ProjectAdmin", "Project Admin"),
+        ("ProjectMember", "Project Member"),
+        ("ScheduledMaintenanceAdmin", "Scheduled Maintenance Admin"),
+        ("ScheduledMaintenanceMember", "Scheduled Maintenance Member"),
+        (
+            "EditScheduledMaintenancePublicNote",
+            "Edit Scheduled Maintenance Status Page Note",
+        ),
+    ],
+};
+
 /// `AlertInternalNote` read permissions.
 pub(crate) const ALERT_INTERNAL_NOTE_READ: TableAccess = TableAccess {
     records: "alert internal notes",
@@ -1733,17 +1778,18 @@ async fn handle_public_note_edit_action(
     )
     .await?;
     notes.refuse_while_off(&state, &props).await?;
-    assert_authenticated_project_principal(&props)?;
+    let project_id = assert_authenticated_project_principal(&props)?;
     let note_id = parse_uuid(&note_id_raw, "A valid note ID is required.")?;
+    let teams = caller_teams(&state, &props, &project_id).await;
     let outcome = if discard {
         state
             .approval_engine
-            .discard_edit(notes.note_kind, &note_id, &props)
+            .discard_edit(notes.note_kind, &note_id, &props, &teams)
             .await?
     } else {
         state
             .approval_engine
-            .resubmit(notes.note_kind, &note_id, &props)
+            .resubmit(notes.note_kind, &note_id, &props, &teams)
             .await?
     };
     Ok(json_no_cache(&outcome))

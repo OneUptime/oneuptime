@@ -1352,7 +1352,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
         Some(json!({})),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Grouping flapping & auto-resolve evaluation
     let flap = ou_domain_incidents::grouping::EpisodeGroupingEngine::evaluate_episode_flapping(
