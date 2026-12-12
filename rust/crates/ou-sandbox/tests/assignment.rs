@@ -126,3 +126,41 @@ async fn an_optional_call_of_a_missing_method_is_undefined() {
         Some("o.x is not a function")
     );
 }
+
+/// Array indices stop at 2^32 - 2: a larger integer key names an ordinary
+/// property, which an array here does not keep. A key at the very top of
+/// the machine's integers used to stop the interpreter's thread.
+#[tokio::test]
+async fn an_integer_key_past_the_array_indices_names_a_property() {
+    for (code, expected) in [
+        (
+            "const a = []; a['18446744073709551615'] = 1; return [a.length, a];",
+            json!([0, []]),
+        ),
+        (
+            "const a = [1]; a['18446744073709551614'] = 2; return [a.length, a];",
+            json!([1, [1]]),
+        ),
+        (
+            "const a = []; a['4294967295'] = 1; return [a.length, a, a['4294967295']];",
+            json!([0, [], null]),
+        ),
+    ] {
+        let result = run(code).await;
+        assert_eq!(result.script_error, None, "{code}");
+        assert_eq!(result.return_value, expected, "{code}");
+    }
+
+    // The last index is an index. Arrays here are dense, so it asks for an
+    // array 2^32 - 1 long and the script is refused before anything is
+    // allocated, where Node's sparse array answers 4294967295.
+    let result = run("const a = []; a['4294967294'] = 1; return a.length;").await;
+    assert!(
+        result
+            .script_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("Script memory limit exceeded")),
+        "{:?}",
+        result.script_error
+    );
+}

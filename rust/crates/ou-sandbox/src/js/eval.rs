@@ -1076,7 +1076,7 @@ impl Evaluator {
                 }
                 items.edit(|items| match items.get_mut(index) {
                     Some(child) => self.write_within(child, rest, next),
-                    None => Err(cannot_set(&JsValue::Undefined, &rest[0])),
+                    None => Err(cannot_set(&JsValue::Undefined, rest.first().unwrap_or(key))),
                 })
             }
             JsValue::Null | JsValue::Undefined => Err(cannot_set(value, key)),
@@ -2752,16 +2752,19 @@ fn cannot_set(target: &JsValue, key: &JsValue) -> SandboxError {
     ))
 }
 
-/// `key` as an index into an array, if it is one.
+/// `key` as an index into an array, if it is one: an integer from 0 to
+/// 2^32 - 2, as a number or as the string it prints as. JavaScript's array
+/// indices stop there; a larger integer names an ordinary property.
 fn array_index(key: &JsValue) -> Option<usize> {
     match key {
         JsValue::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 4_294_967_295.0 => {
             Some(*n as usize)
         }
         JsValue::String(text) => text
-            .parse::<usize>()
+            .parse::<u32>()
             .ok()
-            .filter(|index| index.to_string() == text.as_str()),
+            .filter(|index| *index < u32::MAX && index.to_string() == text.as_str())
+            .map(|index| index as usize),
         _ => None,
     }
 }
