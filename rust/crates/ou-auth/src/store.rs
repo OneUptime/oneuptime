@@ -701,6 +701,7 @@ struct MemState {
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
     is_session_revocation_down: bool,
+    is_account_store_down: bool,
 }
 
 /// Complete thread-safe in-memory `IdentityStore` reference implementation.
@@ -809,6 +810,12 @@ impl InMemoryIdentityStore {
         self.inner.write().is_session_revocation_down = is_down;
     }
 
+    /// Makes saving an account fail until turned off again, as a database
+    /// that is down would (for tests of work that cannot save one).
+    pub fn simulate_account_store_outage(&self, is_down: bool) {
+        self.inner.write().is_account_store_down = is_down;
+    }
+
     /// Marks an existing session as recently re-authenticated (for WebAuthn registration tests).
     pub fn mark_session_reauthenticated(&self, session_id: &str) {
         if let Some(s) = self.inner.write().sessions.get_mut(session_id) {
@@ -892,10 +899,12 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn upsert_user(&self, mut user: UserRecord) -> Result<UserRecord, AuthError> {
         user.email = user.email.trim().to_ascii_lowercase();
-        self.inner
-            .write()
-            .users
-            .insert(user.id.clone(), user.clone());
+        let mut inner = self.inner.write();
+        if inner.is_account_store_down {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        inner.users.insert(user.id.clone(), user.clone());
         Ok(user)
     }
 

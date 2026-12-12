@@ -353,3 +353,28 @@ async fn a_link_is_resent_for_no_address_alone() -> TestResult {
     assert!(app.outbox().await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing() -> TestResult
+{
+    let app = App::cloud()?;
+    app.store.simulate_account_store_outage(true);
+    let (status, _, answer) = app
+        .post("/api/identity/signup", sign_up("ada@example.com"))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::OK,
+            json!({ "_miscData": { "emailVerificationRequired": true } })
+        )
+    );
+    assert!(app.outbox().await?.is_empty());
+    app.store.simulate_account_store_outage(false);
+    assert!(app
+        .store
+        .find_user_by_email("ada@example.com")
+        .await?
+        .is_none());
+    Ok(())
+}
