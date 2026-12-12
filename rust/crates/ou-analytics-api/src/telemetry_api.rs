@@ -418,26 +418,7 @@ fn prepare_signal_request(
     raw_body: Value,
     sig: SignalSpec,
 ) -> Result<ScopedSignalRequest, AnalyticsApiError> {
-    let caller = parse_caller_headers(headers)?;
-    let table = schema_table(sig.table)?;
-    // A read that names no project is refused as Node's telemetry routes
-    // refuse it. Their guard asks the anonymous who they are (401, below),
-    // lets a master admin through and tells anyone else that the route needs
-    // a project (422); the handler then refuses the master admin (400).
-    if caller.tenant_id.is_none()
-        && !(caller.is_root || caller.is_master_admin || caller.is_anonymous())
-    {
-        return Err(AnalyticsApiError::NotAuthorized(
-            "Project ID is required to access this resource.".into(),
-        ));
-    }
-    let mut dummy_query = Map::new();
-    let scope =
-        authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy_query, &[])
-            .map_err(|error| refused_as_nodes_guard(&caller, error))?;
-    let project_id = caller
-        .tenant_id
-        .ok_or(AnalyticsApiError::BadData("Invalid Project ID".into()))?;
+    let (project_id, scope) = authorize_guarded_read(headers, sig.table, "Invalid Project ID")?;
 
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
@@ -470,6 +451,39 @@ fn prepare_signal_request(
         start,
         end,
     })
+}
+
+/// The project a read of `table`'s signal names, and what of it the caller
+/// may read, refused as Node refuses a read on its guarded routes (telemetry,
+/// Prometheus and Loki).
+///
+/// The route guard asks the anonymous who they are (401, in the
+/// authorization), lets a master admin through and tells anyone else that the
+/// route needs a project (422), then refuses a caller who may not read the
+/// signal. The handler then refuses a master admin whose request names no
+/// project with `no_project` (400).
+pub(crate) fn authorize_guarded_read(
+    headers: &HeaderMap,
+    table: &str,
+    no_project: &str,
+) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
+    let caller = parse_caller_headers(headers)?;
+    let table = schema_table(table)?;
+    if caller.tenant_id.is_none()
+        && !(caller.is_root || caller.is_master_admin || caller.is_anonymous())
+    {
+        return Err(AnalyticsApiError::NotAuthorized(
+            "Project ID is required to access this resource.".into(),
+        ));
+    }
+    let mut dummy_query = Map::new();
+    let scope =
+        authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy_query, &[])
+            .map_err(|error| refused_as_nodes_guard(&caller, error))?;
+    let project_id = caller
+        .tenant_id
+        .ok_or(AnalyticsApiError::BadData(no_project.to_string()))?;
+    Ok((project_id, scope))
 }
 
 /// A read the caller may not make, refused in the words of Node's telemetry

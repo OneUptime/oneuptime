@@ -3,7 +3,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use base64::Engine;
 use chrono::{TimeZone, Utc};
-use common::{ndjson, owner_headers, send_json, send_raw, MockClickHouse};
+use common::{ndjson, owner_headers, send_json, send_raw, MockClickHouse, TEST_TENANT_ID};
 use ou_analytics_api::promql_loki::{
     build_logql_where_sql, build_promql_selector_sql, compute_histogram_quantile,
     parse_duration_ms, parse_logql, parse_promql, BinaryOp, EvalSeries, Grouping, LineFilterOp,
@@ -971,7 +971,8 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 
-    // Missing tenant header (authenticated via apikey only) -> 400 on Prom & Loki
+    // Missing tenant header (authenticated via apikey only) -> 422 on Prom &
+    // Loki: Node's guard refuses a signed-in caller who names no project.
     let no_tenant_hdrs = [("apikey", "k-1"), ("x-ou-permissions", "ProjectOwner")];
     let (st_p_noten, _) = send_json(
         &router,
@@ -990,7 +991,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         None,
     )
     .await?;
-    assert_eq!(st_p_bi_noten, StatusCode::BAD_REQUEST);
+    assert_eq!(st_p_bi_noten, StatusCode::UNPROCESSABLE_ENTITY);
     let (st_l_bi_noten, _) = send_json(
         &router,
         Method::GET,
@@ -999,7 +1000,75 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         None,
     )
     .await?;
-    assert_eq!(st_l_bi_noten, StatusCode::BAD_REQUEST);
+    assert_eq!(st_l_bi_noten, StatusCode::UNPROCESSABLE_ENTITY);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_compatible_read_is_refused_as_nodes_guard_and_handler_refuse_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let refusal = |body: &str| -> Result<Value, serde_json::Error> {
+        Ok(serde_json::from_str::<Value>(body)?["message"].clone())
+    };
+
+    // Every route asks the anonymous who they are, in OneUptime's envelope.
+    for path in [
+        "/prometheus/api/v1/query?query=up",
+        "/prometheus/api/v1/query_range?query=up&start=1&end=2&step=1",
+        "/prometheus/api/v1/series?match[]=up",
+        "/prometheus/api/v1/labels",
+        "/prometheus/api/v1/label/job/values",
+        "/prometheus/api/v1/query_exemplars",
+        "/prometheus/api/v1/metadata",
+        "/prometheus/api/v1/status/buildinfo",
+        "/prometheus/api/v1/rules",
+        "/prometheus/api/v1/alerts",
+        "/loki/loki/api/v1/query?query=%7Bjob%3D%22a%22%7D",
+        "/loki/loki/api/v1/query_range?query=%7Bjob%3D%22a%22%7D",
+        "/loki/loki/api/v1/labels",
+        "/loki/loki/api/v1/label/job/values",
+        "/loki/loki/api/v1/series?match[]=%7Bjob%3D%22a%22%7D",
+        "/loki/loki/api/v1/status/buildinfo",
+    ] {
+        let (status, body) = send_json(&router, Method::GET, path, &[], None).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+        assert_eq!(
+            refusal(&body)?,
+            "Authentication required. Please sign in to access this resource.",
+            "{path}"
+        );
+    }
+
+    // A master admin naming no project hears the handler; anyone else the guard.
+    for path in ["/prometheus/api/v1/labels", "/loki/loki/api/v1/labels"] {
+        for (headers, status, message) in [
+            (
+                vec![("x-ou-is-master-admin", "true")],
+                StatusCode::BAD_REQUEST,
+                "This request names no project. Use a project API key, or send the project's ID in the ProjectID header.",
+            ),
+            (
+                vec![("x-ou-user-id", "u-1"), ("x-ou-permissions", "ProjectOwner")],
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Project ID is required to access this resource.",
+            ),
+            (
+                vec![
+                    ("tenantid", TEST_TENANT_ID),
+                    ("x-ou-user-id", "u-1"),
+                    ("x-ou-permissions", "ReadIncident"),
+                ],
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "You do not have the required permission to perform this action.",
+            ),
+        ] {
+            let (got, body) = send_json(&router, Method::GET, path, &headers, None).await?;
+            assert_eq!((got, refusal(&body)?), (status, json!(message)), "{path}");
+        }
+    }
+    assert_eq!(mock.request_count(), 0);
     Ok(())
 }

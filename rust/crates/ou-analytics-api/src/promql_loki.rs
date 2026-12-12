@@ -2,9 +2,8 @@
 //! (`/loki/loki/api/v1/*`) query parsers, parameterized ClickHouse translators,
 //! evaluators, and Axum HTTP routers (`PrometheusAPI.ts`, `LokiAPI.ts`).
 
-use crate::scope::{
-    authorize_and_scope_query, parse_caller_headers, OperationKind, TelemetryServiceFilter,
-};
+use crate::scope::TelemetryServiceFilter;
+use crate::telemetry_api::authorize_guarded_read;
 use crate::AnalyticsApiState;
 use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
@@ -17,7 +16,6 @@ use ou_db_ch::{
     escape_ilike_pattern, format_clickhouse_datetime, format_clickhouse_datetime64,
     parse_datetime_str, ChParamType, ClickHouseError, ParamOptions, QuerySettings, Statement,
 };
-use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1523,34 +1521,27 @@ fn parse_prom_time_ms(raw: Option<&String>, default_ms: i64) -> Result<i64, Stri
         .map_err(|_| format!("invalid timestamp {s:?}"))
 }
 
+/// What Node's Prometheus and Loki handlers tell a master admin whose request
+/// names no project.
+const NO_PROJECT: &str = "This request names no project. Use a project API key, or send the project's ID in the ProjectID header.";
+
+/// The project a Prometheus or Loki read names, and the services the caller
+/// may read in it. A caller is refused as Node's route guard and handler
+/// refuse it, in OneUptime's error envelope (`{"message": ...}`), not the
+/// API's: Node passes those refusals on to its error handler.
+fn authorize_compatible_read(
+    headers: &HeaderMap,
+    table: &str,
+) -> Result<(String, TelemetryServiceFilter), Response> {
+    let (project_id, scope) =
+        authorize_guarded_read(headers, table, NO_PROJECT).map_err(IntoResponse::into_response)?;
+    Ok((project_id, scope.to_service_filter(None, None)))
+}
+
 fn authorize_prom_caller(
     headers: &HeaderMap,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    let caller = parse_caller_headers(headers)
-        .map_err(|e| prom_error(StatusCode::BAD_REQUEST, "bad_data", &e.to_string()))?;
-    let table = find_ch_table("MetricItemV3").ok_or_else(|| {
-        prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "MetricItemV3 missing from Schema-IR",
-        )
-    })?;
-    let mut dummy = Map::new();
-    let scope = authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy, &[])
-        .map_err(|e| {
-            let status = StatusCode::from_u16(e.exception_code().http_status())
-                .unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
-            prom_error(status, "bad_data", &e.to_string())
-        })?;
-    let project_id = caller.tenant_id.ok_or_else(|| {
-        prom_error(
-            StatusCode::BAD_REQUEST,
-            "bad_data",
-            "This request names no project. Send tenantid or projectid header.",
-        )
-    })?;
-    let filter = scope.to_service_filter(None, None);
-    Ok((project_id, filter))
+    authorize_compatible_read(headers, "MetricItemV3")
 }
 
 fn format_prom_value(v: f64) -> String {
@@ -2332,28 +2323,7 @@ fn loki_text_error(status: StatusCode, msg: &str) -> Response {
 fn authorize_loki_caller(
     headers: &HeaderMap,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    let caller = parse_caller_headers(headers)
-        .map_err(|e| loki_text_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    let table = find_ch_table("LogItemV3").ok_or_else(|| {
-        loki_text_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "LogItemV3 missing from Schema-IR",
-        )
-    })?;
-    let mut dummy = Map::new();
-    let scope = authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy, &[])
-        .map_err(|e| {
-            let status = StatusCode::from_u16(e.exception_code().http_status())
-                .unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
-            loki_text_error(status, &e.to_string())
-        })?;
-    let project_id = caller.tenant_id.ok_or_else(|| {
-        loki_text_error(
-            StatusCode::BAD_REQUEST,
-            "This request names no project. Send tenantid or projectid header.",
-        )
-    })?;
-    Ok((project_id, scope.to_service_filter(None, None)))
+    authorize_compatible_read(headers, "LogItemV3")
 }
 
 fn parse_loki_time_ns(raw: Option<&String>, default_ns: i128) -> Result<i128, String> {
