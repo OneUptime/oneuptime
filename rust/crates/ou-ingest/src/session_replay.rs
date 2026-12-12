@@ -745,18 +745,21 @@ pub fn router(state: SessionReplayState) -> Router {
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
-fn replay_204(directive: &str, config_epoch: u64, reason: &str) -> Response {
+fn replay_204(directive: &'static str, config_epoch: u64, reason: &'static str) -> Response {
     let mut resp = StatusCode::NO_CONTENT.into_response();
-    if let Ok(v) = HeaderValue::from_str(directive) {
-        resp.headers_mut().insert("x-oneuptime-replay-directive", v);
-    }
-    if let Ok(v) = HeaderValue::from_str(&config_epoch.to_string()) {
-        resp.headers_mut()
-            .insert("x-oneuptime-replay-config-epoch", v);
-    }
-    if let Ok(v) = HeaderValue::from_str(reason) {
-        resp.headers_mut().insert("x-oneuptime-replay-reason", v);
-    }
+    let headers = resp.headers_mut();
+    headers.insert(
+        "x-oneuptime-replay-directive",
+        HeaderValue::from_static(directive),
+    );
+    headers.insert(
+        "x-oneuptime-replay-config-epoch",
+        HeaderValue::from(config_epoch),
+    );
+    headers.insert(
+        "x-oneuptime-replay-reason",
+        HeaderValue::from_static(reason),
+    );
     resp
 }
 
@@ -880,9 +883,8 @@ async fn session_replay_chunk(
             })),
         )
             .into_response();
-        if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, val);
-        }
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
         return resp;
     }
 
@@ -1025,6 +1027,8 @@ async fn session_replay_config(
     let serialized = config_body.to_string();
     let digest = Sha256::digest(serialized.as_bytes());
     let etag = format!("W/\"{}\"", URL_SAFE_NO_PAD.encode(digest));
+    // Base64url text in quotes: always a valid header value.
+    let etag_header = HeaderValue::from_str(&etag).ok().map(|v| (header::ETAG, v));
 
     let if_none_match = header_str(&headers, "if-none-match").unwrap_or("").trim();
     if !if_none_match.is_empty()
@@ -1034,9 +1038,7 @@ async fn session_replay_config(
             .any(|tag| tag == etag || tag == "*")
     {
         let mut resp = StatusCode::NOT_MODIFIED.into_response();
-        if let Ok(ev) = HeaderValue::from_str(&etag) {
-            resp.headers_mut().insert(header::ETAG, ev);
-        }
+        resp.headers_mut().extend(etag_header.clone());
         resp.headers_mut().insert(
             header::VARY,
             HeaderValue::from_static(SESSION_REPLAY_CONFIG_VARY),
@@ -1045,9 +1047,7 @@ async fn session_replay_config(
     }
 
     let mut resp = (StatusCode::OK, Json(config_body)).into_response();
-    if let Ok(ev) = HeaderValue::from_str(&etag) {
-        resp.headers_mut().insert(header::ETAG, ev);
-    }
+    resp.headers_mut().extend(etag_header);
     resp.headers_mut().insert(
         header::VARY,
         HeaderValue::from_static(SESSION_REPLAY_CONFIG_VARY),
