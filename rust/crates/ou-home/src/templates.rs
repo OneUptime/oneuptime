@@ -1022,6 +1022,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_monitor_mock_draws_ninety_days_of_history() -> Result<(), Box<dyn std::error::Error>> {
+        // mock-detect.ejs: ninety days, green but for days 13 and 71 (down) and 31, 32, 58
+        // and 84 (degraded).
+        let engine = test_engine()?;
+        let html = engine.render(
+            "Partials/home-mocks/mock-detect.html.j2",
+            &serde_json::json!({}),
+        )?;
+        let days: Vec<&str> = html
+            .match_indices(r#"<span class="flex-1 rounded-[1px] "#)
+            .filter_map(|(at, prefix)| html[at + prefix.len()..].split('"').next())
+            .collect();
+        let expected: Vec<&str> = (0..90)
+            .map(|day| match day {
+                13 | 71 => "bg-red-500",
+                31 | 32 | 58 | 84 => "bg-amber-400",
+                _ => "bg-emerald-500",
+            })
+            .collect();
+        assert_eq!(days, expected);
+        Ok(())
+    }
+
+    #[test]
     fn the_tag_filter_skips_tags_that_have_no_page() -> Result<(), Box<dyn std::error::Error>> {
         // AllTagsFilter.ejs: `if (!tagPath) { continue; }`.
         let engine = test_engine()?;
