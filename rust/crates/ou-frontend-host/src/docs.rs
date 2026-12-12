@@ -2141,11 +2141,13 @@ impl DocsEngine {
             .any(|l| l.url.to_lowercase() == page_url)
     }
 
-    fn all_nav_page_keys(&self) -> HashSet<String> {
+    /// The pages a reader may answer "Was this page helpful?" for, as DocsFeedback.ts's
+    /// NAV_PAGES holds them: each `/docs/` link of the nav without its `/docs/`, as written.
+    fn all_nav_page_keys(&self) -> HashSet<&str> {
         self.nav
             .iter()
             .flat_map(|g| g.links.iter())
-            .filter_map(|l| l.page_key().map(str::to_ascii_lowercase))
+            .filter_map(DocsNavLink::page_key)
             .collect()
     }
 
@@ -2696,10 +2698,7 @@ async fn docs_post_feedback(
     let Some(is_helpful) = obj.get("isHelpful").and_then(|v| v.as_bool()) else {
         return (StatusCode::BAD_REQUEST, "{}").into_response();
     };
-    if !engine
-        .all_nav_page_keys()
-        .contains(&page.to_ascii_lowercase())
-    {
+    if !engine.all_nav_page_keys().contains(page) {
         return (StatusCode::BAD_REQUEST, "{}").into_response();
     }
     let reason = match obj.get("reason") {

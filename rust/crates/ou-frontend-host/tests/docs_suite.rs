@@ -351,3 +351,24 @@ async fn the_docs_root_and_raw_markdown_pick_a_language_as_node_pick_language() 
     assert_eq!(credentials.header("x-robots-tag"), Some("noindex"));
     Ok(())
 }
+
+#[tokio::test]
+async fn feedback_names_a_page_exactly_as_the_nav_writes_it() -> TestResult {
+    // DocsFeedback.read: NAV_PAGES.has(page), a case-sensitive match.
+    let app = router(engine_with(nav(), &monitor_pages()));
+    let wrong_case = post_json(
+        &app,
+        "/docs/feedback",
+        r#"{"page":"Introduction/Getting-Started","isHelpful":true}"#,
+    )
+    .await?;
+    assert_eq!(wrong_case.status, StatusCode::BAD_REQUEST);
+    let exact = post_json(
+        &app,
+        "/docs/feedback",
+        r#"{"page":"introduction/getting-started","isHelpful":true}"#,
+    )
+    .await?;
+    assert_eq!(exact.status, StatusCode::NO_CONTENT);
+    Ok(())
+}
