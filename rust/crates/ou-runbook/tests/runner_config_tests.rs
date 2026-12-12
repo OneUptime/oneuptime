@@ -87,3 +87,70 @@ fn an_interval_below_its_minimum_falls_back_to_its_default_as_in_node() -> TestR
     }
     Ok(())
 }
+
+#[test]
+fn kubectl_switches_are_read_by_node_names_and_rules() -> TestResult {
+    let posture = |vars: &[(&str, &str)]| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(config(vars)?.kubectl_posture)
+    };
+    // Unset: an ordinary Runner allows writes and node operations (its
+    // credential's RBAC bounds them); a kubernetes-agent Runner, whose
+    // chart always sets them, refuses both.
+    let ordinary = posture(&[])?;
+    assert!(ordinary.allow_writes && ordinary.allow_node_operations);
+    let agent = posture(&[("ONEUPTIME_KUBERNETES_AGENT_MODE", "true")])?;
+    assert!(!agent.allow_writes && !agent.allow_node_operations);
+    let blank = posture(&[
+        ("ONEUPTIME_KUBERNETES_AGENT_MODE", "true"),
+        ("ONEUPTIME_KUBECTL_ALLOW_WRITES", "  "),
+    ])?;
+    assert!(!blank.allow_writes);
+
+    // Set: only "true" allows, whatever else it says.
+    for (value, allows) in [
+        ("true", true),
+        (" TRUE ", true),
+        ("yes", false),
+        ("1", false),
+        ("on", false),
+        ("false", false),
+        ("readonly", false),
+    ] {
+        for agent_mode in ["true", "false"] {
+            let set = posture(&[
+                ("ONEUPTIME_KUBERNETES_AGENT_MODE", agent_mode),
+                ("ONEUPTIME_KUBECTL_ALLOW_WRITES", value),
+                ("ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS", value),
+            ])?;
+            assert_eq!(set.allow_writes, allows, "{value:?}");
+            assert_eq!(set.allow_node_operations, allows, "{value:?}");
+        }
+    }
+
+    let scoped = posture(&[
+        (
+            "ONEUPTIME_KUBECTL_WRITE_NAMESPACES",
+            " Payments, checkout,payments ,,",
+        ),
+        ("ONEUPTIME_RUNNER_POD_NAMESPACE", " OneUptime "),
+    ])?;
+    assert_eq!(scoped.write_namespaces, vec!["payments", "checkout"]);
+    assert_eq!(scoped.runner_pod_namespace.as_deref(), Some("oneuptime"));
+    assert_eq!(
+        posture(&[("ONEUPTIME_RUNNER_POD_NAMESPACE", "  ")])?.runner_pod_namespace,
+        None
+    );
+
+    // Names Node does not read change nothing.
+    let unprefixed = posture(&[
+        ("ONEUPTIME_KUBERNETES_AGENT_MODE", "true"),
+        ("KUBECTL_ALLOW_WRITES", "true"),
+        ("KUBECTL_ALLOW_NODE_OPERATIONS", "true"),
+        ("KUBECTL_WRITE_NAMESPACES", "payments"),
+        ("RUNNER_POD_NAMESPACE", "oneuptime"),
+    ])?;
+    assert!(!unprefixed.allow_writes && !unprefixed.allow_node_operations);
+    assert!(unprefixed.write_namespaces.is_empty());
+    assert_eq!(unprefixed.runner_pod_namespace, None);
+    Ok(())
+}

@@ -133,7 +133,9 @@ pub struct RunnerConfig {
     pub mcp_stdio_allowlist: Vec<String>,
     /// Sandbox mode (`ONEUPTIME_RUNNER_SANDBOX_MODE`).
     pub sandbox_mode: SandboxRuntimeMode,
-    /// Kubectl security posture (`KUBECTL_ALLOW_*`, `RUNNER_POD_NAMESPACE`).
+    /// Kubectl security posture (`ONEUPTIME_KUBECTL_ALLOW_WRITES`,
+    /// `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`,
+    /// `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_RUNNER_POD_NAMESPACE`).
     pub kubectl_posture: KubectlPosture,
     /// Whether this Runner operates as a shared Global Runner.
     pub is_global_runner: bool,
@@ -215,24 +217,33 @@ impl RunnerConfig {
             })
             .unwrap_or_default();
 
-        let allow_writes = parse_opt_bool_env(env, "KUBECTL_ALLOW_WRITES")
-            .or_else(|| parse_opt_bool_env(env, "ONEUPTIME_KUBECTL_ALLOW_WRITES"))
-            .unwrap_or(false);
-        let allow_node_operations = parse_opt_bool_env(env, "KUBECTL_ALLOW_NODE_OPERATIONS")
-            .or_else(|| parse_opt_bool_env(env, "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS"))
-            .unwrap_or(false);
-        let write_namespaces = env
-            .get_non_empty("KUBECTL_WRITE_NAMESPACES")
-            .or_else(|| env.get_non_empty("ONEUPTIME_KUBECTL_WRITE_NAMESPACES"))
-            .map(|s| {
-                s.split(',')
-                    .map(str::trim)
-                    .filter(|item| !item.is_empty())
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let runner_pod_namespace = env.get_non_empty("RUNNER_POD_NAMESPACE");
+        // Node's switches (Runner/Config.ts, the names from
+        // KubernetesClusterAiAccess.ts).
+        let allow_writes = parse_kubectl_switch(
+            env,
+            "ONEUPTIME_KUBECTL_ALLOW_WRITES",
+            is_kubernetes_agent_mode,
+        );
+        let allow_node_operations = parse_kubectl_switch(
+            env,
+            "ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS",
+            is_kubernetes_agent_mode,
+        );
+        let mut write_namespaces: Vec<String> = Vec::new();
+        for part in env
+            .get("ONEUPTIME_KUBECTL_WRITE_NAMESPACES")
+            .unwrap_or_default()
+            .split(',')
+        {
+            let namespace = part.trim().to_lowercase();
+            if !namespace.is_empty() && !write_namespaces.contains(&namespace) {
+                write_namespaces.push(namespace);
+            }
+        }
+        let runner_pod_namespace = env
+            .get("ONEUPTIME_RUNNER_POD_NAMESPACE")
+            .map(|namespace| namespace.trim().to_lowercase())
+            .filter(|namespace| !namespace.is_empty());
 
         Ok(Self {
             oneuptime_url,
@@ -344,6 +355,22 @@ fn parse_capability_override(env: &EnvSource, key: &str) -> Option<bool> {
     let raw = env.get(key).filter(|value| !value.is_empty())?;
     let spelling = raw.trim().to_ascii_lowercase();
     Some(!["false", "0", "no", "off"].contains(&spelling.as_str()))
+}
+
+/// A kubectl security switch, read as Node's `parseKubectlSwitch`
+/// (Runner/Config.ts): set, it fails closed, and only "true" (any case,
+/// surrounding whitespace ignored) allows; unset or blank, an ordinary
+/// Runner allows (the credential's RBAC bounds what kubectl can do) and a
+/// kubernetes-agent Runner, whose chart always sets it, refuses.
+fn parse_kubectl_switch(env: &EnvSource, key: &str, is_kubernetes_agent_mode: bool) -> bool {
+    match env
+        .get(key)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => value.eq_ignore_ascii_case("true"),
+        None => !is_kubernetes_agent_mode,
+    }
 }
 
 /// A Rust-only switch (`ONEUPTIME_RUNNER_IS_GLOBAL`,

@@ -93,10 +93,10 @@ fn runner_config_parsing_and_narrow_only_capability_intersection(
     env.set("ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS", "true");
     env.set("ONEUPTIME_RUNNER_MCP_STDIO_ALLOWLIST", "mcp-a, mcp-b");
     env.set("ONEUPTIME_RUNNER_SANDBOX_MODE", "gvisor");
-    env.set("KUBECTL_ALLOW_WRITES", "true");
-    env.set("KUBECTL_ALLOW_NODE_OPERATIONS", "true");
-    env.set("KUBECTL_WRITE_NAMESPACES", "payments,checkout");
-    env.set("RUNNER_POD_NAMESPACE", "oneuptime");
+    env.set("ONEUPTIME_KUBECTL_ALLOW_WRITES", "true");
+    env.set("ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS", "true");
+    env.set("ONEUPTIME_KUBECTL_WRITE_NAMESPACES", "payments,checkout");
+    env.set("ONEUPTIME_RUNNER_POD_NAMESPACE", "oneuptime");
     env.set("ONEUPTIME_RUNNER_IS_GLOBAL", "false");
     env.set("ONEUPTIME_KUBERNETES_AGENT_MODE", "false");
     env.set("KUBERNETES_CLUSTER_NAME", "prod-eks");
