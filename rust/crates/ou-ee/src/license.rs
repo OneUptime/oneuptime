@@ -1485,6 +1485,8 @@ impl LicenseServerRateLimiter {
     }
 
     /// Checks and increments both key-scoped and IP-scoped counters; fails open on backend error.
+    /// The key is counted trimmed, and a request naming none (or a blank one)
+    /// shares the `none` key bucket, as `resolveLicenseKeyHash` counts it.
     pub async fn check(
         &self,
         bucket: &str,
@@ -1502,17 +1504,13 @@ impl LicenseServerRateLimiter {
         if !self.increment_within_limit(&ip_key, ip_limit, ttl).await {
             return false;
         }
-        if let Some(secret) = key_opt {
-            let kh = Self::hash_key(secret);
-            let scoped_key = format!("license-server:rl:{bucket}:k:{kh}:{norm_ip}:{window_idx}");
-            if !self
-                .increment_within_limit(&scoped_key, key_limit, ttl)
-                .await
-            {
-                return false;
-            }
-        }
-        true
+        let kh = key_opt
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map_or_else(|| "none".to_string(), Self::hash_key);
+        let scoped_key = format!("license-server:rl:{bucket}:k:{kh}:{norm_ip}:{window_idx}");
+        self.increment_within_limit(&scoped_key, key_limit, ttl)
+            .await
     }
 
     async fn increment_within_limit(&self, key: &str, limit: u64, ttl: Duration) -> bool {
@@ -1612,11 +1610,18 @@ fn is_master_admin(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v == "true")
 }
 
+/// The address a license-server request is counted against: the entry the
+/// one trusted proxy appended to `X-Forwarded-For` (the last, with repeated
+/// headers joined in order), as `resolveTrustedClientIp` reads it with
+/// `TRUSTED_PROXY_HOPS` 1, never an entry the caller wrote, so a forged header
+/// buys no fresh budget. Requests with no readable address share one bucket.
 fn client_ip_from_headers(headers: &HeaderMap) -> IpAddr {
     headers
-        .get("x-forwarded-for")
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
         .and_then(|v| v.to_str().ok())
-        .and_then(|raw| raw.split(',').next())
+        .and_then(|raw| raw.rsplit(',').next())
         .and_then(|s| s.trim().parse::<IpAddr>().ok())
         .unwrap_or_else(|| IpAddr::from([127, 0, 0, 1]))
 }
