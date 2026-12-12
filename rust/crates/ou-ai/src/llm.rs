@@ -3,15 +3,18 @@
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use ou_http_kit::{send_pinned_request, AllowlistEntry, HttpClientError, RetryConfig, SsrfPolicy};
+use ou_http_kit::{
+    send_pinned_request, AllowlistEntry, BoundedResponse, HttpClientError, RetryConfig, SsrfPolicy,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
 
@@ -1377,6 +1380,221 @@ impl DnsLookup for StaticDnsLookup {
 }
 
 // ============================================================================
+// 4b. Retry Policy (LLMService.buildRequestPolicy, API's retries, RetryAfter)
+// ============================================================================
+
+/// How many times a completion is tried when its request names no number of retries
+/// (`LLMService.DEFAULT_REQUEST_ATTEMPTS`): enough to ride out a provider's blip - a rate
+/// limit that lapses, an overloaded backend, a dropped connection - rather than end a chat turn
+/// on it.
+pub const DEFAULT_REQUEST_ATTEMPTS: u32 = 10;
+
+/// The longest wait between two tries (`LLMService.MAX_BACKOFF_IN_MS`): the waits go 2, 4, 8,
+/// 8, ... seconds, about a minute in all before jitter.
+pub const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(8);
+
+/// The wall clock a completion's tries may take together (`DEFAULT_RETRY_DEADLINE_IN_MS`):
+/// ten tries that each time out would otherwise take twenty minutes.
+pub const DEFAULT_RETRY_DEADLINE: Duration = Duration::from_secs(5 * 60);
+
+/// How many full timeouts the deadline always leaves room for
+/// (`MIN_FULL_TIMEOUT_ATTEMPTS_WITHIN_DEADLINE`), so a slow provider loses no try it had
+/// before the deadline existed.
+const MIN_FULL_TIMEOUT_ATTEMPTS_WITHIN_DEADLINE: u32 = 3;
+
+/// The least a `Retry-After` that is read waits (`DEFAULT_RETRY_AFTER_MIN_MS`): `0`, or a date
+/// gone by, would spend every try at once.
+const MIN_RETRY_AFTER_MS: i64 = 1_000;
+
+/// The clock and the dice a completion's retries are timed with: the system's, or a test's.
+#[async_trait]
+pub trait RetryClock: Send + Sync + std::fmt::Debug {
+    /// Now, as the retry deadline counts it.
+    fn now(&self) -> Instant;
+    /// A number in `[0, 1)` (`Math.random`), which spreads the waits.
+    fn random(&self) -> f64;
+    /// Waits `delay` before the next try.
+    async fn sleep(&self, delay: Duration);
+}
+
+/// The system's clock, Tokio's timer and `rand`'s thread generator.
+#[derive(Debug, Default)]
+pub struct SystemRetryClock;
+
+#[async_trait]
+impl RetryClock for SystemRetryClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn random(&self) -> f64 {
+        rand::random::<f64>()
+    }
+
+    async fn sleep(&self, delay: Duration) {
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// The wall clock a completion's tries get together when each may take `timeout`
+/// (`LLMService.getRetryDeadlineInMs`): five minutes, or three full timeouts when that is more.
+///
+/// Node's request may name a deadline of its own (`requestRetryDeadlineInMs`); no caller does,
+/// so `LLMCompletionRequest` carries none.
+pub fn retry_deadline(timeout: Duration) -> Duration {
+    DEFAULT_RETRY_DEADLINE.max(timeout.saturating_mul(MIN_FULL_TIMEOUT_ATTEMPTS_WITHIN_DEADLINE))
+}
+
+/// Whether a provider's answer is a failure that asking again could fix (`API.isRetryableError`
+/// for an answer): the server broke (`5xx`), or it asks to be asked again later (`408`, `425`,
+/// `429`). Everything else fails the same way every time.
+pub fn is_retryable_status(status: StatusCode) -> bool {
+    status.is_server_error() || matches!(status.as_u16(), 408 | 425 | 429)
+}
+
+/// How long to wait before the try after try `attempt` (counted from 0)
+/// (`API.getRetryDelayInMs`): what the failure's `Retry-After` asks, held between a second and
+/// [`MAX_RETRY_BACKOFF`]; else `2^(attempt + 1)` seconds up to [`MAX_RETRY_BACKOFF`], half of
+/// it fixed and half spread by `random` (in `[0, 1)`), so everything that failed together does
+/// not come back at the same moment.
+pub fn retry_delay(
+    attempt: u32,
+    retry_after: Option<&str>,
+    now: DateTime<Utc>,
+    random: f64,
+) -> Duration {
+    let ceiling_ms = MAX_RETRY_BACKOFF.as_secs_f64() * 1000.0;
+    if let Some(wait_ms) = retry_after.and_then(|value| retry_after_ms(value, now)) {
+        return Duration::from_millis(wait_ms);
+    }
+    let doublings = i32::try_from(attempt.saturating_add(1)).unwrap_or(i32::MAX);
+    let backoff_ms = (2f64.powi(doublings) * 1000.0).min(ceiling_ms);
+    Duration::from_millis((backoff_ms / 2.0 + random * (backoff_ms / 2.0)).round() as u64)
+}
+
+/// A `Retry-After` value as `RetryAfter.parseMs` reads it, in milliseconds held between a
+/// second and [`MAX_RETRY_BACKOFF`]: delay-seconds (ASCII digits and nothing else) or an
+/// HTTP-date in one of RFC 9110's three shapes, spaces and tabs around it left out. `None` for
+/// anything else - a fraction, a sign, words, another date shape - so the backoff applies.
+fn retry_after_ms(value: &str, now: DateTime<Utc>) -> Option<u64> {
+    let text = value.trim_matches([' ', '\t']);
+    let wait_ms = if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        // Digits too many for a number ask for the longest wait.
+        text.parse::<i64>()
+            .ok()
+            .and_then(|seconds| seconds.checked_mul(1000))
+            .unwrap_or(i64::MAX)
+    } else {
+        parse_http_date(text, now)?.timestamp_millis() - now.timestamp_millis()
+    };
+    let ceiling_ms = i64::try_from(MAX_RETRY_BACKOFF.as_millis()).unwrap_or(i64::MAX);
+    u64::try_from(wait_ms.max(MIN_RETRY_AFTER_MS).min(ceiling_ms)).ok()
+}
+
+const HTTP_DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const HTTP_LONG_DAY_NAMES: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+const HTTP_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// An HTTP-date in one of RFC 9110's three shapes (section 5.6.7), case and spaces exactly as
+/// written, as `RetryAfter.parseHttpDate` reads it: IMF-fixdate `Sun, 06 Nov 1994 08:49:37
+/// GMT`, RFC 850 `Sunday, 06-Nov-94 08:49:37 GMT` (a two-digit year more than 50 years ahead
+/// of `now` is the century before) or asctime `Sun Nov  6 08:49:37 1994`. (ou-cli carries the
+/// same port, for the telemetry it sends.)
+fn parse_http_date(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if let Some((day, rest)) = text.split_once(", ") {
+        let (date, time) = rest.strip_suffix(" GMT")?.rsplit_once(' ')?;
+        if HTTP_DAY_NAMES.contains(&day) {
+            // IMF-fixdate: "06 Nov 1994" "08:49:37".
+            let (dd, month_year) = date.split_once(' ')?;
+            let (month, yyyy) = month_year.split_once(' ')?;
+            return http_utc_date(
+                i32::try_from(digits(yyyy, 4)?).ok()?,
+                month,
+                digits(dd, 2)?,
+                time,
+            );
+        }
+        // RFC 850: "06-Nov-94" "08:49:37".
+        if !HTTP_LONG_DAY_NAMES.contains(&day) {
+            return None;
+        }
+        let (dd, month_yy) = date.split_once('-')?;
+        let (month, yy) = month_yy.split_once('-')?;
+        let (day, yy) = (digits(dd, 2)?, i32::try_from(digits(yy, 2)?).ok()?);
+        let this_century = now.year() - now.year() % 100;
+        let at = http_utc_date(this_century + yy, month, day, time)?;
+        // Not past the same moment fifty years on (a 29 February then is 1 March).
+        let lookahead_end = NaiveDate::from_ymd_opt(now.year() + 50, now.month(), now.day())
+            .or(NaiveDate::from_ymd_opt(now.year() + 50, 3, 1))?
+            .and_time(now.time())
+            .and_utc();
+        if at <= lookahead_end {
+            return Some(at);
+        }
+        return http_utc_date(this_century - 100 + yy, month, day, time);
+    }
+    // asctime: "Sun Nov  6 08:49:37 1994", its day of the month two digits or a space and one.
+    let (day, rest) = text.split_once(' ')?;
+    let (month, rest) = rest.split_once(' ')?;
+    let dd = rest.get(..2)?;
+    let dd = match dd.strip_prefix(' ') {
+        Some(d) => digits(d, 1)?,
+        None => digits(dd, 2)?,
+    };
+    let (time, yyyy) = rest.get(2..)?.strip_prefix(' ')?.split_once(' ')?;
+    if !HTTP_DAY_NAMES.contains(&day) {
+        return None;
+    }
+    http_utc_date(i32::try_from(digits(yyyy, 4)?).ok()?, month, dd, time)
+}
+
+/// `text` as a number when it is exactly `count` ASCII digits.
+fn digits(text: &str, count: usize) -> Option<u32> {
+    if text.len() != count || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A UTC date from its fields as written: `None` for a day the month does not have (never
+/// the date it would roll over to) or a time past `23:59:60` (a leap second, which reads as
+/// the next minute's first).
+fn http_utc_date(year: i32, month: &str, day: u32, time: &str) -> Option<DateTime<Utc>> {
+    let month = HTTP_MONTHS.iter().position(|m| *m == month)?;
+    let date = NaiveDate::from_ymd_opt(year, u32::try_from(month).ok()? + 1, day)?;
+    let (hh, rest) = time.split_once(':')?;
+    let (mm, ss) = rest.split_once(':')?;
+    let (hour, minute, second) = (digits(hh, 2)?, digits(mm, 2)?, digits(ss, 2)?);
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let seconds = i64::from(hour * 3600 + minute * 60 + second);
+    Some(date.and_time(NaiveTime::MIN).and_utc() + TimeDelta::seconds(seconds))
+}
+
+/// One request, and where it goes, as every try of it is sent.
+struct ProviderCall<'a> {
+    policy: &'a SsrfPolicy,
+    attempt: &'a RetryConfig,
+    endpoint: &'a str,
+    resolved_ips: &'a [IpAddr],
+    headers: &'a HeaderMap,
+    body: Bytes,
+}
+
+// ============================================================================
 // 5. Unified 7-Provider LLM Client
 // ============================================================================
 
@@ -1387,6 +1605,7 @@ pub struct LLMClient {
     dns: Arc<dyn DnsLookup>,
     extra_allowlist: Vec<AllowlistEntry>,
     max_answer_bytes: usize,
+    retry_clock: Arc<dyn RetryClock>,
 }
 
 impl Default for LLMClient {
@@ -1403,7 +1622,14 @@ impl LLMClient {
             dns: Arc::new(SystemDnsLookup),
             extra_allowlist: Vec::new(),
             max_answer_bytes: LLM_PROVIDER_MAX_ANSWER_BYTES,
+            retry_clock: Arc::new(SystemRetryClock),
         }
+    }
+
+    /// Times retries with `clock` (a test's, which need not wait).
+    pub fn with_retry_clock(mut self, clock: Arc<dyn RetryClock>) -> Self {
+        self.retry_clock = clock;
+        self
     }
 
     /// Replaces the DNS lookup implementation (e.g. `StaticDnsLookup` for deterministic tests).
@@ -1492,11 +1718,15 @@ impl LLMClient {
         let resolved_ips = self.dns.resolve(&host, port).await?;
 
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
-        let retries = request.request_retries.unwrap_or(1);
-        let retry_cfg = RetryConfig {
-            max_attempts: retries.saturating_add(1),
-            base_delay: Duration::from_millis(100),
-            max_delay: Duration::from_secs(5),
+        let retries = request
+            .request_retries
+            .unwrap_or(DEFAULT_REQUEST_ATTEMPTS - 1);
+        // One try per call: the retries are this client's own (`send_with_retries`). The
+        // timeout holds for the whole of a try, body and all (`abortAttemptOnTimeout`).
+        let attempt_cfg = RetryConfig {
+            max_attempts: 1,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
             request_timeout: timeout,
             max_response_bytes: self.max_answer_bytes,
         };
@@ -1509,28 +1739,30 @@ impl LLMClient {
         // cache_control tiers, thinking room); a 400 after them is the answer.
         let mut adaptations_left = 4u8;
         loop {
-            let body_bytes =
-                Bytes::from(build_provider_request_body(request, &model, &adaptation).to_string());
-
-            let response = send_pinned_request(
-                &policy,
-                &retry_cfg,
-                Method::POST,
-                &endpoint,
-                resolved_ips.clone(),
-                headers.clone(),
-                Some(body_bytes),
-            )
-            .await
-            .map_err(|err| match err {
-                HttpClientError::Ssrf(e) => {
-                    LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string()))
-                }
-                HttpClientError::ResponseTooLarge { max_bytes } => {
-                    LlmError::AnswerTooLarge { max_bytes }
-                }
-                HttpClientError::Transport(e) => LlmError::Transport(scrub_internal_addresses(&e)),
-            })?;
+            let call = ProviderCall {
+                policy: &policy,
+                attempt: &attempt_cfg,
+                endpoint: &endpoint,
+                resolved_ips: &resolved_ips,
+                headers: &headers,
+                body: Bytes::from(
+                    build_provider_request_body(request, &model, &adaptation).to_string(),
+                ),
+            };
+            let response = self
+                .send_with_retries(&call, retries, retry_deadline(timeout))
+                .await
+                .map_err(|err| match err {
+                    HttpClientError::Ssrf(e) => {
+                        LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string()))
+                    }
+                    HttpClientError::ResponseTooLarge { max_bytes } => {
+                        LlmError::AnswerTooLarge { max_bytes }
+                    }
+                    HttpClientError::Transport(e) => {
+                        LlmError::Transport(scrub_internal_addresses(&e))
+                    }
+                })?;
 
             if response.status.is_redirection() {
                 return Err(LlmError::RedirectRefused(response.status.as_u16()));
@@ -1563,6 +1795,58 @@ impl LLMClient {
                 &response.body,
                 request.include_provider_error_details,
             );
+        }
+    }
+
+    /// Sends `call` as Node's `API` sends a completion (`LLMService.buildRequestPolicy`): tried
+    /// again, up to `retries` more times, only after a failure that asking again could fix (no
+    /// answer at all, or a status [`is_retryable_status`] takes: `retryOnlyOnRetryableErrors`),
+    /// after the wait [`retry_delay`] gives, and only while the next try would start within
+    /// `deadline` of the first (`totalTimeoutInMs`): a wait that would end past it is not
+    /// waited. A refusal of the address or an answer too large is final, and the last failure
+    /// is the answer.
+    async fn send_with_retries(
+        &self,
+        call: &ProviderCall<'_>,
+        retries: u32,
+        deadline: Duration,
+    ) -> Result<BoundedResponse, HttpClientError> {
+        let started = self.retry_clock.now();
+        let mut attempt = 0u32;
+        loop {
+            let outcome = send_pinned_request(
+                call.policy,
+                call.attempt,
+                Method::POST,
+                call.endpoint,
+                call.resolved_ips.to_vec(),
+                call.headers.clone(),
+                Some(call.body.clone()),
+            )
+            .await;
+            let retry_after = match &outcome {
+                Ok(response) if is_retryable_status(response.status) => response
+                    .headers
+                    .get(http::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string),
+                Err(HttpClientError::Transport(_)) => None,
+                _ => return outcome,
+            };
+            if attempt >= retries {
+                return outcome;
+            }
+            let delay = retry_delay(
+                attempt,
+                retry_after.as_deref(),
+                Utc::now(),
+                self.retry_clock.random(),
+            );
+            if self.retry_clock.now().saturating_duration_since(started) + delay >= deadline {
+                return outcome;
+            }
+            self.retry_clock.sleep(delay).await;
+            attempt += 1;
         }
     }
 }

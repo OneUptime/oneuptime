@@ -73,15 +73,17 @@ pub use governance::{
 };
 pub use llm::{
     build_llm_ssrf_policy, build_provider_request_body, describe_provider_http_error,
-    parse_provider_response, parse_tool_arguments, scrub_internal_addresses, AnthropicPromptCache,
-    DnsLookup, LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage,
-    LLMProviderConfig, LLMReplyReasoning, LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall,
-    LLMToolDefinition, LLMUsage, LlmError, LlmType, MessageRole, ModelReasoning,
-    ModelReasoningReading, RequestAdaptation, RequestAdaptationCache, StaticDnsLookup, StopReason,
-    SystemDnsLookup, TokenLimitParam, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
-    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES,
-    MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_STREAMED_TOOL_CALLS,
-    MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS, THINKING_ROOM_TOKENS,
+    is_retryable_status, parse_provider_response, parse_tool_arguments, retry_deadline,
+    retry_delay, scrub_internal_addresses, AnthropicPromptCache, DnsLookup, LLMClient,
+    LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig, LLMReplyReasoning,
+    LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall, LLMToolDefinition, LLMUsage,
+    LlmError, LlmType, MessageRole, ModelReasoning, ModelReasoningReading, RequestAdaptation,
+    RequestAdaptationCache, RetryClock, StaticDnsLookup, StopReason, SystemDnsLookup,
+    SystemRetryClock, TokenLimitParam, DEFAULT_REQUEST_ATTEMPTS, DEFAULT_RETRY_DEADLINE,
+    INTERACTIVE_AI_GENERATION_TIMEOUT_MS, LLM_PROVIDER_DEFAULT_TIMEOUT_SECS,
+    LLM_PROVIDER_MAX_ANSWER_BYTES, MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS,
+    MAX_RETRY_BACKOFF, MAX_STREAMED_TOOL_CALLS, MIN_PROVIDER_TIMEOUT_SECS,
+    OLLAMA_DEFAULT_TIMEOUT_SECS, THINKING_ROOM_TOKENS,
 };
 pub use pipelines::{
     AiState, AutoMergeDecision, AutoMergeEligibilityGate, CodeFixTaskRecord, CommandPolicyVerdict,
