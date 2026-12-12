@@ -1,9 +1,12 @@
-//! How If / Else compares a value with another: Node's
-//! `ConditionEvaluation.ts`.
+//! How If / Else and Switch / Case compare a value with another: Node's
+//! `ConditionEvaluation.ts`, and how Switch / Case reads its cases
+//! (`SwitchCases.ts` and the `Switch` step).
 //!
 //! The comparisons follow JavaScript's own (`==`, `<`, `Number()`,
 //! `String()`), because a workflow must take the same branch here as it did
 //! in Node.
+
+use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
@@ -350,6 +353,208 @@ pub(crate) fn run_if_else(
         if met { "yes" } else { "no" },
         json!({}),
     ))
+}
+
+// ----------------------------------------------------------------------------
+// Switch / Case
+// ----------------------------------------------------------------------------
+
+/// The output taken when no case matches, and the input. Neither can be a
+/// case's id.
+const RESERVED_CASE_IDS: [&str; 2] = ["default", "in"];
+
+/// How much of a comparison an error message quotes.
+const SENTENCE_VALUE_MAX_LENGTH: usize = 60;
+
+/// One case as `parseSwitchCases` reads it: each field as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SwitchCase {
+    id: String,
+    comparison: String,
+    value: String,
+    compare_as: String,
+}
+
+/// `textOf`: nothing as "", objects and lists as JSON, anything else as
+/// `String()` writes it.
+fn case_text(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(value @ (Value::Array(_) | Value::Object(_))) => js::json_stringify(value),
+        Some(value) => js::value_to_string(value),
+    }
+}
+
+/// An id a connection can hold: 1 to 64 letters, digits, `_` or `-`.
+fn is_case_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `parseSwitchCases`. Nothing, or blank text, is no cases; text is read as
+/// JSON; None when the cases are not a list. Items that are not objects are
+/// left out. A case without a usable id (missing, malformed, reserved or
+/// taken by an earlier case) gets the first free `case-N`.
+fn parse_switch_cases(raw: Option<&Value>) -> Option<Vec<SwitchCase>> {
+    let parsed;
+    let list = match raw {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(Value::String(text)) if js::js_trim(text).is_empty() => return Some(Vec::new()),
+        Some(Value::String(text)) => {
+            parsed = serde_json::from_str::<Value>(text).ok()?;
+            &parsed
+        }
+        Some(other) => other,
+    };
+    let objects: Vec<&Map<String, Value>> = list
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_object)
+        .collect();
+
+    let mut taken = BTreeSet::new();
+    let mut kept_ids = Vec::with_capacity(objects.len());
+    for item in &objects {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| is_case_id(id) && !RESERVED_CASE_IDS.contains(id) && !taken.contains(*id));
+        if let Some(id) = id {
+            taken.insert(id.to_string());
+        }
+        kept_ids.push(id.map(str::to_string));
+    }
+
+    let mut next = 1usize;
+    let mut cases = Vec::with_capacity(objects.len());
+    for (item, kept) in objects.into_iter().zip(kept_ids) {
+        let id = match kept {
+            Some(id) => id,
+            None => {
+                while taken.contains(&format!("case-{next}")) {
+                    next += 1;
+                }
+                let id = format!("case-{next}");
+                taken.insert(id.clone());
+                id
+            }
+        };
+        cases.push(SwitchCase {
+            id,
+            comparison: case_text(item.get("comparison")),
+            value: case_text(item.get("value")),
+            compare_as: case_text(item.get("compareAs")),
+        });
+    }
+    Some(cases)
+}
+
+/// Cuts text longer than `max` UTF-16 units to `max - 1` characters and an
+/// ellipsis, never splitting a character (`shorten` in `SwitchCases.ts`).
+fn shorten(text: &str, max: usize) -> String {
+    if js::utf16_len(text) <= max {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", head.trim_end_matches(js::is_js_whitespace))
+}
+
+/// "Case 1", "Cases 1 and 2", "Cases 1 to 4".
+fn list_case_numbers(count: usize) -> String {
+    match count {
+        1 => "Case 1".to_string(),
+        2 => "Cases 1 and 2".to_string(),
+        _ => format!("Cases 1 to {count}"),
+    }
+}
+
+/// The Switch / Case step: the first case whose comparison holds for the
+/// value to check (argument `value`) is taken; Default when none does.
+///
+/// Every case's comparison is checked before any case is compared, so a
+/// broken case stops every run, not only the ones whose value reaches it.
+///
+/// Node names each case in the log by its label ("Case 2 (is at least
+/// 500)") and says what the matched case compared, written from the step's
+/// configured settings before references are filled in. Components here are
+/// handed the filled-in arguments only, so the log names cases by number.
+/// The branch taken, the errors and their wording are Node's.
+pub(crate) fn run_switch(
+    args: &Map<String, Value>,
+    logs: &mut Vec<String>,
+) -> Result<ComponentRunOutcome, WorkflowError> {
+    let Some(cases) = parse_switch_cases(args.get("cases")) else {
+        logs.push("Could not read the cases.".to_string());
+        return Err(WorkflowError::BadData(
+            "The cases of this Switch / Case could not be read: they are not a list. Open the step and save its cases again."
+                .to_string(),
+        ));
+    };
+
+    let mut operators = Vec::with_capacity(cases.len());
+    for (index, case) in cases.iter().enumerate() {
+        let comparison = Value::String(case.comparison.clone());
+        let Ok(operator) = resolve_operator(Some(&comparison)) else {
+            let message = format!(
+                "Switch / Case cannot compare case {} with \"{}\". Open the step and choose a comparison for it, such as is equal to.",
+                index + 1,
+                shorten(&case.comparison, SENTENCE_VALUE_MAX_LENGTH)
+            );
+            logs.push("Could not check the cases.".to_string());
+            logs.push(message.clone());
+            return Err(WorkflowError::BadData(message));
+        };
+        operators.push(operator);
+    }
+
+    let value_to_check = args.get("value");
+    for (index, (case, operator)) in cases.iter().zip(operators).enumerate() {
+        let value = Value::String(case.value.clone());
+        let compare_as = Value::String(case.compare_as.clone());
+        let matched = evaluate_resolved(
+            operator,
+            ConditionInputs {
+                value_to_check,
+                compare_with: Some(&value),
+                value_to_check_type: Some(&compare_as),
+                compare_with_type: Some(&compare_as),
+            },
+        );
+        let number = index + 1;
+        if !matched {
+            logs.push(format!("Case {number}: no match."));
+            continue;
+        }
+        logs.push(format!("Case {number}: matched."));
+        let mut reason = format!("Case {number} matched.");
+        if index > 0 {
+            reason = format!("{reason} {} did not.", list_case_numbers(index));
+        }
+        logs.push(reason.clone());
+        return Ok(ComponentRunOutcome {
+            return_values: json!({}),
+            execute_port: case.id.clone(),
+            execute_port_reason: Some(reason),
+            suspend_for_ms: None,
+            reenter_current_component_on_resume: false,
+        });
+    }
+
+    let reason = match cases.len() {
+        0 => "This step has no cases, so it took Default.".to_string(),
+        1 => "The one case did not match, so the step took Default.".to_string(),
+        count => format!("None of the {count} cases matched, so the step took Default."),
+    };
+    logs.push(reason.clone());
+    Ok(ComponentRunOutcome {
+        return_values: json!({}),
+        execute_port: "default".to_string(),
+        execute_port_reason: Some(reason),
+        suspend_for_ms: None,
+        reenter_current_component_on_resume: false,
+    })
 }
 
 #[cfg(test)]
@@ -882,5 +1087,208 @@ mod tests {
             Err(message.to_string())
         );
         assert_eq!(logs, ["Could not check the condition.", message]);
+    }
+
+    /// Runs a Switch / Case step: the port it took and its log, or the error
+    /// and its log.
+    fn switch(args: Value) -> (Result<String, String>, Vec<String>) {
+        let mut logs = Vec::new();
+        let args = args.as_object().cloned().unwrap_or_default();
+        let outcome = run_switch(&args, &mut logs);
+        let result = outcome
+            .map(|outcome| {
+                assert_eq!(outcome.execute_port_reason.as_ref(), logs.last());
+                outcome.execute_port
+            })
+            .map_err(|err| err.to_string());
+        (result, logs)
+    }
+
+    #[test]
+    fn switch_compares_the_value_with_each_case_in_turn() {
+        let cases = json!([
+            { "id": "low", "comparison": "<", "value": "300", "compareAs": "number" },
+            { "id": "client", "comparison": "<", "value": "500", "compareAs": "number" },
+            { "id": "server", "comparison": ">=", "value": "500", "compareAs": "number" }
+        ]);
+        let (port, logs) = switch(json!({ "value": "503", "cases": cases }));
+        assert_eq!(port, Ok("server".to_string()));
+        assert_eq!(
+            logs,
+            [
+                "Case 1: no match.",
+                "Case 2: no match.",
+                "Case 3: matched.",
+                "Case 3 matched. Cases 1 and 2 did not."
+            ]
+        );
+        let (port, logs) = switch(json!({ "value": 404, "cases": cases }));
+        assert_eq!(port, Ok("client".to_string()));
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some("Case 2 matched. Case 1 did not.")
+        );
+        let (port, logs) = switch(json!({ "value": 200, "cases": cases }));
+        assert_eq!(port, Ok("low".to_string()));
+        assert_eq!(logs, ["Case 1: matched.", "Case 1 matched."]);
+
+        let many = json!([{}, {}, {}, {}, { "comparison": "contains", "value": "b" }]);
+        let (port, logs) = switch(json!({ "value": "abc", "cases": many }));
+        assert_eq!(port, Ok("case-5".to_string()));
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some("Case 5 matched. Cases 1 to 4 did not.")
+        );
+    }
+
+    #[test]
+    fn switch_reads_the_value_to_check_from_value() {
+        let cases = json!([{ "id": "c-prod", "comparison": "==", "value": "prod" }]);
+        let (port, _) = switch(json!({ "value": "prod", "cases": cases }));
+        assert_eq!(port, Ok("c-prod".to_string()));
+        let (port, logs) =
+            switch(json!({ "value-to-check": "prod", "input-1": "prod", "cases": cases }));
+        assert_eq!(port, Ok("default".to_string()));
+        assert_eq!(
+            logs,
+            [
+                "Case 1: no match.",
+                "The one case did not match, so the step took Default."
+            ]
+        );
+    }
+
+    #[test]
+    fn switch_takes_default_when_no_case_matches_or_there_are_none() {
+        let none = "This step has no cases, so it took Default.";
+        for cases in [
+            Value::Null,
+            json!(""),
+            json!("  \n"),
+            json!([]),
+            json!(["not a case", 5]),
+        ] {
+            let (port, logs) = switch(json!({ "value": "x", "cases": cases }));
+            assert_eq!(
+                (port, logs),
+                (Ok("default".to_string()), vec![none.to_string()])
+            );
+        }
+        let (port, logs) = switch(json!({ "value": "x" }));
+        assert_eq!(
+            (port, logs),
+            (Ok("default".to_string()), vec![none.to_string()])
+        );
+
+        let cases = json!("[{\"value\": \"a\"}, {\"value\": \"b\"}, {\"value\": \"c\"}]");
+        let (port, logs) = switch(json!({ "value": "x", "cases": cases }));
+        assert_eq!(port, Ok("default".to_string()));
+        assert_eq!(
+            logs.last().map(String::as_str),
+            Some("None of the 3 cases matched, so the step took Default.")
+        );
+    }
+
+    #[test]
+    fn switch_reads_each_case_as_text() {
+        // A stored null is blank, not the text null.
+        let (port, _) = switch(json!({ "value": "", "cases": [{ "id": "blank", "value": null }] }));
+        assert_eq!(port, Ok("blank".to_string()));
+        let (port, _) =
+            switch(json!({ "value": "null", "cases": [{ "id": "blank", "value": null }] }));
+        assert_eq!(port, Ok("default".to_string()));
+        // Numbers, lists and objects as JavaScript writes them.
+        let cases = json!([
+            { "id": "five", "comparison": "==", "value": 5.0 },
+            { "id": "list", "comparison": "==", "value": [1, 2], "compareAs": ["number"] }
+        ]);
+        assert_eq!(
+            switch(json!({ "value": "5", "cases": cases })).0,
+            Ok("five".to_string())
+        );
+        assert_eq!(
+            switch(json!({ "value": "[1,2]", "cases": cases })).0,
+            Ok("list".to_string())
+        );
+    }
+
+    #[test]
+    fn switch_cases_that_are_not_a_list_fail_the_run() {
+        let message = "The cases of this Switch / Case could not be read: they are not a list. Open the step and save its cases again.";
+        for cases in [
+            json!({ "id": "a" }),
+            json!("not json"),
+            json!("{\"id\": \"a\"}"),
+            json!(5),
+            json!(true),
+        ] {
+            let (port, logs) = switch(json!({ "value": "x", "cases": cases }));
+            assert_eq!(port, Err(message.to_string()));
+            assert_eq!(logs, ["Could not read the cases."]);
+        }
+    }
+
+    #[test]
+    fn switch_checks_every_comparison_before_comparing() {
+        let cases = json!([
+            { "comparison": "==", "value": "a" },
+            { "comparison": "is roughly", "value": "b" }
+        ]);
+        let (port, logs) = switch(json!({ "value": "a", "cases": cases }));
+        let message = "Switch / Case cannot compare case 2 with \"is roughly\". Open the step and choose a comparison for it, such as is equal to.";
+        assert_eq!(port, Err(message.to_string()));
+        assert_eq!(logs, ["Could not check the cases.", message]);
+
+        // A long comparison is quoted cut short, at a whole character.
+        let long = format!("{}  {}", "\u{1F600}".repeat(57), "b".repeat(20));
+        let (port, _) = switch(json!({ "value": "a", "cases": [{ "comparison": long }] }));
+        let quoted = format!("{}…", "\u{1F600}".repeat(57));
+        assert_eq!(
+            port,
+            Err(format!("Switch / Case cannot compare case 1 with \"{quoted}\". Open the step and choose a comparison for it, such as is equal to."))
+        );
+    }
+
+    #[test]
+    fn switch_cases_keep_their_ids_unless_unusable() {
+        let raw = json!([
+            { "id": "default" },
+            { "id": "in" },
+            { "id": "bad id" },
+            { "id": "x".repeat(65) },
+            { "id": "case-1" },
+            { "id": "case-1" },
+            { "id": 7 },
+            "not an object",
+            { "id": "x".repeat(64) },
+            {}
+        ]);
+        let ids: Vec<String> = parse_switch_cases(Some(&raw))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|case| case.id)
+            .collect();
+        let long = "x".repeat(64);
+        assert_eq!(
+            ids,
+            [
+                "case-2",
+                "case-3",
+                "case-4",
+                "case-5",
+                "case-1",
+                "case-6",
+                "case-7",
+                long.as_str(),
+                "case-8"
+            ]
+        );
+    }
+
+    #[test]
+    fn short_text_is_left_alone() {
+        assert_eq!(shorten("abc", 3), "abc");
+        assert_eq!(shorten("abcd", 3), "ab…");
+        assert_eq!(list_case_numbers(1), "Case 1");
     }
 }

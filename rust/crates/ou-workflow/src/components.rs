@@ -765,7 +765,7 @@ impl ComponentRegistry {
 
             // --- 8 Control Flow & Orchestration ---
             "if-else" => crate::condition::run_if_else(args, ctx.logs),
-            "switch" => execute_switch(args, ctx),
+            "switch" => crate::condition::run_switch(args, ctx.logs),
             "for-each" => execute_for_each(args, ctx),
             "sleep" => execute_sleep(args, ctx),
             "request-approval" => execute_request_approval(args, ctx).await,
@@ -1510,64 +1510,6 @@ fn is_empty_condition_value(val: Option<&Value>) -> bool {
         Some(Value::Object(m)) => m.is_empty(),
         _ => false,
     }
-}
-
-fn execute_switch(
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    let raw_cases = args.get("cases");
-    let cases_arr: Vec<Value> = match raw_cases {
-        Some(Value::Array(arr)) => arr.clone(),
-        Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s).map_err(|_| {
-            WorkflowError::BadData("Switch cases must be a valid JSON array.".to_string())
-        })?,
-        _ => {
-            return Err(WorkflowError::BadData(
-                "Switch cases must be a list.".to_string(),
-            ));
-        }
-    };
-
-    let value_to_check = args.get("value-to-check").or_else(|| args.get("input-1"));
-    for (idx, case) in cases_arr.iter().enumerate() {
-        let Some(case_obj) = case.as_object() else {
-            continue;
-        };
-        let matched = crate::condition::evaluate_condition(
-            value_to_check,
-            case_obj
-                .get("comparison")
-                .or_else(|| case_obj.get("operator")),
-            case_obj.get("value"),
-            case_obj.get("compareAs"),
-            case_obj.get("compareAs"),
-        )?;
-        if matched {
-            let port_id = case_obj
-                .get("id")
-                .and_then(Value::as_str)
-                .map(String::from)
-                .unwrap_or_else(|| format!("case-{idx}"));
-            let reason = format!("Matched switch case {port_id}");
-            ctx.logs.push(reason.clone());
-            return Ok(ComponentRunOutcome {
-                return_values: json!({}),
-                execute_port: port_id,
-                execute_port_reason: Some(reason),
-                suspend_for_ms: None,
-                reenter_current_component_on_resume: false,
-            });
-        }
-    }
-
-    Ok(ComponentRunOutcome {
-        return_values: json!({}),
-        execute_port: "default".to_string(),
-        execute_port_reason: Some("No switch case matched; taking default port.".to_string()),
-        suspend_for_ms: None,
-        reenter_current_component_on_resume: false,
-    })
 }
 
 // ============================================================================

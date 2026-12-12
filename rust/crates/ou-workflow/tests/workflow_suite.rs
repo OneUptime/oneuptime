@@ -1306,7 +1306,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
                 "switch",
                 false,
                 json!({
-                    "value-to-check": "prod",
+                    "value": "prod",
                     "cases": [{ "id": "c-prod", "comparison": "==", "value": "prod" }]
                 }),
             ),

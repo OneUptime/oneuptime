@@ -227,6 +227,11 @@ fn write_json(value: &Value, out: &mut String) {
     }
 }
 
+/// UTF-16 code units: what JavaScript's `length` counts.
+pub(crate) fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +332,6 @@ mod tests {
             r#"{"a":"q\"\n","b":[1,2.5,null,true]}"#
         );
         assert_eq!(json_stringify(&json!([])), "[]");
+        assert_eq!(utf16_len("a\u{1F600}"), 3);
     }
 }
