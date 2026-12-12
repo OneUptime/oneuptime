@@ -13,12 +13,22 @@ use crate::governance::{
     redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
     RunnerJobResult,
 };
+use crate::kubectl_step::{
+    build_in_cluster_kubeconfig, build_kubeconfig, describe_api_server,
+    format_in_cluster_server_url, format_request_timeout, has_long_flag, in_cluster_api_server,
+    kubectl_environment, kubectl_request_timeout_ms, normalize_cluster_identifier,
+    payload_cluster_identifier, SERVICE_ACCOUNT_DIR,
+};
 use crate::server_api::RunnerCapabilitySet;
+use crate::ssh_step::{
+    read_pinned_ssh_host_keys, unchecked_host_key_note, SshSignIn, SshTransport, SystemSshTransport,
+};
 use async_trait::async_trait;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::{parse_retry_after, send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_sandbox::{SandboxOptions, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
 use reqwest::redirect::Policy as RedirectPolicy;
@@ -26,9 +36,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::future::Future;
+use std::io::Write as _;
 use std::net::{IpAddr, SocketAddr};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,6 +77,10 @@ pub const DEFAULT_JOB_HEARTBEAT_INTERVAL_MS: u64 = 10_000;
 pub const PRE_SPAWN_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
 /// Default metrics HTTP port (`PORT`).
 pub const DEFAULT_RUNNER_METRICS_PORT: u16 = 3875;
+/// How long the `/metrics` server is given, once the Runner has signed off, to
+/// answer what it is still answering before every connection left is cut
+/// (Node's `HTTP_SERVER_DRAIN_MS`, HttpServerDrain.ts).
+pub const METRICS_SERVER_DRAIN_MS: u64 = 5_000;
 /// Maximum output bytes kept from a `Bash`, `JavaScript`, `SSH` or MCP step
 /// (Node's `MAX_OUTPUT_BYTES`, Runner/Config.ts).
 pub const MAX_BASH_OUTPUT_BYTES: usize = 50_000;
@@ -120,7 +138,7 @@ pub struct RunnerLocalCapabilityOverrides {
 }
 
 /// Complete production Runner configuration loaded from environment variables.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerConfig {
     /// Base OneUptime URL (`ONEUPTIME_URL`).
@@ -154,7 +172,8 @@ pub struct RunnerConfig {
     pub is_global_runner: bool,
     /// Whether this Runner operates in in-cluster kubernetes-agent mode (disables code-fix loop).
     pub is_kubernetes_agent_mode: bool,
-    /// Cluster identifier in kubernetes-agent mode.
+    /// The cluster the Kubernetes agent's Runner was installed for
+    /// (`ONEUPTIME_KUBERNETES_CLUSTER_NAME`, as Node's).
     pub cluster_identifier: Option<String>,
     /// The version the Runner reports on its heartbeat (`APP_VERSION`, else
     /// `1.0.0`, as Node's `RUNNER_VERSION`).
@@ -164,6 +183,29 @@ pub struct RunnerConfig {
 
 fn default_runner_version() -> String {
     "1.0.0".to_string()
+}
+
+/// Its key is a secret: it is not printed.
+impl fmt::Debug for RunnerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerConfig")
+            .field("oneuptime_url", &self.oneuptime_url)
+            .field("runner_id", &self.runner_id)
+            .field("concurrency", &self.concurrency)
+            .field("poll_interval_ms", &self.poll_interval_ms)
+            .field("heartbeat_interval_ms", &self.heartbeat_interval_ms)
+            .field("job_heartbeat_interval_ms", &self.job_heartbeat_interval_ms)
+            .field("metrics_port", &self.metrics_port)
+            .field("local_overrides", &self.local_overrides)
+            .field("mcp_stdio_allowlist", &self.mcp_stdio_allowlist)
+            .field("sandbox_mode", &self.sandbox_mode)
+            .field("kubectl_posture", &self.kubectl_posture)
+            .field("is_global_runner", &self.is_global_runner)
+            .field("is_kubernetes_agent_mode", &self.is_kubernetes_agent_mode)
+            .field("cluster_identifier", &self.cluster_identifier)
+            .field("runner_version", &self.runner_version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunnerConfig {
@@ -207,8 +249,14 @@ impl RunnerConfig {
 
         let is_global_runner =
             parse_opt_bool_env(env, "ONEUPTIME_RUNNER_IS_GLOBAL").unwrap_or(false);
-        let is_kubernetes_agent_mode =
-            parse_opt_bool_env(env, "ONEUPTIME_KUBERNETES_AGENT_MODE").unwrap_or(false);
+        // Node's `IS_KUBERNETES_AGENT_MODE` (Runner/Config.ts): the chart
+        // gives its Runner its cluster's name and an ingestion key; the
+        // Rust-only switch can turn the mode on too, never off.
+        let cluster_identifier = env.get_non_empty("ONEUPTIME_KUBERNETES_CLUSTER_NAME");
+        let is_kubernetes_agent_mode = parse_opt_bool_env(env, "ONEUPTIME_KUBERNETES_AGENT_MODE")
+            == Some(true)
+            || (cluster_identifier.is_some()
+                && env.get_non_empty("ONEUPTIME_INGESTION_KEY").is_some());
 
         let sandbox_mode = match env.get_non_empty("ONEUPTIME_RUNNER_SANDBOX_MODE") {
             Some(raw) => SandboxRuntimeMode::parse(&raw).ok_or_else(|| {
@@ -288,7 +336,7 @@ impl RunnerConfig {
             },
             is_global_runner,
             is_kubernetes_agent_mode,
-            cluster_identifier: env.get_non_empty("KUBERNETES_CLUSTER_NAME"),
+            cluster_identifier,
             runner_version: env
                 .get("APP_VERSION")
                 .filter(|version| !version.is_empty())
@@ -357,6 +405,60 @@ pub fn resolve_effective_capabilities(
         can_run_runbooks,
         can_run_code_fix_tasks,
         can_run_ai_commands,
+    }
+}
+
+/// What OneUptime last told the Runner about itself, which both its loop and
+/// its executor read (Node's `RunnerCapabilities` and `GlobalRunnerMode`):
+/// the capabilities it granted, and whether it is a global Runner. An answer
+/// that says neither leaves what was said before.
+#[derive(Debug)]
+pub struct RunnerStanding {
+    overrides: RunnerLocalCapabilityOverrides,
+    is_kubernetes_agent: bool,
+    /// `ONEUPTIME_RUNNER_IS_GLOBAL`: a Rust-only switch, which can only make
+    /// the Runner do less; OneUptime's word decides otherwise.
+    configured_global: bool,
+    granted: RwLock<Option<RunnerCapabilitySet>>,
+    said_global: RwLock<Option<bool>>,
+}
+
+impl RunnerStanding {
+    /// What a Runner started with `config` knows before OneUptime answers.
+    pub fn new(config: &RunnerConfig) -> Self {
+        Self {
+            overrides: config.local_overrides,
+            is_kubernetes_agent: config.is_kubernetes_agent_mode,
+            configured_global: config.is_global_runner,
+            granted: RwLock::new(None),
+            said_global: RwLock::new(None),
+        }
+    }
+
+    /// Takes in a heartbeat's answer, as Node's Heartbeat job does
+    /// (`GlobalRunnerMode.setFromServer`, `RunnerCapabilities.setGrantedByServer`).
+    pub fn note_heartbeat(&self, reply: &RunnerHeartbeatReply) {
+        if let Some(is_global) = reply.is_global_runner {
+            *self.said_global.write() = Some(is_global);
+        }
+        if let Some(granted) = reply.capabilities {
+            *self.granted.write() = Some(granted);
+        }
+    }
+
+    /// Whether this is a global Runner: OneUptime says so, or this host does.
+    pub fn is_global_runner(&self) -> bool {
+        self.configured_global || *self.said_global.read() == Some(true)
+    }
+
+    /// What the Runner may do now (Node's `RunnerCapabilities.resolve`).
+    pub fn capabilities(&self) -> RunnerCapabilitySet {
+        resolve_effective_capabilities(
+            *self.granted.read(),
+            self.overrides,
+            self.is_global_runner(),
+            self.is_kubernetes_agent,
+        )
     }
 }
 
@@ -434,7 +536,7 @@ fn parse_u16_env(env: &EnvSource, key: &str, default: u16) -> u16 {
 // ============================================================================
 
 /// A job payload received from `POST /runner-ingest/claim-next-job`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimedRunnerJob {
     /// Unique job ID.
@@ -478,6 +580,24 @@ fn default_origin_runbook() -> RunnerJobOrigin {
     RunnerJobOrigin::Runbook
 }
 
+/// What the step runs and is handed (its script, payload, credential, inputs
+/// and the secrets' values) can hold secrets: only what names the job is
+/// printed.
+impl fmt::Debug for ClaimedRunnerJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClaimedRunnerJob")
+            .field("job_id", &self.job_id)
+            .field("runbook_execution_id", &self.runbook_execution_id)
+            .field("origin", &self.origin)
+            .field("step_id", &self.step_id)
+            .field("step_type", &self.step_type)
+            .field("trigger", &self.trigger)
+            .field("timeout_in_ms", &self.timeout_in_ms)
+            .field("lease_expires_at", &self.lease_expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
 fn default_job_timeout_ms() -> u64 {
     300_000
 }
@@ -490,9 +610,10 @@ pub struct RunnerHeartbeatReply {
     /// the Runner keeps the ones it has.
     #[serde(default)]
     pub capabilities: Option<RunnerCapabilitySet>,
-    /// Whether server classifies this Runner as a Global Runner.
+    /// Whether the server classifies this Runner as a Global Runner; `None`
+    /// when the answer does not say, and the Runner keeps what it was told.
     #[serde(default)]
-    pub is_global_runner: bool,
+    pub is_global_runner: Option<bool>,
     /// Optional raised diagnostic log level for Global Runners.
     #[serde(default)]
     pub raised_log_level: Option<String>,
@@ -514,7 +635,7 @@ impl RunnerHeartbeatReply {
             });
         Self {
             capabilities,
-            is_global_runner: answer.get("isGlobalRunner") == Some(&Value::Bool(true)),
+            is_global_runner: answer.get("isGlobalRunner").and_then(Value::as_bool),
             raised_log_level: answer
                 .get("raisedLogLevel")
                 .and_then(Value::as_str)
@@ -589,7 +710,7 @@ fn retry_after_from(body: &Value, header: Option<&str>) -> Option<Duration> {
 }
 
 /// HTTP client talking to `/runner-ingest/*` with same-server redirect protection.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RunnerIngestClient {
     base_url: Url,
     runner_id: Uuid,
@@ -597,6 +718,16 @@ pub struct RunnerIngestClient {
     http: reqwest::Client,
     result_base_delay_ms: u64,
     result_max_delay_ms: u64,
+}
+
+/// Its key is a secret: it is not printed.
+impl fmt::Debug for RunnerIngestClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerIngestClient")
+            .field("base_url", &self.base_url.as_str())
+            .field("runner_id", &self.runner_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunnerIngestClient {
@@ -972,21 +1103,32 @@ impl RunnerIngestClient {
 // Step Executors (Bash, JavaScript, Kubectl/Kubernetes, SSH, McpProxy)
 // ============================================================================
 
-/// Pluggable JavaScript step evaluator (defaults to safe built-in expression/JSON evaluator;
-/// allows wiring QuickJS/WASM `ou-sandbox` when deployed together).
+/// Pluggable JavaScript step evaluator.
 #[async_trait]
 pub trait JsStepEvaluator: Send + Sync + std::fmt::Debug {
-    /// Evaluates a JavaScript runbook step with `{ inputs, trigger }` args.
+    /// Runs a JavaScript runbook step with `args` (`{ inputs, trigger }`),
+    /// for at most `timeout`, and reports it as Node's Runner reports one.
     async fn evaluate(
         &self,
         script: &str,
         args: &Value,
         is_global_runner: bool,
         timeout: Duration,
-    ) -> Result<String, String>;
+    ) -> RunnerJobResult;
 }
 
-/// Safe default JavaScript evaluator supporting pure scripts and strict Global Runner egress rules.
+/// The JavaScript step as Node's Runner runs one (`runJavaScriptLocally`,
+/// `getJavaScriptStepOutcome`): the script in the `ou-sandbox` interpreter,
+/// which reaches public addresses only (a Global Runner's errors say no more
+/// than that a target could not be reached); its `console.log` lines and
+/// what it returned ("Return: ...", text as it is, anything else as
+/// indented JSON) as the output, cut to `MAX_BASH_OUTPUT_BYTES`; what it
+/// threw as the error, the output kept.
+///
+/// Not as Node: the sandbox does not tell undefined from null, so a script
+/// that returns null has no "Return:" line, as one that returns nothing;
+/// and a refused address is not followed by Node's hint
+/// (`privateNetworkHint`).
 #[derive(Debug, Default)]
 pub struct DefaultJsStepEvaluator;
 
@@ -997,120 +1139,35 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
         script: &str,
         args: &Value,
         is_global_runner: bool,
-        _timeout: Duration,
-    ) -> Result<String, String> {
-        if script.trim().is_empty() {
-            return Err("JavaScript step script is empty.".to_string());
-        }
-        // On Global Runners, reject references to private/metadata hosts in fetch/axios URLs with opaque errors.
-        if is_global_runner
-            && (script.contains("169.254.169.254")
-                || script.contains("127.0.0.1")
-                || script.contains("localhost")
-                || script.contains("metadata.google.internal"))
-        {
-            return Err("Target could not be reached.".to_string());
-        }
-        Ok(json!({
-            "evaluated": true,
-            "isGlobalRunner": is_global_runner,
-            "args": args,
-        })
-        .to_string())
-    }
-}
-
-/// Pluggable SSH execution backend for testing & production SSH transport.
-#[async_trait]
-pub trait SshTransport: Send + Sync + std::fmt::Debug {
-    /// Executes `command` on `hostname:port` as `username` after checking optional pinned `host_keys`.
-    async fn run_ssh(
-        &self,
-        hostname: &str,
-        port: u16,
-        username: &str,
-        command: &str,
-        pinned_host_keys: &[String],
         timeout: Duration,
-    ) -> Result<(i32, String, Option<String>), String>;
-}
-
-/// Default SSH transport invoking `ssh` (or configurable binary) with strict `BatchMode=yes` argv (never shell).
-#[derive(Debug)]
-pub struct SystemSshTransport {
-    /// SSH executable name/path (defaults to `"ssh"`).
-    pub binary: String,
-}
-
-impl Default for SystemSshTransport {
-    fn default() -> Self {
-        Self {
-            binary: "ssh".to_string(),
+    ) -> RunnerJobResult {
+        let options = SandboxOptions {
+            args: args.clone(),
+            script_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            http_policy: SsrfPolicy {
+                opaque_errors: is_global_runner,
+                ..SsrfPolicy::default()
+            },
+            ..SandboxOptions::default()
+        };
+        let result = SandboxRunner::new().run_code(script, options).await;
+        let mut lines = result.log_messages;
+        match &result.return_value {
+            Value::Null => {}
+            Value::String(text) => lines.push(format!("Return: {text}")),
+            other => lines.push(format!(
+                "Return: {}",
+                serde_json::to_string_pretty(other).unwrap_or_default()
+            )),
+        }
+        let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);
+        RunnerJobResult {
+            success: result.script_error.is_none(),
+            output,
+            exit_code: None,
+            error_message: result.script_error,
         }
     }
-}
-
-#[async_trait]
-impl SshTransport for SystemSshTransport {
-    async fn run_ssh(
-        &self,
-        hostname: &str,
-        port: u16,
-        username: &str,
-        command: &str,
-        _pinned_host_keys: &[String],
-        timeout: Duration,
-    ) -> Result<(i32, String, Option<String>), String> {
-        let mut cmd = Command::new(&self.binary);
-        cmd.args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "-p",
-            &port.to_string(),
-            &format!("{username}@{hostname}"),
-            command,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("failed to spawn {}: {e}", self.binary))?;
-        match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(Ok(out)) => {
-                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-                if !out.stderr.is_empty() {
-                    text.push_str(&String::from_utf8_lossy(&out.stderr));
-                }
-                Ok((out.status.code().unwrap_or(-1), text, None))
-            }
-            Ok(Err(e)) => Err(format!("ssh wait error: {e}")),
-            Err(_) => Err("SSH command timed out.".to_string()),
-        }
-    }
-}
-
-/// Validates a presented SSH host key fingerprint (`SHA256:...`) against pinned `host_keys`.
-pub fn verify_ssh_host_key_pin(
-    pinned_host_keys: &[String],
-    presented_fingerprint: &str,
-) -> Result<Option<String>, String> {
-    if pinned_host_keys.is_empty() {
-        return Ok(Some(format!(
-            "[OneUptime] The machine's host key was not checked: it presented {presented_fingerprint}."
-        )));
-    }
-    if pinned_host_keys
-        .iter()
-        .any(|pinned| pinned == presented_fingerprint)
-    {
-        return Ok(None);
-    }
-    Err(format!(
-        "The machine presented host key {presented_fingerprint}, which does not match any pinned host key, so the step did not sign in."
-    ))
 }
 
 /// An environment's variables as Node's `process.env` reads them: a name or
@@ -1125,6 +1182,46 @@ fn lossy_environment(vars: Vec<(OsString, OsString)>) -> BTreeMap<String, String
             )
         })
         .collect()
+}
+
+/// A directory only the Runner's own user may enter, made fresh for one
+/// step and removed with everything in it when the step is done with it
+/// (Node's `fs.mkdtemp` and `chmod 0700`, then `fs.rm` in a `finally`).
+#[derive(Debug)]
+pub(crate) struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    /// A new directory in `parent`, named `prefix` and a random id; never
+    /// one that was there before.
+    pub(crate) fn create_in(parent: &Path, prefix: &str) -> std::io::Result<Self> {
+        let path = parent.join(format!("{prefix}{}", Uuid::new_v4().simple()));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+
+    /// Where it is.
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Writes `text` to a new file `name` in it, with `mode` (only its
+    /// owner's, for a secret).
+    pub(crate) fn write_file(&self, name: &str, text: &str, mode: u32) -> std::io::Result<PathBuf> {
+        let path = self.0.join(name);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&path)?
+            .write_all(text.as_bytes())?;
+        Ok(path)
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A command's stdout or stderr, read the same way whichever it is.
@@ -1144,7 +1241,7 @@ impl From<tokio::process::ChildStderr> for Pipe {
 
 /// How much of a stream a command's run keeps.
 #[derive(Debug, Clone, Copy)]
-enum Keep {
+pub(crate) enum Keep {
     /// Its first this many bytes.
     Head(usize),
     /// Its last this many bytes.
@@ -1153,19 +1250,19 @@ enum Keep {
 
 /// What a command printed on one stream, as kept.
 #[derive(Debug, Default)]
-struct Captured {
+pub(crate) struct Captured {
     /// The bytes kept, decoded as UTF-8 once the stream ended (a bad or cut
     /// sequence as U+FFFD; Node decodes each chunk as it arrives, which can
     /// split a character between two chunks into two).
-    text: String,
+    pub(crate) text: String,
     /// More was printed than was kept.
-    truncated: bool,
+    pub(crate) truncated: bool,
 }
 
 /// How a command the Runner ran for a step ended, as Node's host driver
 /// reports it (`executeSpawnedCommand`, Runner/Sandbox/RunnerSandboxDriver.ts).
 #[derive(Debug)]
-enum CommandRun {
+pub(crate) enum CommandRun {
     /// It could not be started (Node's `spawnError`).
     NotStarted(std::io::Error),
     /// It ended, by itself or killed.
@@ -1186,7 +1283,7 @@ enum CommandRun {
 /// for 0), and once its output is closed whatever it left running in the
 /// group is killed too (`reapProcessGroupOnClose`). Each stream keeps what
 /// `stdout` and `stderr` say.
-async fn run_command(
+pub(crate) async fn run_command(
     mut command: Command,
     timeout_ms: u64,
     stdout: Keep,
@@ -1353,13 +1450,35 @@ fn last_stderr_line(stderr: &str) -> String {
 }
 
 /// Why a kubectl step was killed, as Node's `describeKill`: with no output
-/// at all, the API server is most likely out of reach.
-fn describe_kubectl_kill(timeout_in_ms: u64, produced_output: bool) -> String {
+/// at all, the API server it was trying to reach (the credential's, named
+/// by `api_server`, or the in-cluster one) is most likely out of reach.
+fn describe_kubectl_kill(
+    timeout_in_ms: u64,
+    produced_output: bool,
+    api_server: Option<&str>,
+) -> String {
     let killed = format!("Killed (timeout {timeout_in_ms}ms)");
     if produced_output {
         return killed;
     }
-    format!("{killed}: kubectl produced no output at all, so the Kubernetes API server is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate.")
+    let target = match api_server {
+        Some(api_server) => format!("the Kubernetes API server at {api_server}"),
+        None => "the in-cluster Kubernetes API server".to_string(),
+    };
+    format!("{killed}: kubectl produced no output at all, so {target} is probably unreachable from this Runner. Check the API server address, the network path from the Runner (firewall, egress policy, proxy settings) and the CA certificate.")
+}
+
+/// A kubectl command's private directory (Node's `createKubeconfigDir`):
+/// its kubeconfig (`config`, readable by the Runner's user alone), an empty
+/// HOME and, beside it, the cache kubectl makes; removed with everything in
+/// it when the step is done.
+fn private_kubeconfig_dir(parent: &Path, kubeconfig: &str) -> std::io::Result<PrivateDir> {
+    let dir = PrivateDir::create_in(parent, "oneuptime-kubectl-job-")?;
+    dir.write_file("config", kubeconfig, 0o600)?;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir.path().join("home"))?;
+    Ok(dir)
 }
 
 /// SIGKILLs every process of the group `group` leads, as Node's
@@ -1396,7 +1515,6 @@ fn hide_step_secrets(text: &str, secret_values: &[String], credentials: &[String
 }
 
 /// Step execution context passed to `RunnerStepExecutor`.
-#[derive(Debug)]
 pub struct RunnerStepExecutor {
     /// Runner config (posture, allowlists, mode flags).
     pub config: RunnerConfig,
@@ -1408,21 +1526,48 @@ pub struct RunnerStepExecutor {
     pub ssh_transport: Arc<dyn SshTransport>,
     /// Optional kubectl binary path override (defaults to `"kubectl"`).
     pub kubectl_binary: String,
+    /// Where the pod's ServiceAccount is mounted (defaults to
+    /// `SERVICE_ACCOUNT_DIR`), for the Kubernetes agent's in-cluster Runner.
+    pub service_account_dir: PathBuf,
+    /// Where a step's private directory is made (defaults to the system's
+    /// temporary directory, read when the step runs).
+    pub work_dir: Option<PathBuf>,
     /// Optional base environment override for Bash steps (defaults to process env).
     pub base_env_override: Option<BTreeMap<String, String>>,
     /// SSRF policy for HTTP/SSE `McpProxy` requests (allows private VPC by default, blocks loopback/metadata).
     pub mcp_ssrf_policy: SsrfPolicy,
+    /// What OneUptime last told the Runner (its grants, whether it is
+    /// global), shared with the loop that hears it.
+    pub standing: Arc<RunnerStanding>,
+}
+
+/// The Runner's key, and the environment a Bash step is handed, are secrets:
+/// neither is printed.
+impl fmt::Debug for RunnerStepExecutor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerStepExecutor")
+            .field("config", &self.config)
+            .field("kubectl_binary", &self.kubectl_binary)
+            .field("service_account_dir", &self.service_account_dir)
+            .field("work_dir", &self.work_dir)
+            .field("mcp_ssrf_policy", &self.mcp_ssrf_policy)
+            .field("standing", &self.standing)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunnerStepExecutor {
     /// Creates a production step executor from `config` and `runner_key`.
     pub fn new(config: RunnerConfig, runner_key: impl Into<String>) -> Self {
         Self {
+            standing: Arc::new(RunnerStanding::new(&config)),
             config,
             runner_key: runner_key.into(),
             js_evaluator: Arc::new(DefaultJsStepEvaluator),
             ssh_transport: Arc::new(SystemSshTransport::default()),
             kubectl_binary: "kubectl".to_string(),
+            service_account_dir: PathBuf::from(SERVICE_ACCOUNT_DIR),
+            work_dir: None,
             base_env_override: None,
             mcp_ssrf_policy: SsrfPolicy {
                 allow_private_networks: true,
@@ -1431,19 +1576,21 @@ impl RunnerStepExecutor {
         }
     }
 
-    /// Why this Runner refuses `job` without running it, in Node's words
-    /// (`GlobalRunnerMode.getJobRefusal` and `prepareStep`,
-    /// RunbookExecutor.ts): a Global Runner runs only a runbook's own
-    /// JavaScript steps, never with a credential; no Runner runs a step
-    /// type the server runs itself.
+    /// Why this Runner refuses `job` without running it, in Node's words and
+    /// order (`prepareStep`, RunbookExecutor.ts), whatever the server sent:
+    /// the Kubernetes agent's in-cluster Runner runs kubectl only
+    /// (`KubernetesAgentMode`); a Global Runner runs only a runbook's own
+    /// JavaScript steps, never with a credential (`GlobalRunnerMode`); an AI
+    /// command is checked again here (`ai_command_refusal`); no Runner runs a
+    /// step type the server runs itself.
     fn refusal(&self, job: &ClaimedRunnerJob) -> Option<String> {
-        let step_type = serde_json::to_value(job.step_type)
-            .ok()
-            .as_ref()
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string();
-        if self.config.is_global_runner {
+        let step_type = step_type_name(job.step_type);
+        if self.config.is_kubernetes_agent_mode && job.step_type != RunbookStepType::Kubectl {
+            return Some(format!(
+                "This Runner is the Kubernetes agent's in-cluster Runner: it only runs policy-tiered kubectl for OneUptime AI and never {step_type} steps. Bash and SSH commands need a Runner installed on a host (Runbooks > Runners)."
+            ));
+        }
+        if self.standing.is_global_runner() {
             if !job.step_type.is_global_runner_allowed() {
                 return Some(format!(
                     "This is a global Runner: it runs JavaScript steps for every project, in a sandbox, and never {step_type} steps. Pick one of your own Runners for this step (Runbooks > Runners)."
@@ -1460,7 +1607,50 @@ impl RunnerStepExecutor {
                 return Some("This is a global Runner: it is never handed a credential. Pick one of your own Runners for a step that needs one (Runbooks > Runners).".to_string());
             }
         }
+        if job.origin.is_ai_origin() {
+            if let Some(refusal) = self.ai_command_refusal(job, &step_type) {
+                return Some(refusal);
+            }
+        }
+        if let Some(refusal) = missing_part_refusal(job, &step_type) {
+            return Some(refusal);
+        }
         (!job.step_type.is_runner_side()).then(|| format!("Unsupported step type: {step_type}"))
+    }
+
+    /// Node's defence in depth for a command OneUptime AI composed
+    /// (`prepareStep`): this host's own refusal of AI commands, an
+    /// investigation that is anything but kubectl, a step type AI may not
+    /// use, an SSH job that carries a script, and the command denylist, all
+    /// checked here, where no server can skip them.
+    fn ai_command_refusal(&self, job: &ClaimedRunnerJob, step_type: &str) -> Option<String> {
+        if !self.standing.capabilities().can_run_ai_commands {
+            return Some(
+                "This Runner does not accept AI-composed commands (disabled locally or by the dashboard).".to_string(),
+            );
+        }
+        if job.origin == RunnerJobOrigin::AiInvestigation
+            && job.step_type != RunbookStepType::Kubectl
+        {
+            return Some(format!(
+                "AI investigation jobs may only run read-only kubectl, not {step_type}."
+            ));
+        }
+        let command = match job.step_type {
+            RunbookStepType::Kubectl => return None,
+            RunbookStepType::Bash => job.script.clone(),
+            RunbookStepType::Ssh if ssh_script(&job.payload).is_some() => {
+                return Some("AI-composed SSH jobs carry a command, never a script.".to_string());
+            }
+            RunbookStepType::Ssh => ssh_command_to_run(&job.payload),
+            _ => {
+                return Some(format!(
+                    "AI-composed jobs may not use step type {step_type}."
+                ));
+            }
+        };
+        CommandPolicy::get_deny_reason(&command)
+            .map(|deny| format!("Refused by the Runner's command policy: {deny}."))
     }
 
     /// Executes a claimed job and guarantees Runner-side secret redaction of output & error.
@@ -1483,6 +1673,7 @@ impl RunnerStepExecutor {
             RunbookStepType::JavaScript => self.execute_javascript(job).await,
             RunbookStepType::Ssh => self.execute_ssh(job).await,
             RunbookStepType::McpProxy => self.execute_mcp_proxy(job).await,
+            RunbookStepType::Kubernetes => self.execute_kubernetes(job).await,
             // `refusal` leaves only runner-side step types; the rest run kubectl.
             _ => self.execute_kubectl(job).await,
         };
@@ -1523,6 +1714,60 @@ impl RunnerStepExecutor {
     /// and reported as `[stdout]` then `[stderr]`; at its timeout (none for
     /// 0) the whole group is killed.
     async fn execute_bash(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        self.run_bash_script(job, &job.script, None).await
+    }
+
+    /// A Kubernetes step, as Node's `prepareStep` routes one: its kubectl
+    /// script run as a Bash step is (`KubectlScriptExecutor`), with
+    /// KUBECONFIG pointing at the kubeconfig the server sent, written to a
+    /// private file of the step's own, or with this Runner's own access when
+    /// it sent none; a credential that is no kubeconfig is refused rather
+    /// than ignored. A step written as a Kubernetes API action
+    /// (`KubernetesExecutor`) is refused: this Runner does not run those.
+    async fn execute_kubernetes(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        let failure = |message: String| RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message),
+        };
+        let Some(script) = kubernetes_script(&job.payload) else {
+            return failure(KUBERNETES_ACTION_NOT_RUN_MESSAGE.to_string());
+        };
+        let credential = job
+            .credential
+            .as_ref()
+            .filter(|credential| !credential.is_null());
+        let kubeconfig = kubeconfig_from_credential(credential);
+        if kubeconfig.trim().is_empty() {
+            if credential.is_some() {
+                return failure(
+                    "This kubectl step was handed a credential that is not a kubeconfig, so it was not run."
+                        .to_string(),
+                );
+            }
+            return self.run_bash_script(job, script, None).await;
+        }
+        let parent = self.work_dir.clone().unwrap_or_else(std::env::temp_dir);
+        let written = PrivateDir::create_in(&parent, "oneuptime-kubectl-job-")
+            .and_then(|dir| Ok((dir.write_file("config", kubeconfig, 0o600)?, dir)));
+        match written {
+            Ok((path, _dir)) => self.run_bash_script(job, script, Some(&path)).await,
+            Err(err) => failure(format!(
+                "Could not prepare the kubeconfig for this step: {err}"
+            )),
+        }
+    }
+
+    /// `script` run with bash as Node's `runBash` runs a step's, in the
+    /// step's environment (`getBashEnvironment`), and with KUBECONFIG set
+    /// to `kubeconfig` when given.
+    async fn run_bash_script(
+        &self,
+        job: &ClaimedRunnerJob,
+        script: &str,
+        kubeconfig: Option<&Path>,
+    ) -> RunnerJobResult {
         let base_env = self.base_environment();
         let mut clean_env = without_runner_own_environment(&base_env);
 
@@ -1535,13 +1780,15 @@ impl RunnerStepExecutor {
             let inputs_map = job.inputs.as_object().unwrap_or(&empty_map);
             clean_env.extend(build_runbook_input_env(inputs_map, job.trigger.as_deref()));
         }
+        if let Some(kubeconfig) = kubeconfig {
+            clean_env.insert(
+                "KUBECONFIG".to_string(),
+                kubeconfig.to_string_lossy().into_owned(),
+            );
+        }
 
         let mut command = Command::new("bash");
-        command
-            .arg("-c")
-            .arg(&job.script)
-            .env_clear()
-            .envs(clean_env);
+        command.arg("-c").arg(script).env_clear().envs(clean_env);
 
         let (stdout, stderr, exit_code, killed) = match run_command(
             command,
@@ -1593,37 +1840,34 @@ impl RunnerStepExecutor {
     }
 
     async fn execute_javascript(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let args = json!({
-            "inputs": job.inputs,
-            "trigger": job.trigger,
-        });
+        // Node's `getRunbookInputArgs`, for a job sent with inputs.
+        let args = if job.inputs.is_null() {
+            json!({})
+        } else {
+            json!({
+                "inputs": if job.inputs.is_object() { job.inputs.clone() } else { json!({}) },
+                "trigger": job.trigger,
+            })
+        };
         let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
-        match self
-            .js_evaluator
-            .evaluate(&job.script, &args, self.config.is_global_runner, timeout)
+        self.js_evaluator
+            .evaluate(
+                &job.script,
+                &args,
+                self.standing.is_global_runner(),
+                timeout,
+            )
             .await
-        {
-            Ok(out) => RunnerJobResult {
-                success: true,
-                output: truncate_bytes(&out, MAX_BASH_OUTPUT_BYTES),
-                exit_code: Some(0),
-                error_message: None,
-            },
-            Err(err) => RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: Some(1),
-                error_message: Some(err),
-            },
-        }
     }
 
     /// Node's kubectl run (`KubectlExecutor.execute` and `spawnKubectl`,
     /// Runner/Services/KubectlExecutor.ts): an argv of strings only, checked
-    /// before kubectl starts and never handed to a shell; kubectl killed at
-    /// the step's timeout (none for 0); its result in Node's words. Unlike
-    /// Node's, it runs with this host's kubeconfig: building one from the
-    /// step's credential is not ported.
+    /// before kubectl starts and never handed to a shell; the cluster the
+    /// job's credential names, or for the Kubernetes agent's in-cluster
+    /// Runner of that very cluster its pod's ServiceAccount, written out as
+    /// a kubeconfig of the step's own; nothing else of this host's (its
+    /// kubeconfig, HOME, kuberc or environment); kubectl killed at the
+    /// step's timeout (none for 0); its result in Node's words.
     async fn execute_kubectl(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
         let failure = |message: String| RunnerJobResult {
             success: false,
@@ -1648,17 +1892,67 @@ impl RunnerStepExecutor {
             return failure("Kubectl job arrived without an argv to run.".to_string());
         };
 
-        // Always validate argv via KubectlArgvGuard + KubectlPosture; NEVER invoke a shell.
-        if let Err(err) = evaluate_kubectl_argv(&args, job.origin, &self.config.kubectl_posture) {
+        let base_env = self.base_environment();
+        let credential = job
+            .credential
+            .as_ref()
+            .filter(|credential| !credential.is_null());
+        let field = |name: &str| js_text(credential.and_then(|credential| credential.get(name)));
+        let (api_server_url, token) = (field("apiServerUrl"), field("token"));
+        let uses_credential = !api_server_url.is_empty() && !token.is_empty();
+
+        if let Err(err) =
+            evaluate_kubectl_argv(&args, job.origin, &self.kubectl_posture(), uses_credential)
+        {
             return failure(err.to_string());
         }
+        let kubeconfig = if uses_credential {
+            let ca = field("caCertificate");
+            build_kubeconfig(&api_server_url, &token, Some(ca.as_str()))
+        } else if credential.is_some() {
+            return failure(
+                "The Kubernetes credential is missing an API server URL or token.".to_string(),
+            );
+        } else {
+            match self.own_service_account_kubeconfig(job, &base_env) {
+                Ok(kubeconfig) => kubeconfig,
+                Err(refusal) => return failure(refusal),
+            }
+        };
+        let parent = self.work_dir.clone().unwrap_or_else(std::env::temp_dir);
+        let dir = match private_kubeconfig_dir(&parent, &kubeconfig) {
+            Ok(dir) => dir,
+            Err(err) => {
+                return failure(format!(
+                    "{}: {err}",
+                    if uses_credential {
+                        "Could not prepare the Kubernetes credential"
+                    } else {
+                        "Could not prepare the in-cluster kubeconfig for kubectl"
+                    }
+                ));
+            }
+        };
 
-        let base_env = self.base_environment();
+        // Every API call is bounded well inside the step's time, so kubectl
+        // says what went wrong before it is killed.
+        let mut final_args = vec![
+            "--kubeconfig".to_string(),
+            dir.path().join("config").display().to_string(),
+        ];
+        if !has_long_flag(&args, "request-timeout") {
+            final_args.push(format!(
+                "--request-timeout={}",
+                format_request_timeout(kubectl_request_timeout_ms(job.timeout_in_ms))
+            ));
+        }
+        final_args.extend(args);
         let mut command = Command::new(&self.kubectl_binary);
         command
-            .args(&args)
+            .args(&final_args)
             .env_clear()
-            .envs(without_runner_own_environment(&base_env));
+            .envs(kubectl_environment(&base_env, dir.path(), uses_credential))
+            .current_dir(dir.path().join("home"));
 
         let (stdout, stderr, exit_code, killed) = match run_command(
             command,
@@ -1684,9 +1978,14 @@ impl RunnerStepExecutor {
         let output = format_kubectl_output(&stdout_text, &stderr_text, stderr.truncated);
         if killed {
             let produced_output = !stdout_text.trim().is_empty() || !stderr_text.trim().is_empty();
+            let api_server = uses_credential.then(|| describe_api_server(&api_server_url));
             return RunnerJobResult {
                 output,
-                ..failure(describe_kubectl_kill(job.timeout_in_ms, produced_output))
+                ..failure(describe_kubectl_kill(
+                    job.timeout_in_ms,
+                    produced_output,
+                    api_server.as_deref(),
+                ))
             };
         }
         if exit_code == Some(0) {
@@ -1710,150 +2009,149 @@ impl RunnerStepExecutor {
         }
     }
 
-    async fn execute_ssh(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let hostname = job
-            .payload
-            .get("hostname")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                job.credential
-                    .as_ref()
-                    .and_then(|c| c.get("hostname"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or("");
-        let username = job
-            .payload
-            .get("username")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                job.credential
-                    .as_ref()
-                    .and_then(|c| c.get("username"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or("");
-        let port = job
-            .payload
-            .get("port")
-            .and_then(Value::as_u64)
-            .and_then(|p| u16::try_from(p).ok())
-            .unwrap_or(22);
-
-        if hostname.is_empty() || username.is_empty() {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some("SSH step missing hostname or username.".to_string()),
-            };
+    /// The posture kubectl is judged by: the configured one, with the pod's
+    /// own namespace read from its ServiceAccount when the Runner was not
+    /// told it (Node's `KubernetesPosture.getOwnPodNamespace`).
+    fn kubectl_posture(&self) -> KubectlPosture {
+        let mut posture = self.config.kubectl_posture.clone();
+        if posture.runner_pod_namespace.is_none() {
+            posture.runner_pod_namespace =
+                std::fs::read_to_string(self.service_account_dir.join("namespace"))
+                    .ok()
+                    .map(|namespace| namespace.trim().to_string())
+                    .filter(|namespace| !namespace.is_empty());
         }
+        posture
+    }
 
-        let command = job
-            .payload
-            .get("command")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&job.script);
-
-        if command.trim().is_empty() {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some("SSH step has empty command.".to_string()),
-            };
-        }
-
-        // Enforce CommandPolicy & refuse raw multi-line scripts on AI-origin SSH!
-        if job.origin.is_ai_origin() {
-            if let Err(err) = CommandPolicy::validate_ai_ssh_command(command, &[]) {
-                return RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(err.to_string()),
-                };
-            }
-        }
-
-        let pinned_keys: Vec<String> = job
-            .payload
-            .get("hostKeys")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| {
-                        v.as_str().map(ToOwned::to_owned).or_else(|| {
-                            v.get("fingerprint")
-                                .and_then(Value::as_str)
-                                .map(ToOwned::to_owned)
-                        })
-                    })
-                    .collect()
-            })
+    /// The kubeconfig of a kubectl job that carries no credential: its
+    /// pod's own ServiceAccount, which only the Kubernetes agent's
+    /// in-cluster Runner of the very cluster the job names may use; or why
+    /// not, in Node's words (`KubectlExecutor.execute`,
+    /// `getInClusterAccessRefusal`). Any other Runner in a pod would run the
+    /// command against whatever cluster that pod lives in.
+    fn own_service_account_kubeconfig(
+        &self,
+        job: &ClaimedRunnerJob,
+        base_env: &BTreeMap<String, String>,
+    ) -> Result<String, String> {
+        let api_server = in_cluster_api_server(base_env)
+            .filter(|_| self.service_account_dir.join("token").is_file())
+            .filter(|_| self.config.is_kubernetes_agent_mode);
+        let Some((host, port)) = api_server else {
+            return Err("This kubectl command has no Kubernetes credential, and only the in-cluster Runner installed by the Kubernetes agent chart may run kubectl with its pod's own ServiceAccount — this Runner is not that Runner (or is not running inside a cluster). Install the Kubernetes AI agent in that cluster (it ships with the Kubernetes agent chart: helm upgrade ... --reset-then-reuse-values --set aiAgent.enabled=true), or reach the cluster through a Runner with a Kubernetes credential.".to_string());
+        };
+        let job_cluster = payload_cluster_identifier(&job.payload);
+        let own_cluster = self
+            .config
+            .cluster_identifier
+            .as_deref()
+            .map(str::trim)
             .unwrap_or_default();
-
-        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
-        match self
-            .ssh_transport
-            .run_ssh(hostname, port, username, command, &pinned_keys, timeout)
-            .await
-        {
-            Ok((code, mut out, presented_fp)) => {
-                if let Some(fp) = presented_fp {
-                    match verify_ssh_host_key_pin(&pinned_keys, &fp) {
-                        Ok(Some(note)) => {
-                            if !out.is_empty() {
-                                out.push('\n');
-                            }
-                            out.push_str(&note);
-                        }
-                        Ok(None) => {}
-                        Err(mismatch) => {
-                            return RunnerJobResult {
-                                success: false,
-                                output: String::new(),
-                                exit_code: None,
-                                error_message: Some(mismatch),
-                            };
-                        }
-                    }
+        let same_cluster = !job_cluster.is_empty()
+            && !own_cluster.is_empty()
+            && normalize_cluster_identifier(&job_cluster)
+                == normalize_cluster_identifier(own_cluster);
+        if !same_cluster {
+            let named = |cluster: &str| {
+                if cluster.is_empty() {
+                    "(not specified)".to_string()
+                } else {
+                    cluster.to_string()
                 }
-                let success = code == 0;
+            };
+            return Err(format!(
+                "Refused by the Runner: this kubectl command targets cluster \"{}\" but this Runner is the Kubernetes agent of cluster \"{}\" and only runs credential-less kubectl for its own cluster. Check that this Runner was installed in that cluster (its ONEUPTIME_KUBERNETES_CLUSTER_NAME must match the cluster's identifier), or upgrade the Kubernetes agent chart so the Kubernetes AI agent replaces it.",
+                named(&job_cluster),
+                named(&normalize_cluster_identifier(own_cluster)),
+            ));
+        }
+        let ca = self.service_account_dir.join("ca.crt");
+        if !ca.is_file() {
+            return Err(format!(
+                "Refused by the Runner: this kubectl command must run with the pod's own ServiceAccount, but {} is not mounted in this pod. Make sure the pod's ServiceAccount token is mounted (automountServiceAccountToken must not be false on the pod or its ServiceAccount).",
+                ca.display()
+            ));
+        }
+        Ok(build_in_cluster_kubeconfig(
+            &format_in_cluster_server_url(&host, &port),
+            &self.service_account_dir,
+            self.kubectl_posture().runner_pod_namespace.as_deref(),
+        ))
+    }
+
+    /// Node's `SSHExecutor.execute`: the machine, the user, the port, the
+    /// key and the host keys all come from the step's credential, never from
+    /// its instructions; a script runs with bash there, quoted once and whole.
+    async fn execute_ssh(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
+        let failure = |message: &str| RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message.to_string()),
+        };
+        // `refusal` lets no SSH job through without its credential.
+        let credential = job.credential.as_ref().unwrap_or(&Value::Null);
+        let text = |name: &str| js_text(credential.get(name));
+        let (hostname, username) = (text("hostname"), text("username"));
+        if hostname.is_empty() || username.is_empty() {
+            return failure("SSH credential is missing a hostname or username.");
+        }
+        let command = ssh_command_to_run(&job.payload);
+        if command.is_empty() {
+            return failure("SSH step has no script to run.");
+        }
+        let secret = |name: &str| Some(text(name)).filter(|value| !value.is_empty());
+        let (private_key, password) = (secret("privateKey"), secret("password"));
+        if private_key.is_none() && password.is_none() {
+            return failure("SSH credential has neither a private key nor a password.");
+        }
+        let Some(port) = ssh_port(credential.get("port")) else {
+            return failure("The SSH credential's port is not a port number (1 to 65535).");
+        };
+        let sign_in = SshSignIn {
+            hostname,
+            port,
+            username,
+            command,
+            private_key,
+            passphrase: secret("passphrase"),
+            password,
+            pinned_host_keys: read_pinned_ssh_host_keys(credential.get("hostKeys")),
+            timeout: Duration::from_millis(job.timeout_in_ms),
+        };
+        match self.ssh_transport.run_ssh(&sign_in).await {
+            Ok(run) => {
+                let mut output = truncate_bytes(&run.output, MAX_BASH_OUTPUT_BYTES);
+                // A step that names no host key says which one it signed in to.
+                if let Some(presented) = run
+                    .presented_host_key
+                    .filter(|_| sign_in.pinned_host_keys.is_empty())
+                {
+                    if !output.is_empty() {
+                        output.push('\n');
+                    }
+                    output.push_str(&unchecked_host_key_note(&presented));
+                }
+                let success = run.exit_code == 0;
                 RunnerJobResult {
                     success,
-                    output: truncate_bytes(&out, MAX_BASH_OUTPUT_BYTES),
-                    exit_code: Some(code),
-                    error_message: if success {
-                        None
-                    } else {
-                        Some(format!("SSH command exited with code {code}"))
-                    },
+                    output,
+                    exit_code: Some(run.exit_code),
+                    error_message: (!success)
+                        .then(|| format!("Command exited with code {}.", run.exit_code)),
                 }
             }
-            Err(err) => RunnerJobResult {
+            Err(failed) => RunnerJobResult {
                 success: false,
-                output: String::new(),
+                output: truncate_bytes(&failed.output, MAX_BASH_OUTPUT_BYTES),
                 exit_code: None,
-                error_message: Some(err),
+                error_message: Some(failed.message),
             },
         }
     }
 
     async fn execute_mcp_proxy(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        if self.config.is_global_runner || self.config.is_kubernetes_agent_mode {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(
-                    "McpProxy is hard-disabled on Global Runners and Kubernetes-agent Runners."
-                        .to_string(),
-                ),
-            };
-        }
-
         let transport = job
             .credential
             .as_ref()
@@ -1896,12 +2194,14 @@ impl RunnerStepExecutor {
                     )),
                 };
             }
+            // Node spawns the allowlisted server and speaks MCP with it over
+            // its stdin and stdout (McpProxyExecutor); this Runner does not
+            // yet, and says so rather than report a call it never made.
             return RunnerJobResult {
-                success: true,
-                output: json!({ "transport": "stdio", "endpoint": endpoint, "allowed": true })
-                    .to_string(),
-                exit_code: Some(0),
-                error_message: None,
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(MCP_STDIO_NOT_RUN_MESSAGE.to_string()),
             };
         }
 
@@ -2000,6 +2300,126 @@ impl RunnerStepExecutor {
             },
         }
     }
+}
+
+/// Why a job whose step lacks a part it needs is refused before any
+/// executor sees it, in Node's words (`prepareStep`): an MCP call or a
+/// kubectl step without its instructions, and an SSH step or a Kubernetes
+/// step that is no kubectl script, which act on another system, without
+/// their instructions or the credential the server resolved for them. A
+/// missing credential means the server declined to hand one over: a
+/// refusal, never a reason to sign in some other way.
+fn missing_part_refusal(job: &ClaimedRunnerJob, step_type: &str) -> Option<String> {
+    let has_payload = !job.payload.is_null();
+    let has_credential = job
+        .credential
+        .as_ref()
+        .is_some_and(|credential| !credential.is_null());
+    let acts_with_credential = match job.step_type {
+        RunbookStepType::McpProxy if !has_payload => {
+            return Some("MCP proxy job arrived without its request payload.".to_string());
+        }
+        RunbookStepType::Kubectl if !has_payload => {
+            return Some("Kubectl step arrived without its instructions.".to_string());
+        }
+        RunbookStepType::Ssh => true,
+        RunbookStepType::Kubernetes => kubernetes_script(&job.payload).is_none(),
+        _ => false,
+    };
+    (acts_with_credential && !(has_payload && has_credential)).then(|| {
+        format!(
+            "{step_type} step arrived without its {}.",
+            if has_payload {
+                "credential"
+            } else {
+                "instructions"
+            }
+        )
+    })
+}
+
+/// A step type as a job names it (`Bash`, `SSH`, ...).
+fn step_type_name(step_type: RunbookStepType) -> String {
+    serde_json::to_value(step_type)
+        .ok()
+        .as_ref()
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// Why an allowlisted stdio MCP server is not run.
+const MCP_STDIO_NOT_RUN_MESSAGE: &str = "This Runner does not run stdio MCP servers yet, so the call was not made. Reach the MCP server over HTTP, or use a Runner that runs stdio servers.";
+
+/// Why a Kubernetes step written as an API action is not run.
+const KUBERNETES_ACTION_NOT_RUN_MESSAGE: &str = "This Runner runs a Kubernetes step written as a kubectl script, and not yet one written as a Kubernetes API action. Write the step as a kubectl script.";
+
+/// A Kubernetes step's kubectl script (`payload.script`), when it has one
+/// that is not blank.
+fn kubernetes_script(payload: &Value) -> Option<&str> {
+    ssh_script(payload)
+}
+
+/// Node's `getKubeconfigFromCredential`: the kubeconfig a credential of
+/// type `Kubeconfig` carries, else nothing (the Runner's own access).
+fn kubeconfig_from_credential(credential: Option<&Value>) -> &str {
+    credential
+        .filter(|credential| {
+            credential.get("credentialType").and_then(Value::as_str) == Some("Kubeconfig")
+        })
+        .and_then(|credential| credential.get("kubeconfig"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// An SSH step's script (`payload.script`), when it has one that is not blank.
+fn ssh_script(payload: &Value) -> Option<&str> {
+    payload
+        .get("script")
+        .and_then(Value::as_str)
+        .filter(|script| !script.trim().is_empty())
+}
+
+/// Node's `shellQuote` (Common/Types/Runbook/ShellWord.ts): a word of plain
+/// characters as it is, anything else in single quotes.
+pub(crate) fn shell_quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '/');
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_string();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// What an SSH step runs on its machine, as Node's `getSshCommandToRun`
+/// (SSHExecutor.ts): a script with bash, quoted once and whole; otherwise
+/// the command as it was written (`String(payload.command || "")`).
+fn ssh_command_to_run(payload: &Value) -> String {
+    match ssh_script(payload) {
+        Some(script) => format!("bash -c {}", shell_quote(script)),
+        None => js_text(payload.get("command")),
+    }
+}
+
+/// A value of a job as Node's `String(value || "")` reads it, for the text a
+/// step is handed: nothing for a falsy value, a number or `true` as written.
+/// A list or an object is no text a step takes, and reads as nothing.
+fn js_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) if number.as_f64() != Some(0.0) => number.to_string(),
+        Some(Value::Bool(true)) => "true".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// An SSH credential's port, as Node's `Number(credential.port || 22)`:
+/// 22 when it has none; `None` when what it has is no port.
+fn ssh_port(value: Option<&Value>) -> Option<u16> {
+    let text = js_text(value);
+    if text.is_empty() {
+        return Some(22);
+    }
+    text.trim().parse::<u16>().ok().filter(|port| *port > 0)
 }
 
 /// `text` cut to at most `max_bytes` bytes of UTF-8, with a line that says it
@@ -2348,14 +2768,11 @@ impl RunnerRuntime {
         } else {
             None
         };
-        let initial_caps = resolve_effective_capabilities(
-            None,
-            config.local_overrides,
-            config.is_global_runner,
-            config.is_kubernetes_agent_mode,
-        );
-        let metrics = Arc::new(RunnerMetricsState::new(initial_caps, code_fix_client));
         let executor = Arc::new(RunnerStepExecutor::new(config.clone(), runner_key));
+        let metrics = Arc::new(RunnerMetricsState::new(
+            executor.standing.capabilities(),
+            code_fix_client,
+        ));
         Ok(Self {
             config,
             ingest_client,
@@ -2389,7 +2806,7 @@ impl RunnerRuntime {
 
         let metrics_router = build_metrics_router(self.metrics.clone());
         let mut srv_shutdown = shutdown_rx.clone();
-        let metrics_task = tokio::spawn(async move {
+        let mut metrics_task = tokio::spawn(async move {
             let _ = axum::serve(listener, metrics_router)
                 .with_graceful_shutdown(async move {
                     wait_for_shutdown(&mut srv_shutdown).await;
@@ -2397,6 +2814,7 @@ impl RunnerRuntime {
                 .await;
         });
 
+        let standing = self.executor.standing.clone();
         let concurrency_sem = Arc::new(Semaphore::new(self.config.concurrency));
         let mut hb_interval =
             tokio::time::interval(Duration::from_millis(self.config.heartbeat_interval_ms));
@@ -2412,14 +2830,10 @@ impl RunnerRuntime {
                     break;
                 }
                 _ = hb_interval.tick() => {
-                    // Capabilities the server gives replace the ones it gave
-                    // before; an answer without them leaves them (Node's
-                    // Heartbeat job).
-                    if let Ok(RunnerHeartbeatReply {
-                        capabilities: Some(granted),
-                        is_global_runner,
-                        ..
-                    }) = self.ingest_client.heartbeat(
+                    // What the server says replaces what it said before; an
+                    // answer that says nothing of one leaves it (Node's
+                    // Heartbeat job). The executor reads the same standing.
+                    if let Ok(reply) = self.ingest_client.heartbeat(
                         &self.config.runner_version,
                         json!({
                             "sandboxMode": self.config.sandbox_mode,
@@ -2427,17 +2841,12 @@ impl RunnerRuntime {
                         }),
                         self.config.takes_code_fixes(),
                     ).await {
-                        let effective = resolve_effective_capabilities(
-                            Some(granted),
-                            self.config.local_overrides,
-                            is_global_runner || self.config.is_global_runner,
-                            self.config.is_kubernetes_agent_mode,
-                        );
-                        *self.metrics.capabilities.write() = effective;
+                        standing.note_heartbeat(&reply);
+                        *self.metrics.capabilities.write() = standing.capabilities();
                     }
                 }
                 _ = poll_interval.tick() => {
-                    let caps = *self.metrics.capabilities.read();
+                    let caps = standing.capabilities();
                     let mut origins = Vec::new();
                     if caps.can_run_runbooks {
                         origins.push(RunnerJobOrigin::Runbook);
@@ -2452,7 +2861,7 @@ impl RunnerRuntime {
                     let Ok(permit) = concurrency_sem.clone().try_acquire_owned() else {
                         continue;
                     };
-                    let step_types = if self.config.is_global_runner {
+                    let step_types = if standing.is_global_runner() {
                         vec![RunbookStepType::JavaScript]
                     } else if self.config.is_kubernetes_agent_mode {
                         vec![RunbookStepType::Kubectl, RunbookStepType::Kubernetes]
@@ -2490,7 +2899,19 @@ impl RunnerRuntime {
 
         // Clean shutdown sign-off (`/runner-ingest/disconnect`).
         let _ = self.ingest_client.disconnect().await;
-        let _ = metrics_task.await;
+        // The server took no connection after the stop, and closes each one as
+        // its answer goes out. One that has not sent a whole request is never
+        // answered (axum sets no time for a request's head to come), and would
+        // hold the stop for ever: what is left at the drain's end is cut.
+        if tokio::time::timeout(
+            Duration::from_millis(METRICS_SERVER_DRAIN_MS),
+            &mut metrics_task,
+        )
+        .await
+        .is_err()
+        {
+            metrics_task.abort();
+        }
         Ok(())
     }
 }

@@ -11,6 +11,7 @@ use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::sync::LazyLock;
 use thiserror::Error;
 use uuid::Uuid;
@@ -1040,11 +1041,16 @@ pub enum KubectlCommandTier {
     NodeOperation,
 }
 
-/// Evaluates kubectl argv against `KubectlArgvGuard`, origin rules, and `KubectlPosture`.
+/// Evaluates kubectl argv against `KubectlArgvGuard`, origin rules, and
+/// `KubectlPosture`. `uses_credential`: the command reaches its cluster
+/// through the job's credential, whose kubeconfig names no namespace, so a
+/// write without `-n` lands in "default"; otherwise it runs with the pod's
+/// own ServiceAccount, and lands in the pod's own namespace.
 pub fn evaluate_kubectl_argv(
     args: &[String],
     origin: RunnerJobOrigin,
     posture: &KubectlPosture,
+    uses_credential: bool,
 ) -> Result<KubectlCommandTier, GovernanceError> {
     if let Some(reason) = KubectlArgvGuard::get_refusal_reason(args) {
         return Err(GovernanceError::KubectlRefused(reason));
@@ -1106,37 +1112,26 @@ pub fn evaluate_kubectl_argv(
                     "kubectl writes are disabled (KUBECTL_ALLOW_WRITES=false)".to_string(),
                 ));
             }
-            // Node's KubectlWriteScope: namespaces compare trimmed and
-            // lower-case, and a write with no -n lands where kubectl puts it
-            // in-cluster, the Runner pod's own namespace.
-            let own_ns = posture
+            // Node's KubectlWriteScope: where the write lands, judged
+            // against the namespaces this Runner may change.
+            let write_namespaces: Vec<String> = posture
+                .write_namespaces
+                .iter()
+                .map(|ns| normalize_kubectl_namespace(ns))
+                .filter(|ns| !ns.is_empty())
+                .collect();
+            let pod_namespace = posture
                 .runner_pod_namespace
                 .as_deref()
                 .map(normalize_kubectl_namespace)
                 .unwrap_or_default();
-            // `-n` as the last token, or a blank one, names none either.
-            let target_ns = namespaces
-                .first()
-                .map_or_else(|| own_ns.clone(), |ns| normalize_kubectl_namespace(ns));
-            if target_ns.is_empty() {
-                return Err(GovernanceError::KubectlRefused(
-                    "the command names no namespace and this Runner cannot tell which one it would change; name the namespace with -n <namespace>".to_string(),
-                ));
-            }
-            if target_ns == own_ns {
-                return Err(GovernanceError::KubectlRefused(format!(
-                    "writes to the Runner's own namespace `{own_ns}` (RUNNER_POD_NAMESPACE) are forbidden"
-                )));
-            }
-            if !posture.write_namespaces.is_empty()
-                && !posture
-                    .write_namespaces
-                    .iter()
-                    .any(|allowed| normalize_kubectl_namespace(allowed) == target_ns)
-            {
-                return Err(GovernanceError::KubectlRefused(format!(
-                    "namespace `{target_ns}` is not in KUBECTL_WRITE_NAMESPACES"
-                )));
+            if let Some(reason) = crate::kubectl_write_scope::write_scope_refusal(
+                args,
+                &write_namespaces,
+                &pod_namespace,
+                uses_credential,
+            ) {
+                return Err(GovernanceError::KubectlRefused(reason));
             }
             Ok(tier)
         }
@@ -1411,11 +1406,20 @@ fn redact_url_credential(found: &str) -> String {
 }
 
 /// Stateful per-run secret redactor for Runners and `InHouseCodeAgent`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SecretRedactor {
     /// Registered values and their labels, in the order first registered.
     registered: RwLock<Vec<(String, String)>>,
     runner_key: RwLock<Option<String>>,
+}
+
+/// What it redacts is secret: only how many values it holds is printed.
+impl fmt::Debug for SecretRedactor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretRedactor")
+            .field("registered", &self.registered.read().len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SecretRedactor {

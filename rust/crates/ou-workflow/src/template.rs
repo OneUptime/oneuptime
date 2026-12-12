@@ -99,6 +99,16 @@ impl EmptyValueOptions {
     }
 }
 
+/// A JSON, Query or Select argument whose text does not read as JSON: why,
+/// and the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableJsonArgument {
+    /// What the JSON reader said.
+    pub reason: String,
+    /// The text, once its placeholders were filled in.
+    pub text: String,
+}
+
 /// Single-pass non-recursive template interpolation engine.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TemplateEngine;
@@ -164,22 +174,24 @@ impl TemplateEngine {
     /// A step's argument as `getComponentArguments` resolves it:
     /// [`TemplateEngine::replace_value_in_place`], then, for a JSON, Query or
     /// Select argument (`is_json_arg`) that came out as text, that text read
-    /// as JSON.
-    ///
-    /// Where that text does not read as JSON, Node fails the run ("Invalid
-    /// JSON provided for argument ..."); the engine has no such error yet,
-    /// so the text is given as it is.
+    /// as JSON. Text that does not read as JSON is refused with why, as
+    /// Node's `JSON.parse` refuses it and fails the run; a value Node skips
+    /// as empty (`!argument`) is never read, and is given as it is.
     pub fn render_value(
         storage: &Map<String, Value>,
         value: &Value,
         is_json_arg: bool,
         empty_values: Option<&mut EmptyValueOptions>,
-    ) -> Value {
+    ) -> Result<Value, UnreadableJsonArgument> {
+        let is_read = is_json_arg && js::is_truthy(value);
         match Self::replace_value_in_place(storage, value, is_json_arg, empty_values) {
-            Value::String(text) if is_json_arg => {
-                serde_json::from_str(&text).unwrap_or(Value::String(text))
+            Value::String(text) if is_read => {
+                serde_json::from_str(&text).map_err(|err| UnreadableJsonArgument {
+                    reason: err.to_string(),
+                    text,
+                })
             }
-            other => other,
+            other => Ok(other),
         }
     }
 
@@ -1413,6 +1425,7 @@ mod tests {
             "k.with.dots": { "inner": 1 },
             "Release 1.2": "v",
             "nested": { "x": { "y": { "w": 4 } }, "x.y": { "z": 3 } },
+            "dots": { "x.y": { "z": 1 }, "x.y.z": 2 },
             "list": [{ "name": "n0", "tags": ["p1", "web"] }, { "name": "n1", "tags": [] }, { "name": null }],
             "items": [{ "Release 1.2": "w" }],
             "": [10, 20],
@@ -1475,6 +1488,7 @@ mod tests {
             ("items[0].Release 1.2", Some(json!("w"))),
             ("nested.x.y.w", Some(json!(4))),
             ("nested.x.y.z", None),
+            ("dots.x.y.z", Some(json!(1))),
             ("k.with", Some(json!(2))),
             ("k.with.dots.inner", None),
             ("list[0]x.name", Some(json!("n0"))),
@@ -1602,7 +1616,8 @@ mod tests {
             // list as indented JSON text.
             TemplateEngine::render_value(&data, &json!("{{a.c}}"), false, Some(&mut empty)),
             TemplateEngine::render_value(&data, &json!(" {{list[0].tags}} "), false, None),
-        ];
+        ]
+        .map(|value| value.unwrap_or_default());
         assert_eq!(
             resolved,
             [
@@ -1628,6 +1643,7 @@ mod tests {
     fn each_loops_read_lists_as_objects_and_give_objects_a_budget_each() {
         let data = json!({
             "arr": [[1, 2], [3]],
+            "a.b": [7, 8],
             "matrix": [[[1, 2]], [[3]]],
             "list": [{ "tags": ["a"] }, { "tags": ["b"] }, { "tags": ["c"] }],
             "prims": [1, 2, 3, 4],
@@ -1640,10 +1656,15 @@ mod tests {
             render("{{#each arr}}<{{this}}|{{0}}|{{1}}|{{length}}>{{/each}}"),
             "<{{this}}|1|2|2><{{this}}|3|{{1}}|1>"
         );
-        // Its items are keys a nested loop's path reads.
+        // Its items are keys a nested loop's path reads, and the keys around
+        // it are still there, ones with dots of their own too.
         assert_eq!(
             render("{{#each matrix}}{{#each 0}}{{this}}{{/each}}|{{/each}}"),
             "12|3|"
+        );
+        assert_eq!(
+            render("{{#each arr}}{{#each a.b}}{{this}}{{/each}}|{{/each}}"),
+            "78|78|"
         );
         // Each object element expands up to 100 blocks of its own.
         let tags = "{{#each tags}}{{this}}{{/each}}".repeat(40);
@@ -1659,6 +1680,203 @@ mod tests {
         assert_eq!(
             render(&format!("{{{{#each prims}}}}{blocks};{{{{/each}}}}")),
             format!("{x90};{x90};{x90};{}{};", "x".repeat(27), block.repeat(21))
+        );
+    }
+
+    #[test]
+    fn unclosed_and_empty_blocks_render_as_node_renders_them() {
+        let data = data();
+        let render = |template| TemplateEngine::render_string(&data, template, false, None);
+        let rendered = [
+            // An opening tag with no closing one is dropped, and so is one
+            // whose closing tag a nested block took.
+            "a{{#each list}}b",
+            "<{{#each list}}[{{#each list}}{{name}}{{/each}}]",
+            "<{{#each list}}[{{#each list}}{{name}}{{/each}}",
+            "{{#each list}}{{#each list}}{{/each}}",
+            // The text either side of a block that rendered nothing is one
+            // run, read as one; a block that rendered something parts it.
+            "{{a.{{#each list[1].tags}}x{{/each}}b}}",
+            "{{a.{{#each list[0].tags}}x{{/each}}b}}",
+        ]
+        .map(render);
+        assert_eq!(
+            rendered,
+            ["ab", "<[n0n1null]", "<[n0n1null", "", "5", "{{a.xxb}}"]
+        );
+    }
+
+    #[test]
+    fn a_json_documents_values_are_written_for_where_they_stand() {
+        let data = data();
+        let cases = [
+            // In a string literal as text, anywhere else as JSON; whether a
+            // value stands in a string is read from the template's text
+            // alone, escapes included.
+            (
+                r#"[{{#each list}}"{{name}}",{{/each}}"end"]"#,
+                false,
+                r#"["n0","n1","null","end"]"#,
+            ),
+            (
+                r#"[{{#each list}}"{{name}}",{{/each}}"end"]"#,
+                true,
+                r#"["n0","n1","","end"]"#,
+            ),
+            (
+                r#"{"x": "{{#each prims}}{{this}}-{{/each}}", "y": [{{#each prims}}{{this}},{{/each}}0]}"#,
+                false,
+                r#"{"x": "p-2-null-true--", "y": ["p",2,null,true,"",0]}"#,
+            ),
+            (
+                r#"[{{#each prims}}"{{this}}{{this}}",{{this}},{{/each}}1]"#,
+                false,
+                r#"["pp","p","22",2,"nullnull",null,"truetrue",true,"","",1]"#,
+            ),
+            (r#""a\\"{{a.b}}""#, false, r#""a\\"5""#),
+            (r#""a\"{{a.s}}" {{a.s}}"#, false, r#""a\"hé😀x" "hé😀x""#),
+            ("{{a.{{#each list[1].tags}}x{{/each}}b}}", false, "5"),
+        ];
+        let rendered: Vec<(&str, bool, String)> = cases
+            .iter()
+            .map(|(template, with_empty_values, _)| {
+                let mut options = EmptyValueOptions::default();
+                let options = with_empty_values.then_some(&mut options);
+                let text = TemplateEngine::render_string(&data, template, true, options);
+                (*template, *with_empty_values, text)
+            })
+            .collect();
+        let expected: Vec<(&str, bool, String)> = cases
+            .iter()
+            .map(|(template, with_empty_values, text)| {
+                (*template, *with_empty_values, text.to_string())
+            })
+            .collect();
+        assert_eq!(rendered, expected);
+
+        // Text with characters JSON escapes reads back as itself either way.
+        let text = "C:\\temp \t \n \r \u{8} \u{c} \"q\" é";
+        let data = json!({ "esc": text })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let document =
+            TemplateEngine::render_string(&data, r#"{"s": "{{esc}}", "t": {{esc}}}"#, true, None);
+        let read: Result<Value, _> = serde_json::from_str(&document);
+        assert_eq!(read.ok(), Some(json!({ "s": text, "t": text })));
+    }
+
+    #[test]
+    fn empty_value_options_make_null_of_paths_that_run_into_nothing() {
+        let data = data();
+        let cases = [
+            ("{{a.c.x}}", "", Value::Null, "a.c.x"),
+            // A key that is not there says nothing: left as written.
+            ("{{nope}}", "", json!("{{nope}}"), ""),
+            // Unless the options name it as empty.
+            ("{{pre.set}}", "pre.set", Value::Null, "pre.set"),
+            (
+                "x{{a.c.x}}y{{a.c}}z{{a.c[0]}}",
+                "",
+                json!("xyz"),
+                "a.c.x a.c a.c[0]",
+            ),
+            // Each element is looked in first; null is recorded wherever
+            // it is found.
+            (
+                "{{#each list}}{{name}}{{a.c.x}}|{{/each}}",
+                "",
+                json!("n0|n1||"),
+                "a.c.x a.c.x name a.c.x",
+            ),
+        ];
+        let resolved: Vec<(&str, Value, String)> = cases
+            .iter()
+            .map(|(template, empty_paths, _, _)| {
+                let empty_paths = empty_paths.split_whitespace().map(str::to_string).collect();
+                let mut options = EmptyValueOptions::new(empty_paths);
+                let value = TemplateEngine::replace_value_in_place(
+                    &data,
+                    &json!(template),
+                    false,
+                    Some(&mut options),
+                );
+                (*template, value, options.recorded_empty_paths.join(" "))
+            })
+            .collect();
+        let expected: Vec<(&str, Value, String)> = cases
+            .iter()
+            .map(|(template, _, value, recorded)| (*template, value.clone(), recorded.to_string()))
+            .collect();
+        assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn values_with_nothing_to_fill_in_are_given_back_as_they_are() {
+        let data = data();
+        let values = [
+            // No "}}", or a placeholder that names nothing.
+            json!({ "k": "{{a.b" }),
+            json!({ "k": "{{a.b", "l": ["b}}"] }),
+            json!("{{a.b"),
+            json!(5),
+            json!(true),
+            Value::Null,
+        ];
+        let resolved = values
+            .clone()
+            .map(|value| TemplateEngine::replace_value_in_place(&data, &value, false, None));
+        assert_eq!(resolved, values);
+        // A JSON argument that came out as text is read as JSON; a value it
+        // named is as it is. Text that is not JSON is refused, with the
+        // text it came to; an empty argument is never read.
+        let arguments = [
+            json!("[1, {{a.b}}]"),
+            json!("not {{a.b}}"),
+            json!("{{a.b}}"),
+            json!("{{a.empty}}"),
+            json!(""),
+            json!(false),
+        ]
+        .map(|value| {
+            TemplateEngine::render_value(&data, &value, true, None).map_err(|unreadable| {
+                let read_as_json: Result<Value, _> = serde_json::from_str(&unreadable.text);
+                (
+                    unreadable.text,
+                    read_as_json.err().map(|err| err.to_string()) == Some(unreadable.reason),
+                )
+            })
+        });
+        assert_eq!(
+            arguments,
+            [
+                Ok(json!([1, 5])),
+                Err(("not 5".to_string(), true)),
+                Ok(json!(5)),
+                Err((String::new(), true)),
+                Ok(json!("")),
+                Ok(json!(false)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_storage_map_reads_as_nodes_does() {
+        let storage = StorageMap {
+            local_variables: BTreeMap::from([("v".to_string(), json!("lv"))]),
+            components: BTreeMap::from([("c1".to_string(), json!({ "x": 1 }))]),
+            global_variables: BTreeMap::from([("g".to_string(), json!("gv"))]),
+            ..StorageMap::default()
+        };
+        assert_eq!(
+            Value::Object(storage.to_json_object()),
+            json!({
+                "local": {
+                    "variables": { "v": "lv" },
+                    "components": { "c1": { "returnValues": { "x": 1 } } },
+                },
+                "global": { "variables": { "g": "gv" } },
+            })
         );
     }
 
@@ -2103,6 +2321,7 @@ mod tests {
             ("a.d.length.x", false),
             ("a.s.length", false),
             ("a.b[0]", false),
+            ("a.c[0]", true),
             ("nope", false),
             ("nope.x", false),
             ("nope[0]", false),

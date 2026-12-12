@@ -11,8 +11,9 @@ use axum::{
 use chrono::Utc;
 use ou_config::EnvSource;
 use ou_runbook::{
-    run_claimed_job_lifecycle, ClaimedRunnerJob, RunbookStepType, RunnerConfig, RunnerIngestClient,
-    RunnerJobOrigin, RunnerJobResult, RunnerStepExecutor,
+    run_claimed_job_lifecycle, ClaimedRunnerJob, RunbookStepType, RunnerCapabilitySet,
+    RunnerConfig, RunnerHeartbeatReply, RunnerIngestClient, RunnerJobOrigin, RunnerJobResult,
+    RunnerStepExecutor,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -404,6 +405,143 @@ async fn a_step_the_runner_refuses_is_refused_in_nodes_words_before_the_server_i
             Some(message)
         );
     }
+    Ok(())
+}
+
+/// A server's heartbeat answer granting `ai_commands`, and saying whether the
+/// Runner is global.
+fn told(ai_commands: bool, is_global: Option<bool>) -> RunnerHeartbeatReply {
+    RunnerHeartbeatReply {
+        capabilities: Some(RunnerCapabilitySet {
+            can_run_runbooks: true,
+            can_run_code_fix_tasks: false,
+            can_run_ai_commands: ai_commands,
+        }),
+        is_global_runner: is_global,
+        raised_log_level: None,
+    }
+}
+
+#[tokio::test]
+async fn what_node_refuses_before_a_step_runs_is_refused_whatever_the_server_sent() -> TestResult {
+    let in_cluster = {
+        let mut config = RunnerConfig::from_env(&EnvSource::new())?;
+        config.is_kubernetes_agent_mode = true;
+        RunnerStepExecutor::new(config, "agent-key")
+    };
+    // AI commands granted, as the dashboard grants them.
+    let granted = executor()?;
+    granted.standing.note_heartbeat(&told(true, None));
+    // Not granted: the dashboard never turned AI commands on.
+    let not_granted = executor()?;
+    // A Runner whose own environment says nothing, told by OneUptime it is global.
+    let told_global = executor()?;
+    told_global.standing.note_heartbeat(&told(true, Some(true)));
+
+    let ai = |origin, step_type, script: &str, payload| ClaimedRunnerJob {
+        origin,
+        step_type,
+        payload,
+        ..bash_job(script)
+    };
+    let cases = [
+        (
+            &in_cluster,
+            bash_job("cat /var/run/secrets/kubernetes.io/serviceaccount/token"),
+            "This Runner is the Kubernetes agent's in-cluster Runner: it only runs policy-tiered kubectl for OneUptime AI and never Bash steps. Bash and SSH commands need a Runner installed on a host (Runbooks > Runners).",
+        ),
+        (
+            &in_cluster,
+            ClaimedRunnerJob {
+                step_type: RunbookStepType::Kubernetes,
+                ..bash_job("")
+            },
+            "This Runner is the Kubernetes agent's in-cluster Runner: it only runs policy-tiered kubectl for OneUptime AI and never Kubernetes steps. Bash and SSH commands need a Runner installed on a host (Runbooks > Runners).",
+        ),
+        (
+            &not_granted,
+            ai(RunnerJobOrigin::AiRemediation, RunbookStepType::Bash, "systemctl restart nginx", Value::Null),
+            "This Runner does not accept AI-composed commands (disabled locally or by the dashboard).",
+        ),
+        (
+            &granted,
+            ai(RunnerJobOrigin::AiInvestigation, RunbookStepType::Bash, "cat /etc/hosts", Value::Null),
+            "AI investigation jobs may only run read-only kubectl, not Bash.",
+        ),
+        (
+            &granted,
+            ai(RunnerJobOrigin::AiRemediation, RunbookStepType::JavaScript, "return 1;", Value::Null),
+            "AI-composed jobs may not use step type JavaScript.",
+        ),
+        (
+            &granted,
+            ai(
+                RunnerJobOrigin::AiRemediation,
+                RunbookStepType::Ssh,
+                "",
+                json!({"command": "uptime", "script": "rm -rf /srv"}),
+            ),
+            "AI-composed SSH jobs carry a command, never a script.",
+        ),
+        (
+            &granted,
+            ai(RunnerJobOrigin::AiRemediation, RunbookStepType::Bash, "rm -rf /var/lib/app", Value::Null),
+            "Refused by the Runner's command policy: recursive or forced file deletion.",
+        ),
+        (
+            &granted,
+            ai(
+                RunnerJobOrigin::AiRemediation,
+                RunbookStepType::Ssh,
+                "",
+                json!({"command": "sudo shutdown -h now"}),
+            ),
+            "Refused by the Runner's command policy: host shutdown or reboot.",
+        ),
+        (
+            &told_global,
+            bash_job("echo hi"),
+            "This is a global Runner: it runs JavaScript steps for every project, in a sandbox, and never Bash steps. Pick one of your own Runners for this step (Runbooks > Runners).",
+        ),
+    ];
+    for (runner, job, message) in cases {
+        let (base, calls) =
+            serve(Arc::new(|_: &str, _: usize| ok(json!({"accepted": true})))).await?;
+        let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+        assert!(
+            run_claimed_job_lifecycle(&client, runner, job.clone(), Duration::from_secs(10))
+                .await?
+        );
+        assert!(calls.to("/heartbeat").is_empty(), "{message}");
+        let results = calls.to("/result");
+        assert_eq!(results.len(), 1, "{message}");
+        assert_eq!(results[0].body["errorMessage"], json!(message));
+    }
+
+    // The server's later word replaces what it said: no longer global, a
+    // Runner runs Bash again; an answer that says nothing leaves it.
+    told_global
+        .standing
+        .note_heartbeat(&told(true, Some(false)));
+    told_global.standing.note_heartbeat(&RunnerHeartbeatReply {
+        capabilities: None,
+        is_global_runner: None,
+        raised_log_level: None,
+    });
+    assert!(!told_global.standing.is_global_runner());
+    assert!(told_global.standing.capabilities().can_run_ai_commands);
+    let ran = told_global.execute(&bash_job("echo hi")).await;
+    assert!(ran.success, "{ran:?}");
+    // A command the denylist does not refuse runs when AI commands are granted.
+    let allowed = granted
+        .execute(&ai(
+            RunnerJobOrigin::AiRemediation,
+            RunbookStepType::Bash,
+            "echo restarted",
+            Value::Null,
+        ))
+        .await;
+    assert!(allowed.success, "{allowed:?}");
     Ok(())
 }
 

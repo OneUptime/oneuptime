@@ -429,7 +429,8 @@ fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error
         evaluate_kubectl_argv(
             &args(&["get", "pods", "-n", "payments"]),
             RunnerJobOrigin::AiInvestigation,
-            &read_only_posture
+            &read_only_posture,
+            false
         )?,
         KubectlCommandTier::Read
     );
@@ -437,7 +438,8 @@ fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error
         evaluate_kubectl_argv(
             &args(&["rollout", "status", "deploy/api", "-n", "payments"]),
             RunnerJobOrigin::AiInvestigation,
-            &read_only_posture
+            &read_only_posture,
+            false
         )?,
         KubectlCommandTier::Read
     );
@@ -445,14 +447,16 @@ fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error
     assert!(evaluate_kubectl_argv(
         &args(&["rollout", "restart", "deploy/api", "-n", "payments"]),
         RunnerJobOrigin::AiInvestigation,
-        &read_only_posture
+        &read_only_posture,
+        false
     )
     .is_err());
     // Remediation refuses write when KUBECTL_ALLOW_WRITES=false
     assert!(evaluate_kubectl_argv(
         &args(&["rollout", "restart", "deploy/api", "-n", "payments"]),
         RunnerJobOrigin::AiRemediation,
-        &read_only_posture
+        &read_only_posture,
+        false
     )
     .is_err());
 
@@ -467,7 +471,8 @@ fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error
         evaluate_kubectl_argv(
             &args(&["rollout", "restart", "deploy/api", "-n", "payments"]),
             RunnerJobOrigin::AiRemediation,
-            &write_posture
+            &write_posture,
+            false
         )?,
         KubectlCommandTier::Write
     );
@@ -481,27 +486,31 @@ fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error
             "oneuptime-agent"
         ]),
         RunnerJobOrigin::AiRemediation,
-        &write_posture
+        &write_posture,
+        false
     )
     .is_err());
     // Writes outside KUBECTL_WRITE_NAMESPACES refused
     assert!(evaluate_kubectl_argv(
         &args(&["scale", "deploy/web", "--replicas=3", "-n", "kube-system"]),
         RunnerJobOrigin::AiRemediation,
-        &write_posture
+        &write_posture,
+        false
     )
     .is_err());
     // Node operations refused when KUBECTL_ALLOW_NODE_OPERATIONS=false
     assert!(evaluate_kubectl_argv(
         &args(&["cordon", "node-1"]),
         RunnerJobOrigin::AiRemediation,
-        &write_posture
+        &write_posture,
+        false
     )
     .is_err());
     assert!(evaluate_kubectl_argv(
         &args(&["patch", "node/node-1", "-p{\"spec\":{}}"]),
         RunnerJobOrigin::AiRemediation,
-        &write_posture
+        &write_posture,
+        false
     )
     .is_err());
 
@@ -515,7 +524,8 @@ fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error
         evaluate_kubectl_argv(
             &args(&["cordon", "node-1"]),
             RunnerJobOrigin::AiRemediation,
-            &node_posture
+            &node_posture,
+            false
         )?,
         KubectlCommandTier::NodeOperation
     );
@@ -523,14 +533,16 @@ fn kubectl_argv_guard_and_posture_enforcement() -> Result<(), Box<dyn std::error
     assert!(evaluate_kubectl_argv(
         &args(&["exec", "pod-1", "--", "sh"]),
         RunnerJobOrigin::AiRemediation,
-        &node_posture
+        &node_posture,
+        false
     )
     .is_err());
     // Cluster-level delete denied by CommandPolicy backstop
     assert!(evaluate_kubectl_argv(
         &args(&["delete", "namespace", "payments"]),
         RunnerJobOrigin::AiRemediation,
-        &node_posture
+        &node_posture,
+        false
     )
     .is_err());
     Ok(())
@@ -760,14 +772,16 @@ fn runbook_input_validation_env_mapping_and_webhook_secret_helpers(
     assert!(evaluate_kubectl_argv(
         &["cordon".to_string(), "node-1".to_string()],
         RunnerJobOrigin::AiRemediation,
-        &bad_node_posture
+        &bad_node_posture,
+        false
     )
     .is_err());
     // Uncertain verb (leading `--`) refused by evaluate_kubectl_argv
     assert!(evaluate_kubectl_argv(
         &["--".to_string(), "get".to_string()],
         RunnerJobOrigin::AiInvestigation,
-        &bad_node_posture
+        &bad_node_posture,
+        false
     )
     .is_err());
     // Short cluster `=` break and `SecretRedactor` empty string + URL without password

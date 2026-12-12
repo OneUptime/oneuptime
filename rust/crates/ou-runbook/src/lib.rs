@@ -6,8 +6,11 @@
 pub mod code_agent;
 pub mod engine;
 pub mod governance;
+pub mod kubectl_step;
+mod kubectl_write_scope;
 pub mod runner_runtime;
 pub mod server_api;
+pub mod ssh_step;
 
 pub use code_agent::{
     code_fix_command_environment, compact_messages, fingerprint_text, is_runner_own_env_name,
@@ -46,14 +49,17 @@ pub use governance::{
     MAX_AI_REMEDIATION_PER_HOUR, MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
     REDACTED_SECRET_TEXT, RUNBOOK_INPUTS_MAX_BYTES, RUNBOOK_INPUTS_MAX_DEPTH,
 };
+pub use kubectl_step::{
+    build_in_cluster_kubeconfig, build_kubeconfig, format_in_cluster_server_url,
+    format_request_timeout, kubectl_request_timeout_ms, SERVICE_ACCOUNT_DIR,
+};
 pub use runner_runtime::{
     build_metrics_router, is_retryable_ingest_status, resolve_effective_capabilities,
-    result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, verify_ssh_host_key_pin,
-    ClaimedRunnerJob, DefaultJsStepEvaluator, JobHeartbeatOutcome, JsStepEvaluator, RunnerConfig,
+    result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, ClaimedRunnerJob,
+    DefaultJsStepEvaluator, JobHeartbeatOutcome, JsStepEvaluator, RunnerConfig,
     RunnerHeartbeatReply, RunnerIngestClient, RunnerLocalCapabilityOverrides, RunnerMetricsState,
-    RunnerRuntime, RunnerRuntimeError, RunnerStepExecutor, SshTransport, SystemSshTransport,
-    MAX_BASH_OUTPUT_BYTES, MAX_KUBECTL_OUTPUT_BYTES, PRE_SPAWN_HEARTBEAT_TIMEOUT_MS,
-    RESULT_SUBMIT_MAX_ATTEMPTS,
+    RunnerRuntime, RunnerRuntimeError, RunnerStanding, RunnerStepExecutor, MAX_BASH_OUTPUT_BYTES,
+    MAX_KUBECTL_OUTPUT_BYTES, PRE_SPAWN_HEARTBEAT_TIMEOUT_MS, RESULT_SUBMIT_MAX_ATTEMPTS,
 };
 pub use server_api::{
     build_router, DatabaseAgentWorkItem, ExternalMcpServerConfig, RegisteredKubernetesAiAgent,
@@ -61,4 +67,9 @@ pub use server_api::{
     ServerSecurityConfig, TelemetryIngestKeyRecord, WrongComponentKeyLimit,
     RUNBOOK_WEBHOOK_CALLS_PER_ADDRESS_PER_MINUTE, RUNBOOK_WEBHOOK_MAX_ACTIVE_RUNS,
     RUNBOOK_WEBHOOK_RUNS_PER_MINUTE,
+};
+pub use ssh_step::{
+    host_key_mismatch_message, host_key_type_mismatch_message, read_pinned_ssh_host_keys,
+    ssh_host_key_algorithms, ssh_host_key_fingerprint, unchecked_host_key_note, SshFailure,
+    SshHostKey, SshRun, SshSignIn, SshTransport, SystemSshTransport,
 };
