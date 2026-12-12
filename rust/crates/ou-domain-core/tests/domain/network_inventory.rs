@@ -2592,6 +2592,60 @@ async fn the_cluster_ai_routes_need_the_clusters_id() -> TestResult {
     Ok(())
 }
 
+/// Resetting an AI agent and handing out agent keys take a signed-in user,
+/// as Node's (`getLoggedInProps` in `KubernetesClusterAiAccessAPI.ts` and
+/// `ResourceAiAccessAPI.ts`): an API key - even a project owner's - is
+/// refused, and no agent changes.
+#[tokio::test]
+async fn ai_agents_are_reset_and_keyed_by_signed_in_users_only() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_resource_ai_agent(agent("kubernetes-cluster", CLUSTER));
+    fx.store.insert_resource_ai_agent(agent("host", HOST_WEB));
+    let resource = json!({ "resourceType": "Host", "resourceId": HOST_WEB });
+    for (uri, body) in [
+        (
+            "/api/kubernetes-cluster/ai-access/reset-agent",
+            json!({ "clusterId": CLUSTER }),
+        ),
+        ("/api/resource-ai-access/reset-agent", resource.clone()),
+        ("/api/resource-ai-access/agent-key", resource.clone()),
+        (
+            "/api/resource-ai-access/organization-agent-keys",
+            resource.clone(),
+        ),
+        (
+            "/api/resource-ai-access/organization-keys",
+            resource.clone(),
+        ),
+    ] {
+        let reply = fx.post(uri).as_api_key().json(body).send().await?;
+        assert_refused(
+            &reply,
+            uri,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This endpoint requires a signed-in user session and cannot be called with an API key.",
+        );
+    }
+    for (kind, id) in [("kubernetes-cluster", CLUSTER), ("host", HOST_WEB)] {
+        let stored = fx
+            .store
+            .get_resource_ai_agent(PROJECT, kind, id)
+            .await?
+            .ok_or("the agent is gone")?;
+        assert_eq!(
+            (
+                stored.connected,
+                stored.agent_key_hash.as_deref(),
+                stored.reset_count
+            ),
+            (true, Some("stored-hash"), 2),
+            "{kind}"
+        );
+    }
+    Ok(())
+}
+
 /// Resetting a cluster's agent forgets its key and disconnects it, and
 /// counts the reset; it takes a project owner or admin.
 #[tokio::test]

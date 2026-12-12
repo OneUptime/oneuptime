@@ -8,7 +8,7 @@ use crate::state::{
     CoreDomainState, NetworkDeviceRecord, NetworkDiscoveryImportRecord, ResourceAiAgentRecord,
 };
 use crate::{
-    assert_authenticated_project_principal, assert_credential_can_write,
+    assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_permitted_in_project, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
     keyed_secret_hash, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
 };
@@ -1722,6 +1722,8 @@ async fn k8s_ai_access_reset_agent(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    // A signed-in user only, as Node's `getLoggedInProps`: never an API key.
+    assert_authenticated_user(&props)?;
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -2391,6 +2393,8 @@ async fn resource_ai_reset_agent(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    // A signed-in user only, as Node's `getLoggedInProps`: never an API key.
+    assert_authenticated_user(&props)?;
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -2432,6 +2436,8 @@ async fn resource_ai_agent_key(
 ) -> Result<Response, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    // A signed-in user only, as Node's `getLoggedInProps`: never an API key.
+    assert_authenticated_user(&props)?;
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -2496,6 +2502,8 @@ async fn resource_ai_organization_keys(
 ) -> Result<Response, DomainError> {
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    // A signed-in user only, as Node's `getLoggedInProps`: never an API key.
+    assert_authenticated_user(&props)?;
     assert_permitted_in_project(
         &props,
         &project_id,
