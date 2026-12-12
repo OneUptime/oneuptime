@@ -1468,3 +1468,37 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
 
     Ok(())
 }
+
+/// `value` inside `depth` lists.
+fn nested_in_lists(value: Value, depth: usize) -> Value {
+    (0..depth).fold(value, |inner, _| json!([inner]))
+}
+
+/// `value` inside `depth` maps, each holding the next under "a".
+fn nested_in_maps(value: Value, depth: usize) -> Value {
+    (0..depth).fold(value, |inner, _| json!({ "a": inner }))
+}
+
+#[test]
+fn a_typeorm_operator_is_found_as_deep_as_node_looks() {
+    // Node's holdsPostgresQueryOperator, run on real TypeORM operators, finds
+    // one inside 8 lists or maps, and none inside 9: it looks at a value
+    // before it gives up on its depth.
+    let operator = json!({"@instanceof": "FindOperator", "_type": "moreThan", "_value": 1});
+    assert!(holds_postgres_query_operator(
+        &nested_in_lists(operator.clone(), 8),
+        0
+    ));
+    assert!(!holds_postgres_query_operator(
+        &nested_in_lists(operator.clone(), 9),
+        0
+    ));
+    assert!(holds_postgres_query_operator(
+        &nested_in_maps(operator.clone(), 8),
+        0
+    ));
+    assert!(!holds_postgres_query_operator(
+        &nested_in_maps(operator, 9),
+        0
+    ));
+}

@@ -480,50 +480,54 @@ pub fn is_text_column(col: &ChColumnDescriptor) -> bool {
     col.column_type == "Text"
 }
 
-/// Detects whether a wire JSON value is (or recursively contains) a Postgres
-/// TypeORM `FindOperator` / `EqualOperator` (`StatementGenerator.ts` #12542).
+/// Detects whether a wire JSON value is, or holds within its lists and maps,
+/// a Postgres TypeORM `FindOperator` / `EqualOperator` (`holdsPostgresQueryOperator`
+/// in `StatementGenerator.ts`, #12542). As in Node, an operator is found at any
+/// depth up to `MAX_FILTER_DEPTH_SEARCHED`; only the lists and maps at that
+/// depth are not looked into.
 pub fn holds_postgres_query_operator(value: &Value, depth: usize) -> bool {
-    if depth >= MAX_FILTER_DEPTH_SEARCHED {
-        return false;
-    }
     match value {
-        Value::Array(items) => items
-            .iter()
-            .any(|el| holds_postgres_query_operator(el, depth + 1)),
+        Value::Array(items) => {
+            depth < MAX_FILTER_DEPTH_SEARCHED
+                && items
+                    .iter()
+                    .any(|el| holds_postgres_query_operator(el, depth + 1))
+        }
         Value::Object(map) => {
-            if let Some(mark) = map.get("@instanceof").and_then(Value::as_str) {
-                if mark == "FindOperator" || mark == "EqualOperator" {
-                    return true;
-                }
-            }
-            if let Some(ty) = map.get("_type").and_then(Value::as_str) {
-                if matches!(ty, "FindOperator" | "EqualOperator") {
-                    return true;
-                }
-                if map.contains_key("_value")
-                    && matches!(
-                        ty,
-                        "in" | "raw"
-                            | "not"
-                            | "moreThan"
-                            | "moreThanOrEqual"
-                            | "lessThan"
-                            | "lessThanOrEqual"
-                            | "between"
-                            | "like"
-                            | "ilike"
-                            | "isNull"
-                            | "equal"
-                    )
-                {
-                    return true;
-                }
-            }
-            map.values()
-                .any(|v| holds_postgres_query_operator(v, depth + 1))
+            is_postgres_query_operator(map)
+                || (depth < MAX_FILTER_DEPTH_SEARCHED
+                    && map
+                        .values()
+                        .any(|v| holds_postgres_query_operator(v, depth + 1)))
         }
         _ => false,
     }
+}
+
+/// A TypeORM operator as it reaches the wire: its `@instanceof` mark or
+/// class name, or the `_type`/`_value` pair a `FindOperator` serializes to.
+fn is_postgres_query_operator(map: &Map<String, Value>) -> bool {
+    let mark = map.get("@instanceof").and_then(Value::as_str);
+    let ty = map.get("_type").and_then(Value::as_str);
+    matches!(mark, Some("FindOperator" | "EqualOperator"))
+        || matches!(ty, Some("FindOperator" | "EqualOperator"))
+        || (map.contains_key("_value")
+            && matches!(
+                ty,
+                Some(
+                    "in" | "raw"
+                        | "not"
+                        | "moreThan"
+                        | "moreThanOrEqual"
+                        | "lessThan"
+                        | "lessThanOrEqual"
+                        | "between"
+                        | "like"
+                        | "ilike"
+                        | "isNull"
+                        | "equal"
+                )
+            ))
 }
 
 /// Unwraps a tagged scalar wire value (`{"_type": "ObjectID"|"DateTime"|..., "value": ...}`)
