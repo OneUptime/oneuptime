@@ -166,19 +166,12 @@ impl From<DbError> for DomainError {
                     Value::from("name_taken"),
                 )]),
             },
-            DbError::ValueTaken {
-                message,
-                key_columns,
-                ..
-            } => {
+            DbError::ValueTaken { message, field, .. } => {
                 let mut details =
                     Map::from_iter([(REFUSAL_CODE_FIELD.to_string(), Value::from("value_taken"))]);
-                let fields: Vec<String> = key_columns
-                    .into_iter()
-                    .filter(|column| column != "projectId")
-                    .collect();
-                if let [field] = fields.as_slice() {
-                    details.insert("field".to_string(), Value::from(field.as_str()));
+                // ou-db-pg names the field when the index holds one beside the project.
+                if let Some(field) = field {
+                    details.insert("field".to_string(), Value::from(field));
                 }
                 Self::Refused { message, details }
             }

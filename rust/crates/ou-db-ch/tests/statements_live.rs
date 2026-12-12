@@ -1,0 +1,630 @@
+//! Statements the generator builds, run on a real ClickHouse
+//! (`OU_TEST_CLICKHOUSE_URL`; skipped without it unless
+//! `OU_TEST_REQUIRE_SERVICES=1`) over a few rows written to its tables. Every
+//! expected answer is the one Node's `StatementGenerator`,
+//! `AttributeFilterStatement` and `AnalyticsDatabaseService` give for the
+//! same request on the same rows: the ids of the rows they read, or the words
+//! they refuse the request with.
+
+use ou_db_ch::{
+    append_attribute_filters, ClickHouseClient, ClickHouseError, QuerySettings, Statement,
+    StatementGenerator,
+};
+use ou_schema_ir::find_ch_table;
+use serde_json::{json, Map, Value};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Six logs of two projects, with blank, null and missing values where a
+/// filter could trip on them.
+const LOGS: &str = r#"{"_id":"l1","projectId":"p1","primaryEntityId":"svc-a","primaryEntityType":"Service","time":"2026-05-14 10:00:00.000000000","timeUnixNano":1778752800000000000,"severityText":"ERROR","severityNumber":17,"attributes":{"k8s.pod":"api-1","http.status":"500","Env":"prod"},"entityKeys":["ek-a"],"traceId":"t1","spanId":"s1","body":"disk full on host-a","flags":1,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:00:00"}
+{"_id":"l2","projectId":"p1","primaryEntityId":"svc-a","primaryEntityType":"Service","time":"2026-05-14 10:05:00.000000000","timeUnixNano":1778753100000000000,"severityText":"WARN","severityNumber":13,"attributes":{"k8s.pod":"api-2","http.status":"404"},"entityKeys":["ek-b","ek-a"],"traceId":"t2","spanId":"s2","body":"slow request 50% of the time","flags":null,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:05:00"}
+{"_id":"l3","projectId":"p1","primaryEntityId":"svc-b","primaryEntityType":null,"time":"2026-05-14 10:10:00.000000000","timeUnixNano":1778753400000000000,"severityText":"INFO","severityNumber":9,"attributes":{},"entityKeys":[],"traceId":null,"spanId":null,"body":null,"flags":0,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:10:00"}
+{"_id":"l4","projectId":"p1","primaryEntityId":"svc-b","primaryEntityType":"Host","time":"2026-05-14 10:15:00.000000000","timeUnixNano":1778753700000000000,"severityText":"","severityNumber":0,"attributes":{"env":"dev","http.status":"abc","k8s.pod":""},"entityKeys":["[HASHED:0123456789abcdef]"],"traceId":"","spanId":"","body":"","flags":null,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:15:00"}
+{"_id":"l5","projectId":"p1","primaryEntityId":"svc-a","primaryEntityType":"Service","time":"2026-05-14 10:20:00.000000000","timeUnixNano":1778754000000000000,"severityText":"DEBUG","severityNumber":5,"attributes":{"user":"[HASHED:0123456789abcdef]","http.status":"200","path":"/a_b%c"},"entityKeys":["ek-c"],"traceId":"t5","spanId":"s5","body":"user [HASHED:0123456789abcdef] signed in via ../../login","flags":2,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:20:00"}
+{"_id":"l6","projectId":"p2","primaryEntityId":"svc-z","primaryEntityType":"Service","time":"2026-05-14 10:25:00.000000000","timeUnixNano":1778754300000000000,"severityText":"ERROR","severityNumber":17,"attributes":{"k8s.pod":"api-1"},"entityKeys":["ek-a"],"traceId":"t6","spanId":"s6","body":"other project","flags":3,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:25:00"}
+"#;
+
+/// Three occurrences of two exceptions, raised by the spans of l1, l5 and l2.
+const EXCEPTIONS: &str = r#"{"_id":"e1","projectId":"p1","fingerprint":"fp1","traceId":"t1","spanId":"s1","time":"2026-05-14 10:00:00.000000000","timeUnixNano":1778752800000000000,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:00:00","primaryEntityId":"svc-a"}
+{"_id":"e2","projectId":"p1","fingerprint":"fp1","traceId":"t5","spanId":"s5","time":"2026-05-14 10:20:00.000000000","timeUnixNano":1778754000000000000,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:20:00","primaryEntityId":"svc-a"}
+{"_id":"e3","projectId":"p1","fingerprint":"fp2","traceId":"t2","spanId":"s2","time":"2026-05-14 10:05:00.000000000","timeUnixNano":1778753100000000000,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:05:00","primaryEntityId":"svc-a"}
+"#;
+
+/// Monitor logs whose bodies are JSON objects, and one that is not.
+const MONITOR_LOGS: &str = r#"{"_id":"m1","projectId":"p1","monitorId":"mon1","time":"2026-05-14 10:00:00.000000000","logBody":"{\"a\":\"x\",\"n\":0,\"m\":5,\"t\":true}","retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:00:00"}
+{"_id":"m2","projectId":"p1","monitorId":"mon1","time":"2026-05-14 10:01:00.000000000","logBody":"{\"a\":\"y\",\"n\":1}","retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:01:00"}
+{"_id":"m3","projectId":"p1","monitorId":"mon1","time":"2026-05-14 10:02:00.000000000","logBody":"{\"a\":\"x\",\"n\":2,\"t\":false}","retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:02:00"}
+{"_id":"m4","projectId":"p1","monitorId":"mon1","time":"2026-05-14 10:03:00.000000000","logBody":"text","retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:03:00"}
+"#;
+
+/// Cloud costs tagged by team, one without tags: a map with no key column.
+const COSTS: &str = r#"{"_id":"c1","projectId":"p1","day":"2026-05-14 00:00:00","tags":{"team":"core"},"cost":1.5,"createdAt":"2026-05-14 00:00:00","readAt":"2026-05-14 00:00:00"}
+{"_id":"c2","projectId":"p1","day":"2026-05-14 00:00:00","tags":{"team":"edge"},"cost":2.5,"createdAt":"2026-05-14 00:00:00","readAt":"2026-05-14 00:00:00"}
+{"_id":"c3","projectId":"p1","day":"2026-05-14 00:00:00","tags":{},"cost":3.5,"createdAt":"2026-05-14 00:00:00","readAt":"2026-05-14 00:00:00"}
+"#;
+
+/// What a filter answers: the ids of the rows it reads, in order, or the
+/// words it is refused with (a `BadQuery` here, a `BadDataException` in Node).
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Reads(Vec<String>),
+    Refuses(String),
+}
+
+fn reads(ids: &[&str]) -> Answer {
+    Answer::Reads(ids.iter().map(ToString::to_string).collect())
+}
+
+fn refuses(words: &str) -> Answer {
+    Answer::Refuses(words.to_string())
+}
+
+fn as_map(value: Value) -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "expected a JSON object".into())
+}
+
+/// The ids of `table`'s rows that `filter` keeps, or the words it was refused
+/// with. Any other failure fails the test.
+async fn read_ids(
+    client: &ClickHouseClient,
+    database: &str,
+    table: &str,
+    filter: Result<Statement, ClickHouseError>,
+) -> Result<Answer, ClickHouseError> {
+    let filter = match filter {
+        Ok(filter) => filter,
+        Err(ClickHouseError::BadQuery(words)) => return Ok(Answer::Refuses(words)),
+        Err(other) => return Err(other),
+    };
+    let mut statement = Statement::from_sql("SELECT _id FROM ");
+    statement.push_identifier(database);
+    statement.push_sql(".");
+    statement.push_identifier(table);
+    statement.push_sql(" WHERE TRUE");
+    statement.append(&filter);
+    statement.push_sql(" ORDER BY _id");
+    let rows = client
+        .query_statement_json_values(&statement, &QuerySettings::for_find())
+        .await?;
+    Ok(Answer::Reads(
+        rows.iter()
+            .filter_map(|row| row["_id"].as_str().map(ToString::to_string))
+            .collect(),
+    ))
+}
+
+/// Filters on a table's columns (`to_where_statement`): the table, the
+/// query, and what Node reads with it.
+fn column_filters() -> Vec<(&'static str, &'static str, Value, Answer)> {
+    vec![
+        (
+            "a tagged ObjectID",
+            "LogItemV3",
+            json!({"projectId": {"_type": "ObjectID", "value": "p1"}}),
+            reads(&["l1", "l2", "l3", "l4", "l5"]),
+        ),
+        (
+            "IsNull on a text column",
+            "LogItemV3",
+            json!({"body": {"_type": "IsNull"}}),
+            reads(&["l3", "l4"]),
+        ),
+        (
+            "NotNull on a nullable number",
+            "LogItemV3",
+            json!({"flags": {"_type": "NotNull"}}),
+            reads(&["l1", "l3", "l5", "l6"]),
+        ),
+        (
+            "a hashed glob on an array of text",
+            "LogItemV3",
+            json!({"entityKeys": {"_type": "Wildcard", "value": ["[HASHED:0123456789abcdef]*"]}}),
+            reads(&["l4"]),
+        ),
+        (
+            "two globs",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": ["disk*", "*project"]}}),
+            reads(&["l1", "l6"]),
+        ),
+        (
+            "IncludesNone of no list",
+            "LogItemV3",
+            json!({"severityText": {"_type": "IncludesNone", "value": "ERROR"}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "IncludesNone of an empty list",
+            "LogItemV3",
+            json!({"severityText": {"_type": "IncludesNone", "value": []}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "IncludesNoneOrNull of no list",
+            "LogItemV3",
+            json!({"body": {"_type": "IncludesNoneOrNull", "value": "x"}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "IncludesNone of no list on a map key",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "IncludesNone", "value": "api-1"}}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "a map Wildcard of no glob",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "Wildcard", "value": []}}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "two globs on a map key",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "Wildcard", "value": ["api-1", "*-2"]}}}),
+            reads(&["l1", "l2", "l6"]),
+        ),
+        (
+            "EqualTo on a map key",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "EqualTo", "value": "api-1"}}}),
+            reads(&["l1", "l6"]),
+        ),
+        (
+            "GreaterThan a number on a map key",
+            "LogItemV3",
+            json!({"attributes": {"http.status": {"_type": "GreaterThan", "value": 404}}}),
+            reads(&["l1"]),
+        ),
+        (
+            "LessThanOrEqual a text number on a map key",
+            "LogItemV3",
+            json!({"attributes": {"http.status": {"_type": "LessThanOrEqual", "value": "404"}}}),
+            reads(&["l2", "l5"]),
+        ),
+        (
+            "a tagged ObjectID on a map key",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "ObjectID", "value": "api-1"}}}),
+            reads(&["l1", "l6"]),
+        ),
+        (
+            "a map with no key column",
+            "CloudCostV1",
+            json!({"tags": {"team": "core"}}),
+            reads(&["c1"]),
+        ),
+        (
+            "NotEqual on a map with no key column",
+            "CloudCostV1",
+            json!({"tags": {"team": {"_type": "NotEqual", "value": "core"}}}),
+            reads(&["c2", "c3"]),
+        ),
+        (
+            "an entity scope that is no map",
+            "LogItemV3",
+            json!({"entityScope": "x"}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "an entity scope of no keys",
+            "LogItemV3",
+            json!({"entityScope": {"entityKeys": []}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "resource scopes that are no list",
+            "LogItemV3",
+            json!({"resourceEntityScopes": "x"}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "resource scopes with an entry that is no map",
+            "LogItemV3",
+            json!({"resourceEntityScopes": ["x", {"entityIds": ["svc-b"]}]}),
+            reads(&["l3", "l4"]),
+        ),
+        (
+            "an exception scope at a tagged time",
+            "LogItemV3",
+            json!({"projectId": "p1", "exceptionScope": {"fingerprint": "fp1"}, "time": {"_type": "DateTime", "value": "2026-05-14T10:00:00.000Z"}}),
+            reads(&["l1"]),
+        ),
+        (
+            "an exception scope at a bare time",
+            "LogItemV3",
+            json!({"projectId": "p1", "exceptionScope": {"fingerprint": "fp1"}, "time": "2026-05-14 10:00:00"}),
+            reads(&["l1"]),
+        ),
+        (
+            "an exception scope after a time written as text",
+            "LogItemV3",
+            json!({"projectId": "p1", "exceptionScope": {"fingerprint": "fp1"}, "time": {"_type": "GreaterThan", "value": "2026-05-14T10:10:00.000Z"}}),
+            reads(&["l5"]),
+        ),
+        (
+            "an exception scope before a time written as text",
+            "LogItemV3",
+            json!({"projectId": "p1", "exceptionScope": {"fingerprint": "fp1"}, "time": {"_type": "LessThan", "value": "2026-05-14T10:10:00.000Z"}}),
+            reads(&["l1"]),
+        ),
+        (
+            "a JSON body holding a zero",
+            "MonitorLogV4",
+            json!({"logBody": {"a": "x", "n": 0}}),
+            reads(&["m1", "m3"]),
+        ),
+        (
+            "a JSON body holding true",
+            "MonitorLogV4",
+            json!({"logBody": {"a": "x", "t": true}}),
+            reads(&["m1"]),
+        ),
+        (
+            "a JSON body holding a number",
+            "MonitorLogV4",
+            json!({"logBody": {"n": 2}}),
+            reads(&["m3"]),
+        ),
+        (
+            "IncludesNone on a map key keeps the rows without the key",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "IncludesNone", "value": ["api-1"]}}}),
+            reads(&["l2", "l3", "l4", "l5"]),
+        ),
+        (
+            "a MultiSearch in a list of operators",
+            "LogItemV3",
+            json!({"severityText": [{"_type": "MultiSearch", "value": "full", "fields": ["body"]}]}),
+            reads(&["l1"]),
+        ),
+        (
+            "a MultiSearch in a list of operators on a map",
+            "LogItemV3",
+            json!({"attributes": [{"_type": "MultiSearch", "value": "slow", "fields": ["body"]}]}),
+            reads(&["l2"]),
+        ),
+        (
+            "a MultiSearch beside a NotEqual",
+            "LogItemV3",
+            json!({"severityText": [{"_type": "MultiSearch", "value": "o", "fields": ["body"]}, {"_type": "NotEqual", "value": "WARN"}]}),
+            reads(&["l1", "l5", "l6"]),
+        ),
+        (
+            "an empty list of globs is no filter",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": []}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "a blank glob beside another",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": ["", "disk*"]}}),
+            reads(&["l1", "l4"]),
+        ),
+        (
+            "a blank glob",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": ""}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a null glob",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": null}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a false glob",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": false}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a zero glob",
+            "LogItemV3",
+            json!({"body": {"_type": "Wildcard", "value": 0}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a blank glob on a map key",
+            "LogItemV3",
+            json!({"attributes": {"k8s.pod": {"_type": "Wildcard", "value": [""]}}}),
+            reads(&["l4"]),
+        ),
+        (
+            "a null entry among NotWildcard globs",
+            "LogItemV3",
+            json!({"body": {"_type": "NotWildcard", "value": [null, "disk*"]}}),
+            reads(&["l2", "l3", "l5", "l6"]),
+        ),
+        (
+            "a blank glob on an array of text",
+            "LogItemV3",
+            json!({"entityKeys": {"_type": "Wildcard", "value": [""]}}),
+            reads(&[]),
+        ),
+        (
+            "a list on an array of text is the array equal to it",
+            "LogItemV3",
+            json!({"entityKeys": ["ek-b", "ek-a"]}),
+            reads(&["l2"]),
+        ),
+    ]
+}
+
+/// Filters on a map of attributes (`append_attribute_filters`), and what
+/// Node's `AttributeFilterStatement` reads with them.
+fn attribute_filters() -> Vec<(&'static str, Value, Answer)> {
+    vec![
+        (
+            "NotEqual a blank",
+            json!({"k8s.pod": {"_type": "NotEqual", "value": ""}}),
+            reads(&["l1", "l2", "l6"]),
+        ),
+        (
+            "a Wildcard of no glob",
+            json!({"k8s.pod": {"_type": "Wildcard", "value": []}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        (
+            "a hashed glob",
+            json!({"user": {"_type": "Wildcard", "value": ["[HASHED:0123456789abcdef]*"]}}),
+            reads(&["l5"]),
+        ),
+        (
+            "a blank glob beside another",
+            json!({"k8s.pod": {"_type": "Wildcard", "value": ["", "api-*"]}}),
+            reads(&["l1", "l2", "l6"]),
+        ),
+        (
+            "one glob that is no list",
+            json!({"k8s.pod": {"_type": "Wildcard", "value": "api-*"}}),
+            reads(&["l1", "l2", "l6"]),
+        ),
+        (
+            "Includes of no list",
+            json!({"k8s.pod": {"_type": "Includes", "value": "api-1"}}),
+            reads(&["l1", "l2", "l3", "l4", "l5", "l6"]),
+        ),
+        ("a bare number", json!({"http.status": 404}), reads(&["l2"])),
+        (
+            "51 globs",
+            json!({"k8s.pod": {"_type": "Wildcard", "value": (0..51).map(|i| format!("a{i}")).collect::<Vec<_>>()}}),
+            refuses("The attribute filter for \"k8s.pod\" has more than 50 patterns"),
+        ),
+        (
+            "GreaterThan white space, which Number() reads as 0",
+            json!({"http.status": {"_type": "GreaterThan", "value": "  "}}),
+            reads(&["l1", "l2", "l5"]),
+        ),
+        (
+            "GreaterThan true, which Number() reads as 1",
+            json!({"http.status": {"_type": "GreaterThan", "value": true}}),
+            reads(&["l1", "l2", "l5"]),
+        ),
+        (
+            "GreaterThan false, which Number() reads as 0",
+            json!({"http.status": {"_type": "GreaterThan", "value": false}}),
+            reads(&["l1", "l2", "l5"]),
+        ),
+        (
+            "GreaterThan a hex number",
+            json!({"http.status": {"_type": "GreaterThan", "value": "0x1F"}}),
+            reads(&["l1", "l2", "l5"]),
+        ),
+        (
+            "LessThan an exponent in white space",
+            json!({"http.status": {"_type": "LessThan", "value": " 4.5e2 "}}),
+            reads(&["l2", "l5"]),
+        ),
+        (
+            "GreaterThanOrEqual a binary number",
+            json!({"http.status": {"_type": "GreaterThanOrEqual", "value": "0b11001000"}}),
+            reads(&["l1", "l2", "l5"]),
+        ),
+        (
+            "LessThanOrEqual an octal number",
+            json!({"http.status": {"_type": "LessThanOrEqual", "value": "0o620"}}),
+            reads(&["l5"]),
+        ),
+        (
+            "LessThan a signed number",
+            json!({"http.status": {"_type": "LessThan", "value": "+250"}}),
+            reads(&["l5"]),
+        ),
+        (
+            "GreaterThan text",
+            json!({"http.status": {"_type": "GreaterThan", "value": "abc"}}),
+            refuses("The attribute filter for \"http.status\" needs a numeric value"),
+        ),
+        (
+            "GreaterThan a hex prefix alone",
+            json!({"http.status": {"_type": "GreaterThan", "value": "0x"}}),
+            refuses("The attribute filter for \"http.status\" needs a numeric value"),
+        ),
+        (
+            "GreaterThan a bad hex digit",
+            json!({"http.status": {"_type": "GreaterThan", "value": "0x1G"}}),
+            refuses("The attribute filter for \"http.status\" needs a numeric value"),
+        ),
+        (
+            "GreaterThan Infinity",
+            json!({"http.status": {"_type": "GreaterThan", "value": "Infinity"}}),
+            refuses("The attribute filter for \"http.status\" needs a numeric value"),
+        ),
+        (
+            "LessThan -Infinity",
+            json!({"http.status": {"_type": "LessThan", "value": "-Infinity"}}),
+            refuses("The attribute filter for \"http.status\" needs a numeric value"),
+        ),
+        (
+            "GreaterThan nothing",
+            json!({"http.status": {"_type": "GreaterThan"}}),
+            refuses("The attribute filter for \"http.status\" needs a numeric value"),
+        ),
+        (
+            "GreaterThan a blank",
+            json!({"http.status": {"_type": "GreaterThan", "value": ""}}),
+            refuses("The attribute filter for \"http.status\" needs a numeric value"),
+        ),
+        (
+            "GreaterThan inf",
+            json!({"http.status": {"_type": "GreaterThan", "value": "inf"}}),
+            refuses("The attribute filter for \"http.status\" needs a numeric value"),
+        ),
+        (
+            "GreaterThan a list",
+            json!({"http.status": {"_type": "GreaterThan", "value": []}}),
+            refuses("Invalid value in the attribute filter for \"http.status\""),
+        ),
+        (
+            "GreaterThan a map",
+            json!({"http.status": {"_type": "GreaterThan", "value": {"a": 1}}}),
+            refuses("Invalid value in the attribute filter for \"http.status\""),
+        ),
+        (
+            "EqualTo a list",
+            json!({"k8s.pod": {"_type": "EqualTo", "value": ["api-1"]}}),
+            refuses("Invalid value in the attribute filter for \"k8s.pod\""),
+        ),
+        (
+            "Includes a map",
+            json!({"k8s.pod": {"_type": "Includes", "value": ["api-1", {"x": 1}]}}),
+            refuses("Invalid value in the attribute filter for \"k8s.pod\""),
+        ),
+        (
+            "a Wildcard of a nested list",
+            json!({"k8s.pod": {"_type": "Wildcard", "value": [["a"]]}}),
+            refuses("Invalid value in the attribute filter for \"k8s.pod\""),
+        ),
+        (
+            "an operator Node has not",
+            json!({"k8s.pod": {"_type": "Bogus"}}),
+            refuses("Unsupported attribute filter for \"k8s.pod\""),
+        ),
+        (
+            "EqualTo a tagged value",
+            json!({"k8s.pod": {"_type": "EqualTo", "value": {"_type": "ObjectID", "value": "api-1"}}}),
+            refuses("Invalid value in the attribute filter for \"k8s.pod\""),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn filters_and_buckets_answer_as_node_does() -> TestResult {
+    let (db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let database = db.database();
+    for (table, rows) in [
+        ("LogItemV3Local", LOGS),
+        ("ExceptionItemV3Local", EXCEPTIONS),
+        ("MonitorLogV4Local", MONITOR_LOGS),
+        ("CloudCostV1Local", COSTS),
+    ] {
+        client
+            .insert_json_each_row_bytes(table, rows.as_bytes())
+            .await?;
+    }
+
+    let mut wrong = Vec::new();
+    for (name, table, query, node) in column_filters() {
+        let descriptor = find_ch_table(table).ok_or("no such table")?;
+        let filter =
+            StatementGenerator::new(descriptor, database).to_where_statement(&as_map(query)?, None);
+        let rust = read_ids(&client, database, table, filter).await?;
+        if rust != node {
+            wrong.push(format!("{name}: Node {node:?}, Rust {rust:?}"));
+        }
+    }
+    for (name, attributes, node) in attribute_filters() {
+        let mut filter = Statement::new();
+        let built = append_attribute_filters(&mut filter, &as_map(attributes)?, |_| Ok(()))
+            .map(|()| filter);
+        let rust = read_ids(&client, database, "LogItemV3", built).await?;
+        if rust != node {
+            wrong.push(format!("attributes, {name}: Node {node:?}, Rust {rust:?}"));
+        }
+    }
+
+    // Logs counted by calendar bucket: in a zone, UTC too, a bucket is the
+    // DateTime of its midnight, as Node's buildBucketTimestampStatement
+    // answers; with no zone, a week, a month or a year is a Date.
+    use chrono::{TimeZone, Utc};
+    use ou_db_ch::{AggregateRequest, AggregationInterval, AggregationType, SortOrder};
+
+    /// A count as ClickHouse writes it, quoted or not.
+    fn whole(value: &Value) -> Option<u64> {
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+    }
+
+    let logs = StatementGenerator::new(find_ch_table("LogItemV3").ok_or("no logs")?, database);
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 0, 0, 0)
+        .single()
+        .ok_or("start")?;
+    let end = Utc
+        .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+        .single()
+        .ok_or("end")?;
+    for (interval, timezone, node_bucket) in [
+        (
+            AggregationInterval::Week,
+            Some("UTC"),
+            "2026-05-11 00:00:00",
+        ),
+        (
+            AggregationInterval::Month,
+            Some("Etc/UTC"),
+            "2026-05-01 00:00:00",
+        ),
+        (AggregationInterval::Day, None, "2026-05-14 00:00:00"),
+        (AggregationInterval::Week, None, "2026-05-11"),
+        (AggregationInterval::Month, None, "2026-05-01"),
+        (AggregationInterval::Year, None, "2026-01-01"),
+    ] {
+        let compiled = logs.to_aggregate_statement(&AggregateRequest {
+            query: as_map(json!({
+                "projectId": "p1",
+                "time": {
+                    "_type": "InBetween",
+                    "startValue": {"_type": "DateTime", "value": "2026-05-01T00:00:00.000Z"},
+                    "endValue": {"_type": "DateTime", "value": "2026-06-01T00:00:00.000Z"},
+                },
+            }))?,
+            start_timestamp: start,
+            end_timestamp: end,
+            aggregation_type: AggregationType::Count,
+            aggregate_column_name: "severityNumber".to_string(),
+            aggregation_timestamp_column_name: "time".to_string(),
+            aggregation_interval: Some(interval),
+            timezone: timezone.map(ToString::to_string),
+            group_by: Vec::new(),
+            group_by_attribute_keys: Vec::new(),
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![("time".to_string(), SortOrder::Asc)],
+            limit: 100,
+            skip: 0,
+        })?;
+        let rows = client
+            .query_statement_json_values(&compiled.statement, &compiled.settings)
+            .await?;
+        let rust: Vec<(Option<&str>, Option<u64>)> = rows
+            .iter()
+            .map(|row| (row["time"].as_str(), whole(&row["severityNumber"])))
+            .collect();
+        if rust != [(Some(node_bucket), Some(5))] {
+            wrong.push(format!(
+                "a {interval:?} in {timezone:?}: Node [({node_bucket:?}, 5)], Rust {rust:?}"
+            ));
+        }
+    }
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

@@ -8,7 +8,7 @@ use crate::scope::{
 };
 use crate::{AnalyticsApiError, AnalyticsApiState};
 use axum::extract::{Path, Query as AxumQuery, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -30,13 +30,14 @@ use uuid::Uuid;
 /// FOCUS specification version header emitted by `POST /cloud-cost/export`.
 pub const CLOUD_COST_FOCUS_VERSION: &str = "1.2";
 
-/// Query string parameters for `get-list`.
+/// Query string parameters for `get-list`. As in Node, the page is read from
+/// the query string only, each number as a `PositiveNumber` reads it.
 #[derive(Debug, Deserialize, Default)]
 pub struct ListQueryParams {
     /// Pagination offset.
-    pub skip: Option<u64>,
-    /// Page size (`1..=LIMIT_PER_PROJECT`).
-    pub limit: Option<u32>,
+    pub skip: Option<String>,
+    /// Page size (at most `LIMIT_PER_PROJECT`).
+    pub limit: Option<String>,
     /// Optional `"csv"` output format (`?output-type=csv`).
     #[serde(rename = "output-type")]
     pub output_type: Option<String>,
@@ -48,10 +49,10 @@ pub struct ListQueryParams {
 pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
     let mut router = Router::new();
 
-    for table in ch_tables().iter().filter(|t| t.crud_api_path.is_some()) {
-        let Some(path) = table.crud_api_path else {
-            continue;
-        };
+    let crud_tables = ch_tables()
+        .iter()
+        .filter_map(|table| table.crud_api_path.map(|path| (table, path)));
+    for (table, path) in crud_tables {
         let table_ref: &'static ChTableDescriptor = table;
 
         router = router
@@ -167,24 +168,16 @@ async fn handle_get_list(
         .unwrap_or_else(|| json!({}));
     let body_obj = safe_body.as_object();
 
-    let skip = params
-        .skip
-        .or_else(|| body_obj.and_then(|o| o.get("skip")).and_then(Value::as_u64))
-        .unwrap_or(0);
-    let limit = params
-        .limit
-        .or_else(|| {
-            body_obj
-                .and_then(|o| o.get("limit"))
-                .and_then(Value::as_u64)
-                .map(|v| v.min(u64::from(u32::MAX)) as u32)
-        })
-        .unwrap_or(DEFAULT_LIMIT);
-    if limit == 0 || limit > LIMIT_PER_PROJECT {
+    let skip = read_positive_number(params.skip.as_deref(), 0)?;
+    let limit = read_positive_number(params.limit.as_deref(), u64::from(DEFAULT_LIMIT))?;
+    let Some(limit) = u32::try_from(limit)
+        .ok()
+        .filter(|limit| *limit <= LIMIT_PER_PROJECT)
+    else {
         return Err(AnalyticsApiError::BadData(format!(
-            "Limit must be between 1 and {LIMIT_PER_PROJECT}"
+            "Limit should be less than {LIMIT_PER_PROJECT}"
         )));
-    }
+    };
 
     let mut query = body_obj
         .and_then(|o| o.get("query"))
@@ -229,17 +222,9 @@ async fn handle_get_list(
         rows.truncate(limit as usize);
     }
 
-    if params
-        .output_type
-        .as_deref()
-        .is_some_and(|t| t.eq_ignore_ascii_case("csv"))
-    {
-        let csv = rows_to_csv(&compiled.columns, &rows);
-        return Ok(csv_response(
-            csv,
-            &format!("{}.csv", table.table_name.to_lowercase()),
-            None,
-        ));
+    // Exactly "csv", as Node's Response compares it.
+    if params.output_type.as_deref() == Some("csv") {
+        return Ok(list_csv_response(rows_to_csv(&compiled.columns, &rows)));
     }
 
     let lower_bound = skip
@@ -267,6 +252,7 @@ async fn handle_aggregate(
         .ok_or_else(|| AnalyticsApiError::BadData("AggregateBy is required".to_string()))?;
 
     let mut req = parse_aggregate_request(
+        table,
         agg_obj,
         safe_body.as_object().and_then(|o| o.get("groupBy")),
     )?;
@@ -304,8 +290,8 @@ async fn handle_aggregate(
             let key_payload = json!({
                 "rawQuery": raw_query_snapshot,
                 "scopedQuery": req.query,
-                "startTimestamp": req.start_timestamp.to_rfc3339(),
-                "endTimestamp": req.end_timestamp.to_rfc3339(),
+                "startTimestamp": { "_type": "DateTime", "value": req.start_timestamp.to_rfc3339() },
+                "endTimestamp": { "_type": "DateTime", "value": req.end_timestamp.to_rfc3339() },
                 "aggregationType": req.aggregation_type,
                 "aggregateColumnName": req.aggregate_column_name,
                 "aggregationTimestampColumnName": req.aggregation_timestamp_column_name,
@@ -356,10 +342,7 @@ async fn handle_aggregate(
     }
 
     let mut data: Vec<Value> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let Some(obj) = row.as_object() else {
-            continue;
-        };
+    for obj in rows.iter().filter_map(Value::as_object) {
         let Some(ts_val) = obj.get(&req.aggregation_timestamp_column_name) else {
             continue;
         };
@@ -379,11 +362,11 @@ async fn handle_aggregate(
         let mut item = Map::new();
         item.insert("timestamp".to_string(), ts_val.clone());
         item.insert("value".to_string(), num_val);
-        for g in &group_cols {
-            if let Some(v) = obj.get(g) {
-                item.insert(g.clone(), v.clone());
-            }
-        }
+        item.extend(
+            group_cols
+                .iter()
+                .filter_map(|g| obj.get(g).map(|v| (g.clone(), v.clone()))),
+        );
         data.push(Value::Object(item));
     }
 
@@ -568,30 +551,24 @@ async fn handle_create_item(
         &cols,
     )?;
 
+    // Every analytics table is tenant-scoped on `projectId`.
     if let Some(ref tenant) = caller.tenant_id {
-        if table.find_column("projectId").is_some() {
-            item.insert("projectId".to_string(), Value::String(tenant.clone()));
-        }
+        item.insert("projectId".to_string(), Value::String(tenant.clone()));
     }
 
     check_create_row_scope(&caller, table, &item)?;
 
-    if table.find_column("_id").is_some() && !item.contains_key("_id") {
+    // Every model with a CRUD path has an `_id` and a `createdAt`
+    // (`AnalyticsBaseModel`): the row keeps an id it was sent with, and its
+    // creation time is the server's, whatever was sent (`sanitizeCreate`).
+    if !item.contains_key("_id") {
         item.insert("_id".to_string(), Value::String(Uuid::now_v7().to_string()));
     }
     let now = Utc::now();
-    if table.find_column("createdAt").is_some() && !item.contains_key("createdAt") {
-        item.insert(
-            "createdAt".to_string(),
-            Value::String(format_clickhouse_datetime(now)),
-        );
-    }
-    if table.find_column("updatedAt").is_some() && !item.contains_key("updatedAt") {
-        item.insert(
-            "updatedAt".to_string(),
-            Value::String(format_clickhouse_datetime(now)),
-        );
-    }
+    item.insert(
+        "createdAt".to_string(),
+        Value::String(format_clickhouse_datetime(now)),
+    );
     if table.find_column("retentionDate").is_some() && !item.contains_key("retentionDate") {
         let retention = now + ChronoDuration::days(state.default_retention_days);
         item.insert(
@@ -601,10 +578,7 @@ async fn handle_create_item(
     }
 
     let row_val = Value::Object(item);
-    let payload = format!(
-        "{}\n",
-        serde_json::to_string(&row_val).map_err(|e| AnalyticsApiError::Internal(e.to_string()))?
-    );
+    let payload = format!("{row_val}\n");
     state
         .client
         .insert_json_each_row_bytes(table.table_name, payload.as_bytes())
@@ -728,22 +702,23 @@ async fn ensure_row_reachable_for_write(
         return Ok(());
     }
 
-    // Not in write scope: check read scope to choose 422 vs 404
+    // Not in write scope: check read scope to choose 422 vs 404. The write was
+    // authorized, and a write's authorization holds the read's
+    // (`checkModelLevelReadForWrite`), so the read's is too.
     let mut read_query = Map::new();
     read_query.insert("_id".to_string(), Value::String(id.to_string()));
-    if authorize_and_scope_query(caller, table, OperationKind::Read, &mut read_query, &[]).is_ok() {
-        let exists_read = gen.to_exists_statement(&read_query)?;
-        let read_rows = state
-            .client
-            .query_statement_json_values(&exists_read.statement, &exists_read.settings)
-            .await?;
-        if !read_rows.is_empty() {
-            return Err(AnalyticsApiError::NotAuthorized(format!(
-                "You can read this {} but do not have permission to {} it.",
-                table.singular_name,
-                op.as_str()
-            )));
-        }
+    authorize_and_scope_query(caller, table, OperationKind::Read, &mut read_query, &[])?;
+    let exists_read = gen.to_exists_statement(&read_query)?;
+    let read_rows = state
+        .client
+        .query_statement_json_values(&exists_read.statement, &exists_read.settings)
+        .await?;
+    if !read_rows.is_empty() {
+        return Err(AnalyticsApiError::NotAuthorized(format!(
+            "You can read this {} but do not have permission to {} it.",
+            table.singular_name,
+            op.as_str()
+        )));
     }
 
     Err(AnalyticsApiError::NotFound(format!(
@@ -767,8 +742,7 @@ async fn handle_audit_log_related_record_names(
         ));
     }
     let caller = parse_caller_headers(&headers)?;
-    let table = find_ch_table("AuditLogV2")
-        .ok_or_else(|| AnalyticsApiError::Internal("AuditLogV2 missing from Schema-IR".into()))?;
+    let table = schema_table("AuditLogV2")?;
 
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(id.clone()));
@@ -825,8 +799,7 @@ async fn handle_cloud_cost_breakdown(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let caller = parse_caller_headers(&headers)?;
-    let table = find_ch_table("CloudCostV1")
-        .ok_or_else(|| AnalyticsApiError::Internal("CloudCostV1 missing from Schema-IR".into()))?;
+    let table = schema_table("CloudCostV1")?;
 
     let safe_body = copy_safe_json_value(&raw_body);
     let body = safe_body.as_object().cloned().unwrap_or_default();
@@ -929,7 +902,7 @@ async fn handle_cloud_cost_breakdown(
                 start_day.format("%Y-%m-%d"),
                 end_day.format("%Y-%m-%d")
             ),
-            None,
+            false,
         ));
     }
 
@@ -954,8 +927,7 @@ async fn handle_cloud_cost_export(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let caller = parse_caller_headers(&headers)?;
-    let table = find_ch_table("CloudCostV1")
-        .ok_or_else(|| AnalyticsApiError::Internal("CloudCostV1 missing from Schema-IR".into()))?;
+    let table = schema_table("CloudCostV1")?;
 
     let safe_body = copy_safe_json_value(&raw_body);
     let body = safe_body.as_object().cloned().unwrap_or_default();
@@ -1012,8 +984,7 @@ async fn handle_cloud_cost_export(
         let day_str = row.get("day").and_then(Value::as_str).unwrap_or("");
         let tags_json = row
             .get("tags")
-            .map(|v| serde_json::to_string(v).unwrap_or_default())
-            .unwrap_or_else(|| "{}".to_string());
+            .map_or_else(|| "{}".to_string(), Value::to_string);
         let fields = [
             value_to_csv_cell(row.get("billedCost")),
             value_to_csv_cell(row.get("effectiveCost")),
@@ -1042,12 +1013,19 @@ async fn handle_cloud_cost_export(
         start_day.format("%Y-%m-%d"),
         end_day.format("%Y-%m-%d")
     );
-    Ok(csv_response(csv, &filename, Some(CLOUD_COST_FOCUS_VERSION)))
+    Ok(csv_response(csv, &filename, true))
 }
 
 // ============================================================================
 // Shared Parsing, Compilation & CSV Helpers
 // ============================================================================
+
+/// A table every build of the schema IR holds.
+pub(crate) fn schema_table(name: &str) -> Result<&'static ChTableDescriptor, AnalyticsApiError> {
+    find_ch_table(name).ok_or(AnalyticsApiError::Internal(format!(
+        "{name} missing from Schema-IR"
+    )))
+}
 
 fn compile_table_aggregate(
     table: &'static ChTableDescriptor,
@@ -1098,7 +1076,49 @@ fn parse_sort_terms(val: Option<&Value>) -> Result<Vec<(String, SortOrder)>, Ana
     Ok(out)
 }
 
+/// Node's `AggregationType` values, in its order.
+const AGGREGATION_TYPES: &str = "Max, Min, Sum, Avg, Count, P50, P75, P90, P95, P99";
+/// Node's `AggregationInterval` values, in its order.
+const AGGREGATION_INTERVALS: &str =
+    "Minute, FiveMinutes, FifteenMinutes, ThirtyMinutes, Hour, Day, Week, Month, Year, Total";
+
+/// Whether JavaScript reads `value` as false (`null`, `false`, `0`, `""`), as
+/// Node's `!aggregateBy.<field>` checks do.
+fn is_falsy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => !b,
+        Some(Value::Number(n)) => n.as_f64() == Some(0.0),
+        Some(Value::String(s)) => s.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => false,
+    }
+}
+
+/// A refused value as a message shows it: a string as it is, any other value
+/// as JSON. (Node shows such a value as JavaScript prints it, `[object Object]`
+/// for an object; no client sends one.)
+fn shown(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), ToString::to_string)
+}
+
+/// A column the aggregate names, required as Node requires it.
+fn read_required_column(
+    obj: &Map<String, Value>,
+    field: &str,
+) -> Result<String, AnalyticsApiError> {
+    let value = obj.get(field);
+    if is_falsy(value) {
+        return Err(AnalyticsApiError::BadData(format!("{field} is required")));
+    }
+    Ok(value.map(shown).unwrap_or_default())
+}
+
+/// Reads an `aggregateBy`, refusing what Node's
+/// `AnalyticsDatabaseService.aggregateBy` refuses, in the order it checks.
 fn parse_aggregate_request(
+    table: &ChTableDescriptor,
     obj: &Map<String, Value>,
     outer_group_by: Option<&Value>,
 ) -> Result<AggregateRequest, AnalyticsApiError> {
@@ -1107,6 +1127,50 @@ fn parse_aggregate_request(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+
+    let type_value = obj.get("aggregationType");
+    if is_falsy(type_value) {
+        return Err(AnalyticsApiError::BadData(
+            "aggregationType is required".to_string(),
+        ));
+    }
+    let type_value = type_value.cloned().unwrap_or_default();
+    let agg_type: AggregationType = serde_json::from_value(type_value.clone()).map_err(|_| {
+        AnalyticsApiError::BadData(format!(
+            "Invalid aggregationType: {}. Allowed values: {AGGREGATION_TYPES}",
+            shown(&type_value)
+        ))
+    })?;
+
+    let aggregation_interval: Option<AggregationInterval> = match obj.get("aggregationInterval") {
+        None => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| {
+            AnalyticsApiError::BadData(format!(
+                "Invalid aggregationInterval: {}. Allowed values: {AGGREGATION_INTERVALS}",
+                shown(v)
+            ))
+        })?),
+    };
+
+    let aggregation_timestamp_column_name =
+        read_required_column(obj, "aggregationTimestampColumnName")?;
+    let aggregate_column_name = read_required_column(obj, "aggregateColumnName")?;
+    if table.find_column(&aggregate_column_name).is_none() {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Invalid aggregateColumnName: {aggregate_column_name}"
+        )));
+    }
+    if table
+        .find_column(&aggregation_timestamp_column_name)
+        .is_none()
+    {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Invalid aggregationTimestampColumnName: {aggregation_timestamp_column_name}"
+        )));
+    }
+
+    // Node's AggregateBy types both ends of the window as required and reads
+    // them unchecked; an aggregate without one is refused here.
     let start_timestamp = obj
         .get("startTimestamp")
         .ok_or_else(|| AnalyticsApiError::BadData("startTimestamp is required".to_string()))
@@ -1115,36 +1179,6 @@ fn parse_aggregate_request(
         .get("endTimestamp")
         .ok_or_else(|| AnalyticsApiError::BadData("endTimestamp is required".to_string()))
         .and_then(|v| parse_datetime_value(v).map_err(AnalyticsApiError::from))?;
-
-    let agg_type: AggregationType = obj
-        .get("aggregationType")
-        .ok_or_else(|| AnalyticsApiError::BadData("aggregationType is required".to_string()))
-        .and_then(|v| {
-            serde_json::from_value(v.clone())
-                .map_err(|_| AnalyticsApiError::BadData(format!("Invalid aggregationType: {v}")))
-        })?;
-
-    let aggregate_column_name = obj
-        .get("aggregateColumnName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AnalyticsApiError::BadData("aggregateColumnName is required".to_string()))?
-        .to_string();
-    let aggregation_timestamp_column_name = obj
-        .get("aggregationTimestampColumnName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AnalyticsApiError::BadData("aggregationTimestampColumnName is required".to_string())
-        })?
-        .to_string();
-
-    let aggregation_interval: Option<AggregationInterval> = match obj.get("aggregationInterval") {
-        Some(Value::Null) | None => None,
-        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| {
-            AnalyticsApiError::BadData(format!("Invalid aggregationInterval: {v}"))
-        })?),
-    };
 
     let timezone = obj
         .get("timezone")
@@ -1336,6 +1370,57 @@ pub fn rows_to_csv(columns: &[String], rows: &[Value]) -> String {
     out
 }
 
+/// A count from the query string, read as Node's `PositiveNumber` reads one:
+/// the whole number the text starts with (`parseInt`), refused when the text
+/// starts with none or it is below zero. Absent or empty: `default`.
+fn read_positive_number(text: Option<&str>, default: u64) -> Result<u64, AnalyticsApiError> {
+    let Some(raw) = text.filter(|raw| !raw.is_empty()) else {
+        return Ok(default);
+    };
+    let trimmed = raw.trim();
+    let (negative, unsigned) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let digits_end = unsigned
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(unsigned.len());
+    if digits_end == 0 {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Invalid number: \"{}\".",
+            refused_value(trimmed)
+        )));
+    }
+    // Only digits, so the parse fails only past u64::MAX: as many as there can be.
+    let number = unsigned[..digits_end].parse::<u64>().unwrap_or(u64::MAX);
+    if negative && number > 0 {
+        return Err(AnalyticsApiError::BadData(
+            "positiveNumber cannot be less than 0".to_string(),
+        ));
+    }
+    Ok(number)
+}
+
+/// As much of a refused value as an error message repeats (`refusedValue`):
+/// its first 80 UTF-16 units, never half a character, then `…`.
+fn refused_value(text: &str) -> String {
+    const MAX_REFUSED_VALUE_LENGTH: usize = 80;
+    if text.encode_utf16().count() <= MAX_REFUSED_VALUE_LENGTH {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let mut cut = String::new();
+    for ch in text.chars() {
+        units += ch.len_utf16();
+        if units > MAX_REFUSED_VALUE_LENGTH {
+            break;
+        }
+        cut.push(ch);
+    }
+    cut.push('…');
+    cut
+}
+
 /// Escapes a single CSV field according to RFC 4180.
 pub fn escape_csv_field(field: &str) -> String {
     if field.contains([',', '"', '\n', '\r']) {
@@ -1345,9 +1430,16 @@ pub fn escape_csv_field(field: &str) -> String {
     }
 }
 
+/// Text a CSV cell holds. A string that would start a spreadsheet formula
+/// (`=`, `+`, `-`, `@`, a tab or a return) starts with an apostrophe instead,
+/// as Node's `JsonToCsv` and `toCloudCostCsvField` defuse it; a number is a
+/// number, its sign no formula.
 fn value_to_csv_cell(val: Option<&Value>) -> String {
     match val {
         None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) if s.starts_with(['=', '+', '-', '@', '\t', '\r']) => {
+            format!("'{s}")
+        }
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::Bool(b)) => b.to_string(),
@@ -1363,21 +1455,45 @@ fn json_as_f64(val: Option<&Value>) -> f64 {
     }
 }
 
-fn csv_response(csv: String, filename: &str, focus_version: Option<&str>) -> Response {
-    let mut builder = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{filename}\""),
-        )
-        .header(header::CACHE_CONTROL, "no-store");
-    if let Some(fv) = focus_version {
-        if let Ok(hv) = HeaderValue::from_str(fv) {
-            builder = builder.header("X-FOCUS-Version", hv);
-        }
-    }
-    builder
-        .body(axum::body::Body::from(csv))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+/// A list answered as CSV, with the headers Node's `setCsvResponseHeaders`
+/// sends: a download, never a page a browser would sniff and run.
+///
+/// The cells are quoted only where they must be (RFC 4180), where Node's
+/// json2csv quotes every string; and an empty list answers its header row,
+/// where Node fails with a server error.
+fn list_csv_response(csv: String) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"export.csv\"",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox; default-src 'none'; frame-ancestors 'none'",
+            ),
+        ],
+        csv,
+    )
+        .into_response()
+}
+
+fn csv_response(csv: String, filename: &str, focus_version: bool) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        focus_version.then_some([("X-FOCUS-Version", CLOUD_COST_FOCUS_VERSION)]),
+        csv,
+    )
+        .into_response()
 }

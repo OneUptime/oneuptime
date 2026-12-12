@@ -4,16 +4,17 @@
 //! async `PgHooks`, and Audit / Workflow / Realtime emitters.
 
 use crate::metadata::{
-    find_column, find_link_table_relation, find_relation, join_table_columns, list_order_spec,
-    list_relation_columns, target_table_of, OwnerTableRegistry,
+    find_column, find_link_table_relation, find_relation, find_table, join_table_columns,
+    list_order_spec, list_relation_columns, table_name_to_join_fk, target_table_of,
+    OwnerTableRegistry,
 };
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
     compile_m2m_batch_read, compile_paged_find, compile_update, extract_uuid, glob_to_like_pattern,
     quote_ident, sanitize_retired_query, unwrap_typed_wire_scalar, validate_uuid, CompiledSql,
-    FindStrategy, ParamBinder, ScopePredicate, ScopedQueryBranch, SelectPlan, SortDirection,
-    SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
+    FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate, ScopedQueryBranch, SelectPlan,
+    SelectedRelation, SortDirection, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
 use async_trait::async_trait;
@@ -31,6 +32,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -45,66 +48,177 @@ pub type PgRow = Map<String, Value>;
 /// Tail length of every generated slug (`-{10 random digits}`).
 pub const SLUG_SUFFIX_LENGTH: usize = 11;
 
+/// The characters `Slug.getSlug` has `slugify` remove: `/[&*+~.,\\/()|'"!:@]+/g`.
 const SLUG_STRIP_CHARS: &[char] = &[
     '&', '*', '+', '~', '.', ',', '\\', '/', '(', ')', '|', '\'', '"', '!', ':', '@',
 ];
+
+/// `slugify`'s character map, as slugify 1.6.6 (the version Node's `Slug.getSlug` runs)
+/// writes it: what each character becomes in a slug. Arabic vowel marks are written as
+/// escapes, so that none of them sits on the quote before it.
+const SLUGIFY_CHAR_MAP: &str = concat!(
+    r#"{"$":"dollar","%":"percent","&":"and","<":"less",">":"greater","|":"or","¢":"cent","#,
+    r#""£":"pound","¤":"currency","¥":"yen","©":"(c)","ª":"a","®":"(r)","º":"o","À":"A","#,
+    r#""Á":"A","Â":"A","Ã":"A","Ä":"A","Å":"A","Æ":"AE","Ç":"C","È":"E","É":"E","Ê":"E","#,
+    r#""Ë":"E","Ì":"I","Í":"I","Î":"I","Ï":"I","Ð":"D","Ñ":"N","Ò":"O","Ó":"O","Ô":"O","#,
+    r#""Õ":"O","Ö":"O","Ø":"O","Ù":"U","Ú":"U","Û":"U","Ü":"U","Ý":"Y","Þ":"TH","ß":"ss","#,
+    r#""à":"a","á":"a","â":"a","ã":"a","ä":"a","å":"a","æ":"ae","ç":"c","è":"e","é":"e","#,
+    r#""ê":"e","ë":"e","ì":"i","í":"i","î":"i","ï":"i","ð":"d","ñ":"n","ò":"o","ó":"o","#,
+    r#""ô":"o","õ":"o","ö":"o","ø":"o","ù":"u","ú":"u","û":"u","ü":"u","ý":"y","þ":"th","#,
+    r#""ÿ":"y","Ā":"A","ā":"a","Ă":"A","ă":"a","Ą":"A","ą":"a","Ć":"C","ć":"c","Č":"C","#,
+    r#""č":"c","Ď":"D","ď":"d","Đ":"DJ","đ":"dj","Ē":"E","ē":"e","Ė":"E","ė":"e","Ę":"e","#,
+    r#""ę":"e","Ě":"E","ě":"e","Ğ":"G","ğ":"g","Ģ":"G","ģ":"g","Ĩ":"I","ĩ":"i","Ī":"i","#,
+    r#""ī":"i","Į":"I","į":"i","İ":"I","ı":"i","Ķ":"k","ķ":"k","Ļ":"L","ļ":"l","Ľ":"L","#,
+    r#""ľ":"l","Ł":"L","ł":"l","Ń":"N","ń":"n","Ņ":"N","ņ":"n","Ň":"N","ň":"n","Ō":"O","#,
+    r#""ō":"o","Ő":"O","ő":"o","Œ":"OE","œ":"oe","Ŕ":"R","ŕ":"r","Ř":"R","ř":"r","Ś":"S","#,
+    r#""ś":"s","Ş":"S","ş":"s","Š":"S","š":"s","Ţ":"T","ţ":"t","Ť":"T","ť":"t","Ũ":"U","#,
+    r#""ũ":"u","Ū":"u","ū":"u","Ů":"U","ů":"u","Ű":"U","ű":"u","Ų":"U","ų":"u","Ŵ":"W","#,
+    r#""ŵ":"w","Ŷ":"Y","ŷ":"y","Ÿ":"Y","Ź":"Z","ź":"z","Ż":"Z","ż":"z","Ž":"Z","ž":"z","#,
+    r#""Ə":"E","ƒ":"f","Ơ":"O","ơ":"o","Ư":"U","ư":"u","ǈ":"LJ","ǉ":"lj","ǋ":"NJ","ǌ":"nj","#,
+    r#""Ș":"S","ș":"s","Ț":"T","ț":"t","ə":"e","˚":"o","Ά":"A","Έ":"E","Ή":"H","Ί":"I","#,
+    r#""Ό":"O","Ύ":"Y","Ώ":"W","ΐ":"i","Α":"A","Β":"B","Γ":"G","Δ":"D","Ε":"E","Ζ":"Z","#,
+    r#""Η":"H","Θ":"8","Ι":"I","Κ":"K","Λ":"L","Μ":"M","Ν":"N","Ξ":"3","Ο":"O","Π":"P","#,
+    r#""Ρ":"R","Σ":"S","Τ":"T","Υ":"Y","Φ":"F","Χ":"X","Ψ":"PS","Ω":"W","Ϊ":"I","Ϋ":"Y","#,
+    r#""ά":"a","έ":"e","ή":"h","ί":"i","ΰ":"y","α":"a","β":"b","γ":"g","δ":"d","ε":"e","#,
+    r#""ζ":"z","η":"h","θ":"8","ι":"i","κ":"k","λ":"l","μ":"m","ν":"n","ξ":"3","ο":"o","#,
+    r#""π":"p","ρ":"r","ς":"s","σ":"s","τ":"t","υ":"y","φ":"f","χ":"x","ψ":"ps","ω":"w","#,
+    r#""ϊ":"i","ϋ":"y","ό":"o","ύ":"y","ώ":"w","Ё":"Yo","Ђ":"DJ","Є":"Ye","І":"I","Ї":"Yi","#,
+    r#""Ј":"J","Љ":"LJ","Њ":"NJ","Ћ":"C","Џ":"DZ","А":"A","Б":"B","В":"V","Г":"G","Д":"D","#,
+    r#""Е":"E","Ж":"Zh","З":"Z","И":"I","Й":"J","К":"K","Л":"L","М":"M","Н":"N","О":"O","#,
+    r#""П":"P","Р":"R","С":"S","Т":"T","У":"U","Ф":"F","Х":"H","Ц":"C","Ч":"Ch","Ш":"Sh","#,
+    r#""Щ":"Sh","Ъ":"U","Ы":"Y","Ь":"","Э":"E","Ю":"Yu","Я":"Ya","а":"a","б":"b","в":"v","#,
+    r#""г":"g","д":"d","е":"e","ж":"zh","з":"z","и":"i","й":"j","к":"k","л":"l","м":"m","#,
+    r#""н":"n","о":"o","п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"h","ц":"c","#,
+    r#""ч":"ch","ш":"sh","щ":"sh","ъ":"u","ы":"y","ь":"","э":"e","ю":"yu","я":"ya","#,
+    r#""ё":"yo","ђ":"dj","є":"ye","і":"i","ї":"yi","ј":"j","љ":"lj","њ":"nj","ћ":"c","#,
+    r#""ѝ":"u","џ":"dz","Ґ":"G","ґ":"g","Ғ":"GH","ғ":"gh","Қ":"KH","қ":"kh","Ң":"NG","#,
+    r#""ң":"ng","Ү":"UE","ү":"ue","Ұ":"U","ұ":"u","Һ":"H","һ":"h","Ә":"AE","ә":"ae","#,
+    r#""Ө":"OE","ө":"oe","Ա":"A","Բ":"B","Գ":"G","Դ":"D","Ե":"E","Զ":"Z","Է":"E'","Ը":"Y'","#,
+    r#""Թ":"T'","Ժ":"JH","Ի":"I","Լ":"L","Խ":"X","Ծ":"C'","Կ":"K","Հ":"H","Ձ":"D'","#,
+    r#""Ղ":"GH","Ճ":"TW","Մ":"M","Յ":"Y","Ն":"N","Շ":"SH","Չ":"CH","Պ":"P","Ջ":"J","#,
+    r#""Ռ":"R'","Ս":"S","Վ":"V","Տ":"T","Ր":"R","Ց":"C","Փ":"P'","Ք":"Q'","Օ":"O''","#,
+    r#""Ֆ":"F","և":"EV","ء":"a","آ":"aa","أ":"a","ؤ":"u","إ":"i","ئ":"e","ا":"a","ب":"b","#,
+    r#""ة":"h","ت":"t","ث":"th","ج":"j","ح":"h","خ":"kh","د":"d","ذ":"th","ر":"r","ز":"z","#,
+    r#""س":"s","ش":"sh","ص":"s","ض":"dh","ط":"t","ظ":"z","ع":"a","غ":"gh","ف":"f","ق":"q","#,
+    r#""ك":"k","ل":"l","م":"m","ن":"n","ه":"h","و":"w","ى":"a","ي":"y","\u064b":"an","#,
+    r#""\u064c":"on","\u064d":"en","\u064e":"a","\u064f":"u","\u0650":"e","\u0652":"","#,
+    r#""٠":"0","١":"1","٢":"2","٣":"3","٤":"4","٥":"5","٦":"6","٧":"7","٨":"8","٩":"9","#,
+    r#""پ":"p","چ":"ch","ژ":"zh","ک":"k","گ":"g","ی":"y","۰":"0","۱":"1","۲":"2","۳":"3","#,
+    r#""۴":"4","۵":"5","۶":"6","۷":"7","۸":"8","۹":"9","฿":"baht","ა":"a","ბ":"b","გ":"g","#,
+    r#""დ":"d","ე":"e","ვ":"v","ზ":"z","თ":"t","ი":"i","კ":"k","ლ":"l","მ":"m","ნ":"n","#,
+    r#""ო":"o","პ":"p","ჟ":"zh","რ":"r","ს":"s","ტ":"t","უ":"u","ფ":"f","ქ":"k","ღ":"gh","#,
+    r#""ყ":"q","შ":"sh","ჩ":"ch","ც":"ts","ძ":"dz","წ":"ts","ჭ":"ch","ხ":"kh","ჯ":"j","#,
+    r#""ჰ":"h","Ṣ":"S","ṣ":"s","Ẁ":"W","ẁ":"w","Ẃ":"W","ẃ":"w","Ẅ":"W","ẅ":"w","ẞ":"SS","#,
+    r#""Ạ":"A","ạ":"a","Ả":"A","ả":"a","Ấ":"A","ấ":"a","Ầ":"A","ầ":"a","Ẩ":"A","ẩ":"a","#,
+    r#""Ẫ":"A","ẫ":"a","Ậ":"A","ậ":"a","Ắ":"A","ắ":"a","Ằ":"A","ằ":"a","Ẳ":"A","ẳ":"a","#,
+    r#""Ẵ":"A","ẵ":"a","Ặ":"A","ặ":"a","Ẹ":"E","ẹ":"e","Ẻ":"E","ẻ":"e","Ẽ":"E","ẽ":"e","#,
+    r#""Ế":"E","ế":"e","Ề":"E","ề":"e","Ể":"E","ể":"e","Ễ":"E","ễ":"e","Ệ":"E","ệ":"e","#,
+    r#""Ỉ":"I","ỉ":"i","Ị":"I","ị":"i","Ọ":"O","ọ":"o","Ỏ":"O","ỏ":"o","Ố":"O","ố":"o","#,
+    r#""Ồ":"O","ồ":"o","Ổ":"O","ổ":"o","Ỗ":"O","ỗ":"o","Ộ":"O","ộ":"o","Ớ":"O","ớ":"o","#,
+    r#""Ờ":"O","ờ":"o","Ở":"O","ở":"o","Ỡ":"O","ỡ":"o","Ợ":"O","ợ":"o","Ụ":"U","ụ":"u","#,
+    r#""Ủ":"U","ủ":"u","Ứ":"U","ứ":"u","Ừ":"U","ừ":"u","Ử":"U","ử":"u","Ữ":"U","ữ":"u","#,
+    r#""Ự":"U","ự":"u","Ỳ":"Y","ỳ":"y","Ỵ":"Y","ỵ":"y","Ỷ":"Y","ỷ":"y","Ỹ":"Y","ỹ":"y","#,
+    r#""–":"-","‘":"'","’":"'","“":"\"","”":"\"","„":"\"","†":"+","•":"*","…":"...","#,
+    r#""₠":"ecu","₢":"cruzeiro","₣":"french franc","₤":"lira","₥":"mill","₦":"naira","#,
+    r#""₧":"peseta","₨":"rupee","₩":"won","₪":"new shequel","₫":"dong","€":"euro","#,
+    r#""₭":"kip","₮":"tugrik","₯":"drachma","₰":"penny","₱":"peso","₲":"guarani","#,
+    r#""₳":"austral","₴":"hryvnia","₵":"cedi","₸":"kazakhstani tenge","₹":"indian rupee","#,
+    r#""₺":"turkish lira","₽":"russian ruble","₿":"bitcoin","℠":"sm","™":"tm","∂":"d","#,
+    r#""∆":"delta","∑":"sum","∞":"infinity","♥":"love","元":"yuan","円":"yen","﷼":"rial","#,
+    r#""ﻵ":"laa","ﻷ":"laa","ﻹ":"lai","ﻻ":"la"}"#,
+);
+
+/// `SLUGIFY_CHAR_MAP`, read once.
+fn slugify_char_map() -> &'static HashMap<char, String> {
+    static MAP: std::sync::OnceLock<HashMap<char, String>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        let entries: HashMap<String, String> =
+            serde_json::from_str(SLUGIFY_CHAR_MAP).unwrap_or_default();
+        entries
+            .into_iter()
+            .filter_map(|(from, to)| Some((from.chars().next()?, to)))
+            .collect()
+    })
+}
+
+/// JavaScript's `\s`, which `trim()` also takes off: Unicode's white space less U+0085, and
+/// U+FEFF.
+fn is_js_space(c: char) -> bool {
+    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
+}
+
+/// `Faker.generateName()`: 10 characters picked from `a-z`, `A-Z` and `0-9`.
+fn random_name() -> String {
+    rand::thread_rng()
+        .sample_iter(&rand::distributions::Alphanumeric)
+        .take(10)
+        .map(char::from)
+        .collect()
+}
 
 /// Generates a URL-safe OneUptime slug matching `Slug.getSlug(name, maxLength)`.
 #[derive(Debug, Clone, Copy)]
 pub struct Slug;
 
 impl Slug {
-    /// Strips `[&*+~.,\/()|'"!:@]+`, truncates to `max_len - 11`, appends `-{10 random digits}`,
-    /// and lowercases the result.
+    /// `Slug.getSlug(name, maxLength)`: the name as `slugify` writes it, cut to `maxLength -
+    /// 11`, with `-` and 10 random digits after it, in lower case. Each digit is 1 to 9, as
+    /// `Faker.getRandomNumbers` picks them.
     pub fn get_slug(name: &str, max_len: Option<usize>) -> String {
         let mut rng = rand::thread_rng();
         let mut digits = String::with_capacity(10);
         for _ in 0..10 {
-            let d = rng.gen_range(0..10u8);
+            let d = rng.gen_range(1..10u8);
             digits.push(char::from(b'0' + d));
         }
         Self::get_slug_with_digits(name, max_len, &digits)
     }
 
-    /// Deterministic slug helper for tests taking an explicit 10-digit suffix.
+    /// `Slug.getSlug` with its 10 random digits given.
+    ///
+    /// `slugify(name, { remove })` writes each character as its map says (one written `-`
+    /// is read as a space) less the characters `remove` names, trims the result and makes
+    /// each run of white space one `-`. The cut to `maxLength - 11` counts UTF-16 units, as
+    /// `substring` does. Two things Node does are not done here: it NFC-normalizes the name
+    /// first (a letter sent as a letter and a combining mark is left as sent), and a cut
+    /// through a character outside the BMP keeps half of it, which reaches Postgres as
+    /// U+FFFD (the character is left out whole here).
     pub fn get_slug_with_digits(name: &str, max_len: Option<usize>, suffix_digits: &str) -> String {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
+        if name.trim_matches(is_js_space).is_empty() {
             return String::new();
         }
-        let mut slug = String::with_capacity(trimmed.len());
-        let mut prev_dash = true;
-        for ch in trimmed.chars() {
-            if SLUG_STRIP_CHARS.contains(&ch) {
-                continue;
-            }
-            if ch.is_whitespace() || ch == '-' || ch == '_' {
-                if !prev_dash {
-                    slug.push('-');
-                    prev_dash = true;
-                }
+        let map = slugify_char_map();
+        let mut written = String::with_capacity(name.len());
+        for ch in name.chars() {
+            let as_written = map.get(&ch).map_or_else(|| ch.to_string(), Clone::clone);
+            let as_written = if as_written == "-" {
+                " ".to_string()
             } else {
-                for lower in ch.to_lowercase() {
-                    slug.push(lower);
-                }
-                prev_dash = false;
-            }
+                as_written
+            };
+            written.extend(as_written.chars().filter(|c| !SLUG_STRIP_CHARS.contains(c)));
         }
-        let mut slug = slug.trim_matches('-').to_string();
+        let mut slug = written
+            .split(is_js_space)
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
 
         if let Some(limit) = max_len {
-            let max_prefix = limit.saturating_sub(SLUG_SUFFIX_LENGTH);
-            if slug.len() > max_prefix {
-                let mut end = max_prefix;
-                while end > 0 && !slug.is_char_boundary(end) {
-                    end -= 1;
-                }
-                slug.truncate(end);
-            }
+            let max_units = limit.saturating_sub(SLUG_SUFFIX_LENGTH);
+            let mut units = 0;
+            let cut = slug
+                .char_indices()
+                .find(|&(_, c)| {
+                    units += c.len_utf16();
+                    units > max_units
+                })
+                .map_or(slug.len(), |(at, _)| at);
+            slug.truncate(cut);
             slug = slug.trim_end_matches('-').to_string();
         }
 
-        format!("{slug}-{suffix_digits}").to_ascii_lowercase()
+        format!("{slug}-{suffix_digits}").to_lowercase()
     }
 }
 
@@ -127,21 +241,50 @@ pub struct PgDriverErrorInfo {
     pub constraint: Option<String>,
 }
 
-/// Translates Postgres SQLSTATE `23503`, `23505`, and `22P02` into actionable 400 `DbError`s
-/// while NEVER echoing conflicting column values from `DETAIL`.
+/// Translates Postgres SQLSTATE `23503`, `23505` and `22P02` into the actionable 400s Node's
+/// `PostgresErrorTranslator.ts` answers with, word for word, and `57014` into a query timeout.
+/// The values Postgres names in `DETAIL` are never read or echoed: they are another row's data.
+/// Anything else, a refusal Node leaves as it is included, stays a server error.
 #[derive(Debug, Clone, Copy)]
 pub struct PostgresErrorTranslator;
 
+const FOREIGN_KEY_VIOLATION: &str = "23503";
+const UNIQUE_VIOLATION: &str = "23505";
+const INVALID_TEXT_REPRESENTATION: &str = "22P02";
+const QUERY_CANCELED: &str = "57014";
+
+/// How Postgres begins the 22P02 it raises for a value it cannot read as a uuid.
+const INVALID_UUID_MESSAGE_START: &str = "invalid input syntax for type uuid";
+
+/// The values records pick from that are archived rather than deleted, with the name a
+/// person reads (`ARCHIVABLE_VALUES` in `Common/Utils/ArchivableValues.ts`).
+const ARCHIVABLE_VALUES: &[(&str, &str)] = &[
+    ("IncidentState", "incident state"),
+    ("IncidentSeverity", "incident severity"),
+    ("AlertState", "alert state"),
+    ("AlertSeverity", "alert severity"),
+    ("MonitorStatus", "monitor status"),
+    ("ScheduledMaintenanceState", "scheduled maintenance state"),
+    ("Label", "label"),
+    ("IncidentRole", "incident role"),
+    ("IncidentPostmortemStatus", "postmortem status"),
+    ("SecurityCaseStatus", "security case status"),
+    ("SecurityCasePriority", "security case priority"),
+];
+
 impl PostgresErrorTranslator {
-    /// Translates `PgDriverErrorInfo` for `table_name` into a structured `DbError`.
+    /// Translates `PgDriverErrorInfo` for a write or read of `table_name`'s service.
     pub fn translate(info: &PgDriverErrorInfo, table_name: Option<&str>) -> DbError {
-        match info.code.as_deref() {
-            Some("23503") => Self::translate_fk(info, table_name),
-            Some("23505") => Self::translate_unique(info),
-            Some("22P02") => Self::translate_invalid_text(info),
-            Some("57014") => DbError::QueryTimeout("Database query timed out.".to_string()),
-            _ => DbError::Database(info.message.clone()),
-        }
+        let translated = match info.code.as_deref() {
+            Some(FOREIGN_KEY_VIOLATION) => Self::translate_fk(info, table_name),
+            Some(UNIQUE_VIOLATION) => Self::translate_unique(info),
+            Some(INVALID_TEXT_REPRESENTATION) => Self::translate_invalid_uuid(info),
+            Some(QUERY_CANCELED) => Some(DbError::QueryTimeout(
+                "Database query timed out.".to_string(),
+            )),
+            _ => None,
+        };
+        translated.unwrap_or_else(|| DbError::Database(info.message.clone()))
     }
 
     /// Translates a `sqlx::Error` into `DbError`.
@@ -150,7 +293,11 @@ impl PostgresErrorTranslator {
             let info = PgDriverErrorInfo {
                 code: db_err.code().map(|c| c.into_owned()),
                 message: db_err.message().to_string(),
-                detail: None,
+                // Which key was refused, and in which table: what the refusal is told by.
+                detail: db_err
+                    .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+                    .and_then(sqlx::postgres::PgDatabaseError::detail)
+                    .map(ToString::to_string),
                 table: db_err.table().map(ToString::to_string),
                 constraint: db_err.constraint().map(ToString::to_string),
             };
@@ -159,95 +306,226 @@ impl PostgresErrorTranslator {
         DbError::Database(err.to_string())
     }
 
-    fn translate_fk(info: &PgDriverErrorInfo, table_name: Option<&str>) -> DbError {
-        if info.message.starts_with("update or delete on table \"") {
-            let target = table_name.unwrap_or("record");
-            return DbError::BadData(format!(
-                "This {target} cannot be deleted because other records still reference it."
-            ));
+    fn translate_fk(info: &PgDriverErrorInfo, table_name: Option<&str>) -> Option<DbError> {
+        let detail = info.detail.as_deref().unwrap_or("");
+
+        // A DELETE a row still referring to the row refused:
+        //   Key (_id)=(...) is still referenced from table "MonitorStatusTimeline".
+        if detail.contains("is still referenced from table") {
+            let referencing = table_name_from_detail(detail)
+                .or(info.table.as_deref())
+                .unwrap_or("");
+            if let Some(refusal) = Self::value_delete_refusal(info, referencing, table_name) {
+                return Some(DbError::BadData(refusal));
+            }
+            return Some(DbError::BadData(if referencing.is_empty() {
+                "This item cannot be deleted because other records still reference it. Please delete those records first, and then try again.".to_string()
+            } else {
+                format!(
+                    "This item cannot be deleted because {} records still reference it. Please delete those records first, and then try again.",
+                    humanize_table_name(referencing)
+                )
+            }));
         }
-        let target = info
-            .detail
-            .as_deref()
-            .and_then(extract_missing_fk_table)
-            .unwrap_or("referenced");
-        DbError::BadData(format!(
-            "The referenced {target} record does not exist or has been deleted."
+
+        // An INSERT or UPDATE naming a row that is not there:
+        //   Key (monitorStatusId)=(...) is not present in table "MonitorStatus".
+        if detail.contains("is not present in table") {
+            return Some(DbError::BadData(match table_name_from_detail(detail) {
+                Some(referenced) => format!(
+                    "This request references {} that does not exist. Please check the request and try again.",
+                    humanize_table_name(referenced)
+                ),
+                None => "This request references an item that does not exist. Please check the request and try again.".to_string(),
+            }));
+        }
+        None
+    }
+
+    /// A delete of a value records pick from (a severity, a state, a label) that rows still
+    /// have, said with what to do instead. Only for a row of the service's own table, never
+    /// one a delete of something else reached by cascade.
+    fn value_delete_refusal(
+        info: &PgDriverErrorInfo,
+        referencing: &str,
+        own_table: Option<&str>,
+    ) -> Option<String> {
+        let own_table = own_table?;
+        let (deleted, _) = info
+            .message
+            .strip_prefix("update or delete on table \"")?
+            .split_once('"')?;
+        if deleted != own_table {
+            return None;
+        }
+        let (_, singular) = ARCHIVABLE_VALUES
+            .iter()
+            .find(|(table, _)| *table == own_table)?;
+        let holders = if referencing.is_empty() {
+            "other records".to_string()
+        } else {
+            format!("{} records", humanize_table_name(referencing))
+        };
+        Some(format!(
+            "This {singular} can't be deleted while {holders} still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
         ))
     }
 
-    fn translate_unique(info: &PgDriverErrorInfo) -> DbError {
-        let key_columns = info
-            .detail
-            .as_deref()
-            .map(extract_unique_key_columns)
-            .unwrap_or_default();
-
-        let is_name_col = key_columns.iter().any(|c| {
-            let lower = c.to_ascii_lowercase();
-            lower == "name" || lower == "slug"
-        });
-
-        if is_name_col {
-            DbError::NameTaken {
-                message: "A record with this name already exists. Please choose a different name."
-                    .to_string(),
-                key_columns,
-                constraint: info.constraint.clone(),
-            }
-        } else {
-            let field_desc = if key_columns.is_empty() {
-                "value".to_string()
-            } else {
-                key_columns.join(", ")
-            };
-            DbError::ValueTaken {
+    /// An INSERT or UPDATE colliding with an existing row: `Key ("twilioAccountSID")=(AC1)
+    /// already exists.` The columns go into the message, as they tell the reader which field
+    /// to change; the values never do.
+    fn translate_unique(info: &PgDriverErrorInfo) -> Option<DbError> {
+        let detail = info.detail.as_deref().unwrap_or("");
+        if !detail.contains("already exists") {
+            return None;
+        }
+        let key_columns = column_names_from_detail(detail);
+        let subject = match info.table.as_deref().filter(|t| !t.is_empty()) {
+            Some(table) => format!("A {}", humanize_table_name(table)),
+            None => "A record".to_string(),
+        };
+        let constraint = info.constraint.clone();
+        if key_columns.is_empty() {
+            return Some(DbError::ValueTaken {
                 message: format!(
-                    "A record with the same {field_desc} already exists. Please use a unique value."
+                    "{subject} with these values already exists. Please use different values and try again."
                 ),
                 key_columns,
-                constraint: info.constraint.clone(),
-            }
+                constraint,
+                field: None,
+            });
         }
+        let fields = key_columns
+            .iter()
+            .map(|c| humanize_column_name(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let message = if key_columns.len() == 1 {
+            format!("{subject} with this {fields} already exists. Please use a different value and try again.")
+        } else {
+            format!("{subject} with the same {fields} already exists. Please use different values and try again.")
+        };
+        // An index holding a record's name: the name is taken (NameTakenException).
+        if key_columns.iter().any(|c| c == "name") {
+            return Some(DbError::NameTaken {
+                message,
+                key_columns,
+                constraint,
+            });
+        }
+        // Any other value, naming the field when the index holds one beside the project.
+        let mut value_columns = key_columns.iter().filter(|c| *c != "projectId");
+        let field = match (value_columns.next(), value_columns.next()) {
+            (Some(only), None) => Some(only.clone()),
+            _ => None,
+        };
+        Some(DbError::ValueTaken {
+            message,
+            key_columns,
+            constraint,
+            field,
+        })
     }
 
-    fn translate_invalid_text(info: &PgDriverErrorInfo) -> DbError {
-        if info
-            .message
-            .to_ascii_lowercase()
-            .starts_with("invalid input syntax for type uuid")
-        {
-            return DbError::BadData(format!(
-                "Invalid ID format. Expected a UUID such as {EXAMPLE_UUID}."
-            ));
-        }
-        DbError::Database(info.message.clone())
+    /// A value Postgres could not read as a uuid; any other 22P02 is left as it is.
+    fn translate_invalid_uuid(info: &PgDriverErrorInfo) -> Option<DbError> {
+        info.message.starts_with(INVALID_UUID_MESSAGE_START).then(|| {
+            DbError::BadData(format!(
+                "An ID in this request is not valid. An ID is a UUID, such as \"{EXAMPLE_UUID}\". Please check the IDs in the request and try again."
+            ))
+        })
     }
 }
 
-fn extract_unique_key_columns(detail: &str) -> Vec<String> {
-    // Parses Postgres DETAIL: `Key ("projectId", "name")=(...) already exists.`
-    // Stops strictly at the first `)=` so values are NEVER read or echoed.
-    let Some(start_idx) = detail.find("Key (") else {
+/// The table a foreign-key `DETAIL` names: `... in table "DockerHost".` (the first
+/// `table "<name>"` in it, as Node's `/table "([^"]+)"/` reads it).
+fn table_name_from_detail(detail: &str) -> Option<&str> {
+    detail.match_indices("table \"").find_map(|(at, marker)| {
+        let (name, _) = detail[at + marker.len()..].split_once('"')?;
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+/// The columns of a unique `DETAIL`, read up to the `)=` that ends them so the values after
+/// it are never read: `Key ("projectId", name)=(...)` gives `["projectId", "name"]`.
+/// Postgres quotes an identifier only when it needs to, so both forms turn up.
+fn column_names_from_detail(detail: &str) -> Vec<String> {
+    let Some(rest) = detail.strip_prefix("Key (") else {
         return Vec::new();
     };
-    let rest = &detail[start_idx + 5..];
-    let Some(end_idx) = rest.find(")=") else {
+    let Some(end) = rest.find(')') else {
         return Vec::new();
     };
-    rest[..end_idx]
+    if !rest[end..].starts_with(")=") {
+        return Vec::new();
+    }
+    rest[..end]
         .split(',')
-        .map(|part| part.trim().trim_matches('"').to_string())
-        .filter(|s| !s.is_empty())
+        .map(|column| {
+            let column = column.trim();
+            column
+                .strip_prefix('"')
+                .and_then(|c| c.strip_suffix('"'))
+                .unwrap_or(column)
+                .to_string()
+        })
+        .filter(|column| !column.is_empty())
         .collect()
 }
 
-fn extract_missing_fk_table(detail: &str) -> Option<&str> {
-    let marker = "is not present in table \"";
-    let start = detail.find(marker)? + marker.len();
-    let rest = &detail[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+/// `"MonitorStatusTimeline"` -> `"Monitor Status Timeline"`, `"AIAgent"` -> `"AI Agent"`
+/// (`humanizeTableName`).
+fn humanize_table_name(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut spaced = String::with_capacity(name.len() + 8);
+    for (i, &ch) in chars.iter().enumerate() {
+        if i > 0
+            && ch.is_ascii_uppercase()
+            && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit())
+        {
+            spaced.push(' ');
+        }
+        spaced.push(ch);
+    }
+    split_capital_runs_before_words(&spaced).trim().to_string()
+}
+
+/// `"twilioAccountSID"` -> `"Twilio Account SID"` (`humanizeColumnName`).
+fn humanize_column_name(name: &str) -> String {
+    let humanized = humanize_table_name(name);
+    let mut chars = humanized.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => humanized,
+    }
+}
+
+/// Splits a run of capitals from the capitalised word that follows it, `"AIAgent"` ->
+/// `"AI Agent"`, leaving a run that ends a word whole (`splitCapitalRunsBeforeWords`).
+fn split_capital_runs_before_words(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_uppercase() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_ascii_uppercase() {
+            i += 1;
+        }
+        let run: String = chars[start..i].iter().collect();
+        if i - start >= 2 && chars.get(i).is_some_and(char::is_ascii_lowercase) {
+            out.push_str(&run[..run.len() - 1]);
+            out.push(' ');
+            out.push_str(&run[run.len() - 1..]);
+        } else {
+            out.push_str(&run);
+        }
+    }
+    out
 }
 
 // ============================================================================
@@ -284,29 +562,29 @@ pub fn parse_list_changes(
         }
         let obj = raw.as_object().ok_or_else(|| {
             DbError::BadData(format!(
-                "{key} must be an object mapping list fields to arrays of IDs."
+                "{key} lists the entries of each list by its field, such as {{ \"labels\": [\"<label id>\"] }}. Send an object."
             ))
         })?;
         for (col, entries_val) in obj {
             if !allowed.contains(&col.as_str()) {
-                return Err(DbError::BadData(format!(
-                    "'{col}' in {key} is not a list relation on {}.",
-                    table.singular_name
+                return Err(DbError::BadData(unknown_list_message(
+                    table, &allowed, key, col,
                 )));
             }
             if data_keys.is_some_and(|d| d.contains_key(col)) {
-                return Err(DbError::BadData(format!(
-                    "'{col}' was sent in both data and {key}. Send a list either whole in data or via addToList/removeFromList, not both."
-                )));
+                return Err(DbError::BadData(sent_whole_and_by_entry_message(col)));
             }
+            let side = if is_add { "add" } else { "take off" };
             let entries = entries_val.as_array().ok_or_else(|| {
-                DbError::BadData(format!("{key}.{col} must be an array of record IDs."))
+                DbError::BadData(format!(
+                    "{key}.{col} lists the IDs of the records to {side}, such as [\"<id>\"]. Send a list."
+                ))
             })?;
             let entry = changes.entry(col.clone()).or_default();
             for item in entries {
                 let id = extract_list_entry_id(item).ok_or_else(|| {
                     DbError::BadData(format!(
-                        "{key}.{col} contains an invalid record ID. Send a UUID string, ObjectID, or object with _id."
+                        "{key}.{col} has an entry that is not the ID of a record: {item}. Send the record's ID, or an object with its _id."
                     ))
                 })?;
                 let target = if is_add {
@@ -324,7 +602,7 @@ pub fn parse_list_changes(
     for (col, ch) in &changes {
         if let Some(conflict) = ch.add.iter().find(|id| ch.remove.contains(id)) {
             return Err(DbError::BadData(format!(
-                "{conflict} is both added to {col} and removed from it. Send it in addToList or removeFromList, not both."
+                "{conflict} is both added to {col} and taken off it. Send it in addToList or in removeFromList, not both."
             )));
         }
     }
@@ -334,6 +612,27 @@ pub fn parse_list_changes(
     } else {
         Ok(Some(changes))
     }
+}
+
+/// Node's `ListChangesUtil.getUnknownListMessage`.
+fn unknown_list_message(table: &PgTableDescriptor, lists: &[&str], key: &str, col: &str) -> String {
+    let model = table.singular_name;
+    if lists.is_empty() {
+        return format!(
+            "{model} has no list of related records, so {key} cannot name {col}. Send the field in data instead."
+        );
+    }
+    format!(
+        "{model} has no list of related records called {col}. {key} can name: {}.",
+        lists.join(", ")
+    )
+}
+
+/// Node's `ListChangesUtil.getSentWholeAndByEntryMessage`.
+fn sent_whole_and_by_entry_message(col: &str) -> String {
+    format!(
+        "{col} is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList."
+    )
 }
 
 fn extract_list_entry_id(val: &Value) -> Option<Uuid> {
@@ -1113,6 +1412,17 @@ impl SqlxPgExecutor {
     }
 }
 
+/// A failure of the database itself (no connection, no transaction), or of a step no input
+/// can make fail: a 500.
+fn database_error(e: impl std::fmt::Display) -> DbError {
+    DbError::Database(e.to_string())
+}
+
+/// A statement on `join_table` Postgres refused, as Node's translator says it.
+fn join_table_refusal(join_table: &str) -> impl Fn(sqlx::Error) -> DbError + '_ {
+    move |e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table))
+}
+
 fn bind_sqlx_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
@@ -1148,9 +1458,7 @@ impl PgExecutor for SqlxPgExecutor {
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let val: Value = row
-                .try_get("_row")
-                .map_err(|e| DbError::Database(e.to_string()))?;
+            let val: Value = row.try_get("_row").map_err(database_error)?;
             if let Some(obj) = val.as_object() {
                 out.push(obj.clone());
             }
@@ -1164,9 +1472,7 @@ impl PgExecutor for SqlxPgExecutor {
             .fetch_one(self.pool_for(req.use_read_replica))
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
-        let c: i64 = row
-            .try_get("count")
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        let c: i64 = row.try_get("count").map_err(database_error)?;
         Ok(u64::try_from(c).unwrap_or(0))
     }
 
@@ -1186,11 +1492,13 @@ impl PgExecutor for SqlxPgExecutor {
         let has_more = rows.len() > COUNT_BY_GROUP_MAX_GROUPS;
         let mut groups = Vec::with_capacity(rows.len().min(COUNT_BY_GROUP_MAX_GROUPS));
         for row in rows.into_iter().take(COUNT_BY_GROUP_MAX_GROUPS) {
-            let val: Value = row
-                .try_get("_row")
-                .map_err(|e| DbError::Database(e.to_string()))?;
+            let val: Value = row.try_get("_row").map_err(database_error)?;
             if let Some(mut obj) = val.as_object().cloned() {
-                let count = obj.remove("_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let count = obj
+                    .remove("_count")
+                    .as_ref()
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 let values: BTreeMap<String, Value> = obj.into_iter().collect();
                 groups.push(CountByGroupRow { values, count });
             }
@@ -1199,11 +1507,7 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
-        let mut tx = self
-            .primary
-            .begin()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
         bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
             .execute(&mut *tx)
             .await
@@ -1222,24 +1526,94 @@ impl PgExecutor for SqlxPgExecutor {
                         .bind(dst)
                         .execute(&mut *tx)
                         .await
-                        .map_err(|e| {
-                            PostgresErrorTranslator::translate_sqlx(&e, Some(&m2m.join_table))
-                        })?;
+                        .map_err(join_table_refusal(&m2m.join_table))?;
                 }
             }
         }
-        tx.commit()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        tx.commit().await.map_err(database_error)?;
         Ok(req.row.clone())
     }
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
-        let res = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
-            .execute(&self.primary)
+        let changes = req.list_changes.iter().flatten();
+        if req.m2m_replacements.is_empty() && changes.clone().next().is_none() {
+            let res = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
+                .execute(&self.primary)
+                .await
+                .map_err(|e| {
+                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
+                })?;
+            return Ok(res.rows_affected());
+        }
+        // The rows and their lists are written together: the update names the rows it wrote
+        // (`compile_update` aliases the table `t0`), and each list of theirs is then replaced
+        // whole, or has entries added and taken off, in the same transaction (Node: TypeORM's
+        // save of the relation, and `updateRowWithListEntries`).
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
+        let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
+        let written = bind_sqlx_params(sqlx::query(&returning), &req.compiled.params)
+            .fetch_all(&mut *tx)
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
-        Ok(res.rows_affected())
+        let mut ids = Vec::with_capacity(written.len());
+        for row in &written {
+            ids.push(row.try_get::<Uuid, _>("_id").map_err(database_error)?);
+        }
+        let mut list_writes: Vec<(&str, String, String, Option<&[Uuid]>, &[Uuid])> = Vec::new();
+        for rep in &req.m2m_replacements {
+            list_writes.push((
+                &rep.join_table,
+                rep.src_col.clone(),
+                rep.dst_col.clone(),
+                None,
+                &rep.target_ids,
+            ));
+        }
+        for (name, change) in changes {
+            let Some(rel) = find_relation(req.table, name) else {
+                continue;
+            };
+            let Some(join_table) = rel.join_table else {
+                continue;
+            };
+            let (src_col, dst_col) = join_table_columns(req.table, rel);
+            list_writes.push((
+                join_table,
+                src_col,
+                dst_col,
+                Some(&change.remove),
+                &change.add,
+            ));
+        }
+        for (join_table, src_col, dst_col, taken_off, added) in list_writes {
+            let (q_jt, q_src, q_dst) = (
+                quote_ident(join_table)?,
+                quote_ident(&src_col)?,
+                quote_ident(&dst_col)?,
+            );
+            // A list sent whole loses every entry first (no list of entries to take off);
+            // one changed by entry loses those taken off.
+            let delete = format!(
+                "DELETE FROM {q_jt} WHERE {q_src} = ANY($1) AND ($2::uuid[] IS NULL OR {q_dst} = ANY($2))"
+            );
+            sqlx::query(&delete)
+                .bind(&ids)
+                .bind(taken_off)
+                .execute(&mut *tx)
+                .await
+                .map_err(join_table_refusal(join_table))?;
+            let insert = format!(
+                "INSERT INTO {q_jt} ({q_src}, {q_dst}) SELECT s, d FROM UNNEST($1::uuid[]) AS s, UNNEST($2::uuid[]) AS d ON CONFLICT DO NOTHING"
+            );
+            sqlx::query(&insert)
+                .bind(&ids)
+                .bind(added)
+                .execute(&mut *tx)
+                .await
+                .map_err(join_table_refusal(join_table))?;
+        }
+        tx.commit().await.map_err(database_error)?;
+        Ok(ids.len() as u64)
     }
 
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
@@ -1251,11 +1625,7 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
-        let mut tx = self
-            .primary
-            .begin()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
         for stmt in &req.compiled_updates {
             bind_sqlx_params(sqlx::query(&stmt.sql), &stmt.params)
                 .execute(&mut *tx)
@@ -1264,9 +1634,7 @@ impl PgExecutor for SqlxPgExecutor {
                     PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
                 })?;
         }
-        tx.commit()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        tx.commit().await.map_err(database_error)?;
         Ok(())
     }
 
@@ -1287,12 +1655,8 @@ impl PgExecutor for SqlxPgExecutor {
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let s: Uuid = row
-                .try_get(src_col)
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            let d: Uuid = row
-                .try_get(dst_col)
-                .map_err(|e| DbError::Database(e.to_string()))?;
+            let s: Uuid = row.try_get(src_col).map_err(database_error)?;
+            let d: Uuid = row.try_get(dst_col).map_err(database_error)?;
             out.push((s, d));
         }
         Ok(out)
@@ -1322,7 +1686,7 @@ impl PgExecutor for SqlxPgExecutor {
             .bind(record_ids)
             .fetch_all(&self.primary)
             .await
-            .map_err(|e| DbError::Database(e.to_string()))?
+            .map_err(database_error)?
         {
             if let (Ok(rec), Ok(uid)) = (
                 row.try_get::<Uuid, _>(fk_col),
@@ -1335,7 +1699,7 @@ impl PgExecutor for SqlxPgExecutor {
             .bind(record_ids)
             .fetch_all(&self.primary)
             .await
-            .map_err(|e| DbError::Database(e.to_string()))?
+            .map_err(database_error)?
         {
             if let (Ok(rec), Ok(tid)) = (
                 row.try_get::<Uuid, _>(fk_col),
@@ -1356,10 +1720,8 @@ impl PgExecutor for SqlxPgExecutor {
         )
         .fetch_one(replica)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        let lag: i64 = row
-            .try_get("lag_ms")
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        .map_err(database_error)?;
+        let lag: i64 = row.try_get("lag_ms").map_err(database_error)?;
         Ok(Some(u64::try_from(lag).unwrap_or(u64::MAX)))
     }
 }
@@ -1819,14 +2181,13 @@ fn eval_field_cond(
                                     matched = true;
                                 }
                             }
-                        } else if let Some(fk) = rel.join_column {
-                            if row
-                                .get(fk)
-                                .and_then(|v| extract_uuid(v).ok())
-                                .is_some_and(|u| ids.contains(&u))
-                            {
-                                matched = true;
-                            }
+                        } else if rel
+                            .join_column
+                            .and_then(|fk| row.get(fk))
+                            .and_then(|v| extract_uuid(v).ok())
+                            .is_some_and(|u| ids.contains(&u))
+                        {
+                            matched = true;
                         }
                     }
                 }
@@ -1836,12 +2197,14 @@ fn eval_field_cond(
         }
     }
 
-    if let Some(rel) = find_relation(table, key) {
-        if rel.relation_type == "many-to-many" {
-            let Some(jt) = rel.join_table else {
-                return false;
-            };
-            let Some(rid) = row.get("_id").and_then(|v| extract_uuid(v).ok()) else {
+    // A key naming a relation: a many-to-many one reads its join table, a many-to-one one
+    // its foreign key, and one with neither (none is) reads as the plain key it is.
+    let relation = find_relation(table, key)
+        .map(|rel| (rel.relation_type == "many-to-many", rel.join_column, rel));
+    match relation {
+        Some((true, _, rel)) => {
+            let row_id = row.get("_id").and_then(|v| extract_uuid(v).ok());
+            let (Some(jt), Some(rid)) = (rel.join_table, row_id) else {
                 return false;
             };
             let linked: Vec<Uuid> = state
@@ -1879,7 +2242,8 @@ fn eval_field_cond(
                 return linked.contains(&u);
             }
             return true;
-        } else if let Some(fk) = rel.join_column {
+        }
+        Some((false, Some(fk), rel)) => {
             if cond.is_string()
                 || cond.is_null()
                 || cond.as_object().and_then(|m| m.get("_type")).is_some()
@@ -1905,6 +2269,7 @@ fn eval_field_cond(
                 });
             }
         }
+        _ => {}
     }
 
     eval_scalar_cond(row.get(key), cond)
@@ -2049,11 +2414,12 @@ fn scalar_eq(cell: Option<&Value>, cond: &Value) -> bool {
     let Some(lhs) = cell else {
         return cond.is_null();
     };
-    let rhs = unwrap_typed_wire_scalar(cond).unwrap_or_else(|_| cond.clone());
-    if lhs == &rhs {
+    let unwrapped = unwrap_typed_wire_scalar(cond).ok();
+    let rhs = unwrapped.as_ref().unwrap_or(cond);
+    if lhs == rhs {
         return true;
     }
-    match (lhs, &rhs) {
+    match (lhs, rhs) {
         (Value::String(a), Value::String(b)) => a.eq_ignore_ascii_case(b),
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
         _ => false,
@@ -2185,34 +2551,6 @@ impl PgExecutor for InMemoryPgExecutor {
                     out.insert(col.clone(), v.clone());
                 } else {
                     out.insert(col.clone(), Value::Null);
-                }
-            }
-            // Hydrate M2O selected relations
-            for rel in &req.select_plan.m2o_relations {
-                if let Some(fk) = rel.join_column {
-                    if let Some(fk_id) = row.get(fk).and_then(|v| extract_uuid(v).ok()) {
-                        let fk_s = fk_id.to_string();
-                        if let Some(target_row) =
-                            state.tables.get(rel.target_table).and_then(|trows| {
-                                trows.iter().find(|tr| {
-                                    tr.get("_id")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_ascii_lowercase)
-                                        .as_deref()
-                                        == Some(fk_s.as_str())
-                                })
-                            })
-                        {
-                            let mut sub = Map::new();
-                            for tc in &rel.target_columns {
-                                sub.insert(
-                                    tc.clone(),
-                                    target_row.get(tc).cloned().unwrap_or(Value::Null),
-                                );
-                            }
-                            out.insert(rel.property_name.to_string(), Value::Object(sub));
-                        }
-                    }
                 }
             }
             projected.push(out);
@@ -2653,6 +2991,11 @@ pub struct RecordOwnershipInfo {
     pub team_ids: Vec<String>,
 }
 
+/// The related rows a read fills in, by id: a boxed future, as the read of them is itself a
+/// read that may fill in related rows of its own.
+type RelatedRows<'a> =
+    Pin<Box<dyn Future<Output = Result<HashMap<Uuid, PgRow>, DbError>> + Send + 'a>>;
+
 /// Generic PostgreSQL CRUD service supporting all 707 OneUptime models with zero monomorphization.
 pub struct PgService {
     executor: Arc<dyn PgExecutor>,
@@ -2765,36 +3108,35 @@ impl PgService {
             };
         data.insert("_id".to_string(), Value::String(record_id.to_string()));
 
-        // Automatic slug generation (@SlugifyColumn)
+        // Node's generateSlug (@SlugifyColumn): the slug is written from its source column
+        // over any slug the data holds. A source that is missing or blank is a random name
+        // (Faker.generateName), so every record has a slug; one that is not text (its column
+        // is text) is read as missing, where Node would slug its String().
         if let (Some(src_col), Some(dst_col)) = (table.slugify_column, table.save_slug_to_column) {
-            let needs_slug = data
-                .get(dst_col)
+            let source = data
+                .get(src_col)
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .is_none_or(str::is_empty);
-            if needs_slug {
-                if let Some(src_val) = data.get(src_col).and_then(Value::as_str) {
-                    let max_len = find_column(table, dst_col)
-                        .and_then(|c| c.length)
-                        .and_then(|s| s.parse::<usize>().ok());
-                    let slug = Slug::get_slug(src_val, max_len);
-                    if !slug.is_empty() {
-                        data.insert(dst_col.to_string(), Value::String(slug));
-                    }
-                }
-            }
+                .filter(|s| !s.trim_matches(is_js_space).is_empty())
+                .map_or_else(random_name, ToString::to_string);
+            let max_len = find_column(table, dst_col)
+                .and_then(|c| c.length)
+                .and_then(|s| s.parse::<usize>().ok());
+            let slug = Slug::get_slug(&source, max_len);
+            data.insert(dst_col.to_string(), Value::String(slug));
         }
 
         // Timestamps, version, and UserAttribution stamping
-        let now_str = Utc::now().to_rfc3339();
-        if find_column(table, "createdAt").is_some() && !data.contains_key("createdAt") {
-            data.insert("createdAt".to_string(), Value::String(now_str.clone()));
-        }
-        if find_column(table, "updatedAt").is_some() && !data.contains_key("updatedAt") {
-            data.insert("updatedAt".to_string(), Value::String(now_str));
-        }
-        if find_column(table, "version").is_some() && !data.contains_key("version") {
-            data.insert("version".to_string(), json!(1));
+        let now = Value::String(Utc::now().to_rfc3339());
+        let stamps = [
+            ("createdAt", now.clone()),
+            ("updatedAt", now),
+            ("version", json!(1)),
+        ];
+        let held = stamps
+            .into_iter()
+            .filter(|(column, _)| find_column(table, column).is_some());
+        for (column, value) in held {
+            data.entry(column.to_string()).or_insert(value);
         }
         self.stamp_attribution(table, &mut data, props, true);
 
@@ -2834,7 +3176,7 @@ impl PgService {
         // Emit Audit / Workflow / Realtime
         self.emit_post_write_events(
             table,
-            DatabaseRequestType::Create,
+            (DatabaseRequestType::Create, table.workflow_create),
             &record_id.to_string(),
             &persisted,
             props,
@@ -2911,84 +3253,30 @@ impl PgService {
             None,
         )?;
 
-        let plan = compile_paged_find(
-            table,
-            &rbac_res.branches,
-            raw_select,
-            raw_sort,
-            skip,
-            limit,
-            props,
-            include_deleted,
-        )?;
-
         let use_replica = self
             .should_use_replica(props, table.table_name, false)
             .await;
-
-        let mut rows = self
-            .executor
-            .find(&FindExecRequest {
+        let (mut rows, plan) = self
+            .read_rows(
                 table,
-                compiled: plan.primary_sql,
-                branches: rbac_res.branches,
-                select_plan: plan.select_plan.clone(),
-                sort_items: plan.sort_items,
-                skip,
-                limit,
-                props: props.clone(),
+                rbac_res.branches,
+                raw_select,
+                raw_sort,
+                (skip, limit),
+                props,
                 include_deleted,
-                use_read_replica: use_replica,
-            })
+                use_replica,
+            )
             .await?;
 
-        // Step 2 (TwoStepToManyPaging / ReadApartMultiToMany): batch-hydrate each M2M relation independently!
+        // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
         let row_ids: Vec<Uuid> = rows
             .iter()
             .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
             .collect();
-
-        if !plan.select_plan.m2m_relations.is_empty() && !row_ids.is_empty() {
-            for rel in &plan.select_plan.m2m_relations {
-                if let (Some(jt), Some(rel_desc)) =
-                    (rel.join_table, find_relation(table, rel.property_name))
-                {
-                    let (src_col, dst_col) = join_table_columns(table, rel_desc);
-                    let pairs = self
-                        .executor
-                        .read_m2m_pairs(jt, &src_col, &dst_col, &row_ids)
-                        .await?;
-                    let mut grouped: HashMap<Uuid, Vec<Value>> = HashMap::new();
-                    for (src, dst) in pairs {
-                        grouped
-                            .entry(src)
-                            .or_default()
-                            .push(json!({ "_id": dst.to_string() }));
-                    }
-                    for row in &mut rows {
-                        let list = row
-                            .get("_id")
-                            .and_then(|v| extract_uuid(v).ok())
-                            .and_then(|id| grouped.remove(&id))
-                            .unwrap_or_default();
-                        row.insert(rel.property_name.to_string(), Value::Array(list));
-                    }
-                }
-            }
-        }
-
-        // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
         if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
             self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
                 .await?;
-        }
-
-        // Decrypt encrypted columns & backfill retired columns as null
-        for row in &mut rows {
-            self.decrypt_row(table, row);
-            for retired_col in &plan.select_plan.retired_columns {
-                row.insert(retired_col.clone(), Value::Null);
-            }
         }
 
         if !props.ignore_hooks {
@@ -3001,6 +3289,178 @@ impl PgService {
             rows,
             strategy: plan.strategy,
             retired_columns: plan.select_plan.retired_columns,
+        })
+    }
+
+    /// The rows `branches` reach, a page of them, with the related records `raw_select`
+    /// selects, decrypted, and with retired columns backfilled as `null`.
+    #[allow(clippy::too_many_arguments)]
+    async fn read_rows(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: Vec<ScopedQueryBranch>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        (skip, limit): (u64, u32),
+        props: &InteractionProps,
+        include_deleted: bool,
+        use_read_replica: bool,
+    ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
+        let plan = compile_paged_find(
+            table,
+            &branches,
+            raw_select,
+            raw_sort,
+            skip,
+            limit,
+            props,
+            include_deleted,
+        )?;
+        let mut rows = self
+            .executor
+            .find(&FindExecRequest {
+                table,
+                compiled: plan.primary_sql.clone(),
+                branches,
+                select_plan: plan.select_plan.clone(),
+                sort_items: plan.sort_items.clone(),
+                skip,
+                limit,
+                props: props.clone(),
+                include_deleted,
+                use_read_replica,
+            })
+            .await?;
+        self.load_relations(table, &mut rows, &plan.select_plan)
+            .await?;
+        for row in &mut rows {
+            self.decrypt_row(table, row);
+            for retired_col in &plan.select_plan.retired_columns {
+                row.insert(retired_col.clone(), Value::Null);
+            }
+        }
+        Ok((rows, plan))
+    }
+
+    /// Fills in the related records a read selects, each with the columns it selects of
+    /// them: a many-to-one relation as its row (`null` when there is none), a many-to-many
+    /// one as the list of its rows, in the order the join table gives them (Node: TypeORM's
+    /// relations, loaded with the read). A related row that is deleted is left out, as
+    /// TypeORM's join leaves it out, and the column holding a related row's id is only kept
+    /// when the read selects it as well.
+    async fn load_relations(
+        &self,
+        table: &PgTableDescriptor,
+        rows: &mut [PgRow],
+        plan: &SelectPlan,
+    ) -> Result<(), DbError> {
+        let many_to_one = plan
+            .m2o_relations
+            .iter()
+            .filter_map(|rel| Some((rel, rel.join_column?, find_table(rel.target_table)?)));
+        for (rel, fk, target) in many_to_one {
+            let fk_of = |row: &PgRow| row.get(fk).and_then(|v| extract_uuid(v).ok());
+            let ids = rows.iter().filter_map(fk_of).collect();
+            let related = self.read_related(target, plan, rel, ids).await?;
+            let keep_fk = plan.select_map.contains_key(fk);
+            for row in rows.iter_mut() {
+                let found = fk_of(row).and_then(|id| related.get(&id)).cloned();
+                row.insert(
+                    rel.property_name.to_string(),
+                    found.map_or(Value::Null, Value::Object),
+                );
+                if !keep_fk {
+                    row.remove(fk);
+                }
+            }
+        }
+
+        let row_ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+            .collect();
+        let many_to_many = plan
+            .m2m_relations
+            .iter()
+            .filter_map(|rel| Some((rel, rel.join_table?, find_table(rel.target_table)?)));
+        for (rel, join_table, target) in many_to_many {
+            let src_col = table_name_to_join_fk(table.table_name);
+            let dst_col = table_name_to_join_fk(rel.target_table);
+            let pairs = self
+                .executor
+                .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)
+                .await?;
+            let ids = pairs.iter().map(|(_, dst)| *dst).collect();
+            let related = self.read_related(target, plan, rel, ids).await?;
+            let mut lists: HashMap<Uuid, Vec<Value>> = HashMap::new();
+            for (src, dst) in pairs {
+                if let Some(found) = related.get(&dst) {
+                    lists
+                        .entry(src)
+                        .or_default()
+                        .push(Value::Object(found.clone()));
+                }
+            }
+            for row in rows.iter_mut() {
+                let list = row
+                    .get("_id")
+                    .and_then(|v| extract_uuid(v).ok())
+                    .and_then(|id| lists.remove(&id))
+                    .unwrap_or_default();
+                row.insert(rel.property_name.to_string(), Value::Array(list));
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows of `target` with the ids `ids` that are not deleted, read as root with the
+    /// columns (and their own related records) `plan` selects of `rel`, by id.
+    fn read_related<'a>(
+        &'a self,
+        target: &'static PgTableDescriptor,
+        plan: &'a SelectPlan,
+        rel: &'a SelectedRelation,
+        mut ids: Vec<Uuid>,
+    ) -> RelatedRows<'a> {
+        Box::pin(async move {
+            if ids.is_empty() {
+                return Ok(HashMap::new());
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            let wanted: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            let mut query = Map::new();
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": wanted }),
+            );
+            let branch = ScopedQueryBranch {
+                query,
+                scope_predicates: Vec::new(),
+            };
+            let mut root = InteractionProps::root();
+            root.ignore_hooks = true;
+            let select = plan
+                .select_map
+                .get(rel.property_name)
+                .and_then(Value::as_object);
+            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+            let (rows, _) = self
+                .read_rows(
+                    target,
+                    vec![branch],
+                    select,
+                    None,
+                    (0, limit),
+                    &root,
+                    false,
+                    false,
+                )
+                .await?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|row| Some((row.get("_id").and_then(|v| extract_uuid(v).ok())?, row)))
+                .collect())
         })
     }
 
@@ -3163,9 +3623,7 @@ impl PgService {
         if let Some(ref changes) = list_changes {
             for col in changes.keys() {
                 if patch.contains_key(col) {
-                    return Err(DbError::BadData(format!(
-                        "'{col}' cannot be sent in both data and addToList/removeFromList."
-                    )));
+                    return Err(DbError::BadData(sent_whole_and_by_entry_message(col)));
                 }
             }
         }
@@ -3203,7 +3661,7 @@ impl PgService {
             }
             self.emit_post_write_events(
                 table,
-                DatabaseRequestType::Update,
+                (DatabaseRequestType::Update, table.workflow_update),
                 &id.to_string(),
                 &patch,
                 props,
@@ -3292,7 +3750,7 @@ impl PgService {
             }
             self.emit_post_write_events(
                 table,
-                DatabaseRequestType::Delete,
+                (DatabaseRequestType::Delete, table.workflow_delete),
                 &id.to_string(),
                 &snapshot,
                 props,
@@ -3348,16 +3806,12 @@ impl PgService {
                 .check_update_permission(table, &Map::new(), &check_patch, props)?;
 
         // Fetch target row to read its scope column values
+        let held = std::iter::once("createdAt")
+            .chain(spec.scope_columns.iter().copied())
+            .filter(|column| find_column(table, column).is_some());
         let mut scope_sel = Map::new();
-        scope_sel.insert("_id".to_string(), Value::Bool(true));
-        scope_sel.insert(spec.column.to_string(), Value::Bool(true));
-        if find_column(table, "createdAt").is_some() {
-            scope_sel.insert("createdAt".to_string(), Value::Bool(true));
-        }
-        for &sc in spec.scope_columns {
-            if find_column(table, sc).is_some() {
-                scope_sel.insert(sc.to_string(), Value::Bool(true));
-            }
+        for column in ["_id", spec.column].into_iter().chain(held) {
+            scope_sel.insert(column.to_string(), Value::Bool(true));
         }
 
         let target_row = self
@@ -3367,14 +3821,17 @@ impl PgService {
 
         // Query all sibling rows in the same list scope
         let mut sibling_query = Map::new();
-        for &sc in spec.scope_columns {
-            if let Some(sv) = target_row.get(sc) {
-                if sv.is_null() {
-                    sibling_query.insert(sc.to_string(), json!({ "_type": "IsNull" }));
-                } else {
-                    sibling_query.insert(sc.to_string(), sv.clone());
-                }
-            }
+        let scope_values = spec
+            .scope_columns
+            .iter()
+            .filter_map(|column| Some((*column, target_row.get(*column)?)));
+        for (column, value) in scope_values {
+            let cond = if value.is_null() {
+                json!({ "_type": "IsNull" })
+            } else {
+                value.clone()
+            };
+            sibling_query.insert(column.to_string(), cond);
         }
 
         let siblings = self
@@ -3538,44 +3995,23 @@ impl PgService {
         is_create: bool,
     ) {
         let (actor_type, actor_id) = props.actor_attribution();
+        let actor_type = Some(actor_type.to_string());
+        let mut stamps = Vec::with_capacity(6);
         if is_create {
-            if find_column(table, "createdByUserId").is_some() {
-                if let Some(uid) = &props.user_id {
-                    data.insert("createdByUserId".to_string(), Value::String(uid.clone()));
-                }
-            }
-            if find_column(table, "createdByActorType").is_some() {
-                data.insert(
-                    "createdByActorType".to_string(),
-                    Value::String(actor_type.to_string()),
-                );
-            }
-            if find_column(table, "createdByActorId").is_some() {
-                if let Some(aid) = &actor_id {
-                    data.insert("createdByActorId".to_string(), Value::String(aid.clone()));
-                }
-            }
+            stamps.extend([
+                ("createdByUserId", props.user_id.clone()),
+                ("createdByActorType", actor_type.clone()),
+                ("createdByActorId", actor_id.clone()),
+            ]);
         }
-        if find_column(table, "lastModifiedByUserId").is_some() {
-            if let Some(uid) = &props.user_id {
-                data.insert(
-                    "lastModifiedByUserId".to_string(),
-                    Value::String(uid.clone()),
-                );
-            }
-        }
-        if find_column(table, "lastModifiedByActorType").is_some() {
-            data.insert(
-                "lastModifiedByActorType".to_string(),
-                Value::String(actor_type.to_string()),
-            );
-        }
-        if find_column(table, "lastModifiedByActorId").is_some() {
-            if let Some(aid) = &actor_id {
-                data.insert(
-                    "lastModifiedByActorId".to_string(),
-                    Value::String(aid.clone()),
-                );
+        stamps.extend([
+            ("lastModifiedByUserId", props.user_id.clone()),
+            ("lastModifiedByActorType", actor_type),
+            ("lastModifiedByActorId", actor_id),
+        ]);
+        for (column, value) in stamps {
+            if let (Some(_), Some(value)) = (find_column(table, column), value) {
+                data.insert(column.to_string(), Value::String(value));
             }
         }
     }
@@ -3609,7 +4045,7 @@ impl PgService {
                         .unwrap_or_else(generate_password_salt);
                     row.insert("passwordSalt".to_string(), Value::String(salt.clone()));
                     hash_password(&raw_str, &salt, &self.config.encryption_secret)
-                        .map_err(|e| DbError::Database(e.to_string()))?
+                        .map_err(database_error)?
                 } else {
                     legacy_hash_bare(&raw_str, &self.config.encryption_secret)
                 };
@@ -3649,26 +4085,27 @@ impl PgService {
         plan: &ColumnWithholdingPlan,
     ) -> Result<(), DbError> {
         let mut labels_by_row: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-        if !plan.columns_kept_to_labels.is_empty() || !plan.columns_blocked_on_labels.is_empty() {
-            if let Some(rel) = table
-                .access_control_column
-                .and_then(|c| find_relation(table, c))
+        let wants_labels =
+            !plan.columns_kept_to_labels.is_empty() || !plan.columns_blocked_on_labels.is_empty();
+        let label_links = table
+            .access_control_column
+            .and_then(|c| find_relation(table, c))
+            .and_then(|rel| Some((rel, rel.join_table?)));
+        if let (true, Some((rel, jt))) = (wants_labels, label_links) {
+            let (src_col, dst_col) = join_table_columns(table, rel);
+            for (src, dst) in self
+                .executor
+                .read_m2m_pairs(jt, &src_col, &dst_col, row_ids)
+                .await?
             {
-                if let Some(jt) = rel.join_table {
-                    let (src_col, dst_col) = join_table_columns(table, rel);
-                    for (src, dst) in self
-                        .executor
-                        .read_m2m_pairs(jt, &src_col, &dst_col, row_ids)
-                        .await?
-                    {
-                        labels_by_row.entry(src).or_default().push(dst);
-                    }
-                }
+                labels_by_row.entry(src).or_default().push(dst);
             }
         }
 
-        let owners_by_row = if !plan.columns_kept_to_owners.is_empty() {
-            if let Some(entry) = OwnerTableRegistry::get(table.table_name) {
+        let owner_tables = OwnerTableRegistry::get(table.table_name)
+            .filter(|_| !plan.columns_kept_to_owners.is_empty());
+        let owners_by_row = match owner_tables {
+            Some(entry) => {
                 self.executor
                     .read_owners(
                         entry.owner_user_table,
@@ -3677,11 +4114,8 @@ impl PgService {
                         row_ids,
                     )
                     .await?
-            } else {
-                HashMap::new()
             }
-        } else {
-            HashMap::new()
+            None => HashMap::new(),
         };
 
         for row in rows {
@@ -3718,7 +4152,7 @@ impl PgService {
     async fn emit_post_write_events(
         &self,
         table: &PgTableDescriptor,
-        op: DatabaseRequestType,
+        (op, starts_workflows): (DatabaseRequestType, bool),
         record_id: &str,
         row: &PgRow,
         props: &InteractionProps,
@@ -3751,13 +4185,7 @@ impl PgService {
             }
         }
 
-        let wf_enabled = match op {
-            DatabaseRequestType::Create => table.workflow_create,
-            DatabaseRequestType::Update => table.workflow_update,
-            DatabaseRequestType::Delete => table.workflow_delete,
-            DatabaseRequestType::Read => false,
-        };
-        if wf_enabled && can_emit_workflow_for_record(table, row) {
+        if starts_workflows && can_emit_workflow_for_record(table, row) {
             if let Some(ref wf) = self.config.workflow_emitter {
                 wf.emit_workflow(WorkflowTriggerEvent {
                     table_name: table.table_name.to_string(),
@@ -3787,8 +4215,12 @@ fn extract_m2m_writes(
     data: &mut PgRow,
 ) -> Result<Vec<M2mWrite>, DbError> {
     let mut writes = Vec::new();
-    let rel_names: Vec<&'static str> = list_relation_columns(table);
-    for rname in rel_names {
+    let lists = table
+        .relations()
+        .iter()
+        .filter(|rel| rel.relation_type == "many-to-many");
+    for rel in lists {
+        let rname = rel.property_name;
         let Some(val) = data.remove(rname) else {
             continue;
         };
@@ -3810,17 +4242,15 @@ fn extract_m2m_writes(
                 target_ids.push(uid);
             }
         }
-        if let Some(rel) = find_relation(table, rname) {
-            if let Some(jt) = rel.join_table {
-                let (src_col, dst_col) = join_table_columns(table, rel);
-                writes.push(M2mWrite {
-                    join_table: jt.to_string(),
-                    src_col,
-                    dst_col,
-                    target_ids,
-                });
+        writes.extend(rel.join_table.map(|jt| {
+            let (src_col, dst_col) = join_table_columns(table, rel);
+            M2mWrite {
+                join_table: jt.to_string(),
+                src_col,
+                dst_col,
+                target_ids,
             }
-        }
+        }));
     }
     Ok(writes)
 }
@@ -3842,6 +4272,495 @@ mod tests {
     const T2: &str = "66666666-6666-4666-8666-666666666666";
     const L1: &str = "77777777-7777-4777-8777-777777777777";
     const L2: &str = "88888888-8888-4888-8888-888888888888";
+
+    fn driver_error(
+        code: &str,
+        message: &str,
+        table: Option<&str>,
+        detail: &str,
+    ) -> PgDriverErrorInfo {
+        PgDriverErrorInfo {
+            code: Some(code.to_string()),
+            message: message.to_string(),
+            detail: Some(detail.to_string()).filter(|d| !d.is_empty()),
+            table: table.map(ToString::to_string),
+            constraint: None,
+        }
+    }
+
+    /// The vectors of Node's PostgresErrorTranslator.test.ts, said word for word.
+    #[test]
+    fn postgres_refusals_are_said_as_node_says_them() {
+        let said = |info: &PgDriverErrorInfo, table: Option<&str>| {
+            let err = PostgresErrorTranslator::translate(info, table);
+            (err.http_status(), err.to_string())
+        };
+        let monitor_status_delete = driver_error(
+            "23503",
+            "update or delete on table \"MonitorStatus\" violates foreign key constraint \"FK_574feb4161c5216c2c7ee0faaf8\" on table \"MonitorStatusTimeline\"",
+            Some("MonitorStatusTimeline"),
+            "Key (_id)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is still referenced from table \"MonitorStatusTimeline\".",
+        );
+        let general = "This item cannot be deleted because Monitor Status Timeline records still reference it. Please delete those records first, and then try again.";
+        assert_eq!(
+            said(&monitor_status_delete, None),
+            (400, general.to_string())
+        );
+        // Its own service's delete of a value records pick from: archive it instead.
+        assert_eq!(
+            said(&monitor_status_delete, Some("MonitorStatus")).1,
+            "This monitor status can't be deleted while Monitor Status Timeline records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+        );
+        // The same refusal reached from another table (a project's delete) keeps the words.
+        assert_eq!(said(&monitor_status_delete, Some("Project")).1, general);
+        let severity_delete = driver_error(
+            "23503",
+            "update or delete on table \"IncidentSeverity\" violates foreign key constraint \"FK_1c\" on table \"Incident\"",
+            Some("Incident"),
+            "Key (_id)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is still referenced from table \"Incident\".",
+        );
+        assert_eq!(
+            said(&severity_delete, Some("IncidentSeverity")).1,
+            "This incident severity can't be deleted while Incident records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+        );
+        let incident_words = "This item cannot be deleted because Incident records still reference it. Please delete those records first, and then try again.";
+        // A table that holds no value, or a message that names no table, keeps the words.
+        let monitor_delete = PgDriverErrorInfo {
+            message: "update or delete on table \"Monitor\" violates foreign key constraint \"FK_x\" on table \"Incident\"".to_string(),
+            ..severity_delete.clone()
+        };
+        assert_eq!(said(&monitor_delete, Some("Monitor")).1, incident_words);
+        let unnamed = PgDriverErrorInfo {
+            message: "violates foreign key constraint".to_string(),
+            ..severity_delete.clone()
+        };
+        assert_eq!(said(&unnamed, Some("IncidentSeverity")).1, incident_words);
+        let unclosed = PgDriverErrorInfo {
+            message: "update or delete on table \"IncidentSeverity".to_string(),
+            ..severity_delete.clone()
+        };
+        assert_eq!(said(&unclosed, Some("IncidentSeverity")).1, incident_words);
+        // The detail names no table: the error's table, or no table at all.
+        let from_error_table = driver_error(
+            "23503",
+            "m",
+            Some("IncidentNote"),
+            "Key (_id)=(x) is still referenced from table \"\".",
+        );
+        assert!(said(&from_error_table, None)
+            .1
+            .contains("because Incident Note records"));
+        let no_table = driver_error(
+            "23503",
+            "update or delete on table \"Label\" violates",
+            None,
+            "Key (_id)=(x) is still referenced from table",
+        );
+        assert_eq!(
+            said(&no_table, None).1,
+            "This item cannot be deleted because other records still reference it. Please delete those records first, and then try again."
+        );
+        assert_eq!(
+            said(&no_table, Some("Label")).1,
+            "This label can't be deleted while other records still have it. Archive it instead: nobody can pick it again, and everything that has it keeps it."
+        );
+        // An insert naming a row that is not there.
+        let missing = driver_error(
+            "23503",
+            "insert violates foreign key constraint",
+            Some("MonitorStatusTimeline"),
+            "Key (monitorStatusId)=(cfc2f04f-79cb-4344-8c54-dafe5e3a290c) is not present in table \"MonitorStatus\".",
+        );
+        assert_eq!(
+            said(&missing, None),
+            (400, "This request references Monitor Status that does not exist. Please check the request and try again.".to_string())
+        );
+        let missing_unnamed =
+            driver_error("23503", "m", None, "Key (x)=(y) is not present in table");
+        assert_eq!(
+            said(&missing_unnamed, None).1,
+            "This request references an item that does not exist. Please check the request and try again."
+        );
+        // A detail never seen before, or none, is left as it is: a server error.
+        let odd = driver_error(
+            "23503",
+            "foreign key",
+            Some("MonitorStatusTimeline"),
+            "something we have not seen before",
+        );
+        assert_eq!(said(&odd, None), (500, "foreign key".to_string()));
+
+        // Unique violations: the columns, humanized, and never the values.
+        let twilio = driver_error(
+            "23505",
+            "duplicate key value violates unique constraint \"UQ_0886139eac04ad49627e446d477\"",
+            Some("ProjectCallSMSConfig"),
+            "Key (\"twilioAccountSID\")=(AC-redacted-sid-that-must-not-leak) already exists.",
+        );
+        let err = PostgresErrorTranslator::translate(&twilio, None);
+        assert_eq!(
+            err.to_string(),
+            "A Project Call SMS Config with this Twilio Account SID already exists. Please use a different value and try again."
+        );
+        assert!(
+            matches!(&err, DbError::ValueTaken { field: Some(f), .. } if f == "twilioAccountSID")
+        );
+        let slug = driver_error(
+            "23505",
+            "duplicate",
+            Some("Project"),
+            "Key (slug)=(acme) already exists.",
+        );
+        assert_eq!(
+            said(&slug, None).1,
+            "A Project with this Slug already exists. Please use a different value and try again."
+        );
+        let pair = driver_error(
+            "23505",
+            "duplicate",
+            Some("NetworkInterface"),
+            "Key (\"networkDeviceId\", \"interfaceIndex\")=(a, 1) already exists.",
+        );
+        let err = PostgresErrorTranslator::translate(&pair, None);
+        assert_eq!(
+            err.to_string(),
+            "A Network Interface with the same Network Device Id, Interface Index already exists. Please use different values and try again."
+        );
+        assert!(
+            matches!(&err, DbError::ValueTaken { field: None, key_columns, .. } if key_columns.len() == 2)
+        );
+        let no_table = driver_error(
+            "23505",
+            "duplicate",
+            None,
+            "Key (\"twilioAccountSID\")=(AC123) already exists.",
+        );
+        assert_eq!(
+            said(&no_table, None).1,
+            "A record with this Twilio Account SID already exists. Please use a different value and try again."
+        );
+        let unseen = driver_error(
+            "23505",
+            "duplicate",
+            Some("Project"),
+            "some shape of detail we have not seen already exists.",
+        );
+        assert_eq!(
+            said(&unseen, None).1,
+            "A Project with these values already exists. Please use different values and try again."
+        );
+        let not_a_key = driver_error(
+            "23505",
+            "duplicate",
+            Some("Project"),
+            "Key (a, b) already exists.",
+        );
+        assert!(said(&not_a_key, None)
+            .1
+            .starts_with("A Project with these values"));
+        let unclosed_key = driver_error("23505", "duplicate", Some(""), "Key (a already exists.");
+        assert!(said(&unclosed_key, None)
+            .1
+            .starts_with("A record with these values"));
+        let no_detail = driver_error(
+            "23505",
+            "duplicate key value violates unique constraint",
+            Some("Project"),
+            "",
+        );
+        assert_eq!(
+            said(&no_detail, None),
+            (
+                500,
+                "duplicate key value violates unique constraint".to_string()
+            )
+        );
+        // An index holding a name, beside the project: the name is taken.
+        let mut docker = driver_error(
+            "23505",
+            "duplicate key value violates unique constraint \"IDX_40b32e922dac4f79635e71494e\"",
+            Some("DockerSwarmCluster"),
+            "Key (\"projectId\", name)=(p, secret-name) already exists.",
+        );
+        docker.constraint = Some("IDX_40b32e922dac4f79635e71494e".to_string());
+        let err = PostgresErrorTranslator::translate(&docker, None);
+        assert_eq!(
+            err,
+            DbError::NameTaken {
+                message: "A Docker Swarm Cluster with the same Project Id, Name already exists. Please use different values and try again.".to_string(),
+                key_columns: vec!["projectId".to_string(), "name".to_string()],
+                constraint: Some("IDX_40b32e922dac4f79635e71494e".to_string()),
+            }
+        );
+        // A value beside the project names its field.
+        let domain = driver_error(
+            "23505",
+            "duplicate",
+            Some("StatusPageDomain"),
+            "Key (\"projectId\", \"fullDomain\")=(p, d) already exists.",
+        );
+        assert!(matches!(
+            PostgresErrorTranslator::translate(&domain, None),
+            DbError::ValueTaken { field: Some(f), .. } if f == "fullDomain"
+        ));
+
+        // A value Postgres could not read as a uuid; any other 22P02 stays as it is.
+        let uuid = driver_error(
+            "22P02",
+            "invalid input syntax for type uuid: \"[object Object]\"",
+            None,
+            "",
+        );
+        assert_eq!(
+            said(&uuid, None),
+            (400, format!("An ID in this request is not valid. An ID is a UUID, such as \"{EXAMPLE_UUID}\". Please check the IDs in the request and try again."))
+        );
+        let integer = driver_error(
+            "22P02",
+            "invalid input syntax for type integer: \"x\"",
+            None,
+            "",
+        );
+        assert_eq!(said(&integer, None).0, 500);
+        // A not-null violation, or no code at all, is left as it is.
+        let not_null = driver_error(
+            "23502",
+            "null value in column \"name\" violates not-null constraint",
+            Some("Project"),
+            "Failing row contains (null).",
+        );
+        assert_eq!(said(&not_null, None).0, 500);
+        let no_code = PgDriverErrorInfo {
+            code: None,
+            message: "boom".to_string(),
+            ..PgDriverErrorInfo::default()
+        };
+        assert_eq!(said(&no_code, None), (500, "boom".to_string()));
+        assert_eq!(
+            said(
+                &driver_error(
+                    "57014",
+                    "canceling statement due to statement timeout",
+                    None,
+                    ""
+                ),
+                None
+            )
+            .0,
+            504
+        );
+    }
+
+    #[test]
+    fn table_and_column_names_read_as_words() {
+        for (name, words) in [
+            ("MonitorStatusTimeline", "Monitor Status Timeline"),
+            ("AIAgent", "AI Agent"),
+            ("OIDCProvider", "OIDC Provider"),
+            ("StatusPageSMTPConfig", "Status Page SMTP Config"),
+            ("IP", "IP"),
+            ("AaBC", "Aa BC"),
+            ("S3Bucket", "S3 Bucket"),
+            ("", ""),
+        ] {
+            assert_eq!(humanize_table_name(name), words, "{name}");
+        }
+        assert_eq!(
+            humanize_column_name("twilioAccountSID"),
+            "Twilio Account SID"
+        );
+        assert_eq!(humanize_column_name("projectId"), "Project Id");
+        assert_eq!(humanize_column_name("éclair"), "Éclair");
+        assert_eq!(humanize_column_name(""), "");
+        assert_eq!(split_capital_runs_before_words("APIKey"), "API Key");
+        assert_eq!(
+            column_names_from_detail("Key (a, \"b\")=(1, 2) already exists."),
+            ["a", "b"]
+        );
+        assert_eq!(
+            column_names_from_detail("Key (\")=(1) already exists."),
+            ["\""]
+        );
+        assert_eq!(
+            column_names_from_detail("Key ()=() already exists."),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            table_name_from_detail("in table \"\" and in table \"Second\"."),
+            Some("Second")
+        );
+        assert_eq!(table_name_from_detail("in table \"unclosed"), None);
+    }
+
+    /// Node's `generateSlug`: a create writes the slug from its source over any slug it was
+    /// sent, and from a random 10-character name when the source is missing or blank.
+    #[tokio::test]
+    async fn a_created_record_is_slugged_as_node_slugs_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let service = PgService::new(
+            Arc::new(InMemoryPgExecutor::new()),
+            PgServiceConfig::default(),
+        );
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let root = InteractionProps::root();
+        let slug_of = |record: &PgRow| {
+            record
+                .get("slug")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let sent = row_of(json!({"projectId": P1, "title": "Disk full", "slug": "mine"}));
+        let slug = slug_of(&service.create(incident, sent, &root, vec![]).await?.record)
+            .ok_or("no slug")?;
+        assert!(slug.starts_with("disk-full-") && slug.len() == 20, "{slug}");
+        let untitled = [
+            json!({"projectId": P1}),
+            json!({"projectId": P1, "title": " \u{feff} "}),
+        ];
+        for data in untitled {
+            let slug = slug_of(
+                &service
+                    .create(incident, row_of(data), &root, vec![])
+                    .await?
+                    .record,
+            )
+            .ok_or("no slug")?;
+            let (name, digits) = slug.split_once('-').ok_or("no dash")?;
+            let random_name = name.len() == 10
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+            assert!(random_name && digits.len() == 10, "{slug}");
+        }
+        Ok(())
+    }
+
+    /// Node's `Faker.getRandomNumbers(10)` picks each of a slug's digits from 1 to 9.
+    #[test]
+    fn a_slugs_digits_are_one_to_nine_as_nodes_are() -> Result<(), Box<dyn std::error::Error>> {
+        for _ in 0..100 {
+            let slug = Slug::get_slug("a", None);
+            let digits = slug.strip_prefix("a-").ok_or("no name")?;
+            let one_to_nine =
+                digits.len() == 10 && digits.chars().all(|c| ('1'..='9').contains(&c));
+            assert!(one_to_nine, "{slug}");
+        }
+        Ok(())
+    }
+
+    /// The vectors of Node's `Slug.getSlug` (slugify 1.6.6), with its digits given.
+    #[test]
+    fn slugs_are_written_as_node_writes_them() {
+        let node = [
+            (
+                "API & Checkout: v2.0 (Prod)!",
+                None,
+                "api-and-checkout-v20-prod-0123456789",
+            ),
+            ("my_monitor", None, "my_monitor-0123456789"),
+            (
+                "Cr\u{e8}me br\u{fb}l\u{e9}e",
+                None,
+                "creme-brulee-0123456789",
+            ),
+            ("a|b", None, "aorb-0123456789"),
+            ("100% up", None, "100percent-up-0123456789"),
+            ("$5 <x>", None, "dollar5-lessxgreater-0123456789"),
+            (
+                "\u{c6}r\u{f8} \u{141}\u{d3}D\u{179}",
+                None,
+                "aero-lodz-0123456789",
+            ),
+            (
+                "\u{65e5}\u{672c} \u{8a9e}",
+                None,
+                "\u{65e5}\u{672c}-\u{8a9e}-0123456789",
+            ),
+            ("a\u{a0}b", None, "a-b-0123456789"),
+            ("x\u{200b}y", None, "x\u{200b}y-0123456789"),
+            ("a\u{85}b", None, "a\u{85}b-0123456789"),
+            ("\u{feff}a", None, "a-0123456789"),
+            ("\u{a9} 2024 Acme\u{2122}", None, "c-2024-acmetm-0123456789"),
+            ("Rock \u{2013} Roll", None, "rock-roll-0123456789"),
+            (
+                "\u{201c}Quoted\u{201d} \u{2018}text\u{2019}",
+                None,
+                "quoted-text-0123456789",
+            ),
+            ("\u{20b9} price", None, "indian-rupee-price-0123456789"),
+            (
+                "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{43c}\u{438}\u{440}",
+                None,
+                "privet-mir-0123456789",
+            ),
+            ("  --Spaced--  out--  ", None, "spaced-out-0123456789"),
+            (
+                "\u{3a3}\u{38a}\u{3a3}\u{3a5}\u{3a6}\u{39f}\u{3a3}",
+                None,
+                "sisyfos-0123456789",
+            ),
+            ("!!!", None, "-0123456789"),
+            ("   ", None, ""),
+            ("alpha-beta-gamma-delta", Some(22), "alpha-beta-0123456789"),
+            ("My Monitor", Some(100), "my-monitor-0123456789"),
+            (
+                "h\u{e9}llo-w\u{f6}rld-\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
+                Some(18),
+                "hello-w-0123456789",
+            ),
+            // The cut counts UTF-16 units, as `substring` does, not bytes.
+            (
+                "\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}",
+                Some(16),
+                "\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}-0123456789",
+            ),
+        ];
+        for (name, max_len, slug) in node {
+            assert_eq!(
+                Slug::get_slug_with_digits(name, max_len, "0123456789"),
+                slug,
+                "{name:?}"
+            );
+        }
+        // A cut through a character outside the BMP leaves it out whole (Node keeps half).
+        assert_eq!(
+            Slug::get_slug_with_digits("ab\u{1f600}cd", Some(14), "0123456789"),
+            "ab-0123456789"
+        );
+        assert_eq!(slugify_char_map().len(), 641);
+    }
+
+    /// Node's `ListChangesUtil.fromRequestBody` refusals, word for word.
+    #[test]
+    fn list_changes_are_refused_in_nodes_words() -> Result<(), Box<dyn std::error::Error>> {
+        let service = find_pg_table("Service").ok_or("Service")?;
+        let label = find_pg_table("Label").ok_or("Label")?;
+        let refusal = |table: &PgTableDescriptor, body: Value, data: Option<Value>| {
+            let body = body.as_object().cloned().unwrap_or_default();
+            let data = data.and_then(|d| d.as_object().cloned());
+            parse_list_changes(table, &body, data.as_ref())
+                .err()
+                .map(|e| e.to_string())
+        };
+        let refused = [
+            (service, json!({"addToList": []}), None, "addToList lists the entries of each list by its field, such as { \"labels\": [\"<label id>\"] }. Send an object."),
+            (service, json!({"addToList": {"nope": []}}), None, "Service has no list of related records called nope. addToList can name: labels."),
+            (label, json!({"removeFromList": {"labels": []}}), None, "Label has no list of related records, so removeFromList cannot name labels. Send the field in data instead."),
+            (service, json!({"addToList": {"labels": "x"}}), None, "addToList.labels lists the IDs of the records to add, such as [\"<id>\"]. Send a list."),
+            (service, json!({"removeFromList": {"labels": "x"}}), None, "removeFromList.labels lists the IDs of the records to take off, such as [\"<id>\"]. Send a list."),
+            (service, json!({"addToList": {"labels": [5]}}), None, "addToList.labels has an entry that is not the ID of a record: 5. Send the record's ID, or an object with its _id."),
+            (service, json!({"addToList": {"labels": [L1]}, "removeFromList": {"labels": [L1]}}), None, "77777777-7777-4777-8777-777777777777 is both added to labels and taken off it. Send it in addToList or in removeFromList, not both."),
+            (service, json!({"addToList": {"labels": [L1]}}), Some(json!({"labels": []})), "labels is both in data and in addToList or removeFromList. Send the whole list in data, or the entries to add and take off in addToList and removeFromList."),
+        ];
+        for (table, body, data, said) in refused {
+            assert_eq!(
+                refusal(table, body.clone(), data).as_deref(),
+                Some(said),
+                "{body}"
+            );
+        }
+        Ok(())
+    }
 
     fn tenant_props(tenant: &str, perms: Vec<UserPermission>) -> InteractionProps {
         let mut p = InteractionProps::for_user(U1, Some(tenant));
@@ -3978,7 +4897,7 @@ mod tests {
         assert_eq!(Slug::get_slug("", None), "");
         assert_eq!(
             Slug::get_slug_with_digits("API & Checkout: v2.0 (Prod)!", None, "0123456789"),
-            "api-checkout-v20-prod-0123456789"
+            "api-and-checkout-v20-prod-0123456789"
         );
         // Truncates cleanly without dangling double dash
         let truncated =
@@ -3997,12 +4916,25 @@ mod tests {
                 message:
                     "update or delete on table \"IncidentSeverity\" violates foreign key constraint"
                         .into(),
+                detail: Some(
+                    "Key (_id)=(x) is still referenced from table \"IncidentNote\".".into(),
+                ),
+                ..PgDriverErrorInfo::default()
+            },
+            Some("Incident"),
+        );
+        assert_eq!(fk_del.http_status(), 400);
+        assert!(fk_del.to_string().contains("still reference it"));
+        // Without the DETAIL that says so, Node leaves the refusal as it is.
+        let fk_bare = PostgresErrorTranslator::translate(
+            &PgDriverErrorInfo {
+                code: Some("23503".into()),
+                message: "update or delete on table \"IncidentSeverity\" violates".into(),
                 ..PgDriverErrorInfo::default()
             },
             Some("IncidentSeverity"),
         );
-        assert_eq!(fk_del.http_status(), 400);
-        assert!(fk_del.to_string().contains("still reference it"));
+        assert_eq!(fk_bare.http_status(), 500);
 
         let fk_ins = PostgresErrorTranslator::translate(
             &PgDriverErrorInfo {
@@ -4139,6 +5071,11 @@ mod tests {
         let site_rule = find_pg_table("NetworkSiteAssignmentRule").ok_or("SiteRule")?;
 
         let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        // The labels the records link to: a read returns a link only with its label.
+        for label in [L1, L2] {
+            let row = json!({"_id": label, "projectId": P1, "name": label});
+            exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
+        }
 
         // 1. Client-supplied _id rejected on non-root create -> invokes on_create_error
         let bad_id_err = service
@@ -5468,5 +6405,598 @@ mod tests {
         fn new_default() -> Self {
             Self::default()
         }
+    }
+
+    fn row_of(value: Value) -> PgRow {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    /// The in-memory executor stands in for Postgres in the service's tests: each condition
+    /// it reads, it reads as the SQL the compiler writes for it would.
+    #[test]
+    fn the_in_memory_executor_reads_each_condition_as_its_sql_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let team = find_pg_table("Team").ok_or("Team")?;
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let (id, label) = (Uuid::new_v4(), Uuid::parse_str(L1)?);
+        let mut state = InMemoryState::default();
+        state.m2m.insert("MonitorLabel".into(), vec![(id, label)]);
+        let other_team = Uuid::new_v4().to_string();
+        let member = row_of(json!({"teamId": other_team, "userId": U1}));
+        state.tables.insert("TeamMember".into(), vec![member]);
+        let row = row_of(json!({"_id": id.to_string(), "projectId": P1, "name": "Mon"}));
+        let no_id = row_of(json!({"projectId": P1, "name": "Mon"}));
+        let props = InteractionProps::root();
+        let blocked = |join_table: &str| ScopePredicate::NotHasAnyLabel {
+            join_table: join_table.into(),
+            source_fk: "monitorId".into(),
+            target_fk: "labelId".into(),
+            label_ids: vec![label],
+        };
+
+        // Scope: a branch no one may read, a label block on a row that carries the label,
+        // and every predicate of an And.
+        assert!(!eval_scope_pred(&state, &row, &ScopePredicate::False));
+        assert!(!eval_scope_pred(&state, &row, &blocked("MonitorLabel")));
+        let none_blocked = ScopePredicate::And(vec![blocked("OtherLabel")]);
+        assert!(eval_scope_pred(&state, &row, &none_blocked));
+
+        // Owners: a caller with no user of its own, and a team id that is not one.
+        let mut no_user = InteractionProps::root();
+        no_user.user_team_ids = vec!["not-a-uuid".into()];
+        let owned = json!({"_type": "OwnedBy", "match": "AnyOf", "userIds": [U1], "me": true, "myTeams": true});
+        assert!(!eval_field_cond(
+            &state, monitor, &row, "owners", &owned, &no_user
+        ));
+
+        // Linked records: a link table with no link of the row's, a row without an id, a
+        // label link of a row without an id, a project that is not the row's, and a
+        // relation the table does not have.
+        let members = json!({"_type": "LinkedTo", "relations": {"members": [U1]}});
+        assert!(!eval_field_cond(
+            &state, team, &row, "linkedTo", &members, &props
+        ));
+        assert!(!eval_field_cond(
+            &state, team, &no_id, "linkedTo", &members, &props
+        ));
+        let labels = json!({"_type": "LinkedTo", "relations": {"labels": [L1]}});
+        assert!(!eval_field_cond(
+            &state, monitor, &no_id, "linkedTo", &labels, &props
+        ));
+        let project = json!({"_type": "LinkedTo", "relations": {"project": [P2]}});
+        assert!(!eval_field_cond(
+            &state, monitor, &row, "linkedTo", &project, &props
+        ));
+        let unknown =
+            json!({"_type": "LinkedTo", "match": "NoneOf", "relations": {"nothing": [L1]}});
+        assert!(eval_field_cond(
+            &state, monitor, &row, "linkedTo", &unknown, &props
+        ));
+
+        // A relation's key: labels of a row without an id, the project by its id, and the
+        // project by a number, which is no id and no nested query.
+        assert!(!eval_field_cond(
+            &state,
+            monitor,
+            &no_id,
+            "labels",
+            &json!(L1),
+            &props
+        ));
+        assert!(eval_field_cond(
+            &state,
+            monitor,
+            &row,
+            "project",
+            &json!(P1),
+            &props
+        ));
+        assert!(!eval_field_cond(
+            &state,
+            monitor,
+            &row,
+            "project",
+            &json!(5),
+            &props
+        ));
+
+        // A retired column a branch asks for a value of: the branch reads no row.
+        let retired = ScopedQueryBranch {
+            query: row_of(json!({"deletedByUserId": U1})),
+            scope_predicates: Vec::new(),
+        };
+        assert!(!eval_branch(&state, incident, &row, &retired, &props));
+
+        // Scalar operators: NotContains holds for null, an operator a column does not take
+        // and an unknown one compare the value as it is.
+        assert!(eval_scalar_cond(
+            None,
+            &json!({"_type": "NotContains", "value": "x"})
+        ));
+        let multi = json!({"_type": "MultiSearch", "value": "Mon"});
+        assert!(!eval_scalar_cond(Some(&json!("Mon")), &multi));
+        let bogus = json!({"_type": "NoSuchOperator", "value": "Mon"});
+        assert!(!eval_scalar_cond(Some(&json!("Mon")), &bogus));
+        // An object with no operator is a JSON value, equal only to the same value.
+        assert!(eval_scalar_cond(Some(&json!({"a": 1})), &json!({"a": 1})));
+        assert!(!eval_scalar_cond(Some(&json!("a")), &json!({"a": 1})));
+        assert!(scalar_eq(None, &Value::Null));
+        assert!(!scalar_eq(None, &json!("x")));
+
+        // LIKE escapes: `\%` is a percent sign, not any run of characters.
+        assert!(like_matches_ci("50%", "50\\%"));
+        assert!(!like_matches_ci("50x", "50\\%"));
+
+        // Sort: nulls last, false before true, text by text, equal rows equal.
+        let asc = [SortItem {
+            column: "v".into(),
+            direction: SortDirection::Asc,
+        }];
+        let cmp = |a: Value, b: Value| {
+            compare_rows(&row_of(json!({"v": a})), &row_of(json!({"v": b})), &asc)
+        };
+        assert_eq!(cmp(Value::Null, Value::Null), Equal);
+        assert_eq!(cmp(Value::Null, json!(1)), Greater);
+        assert_eq!(cmp(json!(1), Value::Null), Less);
+        assert_eq!(cmp(json!(false), json!(true)), Less);
+        assert_eq!(cmp(json!("b"), json!("a")), Greater);
+        assert_eq!(cmp(json!("a"), json!("a")), Equal);
+
+        // A link seeded twice is one link.
+        let exec = InMemoryPgExecutor::new();
+        exec.seed_m2m("MonitorLabel", id, label);
+        exec.seed_m2m("MonitorLabel", id, label);
+        assert_eq!(
+            exec.state.lock().m2m.get("MonitorLabel"),
+            Some(&vec![(id, label)])
+        );
+        Ok(())
+    }
+
+    /// Lists to change, the renumbering of a move, and the replica router, case by case.
+    #[test]
+    fn list_changes_moves_and_the_replica_router_decide_each_case(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let service_tbl = find_pg_table("Service").ok_or("Service")?;
+        let parse = |body: Value| parse_list_changes(service_tbl, &row_of(body), None);
+        // No list, or a null one, changes nothing; an entry sent twice is one entry.
+        assert_eq!(parse(json!({}))?, None);
+        assert_eq!(parse(json!({"addToList": null}))?, None);
+        let changes = parse(json!({"removeFromList": {"labels": [L1, L1]}}))?.ok_or("changes")?;
+        let label = Uuid::parse_str(L1)?;
+        let expected = ListChange {
+            add: Vec::new(),
+            remove: vec![label],
+        };
+        assert_eq!(changes.get("labels"), Some(&expected));
+
+        // A move renumbers 1..n by order, then by creation, then by id, rows without an
+        // order last; a row already at its number is not changed.
+        let rows = vec![
+            ("e".to_string(), None, Some("t0".to_string())),
+            ("a".to_string(), Some(1), Some("t1".to_string())),
+            ("d".to_string(), Some(1), Some("t0".to_string())),
+            ("c".to_string(), Some(1), Some("t0".to_string())),
+            ("b".to_string(), Some(2), None),
+        ];
+        // The same rows, the one without an order last.
+        let mut later = rows.clone();
+        later.rotate_left(1);
+        let order = |pairs: &[(&str, i64)]| {
+            pairs
+                .iter()
+                .map(|(id, order)| MovedRow {
+                    id: (*id).to_string(),
+                    order: *order,
+                })
+                .collect::<Vec<_>>()
+        };
+        // c d a b e -> d c a b e: d keeps 1, the others move one on.
+        let ascending = compute_move_in_list(&rows, "d", "c", false, true)?;
+        assert_eq!(ascending, order(&[("c", 2), ("a", 3), ("b", 4), ("e", 5)]));
+        // Descending, b c d a e -> e b c d a, numbered 5..1: a keeps 1.
+        let descending = compute_move_in_list(&later, "e", "b", true, true)?;
+        assert_eq!(descending, order(&[("e", 5), ("b", 4), ("c", 3), ("d", 2)]));
+        let kept = vec![
+            ("x".to_string(), Some(1), None),
+            ("y".to_string(), Some(2), None),
+            ("z".to_string(), Some(3), None),
+        ];
+        let swapped = compute_move_in_list(&kept, "x", "y", false, false)?;
+        assert_eq!(swapped, order(&[("y", 1), ("x", 2)]));
+        // Without creation to break a tie, the ids do: a before b, then b moved before a.
+        let tied = vec![
+            ("b".to_string(), Some(1), Some("t0".to_string())),
+            ("a".to_string(), Some(1), Some("t1".to_string())),
+        ];
+        let by_id = compute_move_in_list(&tied, "b", "a", false, false)?;
+        assert_eq!(by_id, order(&[("a", 2)]));
+
+        // Reads after a write: the writer, or anyone of the project on the table written,
+        // read the primary; the project's other tables read the replica.
+        let router = ReadReplicaRouter::new(true);
+        let writer = InteractionProps::for_user(U1, Some(P1));
+        router.mark_write(&writer, "IncidentFeed");
+        let colleague =
+            InteractionProps::for_user("44444444-4444-4444-8444-444444444444", Some(P1));
+        assert_eq!(
+            router.decide(&colleague, "IncidentFeed", Some(0)),
+            ReadReplicaDecision::PrimaryRecentWrite
+        );
+        assert_eq!(
+            router.decide(&colleague, "Monitor", Some(0)),
+            ReadReplicaDecision::Replica
+        );
+        // A caller of no project and no identity of its own is held to no one's writes.
+        let anyone = InteractionProps::root();
+        let read = router.decide(&anyone, "IncidentFeed", Some(0));
+        assert_eq!(read, ReadReplicaDecision::Replica);
+        Ok(())
+    }
+
+    /// A hook that puts a list into the update it is given, as a hook may.
+    struct ListSendingHooks;
+
+    #[async_trait]
+    impl PgHooks for ListSendingHooks {
+        async fn on_before_update(
+            &self,
+            _t: &'static PgTableDescriptor,
+            mut data: PgRow,
+            _p: &InteractionProps,
+        ) -> Result<PgRow, DbError> {
+            data.insert("labels".to_string(), json!([L2]));
+            Ok(data)
+        }
+    }
+
+    /// Each way through the service's writes and reads: with hooks and without, with hooks
+    /// ignored, refused, and on the tables whose columns are kept, hashed or encrypted.
+    #[tokio::test]
+    async fn the_service_takes_each_way_through_a_write_and_a_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let mut service = PgService::new(exec.clone(), PgServiceConfig::default());
+        service.register_hooks("Monitor", Arc::new(NoopPgHooks));
+        service.register_hooks("Service", Arc::new(ListSendingHooks));
+        assert!(std::ptr::eq(service.rbac(), &service.config.rbac));
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let label_tbl = find_pg_table("Label").ok_or("Label")?;
+        let service_tbl = find_pg_table("Service").ok_or("Service")?;
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let mut quiet = owner.clone();
+        quiet.ignore_hooks = true;
+        let root = InteractionProps::root();
+        let id_of = |record: &PgRow| -> Result<Uuid, Box<dyn std::error::Error>> {
+            let id = record.get("_id").and_then(Value::as_str).ok_or("no _id")?;
+            Ok(Uuid::parse_str(id)?)
+        };
+        let project = json!({"_id": P1, "name": "Acme"});
+        exec.seed_row("Project", row_of(project));
+
+        // Creates: a null _id is no _id; root may choose the _id; hooks ignored.
+        let first = service
+            .create(
+                monitor,
+                row_of(json!({"_id": null, "name": "First", "description": ""})),
+                &owner,
+                vec![],
+            )
+            .await?;
+        let first_id = id_of(&first.record)?;
+        let chosen = Uuid::new_v4();
+        let blue = row_of(json!({"_id": chosen.to_string(), "projectId": P1, "name": "Blue"}));
+        let rooted = service.create(label_tbl, blue, &root, vec![]).await?;
+        assert_eq!(id_of(&rooted.record)?, chosen);
+        let second = service
+            .create(monitor, row_of(json!({"name": "Second"})), &quiet, vec![])
+            .await?;
+        let second_id = id_of(&second.record)?;
+        // A client's _id is refused on a table with no hooks.
+        let own_id = service
+            .create(
+                label_tbl,
+                row_of(json!({"_id": U1, "name": "Red"})),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert_eq!(own_id.err().map(|e| e.http_status()), Some(400));
+
+        // A list relation sent as no list, with an entry that is no id, or an id twice.
+        let not_list = service
+            .create(
+                monitor,
+                row_of(json!({"name": "M", "labels": "x"})),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert_eq!(not_list.err().map(|e| e.http_status()), Some(400));
+        let no_id = service
+            .create(
+                monitor,
+                row_of(json!({"name": "M", "labels": ["nope"]})),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert_eq!(no_id.err().map(|e| e.http_status()), Some(400));
+        let twice = service
+            .create(
+                monitor,
+                row_of(json!({"name": "Twice", "labels": [chosen, chosen]})),
+                &owner,
+                vec![],
+            )
+            .await?;
+        let twice_id = id_of(&twice.record)?;
+        assert_eq!(
+            exec.state.lock().m2m.get("MonitorLabel").map(Vec::len),
+            Some(1)
+        );
+
+        // Reads: with the default hook, with hooks ignored, and the related records: the
+        // project's id kept beside it when selected, no template (no id), and a link to a
+        // label that is not there left out.
+        let all = service
+            .find_by(monitor, Map::new(), None, None, 0, 10, &owner, false)
+            .await?;
+        assert_eq!(all.rows.len(), 3);
+        let quietly = service
+            .find_by(monitor, Map::new(), None, None, 0, 10, &quiet, false)
+            .await?;
+        assert_eq!(quietly.rows.len(), 3);
+        exec.seed_m2m("MonitorLabel", twice_id, Uuid::new_v4());
+        let select = row_of(
+            json!({"projectId": true, "project": {"name": true}, "monitorTemplate": true, "labels": {"name": true}}),
+        );
+        let read = service
+            .find_one_by_id(monitor, twice_id, Some(&select), &owner)
+            .await?
+            .ok_or("twice")?;
+        assert_eq!(
+            Value::Object(read),
+            json!({
+                "_id": twice_id.to_string(),
+                "projectId": P1,
+                "project": {"_id": P1, "name": "Acme"},
+                "monitorTemplate": null,
+                "labels": [{"_id": chosen.to_string(), "name": "Blue"}],
+            })
+        );
+
+        // Counts under a cap they do not reach, and a group of more than one row.
+        let under = service
+            .count_by(monitor, Map::new(), Some(100), &owner, false)
+            .await?;
+        assert_eq!((under.count, under.is_capped), (3, false));
+        let grouped = service
+            .count_by_group(
+                monitor,
+                Map::new(),
+                &["projectId".to_string()],
+                &owner,
+                false,
+            )
+            .await?;
+        assert_eq!(grouped.groups.first().map(|g| g.count), Some(3));
+
+        // Failures of a create, a read, an update and a delete: told to the table's hooks,
+        // and with no hooks, or hooks ignored, just answered.
+        let timeout = || PgDriverErrorInfo {
+            code: Some("57014".into()),
+            message: "timeout".into(),
+            ..PgDriverErrorInfo::default()
+        };
+        exec.inject_next_driver_error(timeout());
+        let create = service
+            .create(monitor, row_of(json!({"name": "x"})), &quiet, vec![])
+            .await;
+        assert_eq!(create.err().map(|e| e.http_status()), Some(504));
+        for (table, props) in [(monitor, &owner), (label_tbl, &owner), (monitor, &quiet)] {
+            exec.inject_next_driver_error(timeout());
+            let read = service
+                .find_by(table, Map::new(), None, None, 0, 10, props, false)
+                .await;
+            assert_eq!(read.err().map(|e| e.http_status()), Some(504));
+            exec.inject_next_driver_error(timeout());
+            let update = service
+                .update_one_by_id(table, first_id, row_of(json!({"name": "x"})), None, props)
+                .await;
+            assert_eq!(update.err().map(|e| e.http_status()), Some(504));
+            exec.inject_next_driver_error(timeout());
+            let delete = service
+                .delete_one_by_id(table, first_id, false, props)
+                .await;
+            assert_eq!(delete.err().map(|e| e.http_status()), Some(504));
+        }
+
+        // Updates and deletes that succeed with no hooks, and with hooks ignored; a list
+        // sent whole replaces the links there are.
+        assert_eq!(
+            service
+                .update_one_by_id(
+                    label_tbl,
+                    chosen,
+                    row_of(json!({"name": "Navy"})),
+                    None,
+                    &owner
+                )
+                .await?,
+            1
+        );
+        assert_eq!(
+            service
+                .update_one_by_id(
+                    monitor,
+                    twice_id,
+                    row_of(json!({"labels": [L1]})),
+                    None,
+                    &quiet
+                )
+                .await?,
+            1
+        );
+        assert_eq!(
+            exec.state
+                .lock()
+                .m2m
+                .get("MonitorLabel")
+                .map(|links| links.iter().filter(|(s, _)| *s == twice_id).count()),
+            Some(1)
+        );
+        assert_eq!(
+            service
+                .delete_one_by_id(monitor, second_id, false, &quiet)
+                .await?,
+            1
+        );
+        assert_eq!(
+            service
+                .delete_one_by_id(label_tbl, chosen, false, &owner)
+                .await?,
+            1
+        );
+
+        // A hook that sends a list the caller changes by entry.
+        let svc = service
+            .create(
+                service_tbl,
+                row_of(json!({"name": "Checkout"})),
+                &owner,
+                vec![],
+            )
+            .await?;
+        let changes = parse_list_changes(
+            service_tbl,
+            &row_of(json!({"addToList": {"labels": [L1]}})),
+            None,
+        )?;
+        let both = service
+            .update_one_by_id(
+                service_tbl,
+                id_of(&svc.record)?,
+                Map::new(),
+                changes,
+                &owner,
+            )
+            .await;
+        assert_eq!(
+            both.err().map(|e| e.to_string()),
+            Some(sent_whole_and_by_entry_message("labels"))
+        );
+
+        // Moves: a row that is not there, a row onto itself, and a list whose scope is a
+        // column left empty.
+        let place = Uuid::new_v4();
+        let nowhere = service
+            .move_in_list(
+                find_pg_table("StatusPageResource").ok_or("SPR")?,
+                Uuid::new_v4(),
+                place,
+                &owner,
+            )
+            .await;
+        assert_eq!(nowhere.err().map(|e| e.http_status()), Some(404));
+        let resources = find_pg_table("StatusPageResource").ok_or("SPR")?;
+        let page = Uuid::new_v4().to_string();
+        let (r1, r2) = (Uuid::new_v4(), Uuid::new_v4());
+        for (rid, order) in [(r1, 1), (r2, 2)] {
+            let resource = json!({"_id": rid.to_string(), "projectId": P1, "statusPageId": page, "statusPageGroupId": null, "order": order});
+            exec.seed_row("StatusPageResource", row_of(resource));
+        }
+        assert!(service
+            .move_in_list(resources, r1, r1, &owner)
+            .await?
+            .changed_rows
+            .is_empty());
+        let moved = service.move_in_list(resources, r2, r1, &owner).await?;
+        let renumbered = vec![
+            MovedRow {
+                id: r2.to_string(),
+                order: 1,
+            },
+            MovedRow {
+                id: r1.to_string(),
+                order: 2,
+            },
+        ];
+        assert_eq!(moved.changed_rows, renumbered);
+
+        // Ownership through a team of the caller's only.
+        let team_owner = json!({"_id": Uuid::new_v4().to_string(), "monitorId": first_id.to_string(), "teamId": T1});
+        exec.seed_row("MonitorOwnerTeam", row_of(team_owner));
+        let owners = service
+            .record_ownership(monitor, &[first_id], &owner)
+            .await?;
+        let info = owners.get(&first_id.to_string()).ok_or("ownership")?;
+        assert!(info.is_owner);
+        assert_eq!(
+            (info.user_ids.len(), info.team_ids.clone()),
+            (0, vec![T1.to_string()])
+        );
+
+        // Hashed columns: a master password with no salt column is hashed bare, a user's
+        // password with the salt it was sent with.
+        let page_tbl = find_pg_table("StatusPage").ok_or("StatusPage")?;
+        service
+            .create(
+                page_tbl,
+                row_of(json!({"projectId": P1, "name": "Status", "masterPassword": "hunter2"})),
+                &root,
+                vec![],
+            )
+            .await?;
+        let stored = exec.all_rows("StatusPage");
+        let secret = &service.config.encryption_secret;
+        assert_eq!(
+            stored[0].get("masterPassword"),
+            Some(&json!(legacy_hash_bare("hunter2", secret)))
+        );
+        let user_tbl = find_pg_table("User").ok_or("User")?;
+        service
+            .create(
+                user_tbl,
+                row_of(json!({"email": "a@example.com", "password": "pw", "passwordSalt": "salt"})),
+                &root,
+                vec![],
+            )
+            .await?;
+        let users = exec.all_rows("User");
+        assert_eq!(
+            users[0].get("password"),
+            Some(&json!(hash_password("pw", "salt", secret)?))
+        );
+
+        // An encrypted value that does not decrypt is returned as it is stored.
+        let repo_tbl = find_pg_table("CodeRepository").ok_or("CodeRepository")?;
+        let garbled = format!("{ENCRYPTED_VALUE_PREFIX}not-ciphertext");
+        let repo = Uuid::new_v4();
+        exec.seed_row("CodeRepository", row_of(json!({"_id": repo.to_string(), "projectId": P1, "name": "r", "secretToken": garbled})));
+        let found = service
+            .find_one_by_id(repo_tbl, repo, None, &owner)
+            .await?
+            .ok_or("repo")?;
+        assert_eq!(found.get("secretToken"), Some(&json!(garbled)));
+
+        // Withholding on a table with no labels to hold columns to, and no owner tables.
+        let mut plan = ColumnWithholdingPlan::default();
+        plan.columns_kept_to_labels
+            .insert("name".into(), vec![label_id(L1)?]);
+        plan.columns_kept_to_owners
+            .insert("name".into(), (None, Vec::new()));
+        let mut rows = vec![row_of(json!({"_id": chosen.to_string(), "name": "Navy"}))];
+        service
+            .apply_withholding(label_tbl, &mut rows, &[chosen], &plan)
+            .await?;
+        assert_eq!(rows[0].get("name"), None);
+        Ok(())
+    }
+
+    fn label_id(id: &str) -> Result<Uuid, uuid::Error> {
+        Uuid::parse_str(id)
     }
 }

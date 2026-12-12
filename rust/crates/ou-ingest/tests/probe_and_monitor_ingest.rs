@@ -10,15 +10,20 @@ use ou_ingest::auth::TelemetryState;
 use ou_ingest::build_combined_router;
 use ou_ingest::monitor_ingest::{
     self, recognize_webhook_verification, sanitize_incoming_headers, IncomingRequestMonitorPolicy,
-    MonitorIngestState, ServerMonitorRecord, REDACTED_VALUE,
+    MonitorIngestState, ServerMonitorRecord, VerificationAnswer, VerificationProvider,
+    INCOMING_REQUEST_SECRET_MISSING_MESSAGE, INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
+    INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE, INVALID_JSON_BODY_MESSAGE, REDACTED_VALUE,
 };
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
-    ProbeSchedulingLane, ProbeSchedulingLimiter, WrongKeyLimiter, WRONG_PROBE_ID_OR_KEY_MESSAGE,
+    ProbeSchedulingLane, ProbeSchedulingLimiter, WrongKeyLimiter,
+    INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE, PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
+    UNREADABLE_SYSLOG_BATCH_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE,
 };
 use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
+use ou_ingest::wire::sha256_hex;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::Arc;
@@ -1816,4 +1821,544 @@ async fn monitor_ingest_edge_cases_and_negative_handshakes() -> TestResult {
     );
 
     Ok(())
+}
+
+#[tokio::test]
+async fn incoming_bearer_tokens_are_presented_as_node_reads_them() -> TestResult {
+    // Node's IncomingRequestSecretRequest.getBearerToken: "Bearer", in any
+    // case, then any whitespace; each secret is presented once.
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        axum::http::HeaderValue::from_static("bearer\tTOK"),
+    );
+    assert_eq!(
+        sanitize_incoming_headers(&headers).presented_secret_hashes,
+        [sha256_hex(b"TOK")]
+    );
+    for value in ["Basic abc", "Bearer", "Bearertok"] {
+        headers.insert("authorization", axum::http::HeaderValue::from_str(value)?);
+        assert!(
+            sanitize_incoming_headers(&headers)
+                .presented_secret_hashes
+                .is_empty(),
+            "{value}"
+        );
+    }
+    headers.insert(
+        "authorization",
+        axum::http::HeaderValue::from_static("Bearer TOK"),
+    );
+    headers.insert(
+        "x-oneuptime-secret",
+        axum::http::HeaderValue::from_static("TOK"),
+    );
+    assert_eq!(
+        sanitize_incoming_headers(&headers).presented_secret_hashes,
+        [sha256_hex(b"TOK")]
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_requests_are_refused_in_nodes_words() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: "ir-sec".to_string(),
+        secret_key: "sec-key".to_string(),
+        require_secret: true,
+        project_secrets: vec!["proj-secret".to_string()],
+        coalesce_pending: false,
+    });
+    let app = monitor_ingest::router(state.clone());
+
+    // A key no monitor has goes on to the worker, which decides.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/incoming-request/no-such-key")
+        .header("content-type", "text/plain")
+        .body(Body::from("not json {"))?;
+    assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+    let job = jobs.snapshot().pop().ok_or("expected a job")?;
+    assert_eq!(job.payload["secretKey"], "no-such-key");
+    assert_eq!(job.payload["requestBody"], "not json {");
+    jobs.clear();
+
+    // Refused in Node's words: "not recognized" for a wrong secret or a
+    // signature that was checked, "expired" when the only signatures are too
+    // old to check, "missing" when nothing, or nothing Node can parse, is.
+    let now = chrono::Utc::now().timestamp();
+    let old = now - 301;
+    let digest = "0".repeat(64);
+    let (missing, wrong, expired) = (
+        INCOMING_REQUEST_SECRET_MISSING_MESSAGE,
+        INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE,
+        INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE,
+    );
+    let refusals: Vec<(Vec<(&str, String)>, &str)> = vec![
+        (vec![], missing),
+        (vec![("x-oneuptime-secret", "wrong".to_string())], wrong),
+        (
+            vec![("x-hub-signature-256", format!("SHA256={digest}"))],
+            wrong,
+        ),
+        (
+            vec![("x-hub-signature-256", "sha1=abc".to_string())],
+            missing,
+        ),
+        (
+            vec![("x-hub-signature-256", "sha256=xyz".to_string())],
+            missing,
+        ),
+        (
+            vec![
+                ("x-slack-signature", format!("v0={digest}")),
+                ("x-slack-request-timestamp", now.to_string()),
+            ],
+            wrong,
+        ),
+        (
+            vec![
+                ("x-slack-signature", format!("v0={digest}")),
+                ("x-slack-request-timestamp", old.to_string()),
+            ],
+            expired,
+        ),
+        (vec![("x-slack-signature", format!("v0={digest}"))], missing),
+        (
+            vec![
+                ("x-slack-signature", format!("v0={digest}")),
+                ("x-slack-request-timestamp", "1e9".to_string()),
+            ],
+            missing,
+        ),
+        (
+            vec![("stripe-signature", format!("t={now},v0=x,v1={digest}"))],
+            wrong,
+        ),
+        (
+            vec![("stripe-signature", format!("t={old},v1={digest}"))],
+            expired,
+        ),
+        (
+            vec![("x-oneuptime-signature", format!("t={now},v1={digest}"))],
+            wrong,
+        ),
+        (
+            vec![(
+                "x-oneuptime-signature",
+                format!("t={now},t={now},v1={digest}"),
+            )],
+            missing,
+        ),
+        (
+            vec![("x-oneuptime-signature", format!("t={now},v1=zz"))],
+            missing,
+        ),
+        (
+            vec![("x-oneuptime-signature", format!("t=soon,v1={digest}"))],
+            missing,
+        ),
+        (vec![("x-oneuptime-signature", format!("t={now}"))], missing),
+        (
+            vec![("x-oneuptime-signature", format!("v1={digest}"))],
+            missing,
+        ),
+        (
+            vec![("x-oneuptime-signature", format!("t={now},=x,v1={digest}"))],
+            missing,
+        ),
+        (
+            vec![("x-oneuptime-signature", "garbage".to_string())],
+            missing,
+        ),
+        (
+            vec![
+                ("x-oneuptime-signature", format!("t={old},v1={digest}")),
+                ("x-hub-signature-256", format!("sha256={digest}")),
+            ],
+            wrong,
+        ),
+    ];
+    for (index, (sent, said)) in refusals.into_iter().enumerate() {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request/sec-key")
+            .header("x-forwarded-for", format!("10.0.0.{index}"))
+            .header("content-type", "application/json");
+        for (name, value) in &sent {
+            req = req.header(*name, value.as_str());
+        }
+        let (status, _, body) = send(&app, req.body(Body::from("{\"a\":1}"))?).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{sent:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body)?["message"],
+            said,
+            "{sent:?}"
+        );
+    }
+    assert!(jobs.snapshot().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn server_monitors_take_their_agent_version_and_a_new_key_as_node_does() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    let record = |key: &str| ServerMonitorRecord {
+        monitor_id: "sm-1".to_string(),
+        secret_key: key.to_string(),
+        watched_processes: Vec::new(),
+    };
+    // Registering a monitor again replaces it: its old key stops working.
+    state.register_server_monitor(record("k-old"));
+    state.register_server_monitor(record("k-new"));
+    let app = monitor_ingest::router(state.clone());
+    for (key, expected) in [
+        ("k-old", StatusCode::BAD_REQUEST),
+        ("k-new", StatusCode::OK),
+    ] {
+        let req = Request::builder()
+            .uri(format!("/server-monitor/secret-key/verify/{key}"))
+            .body(Body::empty())?;
+        assert_eq!(send(&app, req).await?.0, expected, "{key}");
+    }
+
+    // Node's withAgentVersion: the header fills serverMonitorResponse's
+    // agentVersion only when that is an object without a version of its own.
+    let cases = [
+        (json!({"other": 1}), json!({"other": 1})),
+        (
+            json!({"serverMonitorResponse": {"agentVersion": " 1.0 "}}),
+            json!({"serverMonitorResponse": {"agentVersion": " 1.0 "}}),
+        ),
+        (
+            json!({"serverMonitorResponse": {"agentVersion": "  "}}),
+            json!({"serverMonitorResponse": {"agentVersion": "2.0"}}),
+        ),
+        (
+            json!({"serverMonitorResponse": {"agentVersion": 5}}),
+            json!({"serverMonitorResponse": {"agentVersion": "2.0"}}),
+        ),
+        (
+            json!({"serverMonitorResponse": [1]}),
+            json!({"serverMonitorResponse": [1]}),
+        ),
+    ];
+    for (sent, stored) in cases {
+        jobs.clear();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/server-monitor/response/ingest/k-new")
+            .header("x-oneuptime-agent-version", " 2.0 ")
+            .body(Body::from(sent.to_string()))?;
+        assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+        let job = jobs.snapshot().pop().ok_or("expected a job")?;
+        assert_eq!(job.payload["serverMonitorResponse"], stored, "{sent}");
+    }
+    Ok(())
+}
+
+#[test]
+fn probe_key_headers_are_decoded_as_node_decodes_them() -> TestResult {
+    // Node's ProbeKeyHeaders.decode: decodeURIComponent, and null when it
+    // throws (a `%` without two hex digits after it, or bytes not UTF-8).
+    let cases: [(&str, Option<&str>); 9] = [
+        ("%41%2Fb", Some("A/b")),
+        ("%E2%82%AC", Some("\u{20ac}")),
+        ("plain", Some("plain")),
+        ("%zz", None),
+        ("100%", None),
+        ("a%4", None),
+        ("a%%41", None),
+        ("%FF", None),
+        ("%C0%80", None),
+    ];
+    for (sent, read) in cases {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-oneuptime-probe-key",
+            axum::http::HeaderValue::from_str(sent)?,
+        );
+        assert_eq!(
+            read_probe_key_headers(&headers),
+            Some((None, read.map(str::to_string))),
+            "{sent}"
+        );
+    }
+    Ok(())
+}
+
+fn edge_probe(state: &ProbeIngestState) {
+    state.register_probe(ProbeRecord {
+        id: "p-1".to_string(),
+        key: "probe-key-1".to_string(),
+        project_id: Some("proj-1".to_string()),
+        name: "Probe".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+}
+
+fn probe_post(uri: &str, body: Value) -> Result<Request<Body>, axum::http::Error> {
+    let mut body = body;
+    body["probeId"] = json!("p-1");
+    body["probeKey"] = json!("probe-key-1");
+    Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+}
+
+#[tokio::test]
+async fn probe_syslog_batches_are_refused_and_skipped_as_node_does() -> TestResult {
+    let (state, _jobs, buf) = ProbeIngestState::in_memory();
+    edge_probe(&state);
+    let app = probe_ingest::router(state);
+
+    // Node: no messages, or an empty list of them, is an unreadable report.
+    for body in [
+        json!({}),
+        json!({"syslogMessages": []}),
+        json!({"syslogMessages": "x"}),
+    ] {
+        let (status, _, answer) = send(&app, probe_post("/probe/syslog", body.clone())?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?["message"],
+            UNREADABLE_SYSLOG_BATCH_MESSAGE
+        );
+    }
+
+    // A message with nothing to read is skipped; the rest are written.
+    let body =
+        json!({"syslogMessages": [5, "  ", {"other": 1}, "<14>Jan  1 00:00:00 h1 app: kept"]});
+    let (status, _, answer) = send(&app, probe_post("/probe/syslog", body)?).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?,
+        json!({"result": "processing"})
+    );
+    let rows = buf.rows_for_table("LogItemV3");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["body"], "kept");
+
+    // A batch that cannot be stored is answered as Node answers it.
+    buf.set_backpressure(Some(503));
+    let body = json!({"syslogMessages": ["<14>Jan  1 00:00:00 h1 app: lost"]});
+    let (status, headers, answer) = send(&app, probe_post("/probe/syslog", body)?).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?["message"],
+        PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn inbound_email_recipients_are_read_as_node_reads_them() -> TestResult {
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    state.set_inbound_email(
+        Some(" In.Example ".to_string()),
+        Some("email-secret".to_string()),
+    );
+    let app = probe_ingest::router(state);
+    let email = |to: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-email/sendgrid/email-secret")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"from": "a@b.com", "to": to, "subject": "s", "text": "t"}).to_string(),
+            ))
+    };
+
+    // Node's parseRecipient: the address in the first <...> holding no other
+    // bracket, else the whole text; a well-formed name or a workflow's
+    // before the last "@"; the inbound domain in any case. parseRecipients
+    // keeps each recipient once.
+    let workflow = "workflow-0f8fad5b-d9cb-469f-a165-70867728950e";
+    let to = format!(
+        "Bob <bob@other.example>, Carl <carl@in.example, @in.example, -x@in.example, \
+         a..b@in.example, {long}@in.example, A <<a@in.example>, a@IN.example, \
+         mon-1@in.example.evil, mon-1@in.example, {workflow} @in.example, {workflow}@in.example, \
+         workflow-0f8fad5b @in.example",
+        long = "a".repeat(65)
+    );
+    let (status, _, _) = send(&app, email(&to)?).await?;
+    assert_eq!(status, StatusCode::OK);
+    let read: Vec<(Value, Value)> = jobs
+        .snapshot()
+        .iter()
+        .map(|job| {
+            (
+                job.payload["recipient"].clone(),
+                job.payload["localPart"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (json!("a@in.example"), json!("a")),
+            (json!("mon-1@in.example"), json!("mon-1")),
+            (
+                json!(format!("{workflow} @in.example")),
+                json!(format!("{workflow} "))
+            ),
+        ]
+    );
+
+    let (status, _, answer) = send(&app, email("@in.example, x@other.example")?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?["message"],
+        INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE
+    );
+    Ok(())
+}
+
+/// A queue that is down: it can neither take a job nor tell its backlog.
+#[derive(Debug)]
+struct DownQueue;
+
+#[async_trait::async_trait]
+impl ou_ingest::auth::JobEnqueuer for DownQueue {
+    async fn enqueue(
+        &self,
+        _job: &ou_jobs::EnqueueJob,
+    ) -> Result<Option<i64>, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+    async fn backlog_size(&self) -> Result<u64, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn probe_queue_size_is_the_queue_backlog_and_503_when_it_cannot_be_read() -> TestResult {
+    // The stand-in for Node's count of the probe's overdue monitors.
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    edge_probe(&state);
+    ou_ingest::auth::JobEnqueuer::enqueue(jobs.as_ref(), &ou_jobs::EnqueueJob::new("q", json!({})))
+        .await?;
+    let app = probe_ingest::router(state);
+    let (status, _, answer) = send(&app, probe_post("/metrics/queue-size", json!({}))?).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?,
+        json!({"queueSize": 1})
+    );
+
+    let state = ProbeIngestState::new(
+        Arc::new(DownQueue),
+        Arc::new(ou_ingest::auth::MemoryIngestBuffer::new()),
+    );
+    edge_probe(&state);
+    let app = probe_ingest::router(state);
+    let (status, headers, _) = send(&app, probe_post("/metrics/queue-size", json!({}))?).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_request_bodies_are_read_as_node_reads_them() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    let app = monitor_ingest::router(state);
+    // (Content-Type, body, what the monitor gets): StartServer's JSON and
+    // form parsers, WebhookRequestBody for text/plain and +json, else {}.
+    let cases: [(Option<&str>, &str, Value); 11] = [
+        (
+            Some("application/json; charset=utf-8"),
+            r#"{"a":1}"#,
+            json!({"a": 1}),
+        ),
+        (
+            Some("application/x-www-form-urlencoded"),
+            "a=1&b=x+y",
+            json!({"a": "1", "b": "x y"}),
+        ),
+        (Some("text/plain"), "{ nope", json!("{ nope")),
+        (Some("text/plain"), "  \n", json!({})),
+        (Some("text/plain"), "\u{feff}[1]", json!([1])),
+        (Some("text/plain"), "5", json!("5")),
+        (
+            Some("application/cloudevents+json"),
+            r#"{"id":"e"}"#,
+            json!({"id": "e"}),
+        ),
+        (
+            Some("application/cloudevents+json"),
+            "not json",
+            json!("not json"),
+        ),
+        (Some("application/xml"), "<a/>", json!({})),
+        (None, "hello", json!({})),
+        (Some("application/json"), "", json!({})),
+    ];
+    for (content_type, body, read) in cases {
+        jobs.clear();
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request/any-key");
+        if let Some(content_type) = content_type {
+            req = req.header("content-type", content_type);
+        }
+        let (status, _, _) = send(&app, req.body(Body::from(body))?).await?;
+        assert_eq!(status, StatusCode::OK, "{content_type:?} {body}");
+        let job = jobs.snapshot().pop().ok_or("expected a job")?;
+        assert_eq!(job.payload["requestBody"], read, "{content_type:?} {body}");
+    }
+    // Node's JSON parser refuses what is not a JSON object or array.
+    for body in ["not json", "5"] {
+        jobs.clear();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request/any-key")
+            .header("content-type", "application/json")
+            .body(Body::from(body))?;
+        let (status, _, answer) = send(&app, req).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?["message"],
+            INVALID_JSON_BODY_MESSAGE
+        );
+        assert!(jobs.snapshot().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_verification_answer_drops_headers_it_cannot_send() {
+    let answer = VerificationAnswer {
+        provider: VerificationProvider::CloudEvents,
+        json_body: None,
+        text_body: None,
+        extra_headers: vec![
+            ("bad name".to_string(), "x".to_string()),
+            ("x-good".to_string(), "line\nbreak".to_string()),
+            ("Allow".to_string(), "GET".to_string()),
+        ],
+    };
+    let resp = answer.into_response();
+    assert_eq!(
+        resp.headers().get("allow").and_then(|v| v.to_str().ok()),
+        Some("GET")
+    );
+    assert!(resp.headers().get("x-good").is_none());
+    assert_eq!(resp.headers().len(), 3);
 }

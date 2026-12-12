@@ -289,11 +289,11 @@ pub struct ParsedSyslogMessage {
     /// Message text (after header / structured data / BOM stripped).
     pub message: String,
     /// Raw PRI value (`0..=191`).
-    pub priority: Option<u8>,
+    pub priority: Option<u16>,
     /// Syslog facility (`priority / 8`).
-    pub facility: Option<u8>,
+    pub facility: Option<u16>,
     /// Syslog severity (`priority % 8`, 0 = emerg .. 7 = debug).
-    pub severity: Option<u8>,
+    pub severity: Option<u16>,
     /// RFC 5424 version (present for RFC 5424 messages).
     pub version: Option<u16>,
     /// Parsed RFC 5424 or RFC 3164 timestamp.
@@ -347,30 +347,34 @@ fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
-fn parse_syslog_pri(s: &str) -> (Option<u8>, Option<u8>, Option<u8>, &str) {
-    if let Some(after_lt) = s.strip_prefix('<') {
-        if let Some(gt_idx) = after_lt.find('>') {
-            if (1..=3).contains(&gt_idx) {
-                if let Ok(pri) = after_lt[..gt_idx].parse::<u8>() {
-                    return (
-                        Some(pri),
-                        Some(pri / 8),
-                        Some(pri % 8),
-                        &after_lt[gt_idx + 1..],
-                    );
-                }
-            }
+/// The priority as Node's PRIORITY (`/^<(\d{1,3})>/`) reads it: one to three
+/// digits and nothing else, so any value up to 999, with the facility
+/// `priority / 8` and the severity `priority % 8`.
+fn parse_syslog_pri(s: &str) -> (Option<u16>, Option<u16>, Option<u16>, &str) {
+    let digits = s.strip_prefix('<').map_or(0, |after| {
+        after.bytes().take_while(u8::is_ascii_digit).count()
+    });
+    let closed = s.as_bytes().get(digits + 1) == Some(&b'>');
+    match s
+        .get(1..=digits)
+        .filter(|_| (1..=3).contains(&digits) && closed)
+    {
+        Some(text) => {
+            let pri = text
+                .bytes()
+                .fold(0_u16, |pri, digit| pri * 10 + u16::from(digit - b'0'));
+            (Some(pri), Some(pri / 8), Some(pri % 8), &s[digits + 2..])
         }
+        None => (None, None, None, s),
     }
-    (None, None, None, s)
 }
 
 fn parse_rfc5424(
     raw: &str,
     rest: &str,
-    priority: Option<u8>,
-    facility: Option<u8>,
-    severity: Option<u8>,
+    priority: Option<u16>,
+    facility: Option<u16>,
+    severity: Option<u16>,
 ) -> Option<ParsedSyslogMessage> {
     let mut parts = Vec::with_capacity(7);
     let mut cursor = rest.trim_start();
@@ -423,6 +427,13 @@ fn parse_rfc5424(
     })
 }
 
+/// The structured data and the message after it. Well-formed elements are
+/// read as Node's strict reader reads them (`\"`, `\\` and `\]` escapes,
+/// unquoted values, one element after another).
+/// Malformed ones are not: Node drops an element that is never closed, and
+/// recovers a malformed closed one by bracket depth, keeping only its
+/// `name=value` parameters and dropping it when it has none; this keeps
+/// what it read of either. Node's recovery is not ported.
 fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, String>>, &str) {
     let trimmed = input.trim_start();
     if let Some(after_dash) = trimmed.strip_prefix('-') {
@@ -434,9 +445,10 @@ fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, Str
 
     let mut sd_map: HashMap<String, HashMap<String, String>> = HashMap::new();
     let bytes = trimmed.as_bytes();
+    // At an element's `[` each time round.
     let mut i = 0usize;
 
-    while i < bytes.len() && bytes[i] == b'[' {
+    loop {
         i += 1;
         let id_start = i;
         while i < bytes.len() && bytes[i] != b' ' && bytes[i] != b']' {
@@ -462,30 +474,21 @@ fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, Str
                 if i < bytes.len() && bytes[i] == b'"' {
                     i += 1;
                     let mut val = String::new();
-                    while i < bytes.len() {
-                        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                            let next = bytes[i + 1];
-                            if next == b'"' || next == b'\\' || next == b']' {
-                                val.push(char::from(next));
+                    // `i` stays on a character boundary: it moves past whole
+                    // characters, or past a backslash and the ASCII it escapes.
+                    while let Some(ch) = trimmed[i..].chars().next() {
+                        if ch == '\\' {
+                            if let Some(&escaped @ (b'"' | b'\\' | b']')) = bytes.get(i + 1) {
+                                val.push(char::from(escaped));
                                 i += 2;
                                 continue;
                             }
                         }
-                        if bytes[i] == b'"' {
-                            i += 1;
+                        i += ch.len_utf8();
+                        if ch == '"' {
                             break;
                         }
-                        let ch_start = i;
-                        let mut ch_len = 1;
-                        while ch_start + ch_len < bytes.len()
-                            && (bytes[ch_start + ch_len] & 0xc0) == 0x80
-                        {
-                            ch_len += 1;
-                        }
-                        if let Ok(seg) = std::str::from_utf8(&bytes[ch_start..ch_start + ch_len]) {
-                            val.push_str(seg);
-                        }
-                        i += ch_len;
+                        val.push(ch);
                     }
                     if !key.is_empty() {
                         params.insert(key, val);
@@ -508,22 +511,19 @@ fn parse_rfc5424_sd_and_msg(input: &str) -> (HashMap<String, HashMap<String, Str
             sd_map.insert(sd_id, params);
         }
         let next_non_ws = trimmed[i..].trim_start();
-        if next_non_ws.starts_with('[') {
-            i = trimmed.len() - next_non_ws.len();
-        } else {
+        if !next_non_ws.starts_with('[') {
             return (sd_map, next_non_ws);
         }
+        i = trimmed.len() - next_non_ws.len();
     }
-
-    (sd_map, trimmed[i..].trim_start())
 }
 
 fn parse_rfc3164(
     raw: &str,
     rest: &str,
-    priority: Option<u8>,
-    facility: Option<u8>,
-    severity: Option<u8>,
+    priority: Option<u16>,
+    facility: Option<u16>,
+    severity: Option<u16>,
 ) -> Option<ParsedSyslogMessage> {
     let trimmed = rest.trim_start();
     // Expect "Mon DD HH:MM:SS ..." (min 15 chars)
@@ -723,7 +723,7 @@ pub fn syslog_to_log_row(project_id: &str, msg: &ParsedSyslogMessage) -> Value {
     })
 }
 
-fn syslog_severity_to_otel(sev: Option<u8>) -> (&'static str, u8) {
+fn syslog_severity_to_otel(sev: Option<u16>) -> (&'static str, u8) {
     match sev {
         Some(0 | 1) => ("FATAL", 21),
         Some(2 | 3) => ("ERROR", 17),
@@ -877,14 +877,12 @@ impl SyslogListener {
                     }
                 }
             }
+            // fill_buf had bytes, so this reads at least one of them.
             let mut line = String::new();
-            let n = reader
+            reader
                 .read_line(&mut line)
                 .await
                 .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
             if let Some(parsed) = parse_syslog_message(&line) {
                 rows.push(syslog_to_log_row(&self.project_id, &parsed));
             }
@@ -2377,10 +2375,9 @@ async fn vercel_log_drain_ingest(
     let rows: Vec<Value> = entries
         .into_iter()
         .map(|entry| {
+            // The row is a JSON object, so this sets its source.
             let mut row = fluent_record_to_log_row(&policy.project_id, entry, &now_iso);
-            if let Some(obj) = row.as_object_mut() {
-                obj.insert("source".to_string(), json!("vercel"));
-            }
+            row["source"] = json!("vercel");
             row
         })
         .collect();
@@ -3429,11 +3426,12 @@ async fn product_analytics_events_ingest(
     Ok((StatusCode::ACCEPTED, Json(json!({ "reason": "accepted" }))).into_response())
 }
 
-fn product_analytics_204(reason: &str) -> Response {
+fn product_analytics_204(reason: &'static str) -> Response {
     let mut resp = StatusCode::NO_CONTENT.into_response();
-    if let Ok(val) = HeaderValue::from_str(reason) {
-        resp.headers_mut().insert("x-oneuptime-replay-reason", val);
-    }
+    resp.headers_mut().insert(
+        "x-oneuptime-replay-reason",
+        HeaderValue::from_static(reason),
+    );
     resp
 }
 

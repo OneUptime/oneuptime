@@ -1,0 +1,210 @@
+//! The ClickHouse client against a real server (`OU_TEST_CLICKHOUSE_URL`;
+//! skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): every parameter
+//! type a statement binds, a statement that brings its own `SETTINGS`, and
+//! the ways a query fails or runs out of time.
+
+use ou_db_ch::{
+    ChParamType, ClickHouseClient, ClickHouseConfig, ClickHouseError, ParamOptions, QuerySettings,
+    Statement,
+};
+use ou_testkit::ClickHouseServer;
+use serde_json::json;
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// A client of the server's `system` database, waiting at most `timeout` for
+/// an answer: these reads need no tables of their own.
+fn server_client(
+    timeout: Duration,
+) -> Result<Option<ClickHouseClient>, Box<dyn std::error::Error>> {
+    let Some(server) = ClickHouseServer::from_env()? else {
+        return Ok(None);
+    };
+    let mut config = ClickHouseConfig::new(server.base_url);
+    config.database = "system".to_string();
+    config.username = server.username;
+    config.password = server.password;
+    config.request_timeout = timeout;
+    Ok(Some(ClickHouseClient::new(config)?))
+}
+
+#[tokio::test]
+async fn every_parameter_type_binds_as_clickhouse_reads_it() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    let bound = [
+        ("s", ChParamType::String, "it's"),
+        ("b", ChParamType::Bool, "true"),
+        ("i32", ChParamType::Int32, "-7"),
+        ("i64", ChParamType::Int64, "9000000000"),
+        (
+            "i128",
+            ChParamType::Int128,
+            "170141183460469231731687303715884105727",
+        ),
+        ("u8", ChParamType::UInt8, "255"),
+        ("u64", ChParamType::UInt64, "18446744073709551615"),
+        ("d", ChParamType::Double, "0.5"),
+        ("dt", ChParamType::DateTime, "2026-05-14 09:08:07"),
+        (
+            "dt64",
+            ChParamType::DateTime64,
+            "2026-05-14 09:08:07.123456789",
+        ),
+        ("j", ChParamType::Json, r#"{"a":"x"}"#),
+        ("as", ChParamType::ArrayString, "['a','it\\'s']"),
+        ("ai32", ChParamType::ArrayInt32, "[1,-2]"),
+        ("ai64", ChParamType::ArrayInt64, "[9000000000]"),
+        ("af64", ChParamType::ArrayFloat64, "[0.5,1.5]"),
+    ];
+    let mut statement = Statement::from_sql("SELECT ");
+    for (index, (alias, ty, value)) in bound.iter().enumerate() {
+        if index > 0 {
+            statement.push_sql(", ");
+        }
+        // As text, so a 128-bit value reads back whole.
+        statement.push_sql("toString(");
+        statement.push_param(*ty, *value);
+        statement.push_sql(&format!(") AS {alias}, toTypeName("));
+        statement.push_param(*ty, *value);
+        statement.push_sql(&format!(") AS {alias}_type"));
+    }
+    let rows = client
+        .query_statement_json_values(&statement, &QuerySettings::default())
+        .await?;
+    assert_eq!(
+        rows,
+        vec![json!({
+            "s": "it's", "s_type": "String",
+            "b": "true", "b_type": "Bool",
+            "i32": "-7", "i32_type": "Int32",
+            "i64": "9000000000", "i64_type": "Int64",
+            "i128": "170141183460469231731687303715884105727", "i128_type": "Int128",
+            "u8": "255", "u8_type": "UInt8",
+            "u64": "18446744073709551615", "u64_type": "UInt64",
+            "d": "0.5", "d_type": "Float64",
+            "dt": "2026-05-14 09:08:07", "dt_type": "DateTime",
+            "dt64": "2026-05-14 09:08:07.123456789", "dt64_type": "DateTime64(9)",
+            "j": "{\"a\":\"x\"}", "j_type": "JSON",
+            "as": "['a','it\\'s']", "as_type": "Array(String)",
+            "ai32": "[1,-2]", "ai32_type": "Array(Int32)",
+            "ai64": "[9000000000]", "ai64_type": "Array(Int64)",
+            "af64": "[0.5,1.5]", "af64_type": "Array(Float64)",
+        })]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_statement_keeps_its_own_settings_and_failures_say_what_failed() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+
+    // A statement with its own SETTINGS is sent as it is: a second clause
+    // would not parse, and its own setting is the one the query runs with.
+    let own =
+        Statement::from_sql("SELECT getSetting('max_threads') AS threads SETTINGS max_threads = 3");
+    let rows = client
+        .query_statement_json_values(&own, &QuerySettings::interactive())
+        .await?;
+    assert_eq!(rows, vec![json!({"threads": 3})]);
+
+    // Bounded scan memory is a clause ClickHouse accepts.
+    let bounded = client
+        .query_statement_json_values(
+            &Statement::from_sql("SELECT getSetting('max_block_size') AS block"),
+            &QuerySettings::interactive().with_bound_scan_memory(true),
+        )
+        .await?;
+    assert_eq!(bounded, vec![json!({"block": 8192})]);
+
+    // A query ClickHouse stops at max_execution_time is a timeout.
+    let slow = "SELECT count() FROM system.numbers SETTINGS max_execution_time = 1, timeout_overflow_mode = 'throw'";
+    match client.execute(slow).await {
+        Err(ClickHouseError::Timeout(message)) => {
+            assert!(message.contains("TIMEOUT_EXCEEDED"), "{message}");
+        }
+        other => return Err(format!("expected a timeout, got {other:?}").into()),
+    }
+    // Any other refusal is an HTTP error carrying ClickHouse's answer.
+    match client.execute("SELEC 1").await {
+        Err(ClickHouseError::Http(message)) => {
+            assert!(message.contains("SYNTAX_ERROR"), "{message}");
+        }
+        other => return Err(format!("expected a syntax error, got {other:?}").into()),
+    }
+    assert_eq!(client.execute("SELECT 1").await?.trim(), "1");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_that_outlives_the_client_timeout_is_a_timeout() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_millis(200))?);
+    match client.execute("SELECT sleep(2)").await {
+        Err(ClickHouseError::Timeout(message)) => {
+            assert!(message.contains("error sending request"), "{message}");
+        }
+        other => return Err(format!("expected a timeout, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// A text parameter reaches ClickHouse as written, whatever it holds: as
+/// `@clickhouse/client` sends one for Node, its backslashes, tabs, line
+/// breaks and quotes are escaped for ClickHouse to read back.
+#[tokio::test]
+async fn text_parameters_reach_clickhouse_as_written() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    let text = "C:\\temp\\new\tcolumn\nline\r'quoted' \\";
+    let json_text = r#"{"path":"C:\\temp"}"#;
+    let mut statement = Statement::from_sql("SELECT ");
+    statement.push_param(ChParamType::String, text);
+    statement.push_sql(" AS s, toString(");
+    statement.push_param(ChParamType::Json, json_text);
+    statement.push_sql(") AS j, ");
+    statement.push_text_array_param(&[text.to_string()], ParamOptions::plain());
+    statement.push_sql(" AS a, ");
+    statement.push_identifier("s");
+    statement.push_sql(" AS i");
+    let rows = client
+        .query_statement_json_values(&statement, &QuerySettings::default())
+        .await?;
+    assert_eq!(
+        rows,
+        vec![json!({"s": text, "j": json_text, "a": [text], "i": text})]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_that_quotes_a_time_limit_is_no_timeout() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    // ClickHouse quotes the query in its errors, SETTINGS and all: a query
+    // refused for another reason under a max_execution_time is an HTTP
+    // error, as Node's isTimeLimitError reads its code and type.
+    for sql in [
+        "SELEC 1 SETTINGS max_execution_time = 5",
+        "SELECT nope FROM system.one SETTINGS max_execution_time = 5, timeout_overflow_mode = 'throw'",
+    ] {
+        match client.execute(sql).await {
+            Err(ClickHouseError::Http(message)) => {
+                assert!(message.contains("max_execution_time = 5"), "{message}");
+            }
+            other => return Err(format!("expected an HTTP error for {sql}, got {other:?}").into()),
+        }
+    }
+    // As is a statement run under the settings of an interactive read.
+    match client
+        .query_statement_json_values(
+            &Statement::from_sql("SELECT nope FROM system.one"),
+            &QuerySettings::interactive(),
+        )
+        .await
+    {
+        Err(ClickHouseError::Http(message)) => {
+            assert!(message.contains("max_execution_time"), "{message}");
+            assert!(message.contains("UNKNOWN_IDENTIFIER"), "{message}");
+        }
+        other => return Err(format!("expected an HTTP error, got {other:?}").into()),
+    }
+    Ok(())
+}

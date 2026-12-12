@@ -109,6 +109,7 @@ fn database_and_auth_errors_keep_their_status_and_their_words() {
             message: value_message,
             key_columns: value_columns,
             constraint: value_constraint,
+            field: None,
         },
         DbError::NotAuthenticated("Sign in.".to_string()),
         DbError::PaymentRequired("Pay.".to_string()),
@@ -155,6 +156,7 @@ async fn a_taken_name_or_value_keeps_its_refusal_code() -> TestResult {
                 message: "A Status Page Domain with the same project ID, full domain already exists. Please use different values and try again.".to_string(),
                 key_columns: vec!["projectId".to_string(), "fullDomain".to_string()],
                 constraint: None,
+                field: Some("fullDomain".to_string()),
             },
             json!({
                 "message": "A Status Page Domain with the same project ID, full domain already exists. Please use different values and try again.",
@@ -167,6 +169,7 @@ async fn a_taken_name_or_value_keeps_its_refusal_code() -> TestResult {
                 message: "A record with these values already exists. Please use different values and try again.".to_string(),
                 key_columns: vec!["host".to_string(), "port".to_string()],
                 constraint: None,
+                field: None,
             },
             json!({
                 "message": "A record with these values already exists. Please use different values and try again.",

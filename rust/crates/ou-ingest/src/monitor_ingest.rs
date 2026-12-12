@@ -40,6 +40,27 @@ pub const MAX_VERIFICATION_ORIGIN_LEN: usize = 253;
 /// Redacted sentinel for masked third-party webhook signature headers.
 pub const REDACTED_VALUE: &str = "[REDACTED]";
 
+/// Node's answer to an `application/json` body that is not a JSON object or
+/// array (RequestBodyRefusal's invalidJson).
+pub const INVALID_JSON_BODY_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
+
+/// Node's refusal when a monitor whose project requires a secret gets a
+/// request that presents none (INCOMING_REQUEST_SECRET_MISSING_MESSAGE).
+pub const INCOMING_REQUEST_SECRET_MISSING_MESSAGE: &str = "This project requires a secret on every incoming request. Send one of the project's incoming request secrets in the X-OneUptime-Secret header or as a Bearer token in the Authorization header, or sign the request with one (X-OneUptime-Signature). Whoever manages them finds them under Monitors > Settings > Inbound Webhook Secrets.";
+
+/// Node's refusal when what a request presents is not one of the project's
+/// secrets, or its signature was not made with one
+/// (INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE).
+pub const INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE: &str = "The secret sent with this request is not one of this project's incoming request secrets that this monitor accepts, or its signature was not made with one. Check the value in the X-OneUptime-Secret header, the Authorization header or the signature against Monitors > Settings > Inbound Webhook Secrets, where whoever manages them can also create a new one.";
+
+/// Node's refusal when the only signatures a request carries were made too
+/// far from now to be checked (INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE).
+pub const INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE: &str = "This request's signature was made more than 5 minutes away from OneUptime's clock, so it is refused: a request someone captured cannot be sent again later. Sign each request when you send it, with the current time, and check the sender's clock.";
+
+/// How far from now a signature's time may be
+/// (INCOMING_REQUEST_SIGNATURE_TOLERANCE_SECONDS).
+const SIGNATURE_TOLERANCE_SECS: i64 = 300;
+
 // ============================================================================
 // 1. ServerMonitorIngest & IncomingRequestIngest State Models
 // ============================================================================
@@ -310,15 +331,8 @@ pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeader
 
         // Extract Bearer token candidate from Authorization (keep header for criteria; worker masks if matched)
         if lower == "authorization" {
-            let trimmed = val_str.trim();
-            if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-                let tok = trimmed[7..].trim();
-                if !tok.is_empty() && presented_hashes.len() < MAX_PRESENTED_SECRETS {
-                    let h = sha256_hex(tok.as_bytes());
-                    if seen_hashes.insert(h.clone()) {
-                        presented_hashes.push(h);
-                    }
-                }
+            if let Some(token) = incoming_bearer_token(val_str) {
+                present_secret(token, &mut presented_hashes, &mut seen_hashes);
             }
         }
 
@@ -346,18 +360,31 @@ fn record_secret_candidates(raw: &str, out: &mut Vec<String>, seen: &mut HashSet
         candidates.extend(raw.split(','));
     }
     for cand in candidates {
-        if out.len() >= MAX_PRESENTED_SECRETS {
-            break;
-        }
-        let trimmed = cand.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let digest = sha256_hex(trimmed.as_bytes());
-        if seen.insert(digest.clone()) {
-            out.push(digest);
-        }
+        present_secret(cand, out, seen);
     }
+}
+
+/// Adds a presented secret's hash, as Node's `hashAll` does: at most
+/// `MAX_PRESENTED_SECRETS`, none for a blank one, and each hash once.
+fn present_secret(secret: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    let trimmed = secret.trim();
+    if out.len() >= MAX_PRESENTED_SECRETS || trimmed.is_empty() {
+        return;
+    }
+    let digest = sha256_hex(trimmed.as_bytes());
+    if seen.insert(digest.clone()) {
+        out.push(digest);
+    }
+}
+
+/// The token of `Authorization: Bearer <token>` as Node's `getBearerToken`
+/// reads it: the scheme in any case, then any whitespace, then the token.
+fn incoming_bearer_token(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    let scheme = trimmed.get(..6)?;
+    let rest = &trimmed[6..];
+    (scheme.eq_ignore_ascii_case("bearer") && rest.starts_with(char::is_whitespace))
+        .then(|| rest.trim())
 }
 
 /// Recognized inline webhook verification handshake provider.
@@ -628,7 +655,9 @@ async fn handle_incoming_request(
         Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
     };
 
-    let parsed_body = parse_incoming_body(&headers, &decoded);
+    let Some(parsed_body) = parse_incoming_body(&headers, &decoded) else {
+        return json_error(StatusCode::BAD_REQUEST, INVALID_JSON_BODY_MESSAGE);
+    };
     let raw_empty = decoded.is_empty();
     let sanitized = sanitize_incoming_headers(&headers);
 
@@ -689,7 +718,7 @@ async fn handle_incoming_request(
                 }
                 return json_error(
                     StatusCode::UNAUTHORIZED,
-                    "This monitor requires an incoming request secret in X-OneUptime-Secret, Authorization: Bearer, or a valid webhook signature.",
+                    incoming_secret_refusal(&sanitized.presented_secret_hashes, &headers),
                 );
             }
         }
@@ -699,11 +728,9 @@ async fn handle_incoming_request(
     let is_for_monitor = method != Method::OPTIONS;
     if is_for_monitor {
         let mut all_hashes = sanitized.presented_secret_hashes.clone();
-        if let Some(ref sh) = signed_secret_hash {
-            if !all_hashes.contains(sh) {
-                all_hashes.push(sh.clone());
-            }
-        }
+        // A signature is checked only when no presented secret matched, so
+        // the secret it was made with is never among them already.
+        all_hashes.extend(signed_secret_hash.clone());
         let mut job = EnqueueJob::new(
             "incoming-request-ingest",
             json!({
@@ -735,41 +762,128 @@ async fn handle_incoming_request(
     (StatusCode::OK, Json(json!({}))).into_response()
 }
 
-fn parse_incoming_body(headers: &HeaderMap, bytes: &[u8]) -> Value {
+/// What a monitor whose project requires a secret answers a request that
+/// matched none, as Node's IncomingRequestSecretPolicy words it: "not
+/// recognized" when it presented a secret or a signature that was checked,
+/// "expired" when its only signatures were too old to check, else "missing".
+/// A signature header Node cannot parse presents nothing.
+fn incoming_secret_refusal(
+    presented_secret_hashes: &[String],
+    headers: &HeaderMap,
+) -> &'static str {
+    if !presented_secret_hashes.is_empty() {
+        return INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE;
+    }
+    // The time of each signature Node's readPresentedSignatures parses;
+    // `None` for GitHub's, which has none and so is always checked.
+    let mut times: Vec<Option<i64>> = Vec::new();
+    for name in ["x-oneuptime-signature", "stripe-signature"] {
+        let time = header_str(headers, name).and_then(timed_signature_time);
+        times.extend(time.map(Some));
+    }
+    if header_str(headers, "x-hub-signature-256").is_some_and(|v| is_digest_after(v, "sha256=")) {
+        times.push(None);
+    }
+    if header_str(headers, "x-slack-signature").is_some_and(|v| is_digest_after(v, "v0=")) {
+        let time = header_str(headers, "x-slack-request-timestamp").and_then(unix_seconds);
+        times.extend(time.map(Some));
+    }
+    let now = Utc::now().timestamp();
+    let checked =
+        |time: &Option<i64>| time.is_none_or(|t| (now - t).abs() <= SIGNATURE_TOLERANCE_SECS);
+    if times.is_empty() {
+        INCOMING_REQUEST_SECRET_MISSING_MESSAGE
+    } else if times.iter().any(checked) {
+        INCOMING_REQUEST_SECRET_NOT_RECOGNIZED_MESSAGE
+    } else {
+        INCOMING_REQUEST_SIGNATURE_EXPIRED_MESSAGE
+    }
+}
+
+/// `<prefix><SHA-256 hex digest>`, the prefix in any case, as Node's
+/// GITHUB_SIGNATURE and SLACK_SIGNATURE match.
+fn is_digest_after(value: &str, prefix: &str) -> bool {
+    let value = value.trim();
+    value
+        .get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        && is_sha256_hex(&value[prefix.len()..])
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Seconds as Node's UNIX_SECONDS reads them: one to twelve digits.
+fn unix_seconds(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let is_seconds = (1..=12).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit());
+    is_seconds.then(|| value.bytes().fold(0, |n, b| n * 10 + i64::from(b - b'0')))
+}
+
+/// The time of a `t=<secs>,v1=<hex>` signature as Node's parseTimedList
+/// reads one: every part `key=value`, one `t`, each `v1` a digest and at
+/// least one of them; `None` when it does not parse.
+fn timed_signature_time(value: &str) -> Option<i64> {
+    let mut time = None;
+    let mut has_digest = false;
+    for part in value.trim().split(',') {
+        let (key, part_value) = part.split_once('=').filter(|(key, _)| !key.is_empty())?;
+        match (key.trim(), part_value.trim()) {
+            ("t", secs) if time.is_none() => time = Some(unix_seconds(secs)?),
+            ("v1", digest) if is_sha256_hex(digest) => has_digest = true,
+            ("t" | "v1", _) => return None,
+            _ => {}
+        }
+    }
+    time.filter(|_| has_digest)
+}
+
+/// The body as Node's parsers leave it for the monitor: StartServer's JSON
+/// and form parsers, then WebhookRequestBody for `text/plain` and
+/// `application/*+json`; a body of any other type, or of none, is `{}`.
+/// `None` for an `application/json` body that is not a JSON object or
+/// array, which Node's JSON parser refuses.
+fn parse_incoming_body(headers: &HeaderMap, bytes: &[u8]) -> Option<Value> {
+    let content_type = header_str(headers, "content-type").unwrap_or("");
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     if bytes.is_empty() {
+        return Some(Value::Object(Map::new()));
+    }
+    let is_json_suffix = media_type.starts_with("application/") && media_type.ends_with("+json");
+    match media_type.as_str() {
+        "application/json" => serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .filter(|v| v.is_object() || v.is_array()),
+        "application/x-www-form-urlencoded" => {
+            let form = url::form_urlencoded::parse(bytes)
+                .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())));
+            Some(Value::Object(form.collect()))
+        }
+        "text/plain" => Some(webhook_text_body(bytes)),
+        _ if is_json_suffix => Some(webhook_text_body(bytes)),
+        _ => Some(Value::Object(Map::new())),
+    }
+}
+
+/// Node's WebhookRequestBody.fromText: without a byte order mark, a blank
+/// body is `{}`, a JSON object or array is read as JSON (how Amazon SNS
+/// posts), anything else is the text.
+fn webhook_text_body(bytes: &[u8]) -> Value {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if text.trim().is_empty() {
         return Value::Object(Map::new());
     }
-    let ct = header_str(headers, "content-type")
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    if ct.contains("json") {
-        if let Ok(v) = serde_json::from_slice::<Value>(bytes) {
-            return v;
-        }
+    match serde_json::from_str::<Value>(text) {
+        Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
+        _ => Value::String(text.to_string()),
     }
-
-    if ct.contains("application/x-www-form-urlencoded") {
-        let mut map = Map::new();
-        for (k, v) in url::form_urlencoded::parse(bytes) {
-            map.insert(k.into_owned(), json!(v.into_owned()));
-        }
-        return Value::Object(map);
-    }
-
-    // text/plain (e.g. Amazon SNS sends JSON inside text/plain) or fallback
-    let text = String::from_utf8_lossy(bytes).into_owned();
-    if ct.starts_with("text/plain") || ct.is_empty() {
-        let trimmed = text.trim();
-        if (trimmed.starts_with('{') || trimmed.starts_with('['))
-            && serde_json::from_str::<Value>(trimmed).is_ok()
-        {
-            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                return v;
-            }
-        }
-    }
-    Value::String(text)
 }
 
 fn verify_incoming_webhook_signature(

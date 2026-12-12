@@ -14,7 +14,7 @@ use crate::statement::{
     format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, Statement,
 };
 use chrono::{DateTime, TimeZone, Utc};
-use ou_schema_ir::find_ch_table;
+use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -437,6 +437,38 @@ const ENTITY_MV_SPECS: &[EntityMvSpec] = &[
     },
 ];
 
+/// The Schema-IR table a router reads, by name.
+fn schema_table(name: &str) -> Result<&'static ChTableDescriptor, ClickHouseError> {
+    find_ch_table(name)
+        .ok_or_else(|| ClickHouseError::Protocol(format!("{name} missing from Schema-IR")))
+}
+
+/// A window a 1-minute rollup serves: any `RollupWindowPlan` but `RawOnly`,
+/// whose rows are read raw instead.
+#[derive(Debug, Clone, Copy)]
+enum MvWindow<'p> {
+    /// The rollup serves the whole window (`<=` or `<` its end).
+    Direct { end_op: &'p str },
+    /// Whole minutes from the rollup, the edges from raw rows.
+    SplitUnion {
+        split: &'p MinuteRollupSplit,
+        edges: &'p [MinuteRollupEdge],
+    },
+}
+
+impl<'p> MvWindow<'p> {
+    /// The window `plan` lets a rollup serve, if any.
+    fn of(plan: &'p RollupWindowPlan) -> Option<Self> {
+        match plan {
+            RollupWindowPlan::Direct { end_op } => Some(Self::Direct { end_op }),
+            RollupWindowPlan::SplitUnion { split, edges } => {
+                Some(Self::SplitUnion { split, edges })
+            }
+            RollupWindowPlan::RawOnly => None,
+        }
+    }
+}
+
 /// Routes `MetricItemV3` aggregate queries across `MutableMetricItem`, the 4
 /// entity 1m MVs, `MetricItemAggMV1m`, and lossless-pruned / distribution-aware raw SQL.
 #[derive(Debug, Clone)]
@@ -487,10 +519,9 @@ impl MetricRollupRouter {
             else {
                 continue;
             };
-            // Include empty string so legacy rows predating the key column are never lost!
-            if !keys.iter().any(String::is_empty) {
-                keys.push(String::new());
-            }
+            // Include empty string so legacy rows predating the key column are
+            // never lost. A derived key is a digest, never empty, so '' is new.
+            keys.push(String::new());
             next.insert(
                 spec.key_column.to_string(),
                 serde_json::json!({ "_type": "Includes", "value": keys }),
@@ -507,9 +538,7 @@ impl MetricRollupRouter {
         req: &AggregateRequest,
         hints: &MetricRoutingHints,
     ) -> Result<MetricAggregatePlan, ClickHouseError> {
-        let metric_table = find_ch_table("MetricItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("MetricItemV3 missing from Schema-IR".to_string())
-        })?;
+        let metric_table = schema_table("MetricItemV3")?;
         let gen = StatementGenerator::new(metric_table, &self.database);
 
         // 1. MutableMetricItem path (`argMax(value, time)` dedup subquery)
@@ -538,13 +567,13 @@ impl MetricRollupRouter {
         if mv_basic_eligible {
             if let Some((range_start, range_end, includes_end)) = time_range {
                 let window_plan = MinuteRollupRange::plan(range_start, range_end, includes_end);
-                if !matches!(window_plan, RollupWindowPlan::RawOnly) {
+                if let Some(window) = MvWindow::of(&window_plan) {
                     // 2a. Try one of the 4 per-entity 1m MVs
                     if let Some(plan) = self.try_route_entity_mv(
                         req,
                         hints,
                         interval,
-                        &window_plan,
+                        window,
                         range_start,
                         range_end,
                     )? {
@@ -552,13 +581,9 @@ impl MetricRollupRouter {
                     }
 
                     // 2b. Try global MetricItemAggMV1m
-                    if let Some(plan) = self.try_route_global_mv(
-                        req,
-                        interval,
-                        &window_plan,
-                        range_start,
-                        range_end,
-                    )? {
+                    if let Some(plan) =
+                        self.try_route_global_mv(req, interval, window, range_start, range_end)?
+                    {
                         return Ok(plan);
                     }
                 }
@@ -685,7 +710,7 @@ impl MetricRollupRouter {
         req: &AggregateRequest,
         hints: &MetricRoutingHints,
         interval: AggregationInterval,
-        window_plan: &RollupWindowPlan,
+        window: MvWindow<'_>,
         range_start: DateTime<Utc>,
         range_end: DateTime<Utc>,
     ) -> Result<Option<MetricAggregatePlan>, ClickHouseError> {
@@ -745,13 +770,13 @@ impl MetricRollupRouter {
             }
         }
 
-        let split_union = matches!(window_plan, RollupWindowPlan::SplitUnion { .. });
+        let split_union = matches!(window, MvWindow::SplitUnion { .. });
         let compiled = self.build_mv_aggregate_query(
             req,
             spec.table_name,
             &entity_filter,
             interval,
-            window_plan,
+            window,
             range_start,
             range_end,
         )?;
@@ -770,7 +795,7 @@ impl MetricRollupRouter {
         &self,
         req: &AggregateRequest,
         interval: AggregationInterval,
-        window_plan: &RollupWindowPlan,
+        window: MvWindow<'_>,
         range_start: DateTime<Utc>,
         range_end: DateTime<Utc>,
     ) -> Result<Option<MetricAggregatePlan>, ClickHouseError> {
@@ -811,13 +836,13 @@ impl MetricRollupRouter {
             append_id_filter(&mut filter, "primaryEntityId", peid_val)?;
         }
 
-        let split_union = matches!(window_plan, RollupWindowPlan::SplitUnion { .. });
+        let split_union = matches!(window, MvWindow::SplitUnion { .. });
         let compiled = self.build_mv_aggregate_query(
             req,
             "MetricItemAggMV1m",
             &filter,
             interval,
-            window_plan,
+            window,
             range_start,
             range_end,
         )?;
@@ -835,7 +860,7 @@ impl MetricRollupRouter {
         mv_table: &str,
         non_time_filter: &Statement,
         interval: AggregationInterval,
-        window_plan: &RollupWindowPlan,
+        window: MvWindow<'_>,
         range_start: DateTime<Utc>,
         range_end: DateTime<Utc>,
     ) -> Result<CompiledQuery, ClickHouseError> {
@@ -857,8 +882,8 @@ impl MetricRollupRouter {
             stmt.push_identifier(g);
         }
 
-        match window_plan {
-            RollupWindowPlan::Direct { end_op } => {
+        match window {
+            MvWindow::Direct { end_op } => {
                 stmt.push_sql(" FROM ");
                 stmt.push_identifier(&self.database);
                 stmt.push_sql(".");
@@ -876,7 +901,7 @@ impl MetricRollupRouter {
                 stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(range_end));
                 stmt.push_sql(")) AND retentionDate >= now()");
             }
-            RollupWindowPlan::SplitUnion { split, edges } => {
+            MvWindow::SplitUnion { split, edges } => {
                 let extra_cols = if req.group_by.is_empty() {
                     String::new()
                 } else {
@@ -927,11 +952,6 @@ impl MetricRollupRouter {
                     ));
                 }
                 stmt.push_sql(")");
-            }
-            RollupWindowPlan::RawOnly => {
-                return Err(ClickHouseError::Protocol(
-                    "RawOnly plan passed to build_mv_aggregate_query".to_string(),
-                ));
             }
         }
 
@@ -1198,9 +1218,7 @@ impl SpanProjectionRouter {
     /// Routes a `SpanItemV3` count query onto `proj_hist_by_minute_v2` when non-exact
     /// and eligible, falling back to raw `SpanItemV3` otherwise.
     pub fn route_count(&self, req: &CountRequest) -> Result<SpanQueryPlan, ClickHouseError> {
-        let span_table = find_ch_table("SpanItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("SpanItemV3 missing from Schema-IR".to_string())
-        })?;
+        let span_table = schema_table("SpanItemV3")?;
         let gen = StatementGenerator::new(span_table, &self.database);
 
         if req.exact || !req.group_by.is_empty() {
@@ -1237,20 +1255,20 @@ impl SpanProjectionRouter {
         };
 
         let plan = MinuteRollupRange::plan(start, end, includes_end);
-        if matches!(plan, RollupWindowPlan::RawOnly) {
+        let Some(window) = MvWindow::of(&plan) else {
             return Ok(SpanQueryPlan {
                 target: SpanProjectionTarget::Raw,
                 compiled: gen.to_count_statement(req)?,
             });
-        }
+        };
 
         let mut non_time_query = req.query.clone();
         non_time_query.remove("startTime");
         let non_time_where = gen.to_where_statement(&non_time_query, None)?;
         let settings = QuerySettings::for_count(false).with_projections(true);
 
-        let (stmt, split_union) = match plan {
-            RollupWindowPlan::Direct { end_op } => {
+        let (stmt, split_union) = match window {
+            MvWindow::Direct { end_op } => {
                 let mut s = Statement::from_sql("SELECT count() AS count FROM ");
                 s.push_identifier(&self.database);
                 s.push_sql(".SpanItemV3 WHERE TRUE");
@@ -1265,7 +1283,7 @@ impl SpanProjectionRouter {
                 s.push_sql(&settings.to_sql_clause());
                 (s, false)
             }
-            RollupWindowPlan::SplitUnion { split, edges } => {
+            MvWindow::SplitUnion { split, edges } => {
                 let mut s =
                     Statement::from_sql("SELECT sum(c) AS count FROM (SELECT count() AS c FROM ");
                 s.push_identifier(&self.database);
@@ -1296,12 +1314,6 @@ impl SpanProjectionRouter {
                 s.push_sql(&settings.to_sql_clause());
                 (s, true)
             }
-            RollupWindowPlan::RawOnly => {
-                return Ok(SpanQueryPlan {
-                    target: SpanProjectionTarget::Raw,
-                    compiled: gen.to_count_statement(req)?,
-                });
-            }
         };
 
         Ok(SpanQueryPlan {
@@ -1320,9 +1332,7 @@ impl SpanProjectionRouter {
         &self,
         req: &AggregateRequest,
     ) -> Result<SpanQueryPlan, ClickHouseError> {
-        let span_table = find_ch_table("SpanItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("SpanItemV3 missing from Schema-IR".to_string())
-        })?;
+        let span_table = schema_table("SpanItemV3")?;
         let gen = StatementGenerator::new(span_table, &self.database);
 
         let agg_expr = match req.aggregation_type {
@@ -1487,9 +1497,7 @@ impl LogProjectionRouter {
 
     /// Routes eligible non-exact `LogItemV3` counts onto `proj_severity_histogram_v2`.
     pub fn route_count(&self, req: &CountRequest) -> Result<LogQueryPlan, ClickHouseError> {
-        let log_table = find_ch_table("LogItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("LogItemV3 missing from Schema-IR".to_string())
-        })?;
+        let log_table = schema_table("LogItemV3")?;
         let gen = StatementGenerator::new(log_table, &self.database);
 
         if req.exact || !req.group_by.is_empty() {
@@ -1517,20 +1525,20 @@ impl LogProjectionRouter {
         };
 
         let plan = MinuteRollupRange::plan(start, end, includes_end);
-        if matches!(plan, RollupWindowPlan::RawOnly) {
+        let Some(window) = MvWindow::of(&plan) else {
             return Ok(LogQueryPlan {
                 target: LogProjectionTarget::Raw,
                 compiled: gen.to_count_statement(req)?,
             });
-        }
+        };
 
         let mut non_time_query = req.query.clone();
         non_time_query.remove("time");
         let non_time_where = gen.to_where_statement(&non_time_query, None)?;
         let settings = QuerySettings::for_count(false).with_projections(true);
 
-        let (stmt, split_union) = match plan {
-            RollupWindowPlan::Direct { end_op } => {
+        let (stmt, split_union) = match window {
+            MvWindow::Direct { end_op } => {
                 let mut s = Statement::from_sql("SELECT count() AS count FROM ");
                 s.push_identifier(&self.database);
                 s.push_sql(".LogItemV3 WHERE TRUE");
@@ -1547,7 +1555,7 @@ impl LogProjectionRouter {
                 s.push_sql(&settings.to_sql_clause());
                 (s, false)
             }
-            RollupWindowPlan::SplitUnion { split, edges } => {
+            MvWindow::SplitUnion { split, edges } => {
                 let mut s =
                     Statement::from_sql("SELECT sum(c) AS count FROM (SELECT count() AS c FROM ");
                 s.push_identifier(&self.database);
@@ -1578,12 +1586,6 @@ impl LogProjectionRouter {
                 s.push_sql(&settings.to_sql_clause());
                 (s, true)
             }
-            RollupWindowPlan::RawOnly => {
-                return Ok(LogQueryPlan {
-                    target: LogProjectionTarget::Raw,
-                    compiled: gen.to_count_statement(req)?,
-                });
-            }
         };
 
         Ok(LogQueryPlan {
@@ -1598,9 +1600,7 @@ impl LogProjectionRouter {
 
     /// Routes eligible `LogItemV3` count aggregations through `proj_severity_histogram_v2`.
     pub fn route_aggregate(&self, req: &AggregateRequest) -> Result<LogQueryPlan, ClickHouseError> {
-        let log_table = find_ch_table("LogItemV3").ok_or_else(|| {
-            ClickHouseError::Protocol("LogItemV3 missing from Schema-IR".to_string())
-        })?;
+        let log_table = schema_table("LogItemV3")?;
         let gen = StatementGenerator::new(log_table, &self.database);
 
         const ELIGIBLE: &[&str] = &["projectId", "time", "primaryEntityId", "severityText"];
@@ -1932,4 +1932,229 @@ fn append_id_filter(
     stmt.push_sql(&format!(" AND {column} = "));
     stmt.push_param(ChParamType::String, s);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_table_missing_from_the_schema_is_named() -> Result<(), ClickHouseError> {
+        assert!(matches!(
+            schema_table("NoSuchTable"),
+            Err(ClickHouseError::Protocol(message)) if message == "NoSuchTable missing from Schema-IR"
+        ));
+        assert_eq!(schema_table("LogItemV3")?.table_name, "LogItemV3");
+        Ok(())
+    }
+
+    fn map(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn equality_values_are_read_as_the_router_reads_them() {
+        let read = extract_string_values_from_eq_or_includes;
+        let texts =
+            |values: &[&str]| Some(values.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(read(&json!("a")), texts(&["a"]));
+        assert_eq!(read(&json!("")), None);
+        assert_eq!(
+            read(&json!({"_type": "EqualTo", "value": "a"})),
+            texts(&["a"])
+        );
+        assert_eq!(read(&json!({"_type": "EqualTo", "value": ""})), None);
+        assert_eq!(
+            read(&json!({"_type": "Includes", "value": ["a", "a", "b"]})),
+            texts(&["a", "b"])
+        );
+        assert_eq!(
+            read(&json!({"_type": "Includes", "value": ["a", ""]})),
+            None
+        );
+        assert_eq!(read(&json!({"_type": "Includes", "value": []})), None);
+        assert_eq!(read(&json!({"_type": "NotEqual", "value": "a"})), None);
+        // Two spellings of one host are one entity key.
+        assert_eq!(
+            extract_entity_keys_from_attr(
+                "p1",
+                &json!({"_type": "Includes", "value": ["Host-A", "host-a"]}),
+                key_for_host
+            ),
+            Some(vec![key_for_host("p1", "host-a")])
+        );
+        // A range is a window, which takes in its end unless told not to.
+        let range = extract_in_between_range(
+            &map(json!({"time": {
+                "_type": "InBetween",
+                "startValue": "2026-05-01 00:00:00",
+                "endValue": "2026-05-01 01:00:00",
+            }})),
+            "time",
+        );
+        assert_eq!(
+            range.map(|(start, end, includes_end)| ((end - start).num_minutes(), includes_end)),
+            Some((60, true))
+        );
+        // Only a range is a window.
+        assert_eq!(
+            extract_in_between_range(
+                &map(json!({"time": {"_type": "GreaterThan", "value": "2026-05-01 00:00:00"}})),
+                "time"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn an_entity_view_is_chosen_only_for_one_entity() {
+        let service_keys = vec!["svc-key".to_string()];
+        let resolve = |query: Value| {
+            resolve_entity_mv_spec(&map(query), "p1", &service_keys)
+                .map(|(spec, keys)| (spec.table_name, keys))
+        };
+        let host = "MetricItemAggMV1mByHostV2";
+        let host_a = key_for_host("p1", "a");
+        let scope_a = json!({"attributeKey": "resource.host.name", "attributeValue": "a"});
+        // Two attributes, or one no view is keyed by.
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": "a", "x": "y"}})),
+            None
+        );
+        assert_eq!(resolve(json!({"attributes": {"x": "y"}})), None);
+        // Any host, alone or within a scope.
+        let any = json!({"_type": "NotEqual", "value": ""});
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": any}})),
+            Some((host, None))
+        );
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": any}, "entityScope": scope_a})),
+            None
+        );
+        // A service is keyed by the registry's keys, and never within a scope.
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.service.name": "api"}})),
+            Some(("MetricItemAggMV1mByService", Some(service_keys.clone())))
+        );
+        assert_eq!(
+            resolve(
+                json!({"attributes": {"resource.service.name": "api"}, "entityScope": scope_a})
+            ),
+            None
+        );
+        // A host within a scope: only the scope's own host.
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": "a"}, "entityScope": scope_a})),
+            Some((host, Some(vec![host_a.clone()])))
+        );
+        assert_eq!(
+            resolve(json!({
+                "attributes": {"resource.host.name": {"_type": "Includes", "value": ["a", "b"]}},
+                "entityScope": scope_a
+            })),
+            None
+        );
+        // A host on its own, and a host within the scope of another.
+        assert_eq!(
+            resolve(json!({"attributes": {"resource.host.name": "a"}})),
+            Some((host, Some(vec![host_a.clone()])))
+        );
+        assert_eq!(
+            resolve(json!({
+                "attributes": {"resource.host.name": "a"},
+                "entityScope": {"attributeKey": "resource.host.name", "attributeValue": "b"}
+            })),
+            None
+        );
+        // A service the registry has no keys for reads no view.
+        assert!(resolve_entity_mv_spec(
+            &map(json!({"attributes": {"resource.service.name": "api"}})),
+            "p1",
+            &[]
+        )
+        .is_none());
+        // A scope with no attributes at all.
+        assert_eq!(
+            resolve(json!({"entityScope": {
+                "attributeKey": "resource.host.name",
+                "attributeValue": "a",
+                "entityKeys": [host_a]
+            }})),
+            Some((host, Some(vec![host_a.clone()])))
+        );
+        // The scope alone, with no attributes to read.
+        let scoped = |scope: Value| resolve(json!({"attributes": {}, "entityScope": scope}));
+        assert_eq!(
+            scoped(
+                json!({"attributeKey": "resource.host.name", "attributeValue": "a", "entityKeys": [host_a]})
+            ),
+            Some((host, Some(vec![host_a.clone()])))
+        );
+        assert_eq!(
+            scoped(
+                json!({"attributeKey": "resource.host.name", "attributeValue": "", "entityKeys": [host_a]})
+            ),
+            None
+        );
+        assert_eq!(
+            scoped(json!({"attributeKey": "x", "attributeValue": "a", "entityKeys": [host_a]})),
+            None
+        );
+        assert_eq!(
+            scoped(
+                json!({"attributeKey": "resource.host.name", "attributeValue": "a", "entityKeys": ["other"]})
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn name_and_id_filters_read_every_shape() {
+        let name = |value: Value| {
+            let mut filter = Statement::new();
+            append_name_filter(&mut filter, &value).map(|()| filter.sql)
+        };
+        let id = |value: Value| {
+            let mut filter = Statement::new();
+            append_id_filter(&mut filter, "primaryEntityId", &value).map(|()| filter.sql)
+        };
+        assert_eq!(
+            name(json!({"_type": "Includes", "value": []})).ok(),
+            Some(String::new())
+        );
+        assert!(name(json!({"_type": "Includes", "value": "cpu"})).is_err());
+        assert!(name(json!({"_type": "EqualTo"})).is_err());
+        assert_eq!(
+            name(json!({"_type": "ObjectID", "value": "cpu"})).ok(),
+            Some(" AND name = {p0:String}".to_string())
+        );
+        assert_eq!(
+            id(json!({"_type": "Includes", "value": []})).ok(),
+            Some(String::new())
+        );
+        assert_eq!(
+            name(json!({"_type": "Includes", "value": ["cpu", "mem"]})).ok(),
+            Some(" AND name IN {p0:Array(String)}".to_string())
+        );
+        assert_eq!(
+            name(json!({"_type": "EqualTo", "value": "cpu"})).ok(),
+            Some(" AND name = {p0:String}".to_string())
+        );
+        assert_eq!(
+            name(json!("cpu")).ok(),
+            Some(" AND name = {p0:String}".to_string())
+        );
+        assert_eq!(
+            id(json!({"_type": "Includes", "value": ["svc", "api"]})).ok(),
+            Some(" AND primaryEntityId IN {p0:Array(String)}".to_string())
+        );
+        assert!(id(json!({"_type": "Includes", "value": "svc"})).is_err());
+        assert!(id(json!({"_type": "NotEqual", "value": "svc"})).is_err());
+        assert_eq!(
+            id(json!("svc")).ok(),
+            Some(" AND primaryEntityId = {p0:String}".to_string())
+        );
+    }
 }

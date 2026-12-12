@@ -493,7 +493,15 @@ async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
             .uri(uri)
             .header(auth_hdr, auth_val)
             .body(Body::from(trace_body))?;
-        assert_eq!(send(&app, req).await?.0, StatusCode::OK);
+        // Node's answers: the Agent's 202, v0.3's "OK", and v0.4/v0.5's
+        // sampling rates by service.
+        let (status, _, answer) = send(&app, req).await?;
+        let expected: (StatusCode, &[u8]) = match uri {
+            "/datadog/api/v0.2/traces" => (StatusCode::ACCEPTED, b"{}"),
+            "/datadog/v0.3/traces" => (StatusCode::OK, b"OK\n"),
+            _ => (StatusCode::OK, br#"{"rate_by_service":{}}"#),
+        };
+        assert_eq!((status, answer.as_slice()), expected, "{uri}");
     }
     assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 7);
 
@@ -524,7 +532,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
     let msg_item =
         r#"{"message":{"formatted":"user clicked pay"},"level":"warning","platform":"javascript"}"#;
     let envelope = format!(
-        "{{\"event_id\":\"ev-123\"}}\n{{\"type\":\"event\",\"length\":{}}}\n{}\n{{\"type\":\"transaction\"}}\n{}\n{{\"type\":\"event\"}}\n{}\n",
+        "{{\"event_id\":\"9EC79C33-EC99-42AB-8353-589FCB2E04DC\"}}\n{{\"type\":\"event\",\"length\":{}}}\n{}\n{{\"type\":\"transaction\"}}\n{}\n{{\"type\":\"event\"}}\n{}\n",
         exc_item.len(),
         exc_item,
         tx_item,
@@ -541,7 +549,11 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
         .body(Body::from(envelope))?;
     let (st, _, b) = send(&app, req).await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(serde_json::from_slice::<Value>(&b)?["id"], "ev-123");
+    // The id as Node's hexId reads it: hyphens out, lower case.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?["id"],
+        "9ec79c33ec9942ab8353589fcb2e04dc"
+    );
 
     assert_eq!(buffer.rows_for_table("ExceptionItemV3").len(), 1);
     assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 1);
@@ -552,11 +564,14 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
         .method(Method::POST)
         .uri("/sentry/api/42/store?sentry_key=sentry-pub-key")
         .body(Body::from(
-            r#"{"event_id":"store-1","type":"transaction","transaction":"POST /pay","contexts":{"trace":{"trace_id":"1","span_id":"2"}}}"#,
+            r#"{"event_id":"fc6d8c0c43fc4630ad850ee518f1b9d0","type":"transaction","transaction":"POST /pay","contexts":{"trace":{"trace_id":"1","span_id":"2"}}}"#,
         ))?;
     let (st, _, b) = send(&app, req).await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(serde_json::from_slice::<Value>(&b)?["id"], "store-1");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?["id"],
+        "fc6d8c0c43fc4630ad850ee518f1b9d0"
+    );
     assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 2);
 
     // 3. Bad envelope / bad store JSON / shedding
@@ -592,7 +607,11 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
     ));
     let app = compatible::router(state.clone());
 
-    // 1. Prometheus: unknown fields skipped & missing __name__ defaults to "prometheus_metric"
+    // 1. Prometheus: unknown fields are skipped (a series with no __name__
+    //    is refused: remote_write_refuses_what_node_refuses_and_keeps_the_rest)
+    let mut name = ProtoWriter::new();
+    name.write_string_field(1, "__name__");
+    name.write_string_field(2, "edge_metric");
     let mut lbl = ProtoWriter::new();
     lbl.write_string_field(1, "env");
     lbl.write_string_field(2, "staging");
@@ -602,6 +621,7 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
     samp.write_varint_field(2, 1_700_000_000_000);
     samp.write_varint_field(9, 1);
     let mut ts = ProtoWriter::new();
+    ts.write_bytes_field(1, &name.into_bytes());
     ts.write_bytes_field(1, &lbl.into_bytes());
     ts.write_bytes_field(2, &samp.into_bytes());
     ts.write_varint_field(9, 1);
@@ -621,10 +641,7 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
         .0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(
-        buf.rows_for_table("MetricItemV3")[0]["name"],
-        "prometheus_metric"
-    );
+    assert_eq!(buf.rows_for_table("MetricItemV3")[0]["name"], "edge_metric");
 
     // 2. Loki: missing streams array -> 400, severity label, proto unknown fields
     assert_eq!(
@@ -857,7 +874,7 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::ACCEPTED
     );
     assert_eq!(
         send(
@@ -886,10 +903,8 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
     )
     .await?;
     assert_eq!(st_s, StatusCode::OK);
-    assert!(!serde_json::from_slice::<Value>(&b_s)?["id"]
-        .as_str()
-        .unwrap_or("")
-        .is_empty());
+    // No event id and no event (an attachment only): Node answers {}.
+    assert_eq!(serde_json::from_slice::<Value>(&b_s)?, json!({}));
 
     assert_eq!(
         send(
@@ -1001,5 +1016,890 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
         );
     }
 
+    Ok(())
+}
+
+/// The status and `message` of `method uri` sent with `headers` and `body`.
+async fn answer(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: impl Into<Body>,
+) -> Result<(StatusCode, Option<String>), Box<dyn std::error::Error>> {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let (status, _, bytes) = send(app, req.body(body.into())?).await?;
+    let message = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| v["message"].as_str().map(ToString::to_string));
+    Ok((status, message))
+}
+
+#[tokio::test]
+async fn compatible_endpoints_read_the_ingestion_key_where_node_does() -> TestResult {
+    // Node: CompatibleIngestCredential.ts. Keys are UUIDs; Sentry's DSN
+    // parser and the Datadog Agent only take one as its 32 hex digits.
+    const KEY: &str = "8c5d1b2e-4f6a-4b7c-9d8e-1f2a3b4c5d6e";
+    const UNDASHED: &str = "8C5D1B2E4F6A4B7C9D8E1F2A3B4C5D6E";
+    const WRONG: &str = "00000000000000000000000000000000";
+    let (state, store, _, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", KEY));
+    let app = compatible::router(state);
+    let missing = Some("Missing telemetry ingestion key.".to_string());
+    let invalid = Some("Invalid telemetry ingestion key.".to_string());
+
+    // Sentry: X-Sentry-Auth, else ?sentry_key=; OneUptime's header wins.
+    let store_event = r#"{"event_id":"e1","message":"m"}"#;
+    let sentry_cases = [
+        (
+            "",
+            vec![(
+                "x-sentry-auth",
+                format!("Sentry sentry_version=7, sentry_key={UNDASHED}"),
+            )],
+            StatusCode::OK,
+        ),
+        (
+            "",
+            vec![(
+                "x-sentry-auth",
+                format!("SENTRY  sentry_version=7, Sentry_Key = {KEY} ,x=y"),
+            )],
+            StatusCode::OK,
+        ),
+        (
+            "?sentry_key=",
+            vec![(
+                "x-sentry-auth",
+                "Sentry sentry_version=7, sentry_client".to_string(),
+            )],
+            StatusCode::OK,
+        ),
+        (
+            "?sentry_key=",
+            vec![("x-sentry-auth", format!("sentry_key=, sentry_key={WRONG}"))],
+            StatusCode::OK,
+        ),
+        (
+            "",
+            vec![
+                ("x-sentry-auth", format!("sentry_key={WRONG}")),
+                ("x-oneuptime-token", KEY.to_string()),
+            ],
+            StatusCode::OK,
+        ),
+        (
+            "",
+            vec![("x-sentry-auth", format!("Sentry_key={KEY}"))],
+            StatusCode::OK,
+        ),
+        (
+            "",
+            vec![("x-sentry-auth", "Sentry".to_string())],
+            StatusCode::UNAUTHORIZED,
+        ),
+    ];
+    for (query, headers, expected) in sentry_cases {
+        let uri = if query.is_empty() {
+            "/sentry/api/42/store".to_string()
+        } else {
+            format!("/sentry/api/42/store{query}{UNDASHED}")
+        };
+        let headers: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let (status, _) = answer(&app, Method::POST, &uri, &headers, store_event).await?;
+        assert_eq!(status, expected, "{uri} {headers:?}");
+    }
+
+    // Datadog: DD-API-KEY, or any of OneUptime's three headers; the tracer
+    // routes also read Basic and Bearer, the others do not.
+    let logs = r#"[{"message":"m"}]"#;
+    for headers in [
+        vec![("dd-api-key", UNDASHED)],
+        vec![("x-oneuptime-service-token", KEY)],
+        vec![("x-oneuptime-ingestion-key", UNDASHED)],
+        vec![("x-oneuptime-token", "  "), ("dd-api-key", KEY)],
+    ] {
+        let (status, _) =
+            answer(&app, Method::POST, "/datadog/api/v2/logs", &headers, logs).await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{headers:?}");
+    }
+    let bearer = format!("Bearer {KEY}");
+    let (status, message) = answer(
+        &app,
+        Method::POST,
+        "/datadog/api/v2/logs",
+        &[("authorization", &bearer)],
+        logs,
+    )
+    .await?;
+    assert_eq!(
+        (status, message),
+        (StatusCode::UNAUTHORIZED, missing.clone())
+    );
+    let (status, _) = answer(
+        &app,
+        Method::PUT,
+        "/datadog/v0.4/traces",
+        &[
+            ("authorization", &bearer),
+            ("content-type", "application/json"),
+        ],
+        "[]",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // Loki and Prometheus: Basic reads the password, or the username when
+    // there is no password or only the username is a key; base64 is read as
+    // Node's Buffer reads it.
+    let loki = r#"{"streams":[{"stream":{"a":"b"},"values":[["1700000000000000000","line"]]}]}"#;
+    let mut garbled = vec![0xfb_u8, 0xff];
+    garbled.extend_from_slice(format!(":{KEY}").as_bytes());
+    let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&garbled);
+    assert!(url_safe.contains('-') && url_safe.contains('_'));
+    let loki_cases = [
+        (
+            format!("Basic {}", BASE64_STD.encode(KEY)),
+            StatusCode::NO_CONTENT,
+            None,
+        ),
+        (
+            format!("Basic {}", BASE64_STD.encode(format!("{KEY}:not-a-key"))),
+            StatusCode::NO_CONTENT,
+            None,
+        ),
+        (
+            format!("basic\t{}", BASE64_STD.encode(format!("12345:{UNDASHED}"))),
+            StatusCode::NO_CONTENT,
+            None,
+        ),
+        (
+            format!("Basic {}.{}Q=junk", &url_safe[..20], &url_safe[20..]),
+            StatusCode::NO_CONTENT,
+            None,
+        ),
+        (
+            format!("Basic {}", BASE64_STD.encode("user:   ")),
+            StatusCode::UNAUTHORIZED,
+            missing.clone(),
+        ),
+        (
+            "Basic".to_string(),
+            StatusCode::UNAUTHORIZED,
+            missing.clone(),
+        ),
+        (
+            format!("Bearer {}", "k".repeat(257)),
+            StatusCode::UNAUTHORIZED,
+            missing.clone(),
+        ),
+        (
+            format!("Bearer {}", "k".repeat(256)),
+            StatusCode::UNAUTHORIZED,
+            invalid.clone(),
+        ),
+    ];
+    for (authorization, expected, expected_message) in loki_cases {
+        let (status, message) = answer(
+            &app,
+            Method::POST,
+            "/loki/api/v1/push",
+            &[
+                ("authorization", &authorization),
+                ("content-type", "application/json"),
+            ],
+            loki,
+        )
+        .await?;
+        assert_eq!(status, expected, "{authorization}");
+        if expected_message.is_some() {
+            assert_eq!(message, expected_message, "{authorization}");
+        }
+    }
+    let proto = build_prom_write_request("up", 1.0, 1_700_000_000_000);
+    let (status, _) = answer(
+        &app,
+        Method::POST,
+        "/prometheus/api/v1/write",
+        &[("authorization", &format!("bearer \t {UNDASHED}"))],
+        proto,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Splunk HEC: Splunk, Basic or Bearer.
+    for authorization in [
+        format!("Splunk {UNDASHED}"),
+        format!("Basic {}", BASE64_STD.encode(format!("x:{KEY}"))),
+        bearer.clone(),
+    ] {
+        let (status, _) = answer(
+            &app,
+            Method::POST,
+            "/services/collector/event",
+            &[("authorization", &authorization)],
+            r#"{"event":"x"}"#,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{authorization}");
+    }
+    Ok(())
+}
+
+/// A remote write 1.0 `TimeSeries` with these labels and (value, ms) samples.
+fn prom_series(labels: &[(&str, &str)], samples: &[(f64, i64)]) -> Vec<u8> {
+    let mut ts = ProtoWriter::new();
+    for (name, value) in labels {
+        let mut label = ProtoWriter::new();
+        label.write_string_field(1, name);
+        label.write_string_field(2, value);
+        ts.write_bytes_field(1, &label.into_bytes());
+    }
+    for (value, ms) in samples {
+        let mut sample = ProtoWriter::new();
+        sample.write_f64_field(1, *value);
+        sample.write_varint_field(2, *ms as u64);
+        ts.write_bytes_field(2, &sample.into_bytes());
+    }
+    ts.into_bytes()
+}
+
+fn prom_request(series: &[Vec<u8>]) -> Vec<u8> {
+    let mut wr = ProtoWriter::new();
+    for ts in series {
+        wr.write_bytes_field(1, ts);
+    }
+    wr.into_bytes()
+}
+
+#[tokio::test]
+async fn remote_write_refuses_what_node_refuses_and_keeps_the_rest() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "prom-key"));
+    let app = compatible::router(state);
+    let t = 1_700_000_000_000;
+    let body = prom_request(&[
+        // Kept: a value, and a NaN staleness marker (accepted, not stored);
+        // the negative timestamp is refused; a label with no value is no
+        // attribute.
+        prom_series(
+            &[("__name__", "up"), ("job", "api"), ("empty", "")],
+            &[(1.0, t), (f64::NAN, t + 1000), (2.0, -1)],
+        ),
+        // A label with a value and no name: the whole series is refused.
+        prom_series(&[("", "x"), ("__name__", "b")], &[(1.0, t), (2.0, t)]),
+        // The first __name__ names the series: here, nothing.
+        prom_series(
+            &[("", ""), ("__name__", ""), ("__name__", "c")],
+            &[(1.0, t)],
+        ),
+        prom_series(&[("job", "api")], &[(1.0, t), (2.0, t), (3.0, t)]),
+        prom_series(&[("__name__", "e"), ("", "")], &[(5.0, -7)]),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", "Bearer prom-key")
+        .body(Body::from(body))?;
+    let (status, headers, text) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(
+        String::from_utf8(text)?,
+        "Refused 2 samples with a negative timestamp; 2 samples of series with a label \
+         that has no name, or a label reference outside the symbols; 4 samples of series \
+         with no metric name (__name__). The rest of the request (2 samples and 0 native \
+         histograms) was accepted."
+    );
+    let rows = buffer.rows_for_table("MetricItemV3");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "up");
+    assert_eq!(rows[0]["value"], 1.0);
+    assert_eq!(rows[0]["attributes"], json!({"job": "api"}));
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", "Bearer prom-key")
+        .body(Body::from(prom_request(&[prom_series(
+            &[("__name__", "late")],
+            &[(1.0, -1000)],
+        )])))?;
+    let (status, _, text) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(text)?,
+        "Refused 1 sample with a negative timestamp. The rest of the request (0 samples \
+         and 0 native histograms) was accepted."
+    );
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "loki-key"));
+    let app = compatible::router(state);
+    let push = |content_type: &str, body: Vec<u8>| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/loki/api/v1/push")
+            .header("authorization", "Bearer loki-key")
+            .header("content-type", content_type)
+            .body(Body::from(body))
+    };
+
+    // Node's LokiPush.parseJson: label values that are numbers or booleans
+    // are kept as JavaScript writes them; an entry is an array whose second
+    // element is its line; nanoseconds are text or a positive number.
+    let body = json!({"streams": [
+        {
+            "stream": {"app": "web", "code": 200, "ratio": 1.0, "tiny": 1e-7,
+                       "big": 1e21, "ok": true, "none": null, "obj": {},
+                       "zero": 0, "neg": -2.5, "quarter": 0.25, "small": 1.5e-7},
+            "values": [
+                ["1700000000000000000", "text time"],
+                [1_700_000_000_000_000_000_u64, "number time"],
+                ["0", "zero"],
+                ["-5", "signed"],
+                ["17e17", "not digits"],
+                [0.5, "below one"],
+                [null, "null"],
+                ["1700000000000000000"],
+                ["1700000000000000000", 42],
+                "not an array"
+            ]
+        },
+        {"values": [["1700000000000000001", "no labels"]]},
+        {"stream": {"a": "b"}},
+        {"stream": "not an object", "values": "not an array"}
+    ]});
+    let (status, _, _) = send(&app, push("application/json", serde_json::to_vec(&body)?)?).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let rows = buffer.rows_for_table("LogItemV3");
+    let lines: Vec<&str> = rows.iter().filter_map(|r| r["body"].as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "text time",
+            "number time",
+            "zero",
+            "signed",
+            "not digits",
+            "below one",
+            "null",
+            "no labels"
+        ]
+    );
+    assert_eq!(
+        rows[0]["attributes"],
+        json!({"app": "web", "code": "200", "ratio": "1", "tiny": "1e-7", "big": "1e+21", "ok": "true",
+               "zero": "0", "neg": "-2.5", "quarter": "0.25", "small": "1.5e-7"})
+    );
+    assert_eq!(rows[7]["attributes"], json!({}));
+    let at = "2023-11-14T22:13:20+00:00";
+    assert_eq!(
+        (rows[0]["time"].as_str(), rows[1]["time"].as_str()),
+        (Some(at), Some(at))
+    );
+    assert_eq!(rows[5]["time"], "1970-01-01T00:00:00+00:00");
+    assert_eq!(rows[7]["time"], "2023-11-14T22:13:20.000000001+00:00");
+    for row in &rows[2..5] {
+        // No time: the time the push was read, which is the observed time.
+        assert_eq!(row["time"], row["observedTime"], "{}", row["body"]);
+    }
+    assert_eq!(rows[6]["time"], rows[6]["observedTime"]);
+
+    // Protobuf: no seconds is no time, and nanoseconds stop at the second.
+    let pushed = [
+        build_loki_push_proto("{app=\"p\"}", "no seconds", 0, 5),
+        build_loki_push_proto("{app=\"p\"}", "late nanos", 1_700_000_000, 2_000_000_000),
+    ];
+    for proto in pushed {
+        let (status, _, _) = send(&app, push("application/x-protobuf", proto)?).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let rows = buffer.rows_for_table("LogItemV3");
+    assert_eq!(rows[8]["body"], "no seconds");
+    assert_eq!(rows[8]["time"], rows[8]["observedTime"]);
+    assert_eq!(rows[9]["time"], "2023-11-14T22:13:20.999999999+00:00");
+
+    // What cannot be read is answered in plain text, in Node's words.
+    for (content_type, body, said) in [
+        (
+            "application/json",
+            b"nope".to_vec(),
+            "The body is not valid JSON.",
+        ),
+        (
+            "application/json",
+            br#"{"notStreams":[]}"#.to_vec(),
+            r#"The body has no "streams" array. Send {"streams": [{"stream": {...}, "values": [["<unix ns>", "<line>"]]}]}."#,
+        ),
+        (
+            "application/x-protobuf",
+            vec![0x0a, 0xff],
+            "The body is not a snappy-compressed logproto.PushRequest.",
+        ),
+    ] {
+        let (status, headers, text) = send(&app, push(content_type, body)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            headers.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(String::from_utf8(text)?, said);
+    }
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 10);
+    Ok(())
+}
+
+#[tokio::test]
+async fn loki_label_sets_are_read_as_node_reads_them() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "loki-key"));
+    let app = compatible::router(state);
+    let push = |body: Vec<u8>| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/loki/api/v1/push")
+            .header("authorization", "Bearer loki-key")
+            .header("content-type", "application/x-protobuf")
+            .body(Body::from(body))
+    };
+    let t = 1_700_000_000;
+
+    // Node's LokiPush.parseLabelSet: quotes of three kinds, Go's escapes
+    // outside backticks, commas and "=" inside values, spaces anywhere.
+    let sets = [
+        concat!(
+            "{app=\"web\", msg=\"a, b=c\", single='it\\'s', raw=`C:\\path\\n`, ",
+            "esc=\"\\x41\\u00e9\\U0001F600\\\"\\\\\\n\\t\\r\\a\\b\\f\\v\", sur=\"\\uD800\", ",
+            "e.f:g = \"h\" , }"
+        ),
+        "level=\"warn\"",
+        "",
+        "{ }",
+        "\u{feff} {a=\"b\"} \u{2028}",
+    ];
+    let mut body = Vec::new();
+    for (i, set) in sets.iter().enumerate() {
+        body.extend(build_loki_push_proto(set, &format!("line {i}"), t, 0));
+    }
+    let (status, _, _) = send(&app, push(body)?).await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let rows = buffer.rows_for_table("LogItemV3");
+    assert_eq!(rows.len(), 5);
+    assert_eq!(
+        rows[0]["attributes"],
+        json!({
+            "app": "web", "msg": "a, b=c", "single": "it's", "raw": "C:\\path\\n",
+            "esc": "A\u{e9}\u{1F600}\"\\\n\t\r\u{7}\u{8}\u{c}\u{b}", "sur": "\u{fffd}", "e.f:g": "h"
+        })
+    );
+    assert_eq!(rows[1]["attributes"], json!({"level": "warn"}));
+    assert_eq!(rows[1]["severityText"], "WARN");
+    assert_eq!(
+        (&rows[2]["attributes"], &rows[3]["attributes"]),
+        (&json!({}), &json!({}))
+    );
+    assert_eq!(rows[4]["attributes"], json!({"a": "b"}));
+
+    // A set that is not one refuses the whole push, in plain text.
+    let long = format!("{{a=\"{}", "x".repeat(300));
+    let malformed = [
+        "{a=\"b\"",
+        "{=\"b\"}",
+        "{a \"b\"}",
+        "{a=b}",
+        "{a=\"b}",
+        "{a=\"\\q\"}",
+        "{a=\"b\" c=\"d\"}",
+        "a=\"\\u12",
+        "{a=\"\\x4g\"}",
+        "{a=\"\\x+4\"}",
+        "{a=\"\\U00110000\"}",
+        long.as_str(),
+    ];
+    for set in malformed {
+        let mut body = build_loki_push_proto("{ok=\"1\"}", "kept?", t, 0);
+        body.extend(build_loki_push_proto(set, "refused", t, 0));
+        let (status, headers, text) = send(&app, push(body)?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{set}");
+        assert_eq!(
+            headers.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+        let shown: String = set.chars().take(200).collect();
+        assert_eq!(
+            String::from_utf8(text)?,
+            format!("The stream's labels are not a valid label set: {shown}")
+        );
+    }
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn splunk_metric_events_are_read_as_node_reads_them() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "hec-key"));
+    let app = compatible::router(state);
+    // Node's SplunkHec.measurementsOf / readMetricValue: names trimmed and
+    // blank ones passed over; values are numbers or numeric text.
+    let long = format!("1{}", "0".repeat(70));
+    let events = [
+        json!({"event": "metric", "time": 1_700_000_000, "fields": {"metric_name": " cpu.user ", "_value": "42.5"}}),
+        json!({"event": "metric", "fields": {"metric_name": "  ", "_value": 1}}),
+        json!({"event": "metric", "fields": {"metric_name": "no.value"}}),
+        json!({"event": "metric", "fields": {"metric_name": "text.value", "_value": "high"}}),
+        json!({"event": "metric", "fields": {
+            "metric_name:mem.free": "1e3", "metric_name: ": 5, "metric_name:nan": "NaN",
+            "metric_name:inf": "+Inf", "metric_name:huge": "1e999", "metric_name:long": long,
+            "metric_name:disk": 7, "metric_name:obj": {}, "metric_name:dot": ".", "metric_name:exp": "1e"
+        }}),
+        json!({"event": "metric"}),
+        json!({"event": "metric", "fields": "not an object"}),
+        json!({"event": "metric", "fields": {"metric_name": "neg", "_value": " -.5E+1 "}}),
+    ];
+    let body: String = events.iter().map(Value::to_string).collect();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/services/collector/event")
+        .header("authorization", "Splunk hec-key")
+        .body(Body::from(body))?;
+    let (status, _, bytes) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes)?,
+        json!({"text": "Success", "code": 0})
+    );
+    let rows = buffer.rows_for_table("MetricItemV3");
+    let mut points: Vec<(String, f64)> = rows
+        .iter()
+        .filter_map(|r| Some((r["name"].as_str()?.to_string(), r["value"].as_f64()?)))
+        .collect();
+    points.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        points,
+        [
+            ("cpu.user".to_string(), 42.5),
+            ("disk".to_string(), 7.0),
+            ("mem.free".to_string(), 1000.0),
+            ("neg".to_string(), -5.0),
+        ]
+    );
+    assert!(buffer.rows_for_table("LogItemV3").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
+    let app = compatible::router(state);
+    let post = |uri: &str, body: String| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("dd-api-key", "dd-key")
+            .body(Body::from(body))
+    };
+    let v1 = json!({"series": [
+        {
+            "metric": " cpu.user ", "host": "h1",
+            "tags": ["env:prod", "env:prod", "env:dev", "bare", "bare", ":x", " team : core ", ""],
+            "points": [
+                [1_700_000_000, "12.5"], [0, 1], [null, 2], ["1700000000123", "3"],
+                [1_700_000_000.5, 4], ["1700000000123456", 10], ["abc", 5], [-1, 6], ["0", 7], ["5.", 8],
+                ["12345678901234567890", 9], [1_700_000_000, null], [1_700_000_000, "NaN"],
+                [1_700_000_000, true], "not a pair", [1_700_000_000]
+            ]
+        },
+        {"metric": "  ", "points": [[1_700_000_000, 1]]},
+        {"points": [[1_700_000_000, 1]]},
+        "not a series",
+        {"metric": "str.tags", "tags": "a:1,b,a:2", "points": [[1_700_000_000, 1]]}
+    ]});
+    let (status, _, bytes) = send(&app, post("/datadog/api/v1/series", v1.to_string())?).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes)?,
+        json!({"status": "ok"})
+    );
+    let rows = buffer.rows_for_table("MetricItemV3");
+    let points: Vec<(&str, f64)> = rows
+        .iter()
+        .filter_map(|r| Some((r["name"].as_str()?, r["value"].as_f64()?)))
+        .collect();
+    assert_eq!(
+        points,
+        [
+            ("cpu.user", 12.5),
+            ("cpu.user", 1.0),
+            ("cpu.user", 2.0),
+            ("cpu.user", 3.0),
+            ("cpu.user", 4.0),
+            ("cpu.user", 10.0),
+            ("str.tags", 1.0)
+        ]
+    );
+    // Sixteen digits are microseconds.
+    assert_eq!(rows[5]["time"], "2023-11-14T22:13:20.123456+00:00");
+    let at = "2023-11-14T22:13:20+00:00";
+    assert_eq!(rows[0]["time"], at);
+    assert_eq!(rows[3]["time"], "2023-11-14T22:13:20.123+00:00");
+    assert_eq!(rows[4]["time"], "2023-11-14T22:13:20.500+00:00");
+    for row in &rows[1..3] {
+        let time = chrono::DateTime::parse_from_rfc3339(row["time"].as_str().unwrap_or(""))?;
+        assert!(
+            (chrono::Utc::now() - time.to_utc()).num_seconds().abs() < 60,
+            "{row}"
+        );
+    }
+    assert_eq!(
+        rows[0]["attributes"],
+        json!({"host.name": "h1", "env": "prod,dev", "team": "core", "datadog.tags": "bare,:x"})
+    );
+    assert_eq!(
+        rows[6]["attributes"],
+        json!({"a": "1,2", "datadog.tags": "b"})
+    );
+
+    let v2 = json!({"series": [{
+        "metric": "mem.free",
+        "resources": [{"type": "device", "name": "sda"}, {"type": "HOST", "name": " h2 "}, {"type": "host", "name": "h3"}, "x"],
+        "tags": ["tier:web"],
+        "points": [
+            {"timestamp": 1_700_000_000, "value": 99},
+            {"value": "1.5"},
+            {"timestamp": "1700000000000000000", "value": 2},
+            {"timestamp": [1], "value": 3},
+            "not a point"
+        ]
+    }]});
+    let (status, _, bytes) = send(&app, post("/datadog/api/v2/series", v2.to_string())?).await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes)?,
+        json!({"errors": []})
+    );
+    let rows = buffer.rows_for_table("MetricItemV3");
+    let v2_rows = &rows[7..];
+    let values: Vec<f64> = v2_rows.iter().filter_map(|r| r["value"].as_f64()).collect();
+    assert_eq!(values, [99.0, 1.5, 2.0]);
+    assert_eq!(
+        (v2_rows[0]["time"].as_str(), v2_rows[2]["time"].as_str()),
+        (Some(at), Some(at))
+    );
+    assert_eq!(
+        v2_rows[0]["attributes"],
+        json!({"host.name": "h2", "tier": "web"})
+    );
+
+    // A bare array of series is read too; anything else is refused as Node
+    // refuses it, with {"errors": [...]}.
+    let (status, _, _) = send(
+        &app,
+        post(
+            "/datadog/api/v1/series",
+            r#"[{"metric":"bare","points":[[1700000000,1]]}]"#.to_string(),
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 11);
+    let not_series = r#"The body is not a Datadog series payload ({"series": [...]})."#;
+    for (uri, body, said) in [
+        (
+            "/datadog/api/v1/series",
+            "nope",
+            "The body is not valid JSON.",
+        ),
+        ("/datadog/api/v1/series", r#"{"other":1}"#, not_series),
+        ("/datadog/api/v2/series", "42", not_series),
+        ("/datadog/api/v2/series", r#"{"series":{}}"#, not_series),
+    ] {
+        let (status, _, bytes) = send(&app, post(uri, body.to_string())?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes)?,
+            json!({"errors": [said]})
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn datadog_trace_batches_that_are_not_json_are_answered_and_not_stored() -> TestResult {
+    // Tracers send msgpack (here an array of one empty trace); Node decodes
+    // it, Rust does not yet (handle_datadog_traces says so): the batch is
+    // answered as taken, and nothing of it is stored.
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
+    let app = compatible::router(state);
+    let req = Request::builder()
+        .method(Method::PUT)
+        .uri("/datadog/v0.4/traces")
+        .header("dd-api-key", "dd-key")
+        .header("content-type", "application/msgpack")
+        .body(Body::from(vec![0x91_u8, 0x90]))?;
+    let (status, _, answer) = send(&app, req).await?;
+    assert_eq!(
+        (status, answer.as_slice()),
+        (StatusCode::OK, &br#"{"rate_by_service":{}}"#[..])
+    );
+    assert!(buffer.rows_for_table("SpanItemV3").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn datadog_sketches_that_are_not_json_store_nothing() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
+    let app = compatible::router(state);
+
+    // The Agent's sketches are protobuf, which is not read yet
+    // (datadog_sketches says so): answered as taken, nothing stored.
+    for body in [vec![0x0a_u8, 0x00], br#"{"other":[]}"#.to_vec()] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/datadog/api/beta/sketches")
+            .header("dd-api-key", "dd-key")
+            .body(Body::from(body))?;
+        let (status, _, answer) = send(&app, req).await?;
+        assert_eq!(
+            (status, answer.as_slice()),
+            (StatusCode::ACCEPTED, &b"{}"[..])
+        );
+    }
+    assert!(buffer.rows_for_table("MetricItemV3").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sentry_items_that_are_not_json_objects_are_passed_over() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k1",
+        "proj-1",
+        "8c5d1b2e-4f6a-4b7c-9d8e-1f2a3b4c5d6e",
+    ));
+    let app = compatible::router(state);
+
+    // A Sentry item whose payload is not a JSON object is passed over, as
+    // Node counts it malformed and goes on; the envelope is answered.
+    let envelope = "{\"event_id\":\"ev-1\"}\n{\"type\":\"event\"}\nnot json\n{\"type\":\"event\",\"length\":3}\n[1]\n";
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/sentry/api/1/envelope")
+        .header(
+            "x-sentry-auth",
+            "client=x, sentry_key=8c5d1b2e4f6a4b7c9d8e1f2a3b4c5d6e",
+        )
+        .body(Body::from(envelope))?;
+    let (status, _, answer) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::OK);
+    // "ev-1" is no event id (not hex), and no event was read: Node answers {}.
+    assert_eq!(serde_json::from_slice::<Value>(&answer)?, json!({}));
+    for table in ["ExceptionItemV3", "SpanItemV3", "LogItemV3"] {
+        assert!(buffer.rows_for_table(table).is_empty(), "{table}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sentry_answers_with_the_event_id_node_gives() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "sentry-key"));
+    let app = compatible::router(state);
+    let post = |path: &str, body: String| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/sentry/api/1/{path}?sentry_key=sentry-key"))
+            .body(Body::from(body))
+    };
+    let id_of = |bytes: &[u8]| -> Result<Value, serde_json::Error> {
+        serde_json::from_slice::<Value>(bytes).map(|v| v["id"].clone())
+    };
+    let is_new_id = |id: &Value| {
+        id.as_str().is_some_and(|id| {
+            id.len() == 32
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && id.bytes().any(|b| b != b'0')
+        })
+    };
+
+    // Node's OtlpJson.hexId: up to 32 hex digits, hyphens out, lower case,
+    // padded; all zeros or anything else is no id. With no envelope id the
+    // first event's own id answers, else a new one.
+    let cases = [
+        (
+            "{}",
+            r#"{"event_id":"ABC","message":"m"}"#,
+            Some("00000000000000000000000000000abc"),
+        ),
+        (
+            r#"{"event_id":"111111111111111111111111111111111"}"#,
+            r#"{"event_id":"22222222-2222-2222-2222-222222222222","message":"m"}"#,
+            Some("22222222222222222222222222222222"),
+        ),
+        (
+            r#"{"event_id":"00000000-0000-0000-0000-000000000000"}"#,
+            r#"{"message":"m"}"#,
+            None,
+        ),
+        (
+            r#"{"event_id":42}"#,
+            r#"{"event_id":"xyz","message":"m"}"#,
+            None,
+        ),
+    ];
+    for (header, event, expected) in cases {
+        let (status, _, bytes) = send(
+            &app,
+            post(
+                "envelope",
+                format!("{header}\n{{\"type\":\"event\"}}\n{event}\n"),
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let id = id_of(&bytes)?;
+        match expected {
+            Some(expected) => assert_eq!(id, expected, "{header} {event}"),
+            None => assert!(is_new_id(&id), "{header} {event}: {id}"),
+        }
+    }
+    // A transaction's id answers too.
+    let (_, _, bytes) = send(
+        &app,
+        post(
+            "envelope",
+            "{}\n{\"type\":\"transaction\"}\n{\"event_id\":\"FF\",\"transaction\":\"t\"}\n"
+                .to_string(),
+        )?,
+    )
+    .await?;
+    assert_eq!(id_of(&bytes)?, "000000000000000000000000000000ff");
+
+    // The store endpoint: an object's id or a new one; JSON that is not an
+    // object holds no event, and is answered {}.
+    let (_, _, bytes) = send(&app, post("store", r#"{"message":"m"}"#.to_string())?).await?;
+    assert!(is_new_id(&id_of(&bytes)?));
+    let logs_before = buffer.rows_for_table("LogItemV3").len();
+    let (status, _, bytes) = send(&app, post("store", "[1]".to_string())?).await?;
+    assert_eq!(
+        (status, serde_json::from_slice::<Value>(&bytes)?),
+        (StatusCode::OK, json!({}))
+    );
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), logs_before);
     Ok(())
 }

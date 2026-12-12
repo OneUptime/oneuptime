@@ -202,9 +202,10 @@ pub fn is_zlib_wrapped(raw: &[u8]) -> bool {
     (cmf & 0x0f) == 8 && (cmf >> 4) <= 7 && (u16::from(cmf) * 256 + u16::from(flg)) % 31 == 0
 }
 
-/// Validates every zstd frame header in `raw` (or the initial frame header when
-/// multiple concatenated frames exist) to ensure its declared window size does
-/// not exceed `max_window_bytes` (`2^24` = 16 MiB).
+/// Checks that the first zstd data frame in `raw` (after any skippable frames)
+/// declares a window of at most `max_window_bytes` (`2^24` = 16 MiB). The zstd
+/// decoder runs it on each data frame before decoding that frame, as libzstd's
+/// `ZSTD_d_windowLogMax` does.
 pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), DecompressError> {
     if raw.is_empty() {
         return Err(DecompressError::InvalidStream(
@@ -212,71 +213,41 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
         ));
     }
 
-    let mut pos = 0usize;
-    let mut saw_zstd_frame = false;
+    let mut rest = raw;
 
-    while pos + 4 <= raw.len() {
-        let magic = u32::from_le_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]);
-        if (magic & ZSTD_SKIPPABLE_MAGIC_MASK) == ZSTD_SKIPPABLE_MAGIC_BASE {
-            if pos + 8 > raw.len() {
-                return Err(DecompressError::InvalidStream(
-                    "truncated zstd skippable frame".to_string(),
-                ));
-            }
-            let skip_len =
-                u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]])
-                    as usize;
-            pos = pos
-                .checked_add(8)
-                .and_then(|p| p.checked_add(skip_len))
-                .ok_or_else(|| {
-                    DecompressError::InvalidStream("skippable frame length overflow".to_string())
-                })?;
-            if pos > raw.len() {
-                return Err(DecompressError::InvalidStream(
-                    "truncated zstd skippable frame payload".to_string(),
-                ));
-            }
+    while let Some(magic) = leading_magic(rest) {
+        if is_skippable_magic(magic) {
+            rest = after_skippable_frame(rest)?;
             continue;
         }
 
         if magic != ZSTD_MAGIC {
-            if saw_zstd_frame {
-                break;
-            }
             return Err(DecompressError::InvalidStream(
                 "invalid zstd magic number".to_string(),
             ));
         }
 
-        saw_zstd_frame = true;
-        if pos + 5 > raw.len() {
+        let Some(&fhd) = rest.get(4) else {
             return Err(DecompressError::InvalidStream(
                 "truncated zstd frame header descriptor".to_string(),
             ));
-        }
-
-        let fhd = raw[pos + 4];
+        };
         let fcs_flag = fhd >> 6;
         let single_segment = (fhd & 0x20) != 0;
         let dict_id_flag = fhd & 0x03;
 
-        let mut hdr_pos = pos + 5;
+        let mut hdr_pos = 5;
         let declared_window: u64 = if !single_segment {
-            if hdr_pos >= raw.len() {
+            if hdr_pos >= rest.len() {
                 return Err(DecompressError::InvalidStream(
                     "truncated zstd window descriptor".to_string(),
                 ));
             }
-            let wd = raw[hdr_pos];
+            let wd = rest[hdr_pos];
             let exponent = wd >> 3;
             let mantissa = wd & 0x07;
+            // A 5-bit exponent: the window log is at most 41, so the shift cannot overflow.
             let window_log = 10u32 + u32::from(exponent);
-            if window_log >= 63 {
-                return Err(DecompressError::ZstdWindowTooLarge {
-                    declared_bytes: u64::MAX,
-                });
-            }
             let base = 1u64 << window_log;
             let add = (base / 8) * u64::from(mantissa);
             base.saturating_add(add)
@@ -295,29 +266,29 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
                 2 => 4,
                 _ => 8,
             };
-            if hdr_pos + fcs_size > raw.len() {
+            if hdr_pos + fcs_size > rest.len() {
                 return Err(DecompressError::InvalidStream(
                     "truncated zstd frame content size".to_string(),
                 ));
             }
             match fcs_size {
-                1 => u64::from(raw[hdr_pos]),
-                2 => u64::from(u16::from_le_bytes([raw[hdr_pos], raw[hdr_pos + 1]])) + 256,
+                1 => u64::from(rest[hdr_pos]),
+                2 => u64::from(u16::from_le_bytes([rest[hdr_pos], rest[hdr_pos + 1]])) + 256,
                 4 => u64::from(u32::from_le_bytes([
-                    raw[hdr_pos],
-                    raw[hdr_pos + 1],
-                    raw[hdr_pos + 2],
-                    raw[hdr_pos + 3],
+                    rest[hdr_pos],
+                    rest[hdr_pos + 1],
+                    rest[hdr_pos + 2],
+                    rest[hdr_pos + 3],
                 ])),
                 _ => u64::from_le_bytes([
-                    raw[hdr_pos],
-                    raw[hdr_pos + 1],
-                    raw[hdr_pos + 2],
-                    raw[hdr_pos + 3],
-                    raw[hdr_pos + 4],
-                    raw[hdr_pos + 5],
-                    raw[hdr_pos + 6],
-                    raw[hdr_pos + 7],
+                    rest[hdr_pos],
+                    rest[hdr_pos + 1],
+                    rest[hdr_pos + 2],
+                    rest[hdr_pos + 3],
+                    rest[hdr_pos + 4],
+                    rest[hdr_pos + 5],
+                    rest[hdr_pos + 6],
+                    rest[hdr_pos + 7],
                 ]),
             }
         };
@@ -328,16 +299,12 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
             });
         }
 
-        // First real zstd frame validated; streaming decoder will decode frame(s) under output cap.
-        break;
+        return Ok(());
     }
 
-    if !saw_zstd_frame {
-        return Err(DecompressError::InvalidStream(
-            "no zstd data frame found".to_string(),
-        ));
-    }
-    Ok(())
+    Err(DecompressError::InvalidStream(
+        "no zstd data frame found".to_string(),
+    ))
 }
 
 /// Decompresses `raw` according to `encoding`, enforcing `MAX_DECOMPRESSED_OTLP_BODY_BYTES`
@@ -374,49 +341,120 @@ pub fn decompress_payload_with_limit(
             if raw.is_empty() {
                 return Ok(Vec::new());
             }
-            let decoder = MultiGzDecoder::new(raw);
-            read_bounded(decoder, max_decompressed_bytes)
+            let mut out = Vec::new();
+            read_bounded(
+                &mut MultiGzDecoder::new(raw),
+                &mut out,
+                max_decompressed_bytes,
+            )?;
+            Ok(out)
         }
         ContentEncoding::Deflate => {
             if raw.is_empty() {
                 return Ok(Vec::new());
             }
+            let mut out = Vec::new();
             if is_zlib_wrapped(raw) {
-                let decoder = ZlibDecoder::new(raw);
-                read_bounded(decoder, max_decompressed_bytes)
+                read_bounded(&mut ZlibDecoder::new(raw), &mut out, max_decompressed_bytes)?;
             } else {
-                let decoder = DeflateDecoder::new(raw);
-                read_bounded(decoder, max_decompressed_bytes)
+                read_bounded(
+                    &mut DeflateDecoder::new(raw),
+                    &mut out,
+                    max_decompressed_bytes,
+                )?;
             }
+            Ok(out)
         }
         ContentEncoding::Zstd => {
             if raw.is_empty() {
                 return Ok(Vec::new());
             }
-            validate_zstd_window(raw, max_zstd_window_bytes)?;
-            let decoder = StreamingDecoder::new(raw)
-                .map_err(|e| DecompressError::InvalidStream(e.to_string()))?;
-            read_bounded(decoder, max_decompressed_bytes)
+            decompress_zstd_frames(raw, max_decompressed_bytes, max_zstd_window_bytes)
         }
     }
 }
 
-fn read_bounded<R: Read>(mut reader: R, limit: usize) -> Result<Vec<u8>, DecompressError> {
+/// Undoes a zstd body as libzstd does under Node's `zlib.zstdDecompress`
+/// (`OtelPayloadDecompression.ts`): every frame is decoded, one after another,
+/// into one output under one cap; skippable frames are passed over; each data
+/// frame's window is checked before it is decoded, and its checksum, when it
+/// has one, after. Once a frame has been read,
+/// decoding stops before bytes that start no frame (fewer than four, or neither
+/// magic number) and leaves them unread, as libzstd's `ZSTD_isFrame` does.
+fn decompress_zstd_frames(
+    raw: &[u8],
+    limit: usize,
+    max_window_bytes: u64,
+) -> Result<Vec<u8>, DecompressError> {
     let mut out = Vec::new();
+    let mut rest = raw;
+    loop {
+        if leading_magic(rest).is_some_and(is_skippable_magic) {
+            rest = after_skippable_frame(rest)?;
+        } else {
+            validate_zstd_window(rest, max_window_bytes)?;
+            let mut decoder = StreamingDecoder::new(&mut rest).map_err(invalid_stream)?;
+            read_bounded(&mut decoder, &mut out, limit)?;
+            // ruzstd reads a frame's checksum but leaves checking it to the caller.
+            let frame = decoder.into_frame_decoder();
+            let declared = frame.get_checksum_from_data();
+            if declared.is_some() && declared != frame.get_calculated_checksum() {
+                return Err(DecompressError::InvalidStream(
+                    "zstd frame checksum does not match its content".to_string(),
+                ));
+            }
+        }
+        if !leading_magic(rest).is_some_and(|m| m == ZSTD_MAGIC || is_skippable_magic(m)) {
+            return Ok(out);
+        }
+    }
+}
+
+fn leading_magic(bytes: &[u8]) -> Option<u32> {
+    match bytes {
+        [a, b, c, d, ..] => Some(u32::from_le_bytes([*a, *b, *c, *d])),
+        _ => None,
+    }
+}
+
+fn is_skippable_magic(magic: u32) -> bool {
+    (magic & ZSTD_SKIPPABLE_MAGIC_MASK) == ZSTD_SKIPPABLE_MAGIC_BASE
+}
+
+/// The bytes after the skippable frame `frame` starts with.
+fn after_skippable_frame(frame: &[u8]) -> Result<&[u8], DecompressError> {
+    let [_, _, _, _, a, b, c, d, payload @ ..] = frame else {
+        return Err(DecompressError::InvalidStream(
+            "truncated zstd skippable frame".to_string(),
+        ));
+    };
+    let skip_len = u32::from_le_bytes([*a, *b, *c, *d]) as usize;
+    payload.get(skip_len..).ok_or_else(|| {
+        DecompressError::InvalidStream("truncated zstd skippable frame payload".to_string())
+    })
+}
+
+fn invalid_stream(err: impl std::fmt::Display) -> DecompressError {
+    DecompressError::InvalidStream(err.to_string())
+}
+
+/// Reads `reader` to its end onto `out`, refusing to let `out` pass `limit` bytes.
+fn read_bounded(
+    reader: &mut dyn Read,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<(), DecompressError> {
     let mut buf = [0u8; 16 * 1024];
     loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| DecompressError::InvalidStream(e.to_string()))?;
+        let n = reader.read(&mut buf).map_err(invalid_stream)?;
         if n == 0 {
-            break;
+            return Ok(());
         }
         if out.len().saturating_add(n) > limit {
             return Err(DecompressError::DecompressedTooLarge { limit });
         }
         out.extend_from_slice(&buf[..n]);
     }
-    Ok(out)
 }
 
 /// Builds a valid uncompressed (raw-block) RFC 8878 zstd frame with an explicit

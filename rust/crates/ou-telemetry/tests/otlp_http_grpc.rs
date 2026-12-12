@@ -7,8 +7,9 @@ use base64::Engine;
 use bytes::Bytes;
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use http::{Method, Request, StatusCode};
+use http::{HeaderValue, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
+use hyper::body::Frame;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_db_ch::{IngestBuffer, WalConfig};
 use ou_telemetry::auth::{
@@ -47,7 +48,7 @@ use tower::ServiceExt;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 struct TestHarness {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     switch: Arc<TelemetryIngestionSwitch>,
     _keys: Arc<InMemoryKeyStore>,
     _rpm: Arc<InMemoryRpmLimiter>,
@@ -128,7 +129,7 @@ impl TestHarness {
         });
 
         Ok(Self {
-            _dir: dir,
+            dir,
             switch,
             _keys: keys,
             _rpm: rpm,
@@ -337,6 +338,35 @@ fn sample_profiles_pb() -> Vec<u8> {
             schema_url: String::new(),
         }],
     })
+}
+
+/// A request body the test feeds frame by frame, or fails part-way, as a
+/// client streaming its upload would.
+struct ChannelBody(tokio::sync::mpsc::Receiver<Result<Frame<Bytes>, std::io::Error>>);
+
+impl hyper::body::Body for ChannelBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+type FrameSender = tokio::sync::mpsc::Sender<Result<Frame<Bytes>, std::io::Error>>;
+
+fn channel_body() -> (FrameSender, ChannelBody) {
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    (tx, ChannelBody(rx))
+}
+
+fn checksum_trailers() -> http::HeaderMap {
+    let mut trailers = http::HeaderMap::new();
+    trailers.insert("x-checksum", HeaderValue::from_static("abc"));
+    trailers
 }
 
 async fn send_h2_grpc(
@@ -1453,5 +1483,207 @@ async fn otlp_grpc_oversized_frame_percent_encoding_and_budget_rate_limit() -> T
     assert_eq!(host_stats.accepted_rows, 1);
 
     grpc.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn otlp_http_reads_trailers_refuses_a_failed_upload_and_answers_a_broken_wal() -> TestResult {
+    let h = TestHarness::new()?;
+    let app = build_otlp_http_router(Arc::clone(&h.service));
+    let post = |body: Body| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/otlp/v1/traces")
+            .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+            .header("content-type", "application/x-protobuf")
+            .body(body)
+    };
+
+    // A chunked upload ending in trailers is read to its end and ingested;
+    // the trailers are ignored.
+    let (tx, body) = channel_body();
+    tx.send(Ok(Frame::data(Bytes::from(sample_traces_pb()))))
+        .await?;
+    tx.send(Ok(Frame::trailers(checksum_trailers()))).await?;
+    drop(tx);
+    let resp = app.clone().oneshot(post(Body::new(body))?).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let written = h.wal.wal().read_pending().await?.len();
+    assert!(written > 0);
+
+    // An upload that fails part-way (the client went away) is refused and
+    // nothing of it is ingested.
+    let (tx, body) = channel_body();
+    tx.send(Ok(Frame::data(Bytes::from_static(b"\x0a\x02"))))
+        .await?;
+    tx.send(Err(std::io::Error::other("connection reset")))
+        .await?;
+    drop(tx);
+    let resp = app.clone().oneshot(post(Body::new(body))?).await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
+    assert_eq!(json["error"], "invalid-compressed-body");
+    assert_eq!(h.wal.wal().read_pending().await?.len(), written);
+
+    // A WAL that cannot be written (its directory is gone) is a 503 the
+    // exporter retries after Retry-After, not a lost batch.
+    std::fs::remove_dir_all(h.dir.path().join("wal"))?;
+    let resp = app
+        .clone()
+        .oneshot(post(Body::from(sample_traces_pb()))?)
+        .await?;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
+    assert_eq!(json["error"], "telemetry-storage-unavailable");
+    Ok(())
+}
+
+#[tokio::test]
+async fn otlp_grpc_reads_request_trailers_and_outlives_a_reset_upload() -> TestResult {
+    let h = TestHarness::new()?;
+    let grpc = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+    let addr = grpc.local_addr;
+    let stream = TcpStream::connect(addr).await?;
+    let (mut sender, conn) =
+        hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream)).await?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let request = |body: ChannelBody| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://{addr}{GRPC_PATH_TRACES}"))
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+            .body(body)
+    };
+    let traces_frame = || Bytes::from(encode_grpc_frame(&sample_traces_pb(), false));
+    let grpc_status = |trailers: Option<&http::HeaderMap>| {
+        trailers
+            .and_then(|t| t.get("grpc-status"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+
+    // A request whose body ends in trailers is read to its end and ingested.
+    let (tx, body) = channel_body();
+    tx.send(Ok(Frame::data(traces_frame()))).await?;
+    tx.send(Ok(Frame::trailers(checksum_trailers()))).await?;
+    drop(tx);
+    let collected = sender
+        .send_request(request(body)?)
+        .await?
+        .into_body()
+        .collect()
+        .await?;
+    assert_eq!(grpc_status(collected.trailers()).as_deref(), Some("0"));
+    let per_request = h.wal.wal().read_pending().await?.len();
+    assert!(per_request > 0);
+
+    // A client that resets its upload part-way gets no answer and nothing
+    // of it is ingested; the connection's later streams are served.
+    let (tx, body) = channel_body();
+    tx.send(Ok(Frame::data(Bytes::from_static(&[0, 0, 0, 0, 64]))))
+        .await?;
+    let pending = sender.send_request(request(body)?);
+    let (answer, sent) = tokio::join!(pending, async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tx.send(Err(std::io::Error::other("client gave up"))).await
+    });
+    sent?;
+    assert!(answer.is_err());
+
+    let (tx, body) = channel_body();
+    tx.send(Ok(Frame::data(traces_frame()))).await?;
+    drop(tx);
+    let collected = sender
+        .send_request(request(body)?)
+        .await?
+        .into_body()
+        .collect()
+        .await?;
+    assert_eq!(grpc_status(collected.trailers()).as_deref(), Some("0"));
+    assert_eq!(h.wal.wal().read_pending().await?.len(), 2 * per_request);
+
+    // A WAL that cannot be written is UNAVAILABLE with a retry delay.
+    std::fs::remove_dir_all(h.dir.path().join("wal"))?;
+    let (st, headers, _trailers, _body) = send_h2_grpc(
+        addr,
+        GRPC_PATH_TRACES,
+        &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+        encode_grpc_frame(&sample_traces_pb(), false),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        headers.get("grpc-status").and_then(|v| v.to_str().ok()),
+        Some(GRPC_STATUS_UNAVAILABLE.to_string().as_str())
+    );
+    assert!(headers.contains_key("grpc-status-details-bin"));
+    grpc.shutdown().await;
+    Ok(())
+}
+
+/// CPU time the calling thread has used, in clock ticks
+/// (`/proc/thread-self/stat` fields 14 and 15, utime and stime).
+#[cfg(target_os = "linux")]
+fn thread_cpu_ticks() -> Result<u64, Box<dyn std::error::Error>> {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat")?;
+    let (_, after_name) = stat.rsplit_once(')').ok_or("no comm field")?;
+    let fields: Vec<&str> = after_name.split_whitespace().collect();
+    let utime: u64 = fields.get(11).ok_or("no utime")?.parse()?;
+    let stime: u64 = fields.get(12).ok_or("no stime")?.parse()?;
+    Ok(utime.saturating_add(stime))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_grpc_server_handle_leaves_the_server_serving_and_idle() -> TestResult {
+    // The server runs on a runtime of its own thread, so the CPU that thread
+    // spends while nothing is asked of the server is the accept loop's.
+    let worker = std::thread::spawn(|| -> Result<u64, String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(async {
+            let h = TestHarness::new()?;
+            let handle =
+                spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
+            let addr = handle.local_addr;
+            drop(handle);
+
+            let before = thread_cpu_ticks()?;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let spent = thread_cpu_ticks()?.saturating_sub(before);
+
+            let (_st, _headers, trailers, _body) = send_h2_grpc(
+                addr,
+                GRPC_PATH_TRACES,
+                &[(HEADER_ONEUPTIME_TOKEN, "srv-token")],
+                encode_grpc_frame(&sample_traces_pb(), false),
+            )
+            .await?;
+            assert_eq!(
+                trailers.get("grpc-status").and_then(|v| v.to_str().ok()),
+                Some("0")
+            );
+            Ok(spent)
+        })
+        .map_err(|e: Box<dyn std::error::Error>| e.to_string())
+    });
+    let spent = worker.join().map_err(|_| "server thread panicked")??;
+    // Half a second of an accept loop spinning on its closed shutdown
+    // channel is ~50 ticks; a waiting one spends none.
+    assert!(spent < 10, "idle server spent {spent} CPU ticks");
     Ok(())
 }

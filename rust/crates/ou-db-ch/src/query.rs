@@ -93,9 +93,6 @@ impl AggregationType {
 
     /// Compiles scalar aggregation SQL over `column`.
     pub fn to_sql_expression(self, column: &str) -> String {
-        if let Some(level) = self.percentile_level() {
-            return format!("quantile({level})({column})");
-        }
         let func = match self {
             Self::Max => "max",
             Self::Min => "min",
@@ -104,7 +101,10 @@ impl AggregationType {
             Self::Count => "count",
             Self::P50 | Self::P75 | Self::P90 | Self::P95 | Self::P99 => "quantile",
         };
-        format!("{func}({column})")
+        match self.percentile_level() {
+            Some(level) => format!("{func}({level})({column})"),
+            None => format!("{func}({column})"),
+        }
     }
 }
 
@@ -221,15 +221,27 @@ impl AggregationInterval {
     }
 }
 
+/// The refusal of a `timezone` that names no zone, in Node's words
+/// (`INVALID_TIMEZONE_MESSAGE` in `Server/Types/AnalyticsDatabase/AggregateBy.ts`).
+fn invalid_timezone() -> ClickHouseError {
+    ClickHouseError::BadQuery(
+        "timezone must be a time zone name from the list OneUptime supports, such as America/New_York."
+            .to_string(),
+    )
+}
+
+/// Node accepts only the names of its zone list (`Timezone.ts`, through
+/// `TimezoneAlias.isListedName`), spelled as the list spells them; that list
+/// is not ported, so this checks the shape of an IANA name instead, after
+/// trimming it, and refuses what it refuses in Node's words.
+///
 /// Validates and canonicalizes an IANA timezone name (supporting common legacy
 /// aliases like `US/Pacific-New` -> `America/Los_Angeles`, `Asia/Calcutta` ->
 /// `Asia/Kolkata`, `Etc/UTC` -> `UTC`), refusing malformed/SQL-like inputs.
 pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHouseError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {
-        return Err(ClickHouseError::BadQuery(
-            "timezone must be a valid IANA time zone name, such as America/New_York.".to_string(),
-        ));
+        return Err(invalid_timezone());
     }
 
     // Check legacy aliases first
@@ -258,9 +270,7 @@ pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHous
     // Strict IANA `Area/Location[/Sublocation]` check: letters, digits, `_`, `-`, `+`, `/`
     let segments: Vec<&str> = canonical.split('/').collect();
     if segments.len() < 2 || segments.len() > 3 {
-        return Err(ClickHouseError::BadQuery(format!(
-            "Invalid timezone {raw:?}: timezone must be a valid IANA time zone name, such as America/New_York."
-        )));
+        return Err(invalid_timezone());
     }
     const VALID_AREAS: &[&str] = &[
         "Africa",
@@ -276,9 +286,7 @@ pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHous
         "Pacific",
     ];
     if !VALID_AREAS.contains(&segments[0]) {
-        return Err(ClickHouseError::BadQuery(format!(
-            "Invalid timezone {raw:?}: unknown region prefix."
-        )));
+        return Err(invalid_timezone());
     }
     for seg in &segments[1..] {
         if seg.is_empty()
@@ -286,9 +294,7 @@ pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHous
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
         {
-            return Err(ClickHouseError::BadQuery(format!(
-                "Invalid timezone {raw:?}: illegal characters in location."
-            )));
+            return Err(invalid_timezone());
         }
     }
     Ok(canonical.to_string())
@@ -315,17 +321,19 @@ pub fn build_bucket_timestamp_select_statement(
         return Ok(stmt);
     }
 
+    // A day, week, month or year starts at the reader's midnight in their
+    // zone, UTC included, as in Node (`buildBucketTimestampStatement`): this
+    // form answers a DateTime where the UTC grid answers a Date for a week,
+    // a month or a year.
     if let (Some(unit), Some(zone)) = (interval.calendar_sql_unit(), resolved_tz) {
-        if zone != "UTC" {
-            stmt.push_sql(&format!(
-                "toTimeZone(toDateTime(toStartOfInterval({ts_expr}, INTERVAL 1 {unit}, "
-            ));
-            stmt.push_param(ChParamType::String, zone.clone());
-            stmt.push_sql("), ");
-            stmt.push_param(ChParamType::String, zone);
-            stmt.push_sql(&format!("), 'UTC') as {valid_alias}"));
-            return Ok(stmt);
-        }
+        stmt.push_sql(&format!(
+            "toTimeZone(toDateTime(toStartOfInterval({ts_expr}, INTERVAL 1 {unit}, "
+        ));
+        stmt.push_param(ChParamType::String, zone.clone());
+        stmt.push_sql("), ");
+        stmt.push_param(ChParamType::String, zone);
+        stmt.push_sql(&format!("), 'UTC') as {valid_alias}"));
+        return Ok(stmt);
     }
 
     stmt.push_sql(&format!(
@@ -480,50 +488,54 @@ pub fn is_text_column(col: &ChColumnDescriptor) -> bool {
     col.column_type == "Text"
 }
 
-/// Detects whether a wire JSON value is (or recursively contains) a Postgres
-/// TypeORM `FindOperator` / `EqualOperator` (`StatementGenerator.ts` #12542).
+/// Detects whether a wire JSON value is, or holds within its lists and maps,
+/// a Postgres TypeORM `FindOperator` / `EqualOperator` (`holdsPostgresQueryOperator`
+/// in `StatementGenerator.ts`, #12542). As in Node, an operator is found at any
+/// depth up to `MAX_FILTER_DEPTH_SEARCHED`; only the lists and maps at that
+/// depth are not looked into.
 pub fn holds_postgres_query_operator(value: &Value, depth: usize) -> bool {
-    if depth >= MAX_FILTER_DEPTH_SEARCHED {
-        return false;
-    }
     match value {
-        Value::Array(items) => items
-            .iter()
-            .any(|el| holds_postgres_query_operator(el, depth + 1)),
+        Value::Array(items) => {
+            depth < MAX_FILTER_DEPTH_SEARCHED
+                && items
+                    .iter()
+                    .any(|el| holds_postgres_query_operator(el, depth + 1))
+        }
         Value::Object(map) => {
-            if let Some(mark) = map.get("@instanceof").and_then(Value::as_str) {
-                if mark == "FindOperator" || mark == "EqualOperator" {
-                    return true;
-                }
-            }
-            if let Some(ty) = map.get("_type").and_then(Value::as_str) {
-                if matches!(ty, "FindOperator" | "EqualOperator") {
-                    return true;
-                }
-                if map.contains_key("_value")
-                    && matches!(
-                        ty,
-                        "in" | "raw"
-                            | "not"
-                            | "moreThan"
-                            | "moreThanOrEqual"
-                            | "lessThan"
-                            | "lessThanOrEqual"
-                            | "between"
-                            | "like"
-                            | "ilike"
-                            | "isNull"
-                            | "equal"
-                    )
-                {
-                    return true;
-                }
-            }
-            map.values()
-                .any(|v| holds_postgres_query_operator(v, depth + 1))
+            is_postgres_query_operator(map)
+                || (depth < MAX_FILTER_DEPTH_SEARCHED
+                    && map
+                        .values()
+                        .any(|v| holds_postgres_query_operator(v, depth + 1)))
         }
         _ => false,
     }
+}
+
+/// A TypeORM operator as it reaches the wire: its `@instanceof` mark or
+/// class name, or the `_type`/`_value` pair a `FindOperator` serializes to.
+fn is_postgres_query_operator(map: &Map<String, Value>) -> bool {
+    let mark = map.get("@instanceof").and_then(Value::as_str);
+    let ty = map.get("_type").and_then(Value::as_str);
+    matches!(mark, Some("FindOperator" | "EqualOperator"))
+        || matches!(ty, Some("FindOperator" | "EqualOperator"))
+        || (map.contains_key("_value")
+            && matches!(
+                ty,
+                Some(
+                    "in" | "raw"
+                        | "not"
+                        | "moreThan"
+                        | "moreThanOrEqual"
+                        | "lessThan"
+                        | "lessThanOrEqual"
+                        | "between"
+                        | "like"
+                        | "ilike"
+                        | "isNull"
+                        | "equal"
+                )
+            ))
 }
 
 /// Unwraps a tagged scalar wire value (`{"_type": "ObjectID"|"DateTime"|..., "value": ...}`)
@@ -561,6 +573,13 @@ pub fn unwrap_wire_scalar(value: &Value) -> &Value {
 }
 
 /// Extracts a plain string representation of a primitive or tagged scalar wire value.
+///
+/// A list or a map where one value belongs is refused. Node binds its text
+/// instead (`['a','b']` as the client writes a list, `[object Object]`), which
+/// no stored value equals, so the filter quietly matches nothing. A number is
+/// written as serde_json writes it: Node writes it with `String()`, which
+/// differs only for a float with no fraction (`1.0` is "1") or beyond 1e21,
+/// and no JSON a browser sends holds such a float.
 pub fn wire_value_to_string(value: &Value) -> Result<String, ClickHouseError> {
     let unwrapped = unwrap_wire_scalar(value);
     match unwrapped {
@@ -597,44 +616,81 @@ pub fn wire_value_to_f64(value: &Value, context: &str) -> Result<f64, ClickHouse
     }
 }
 
+/// The query operators a column filter can hold, by the `_type` they travel
+/// under; `MultiSearch`, which searches the fields it names rather than its
+/// column, is read apart (`multi_search`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueryOperatorKind {
+    EqualTo,
+    EqualToOrNull,
+    NotEqual,
+    NotEqualOrNull,
+    GreaterThan,
+    GreaterThanOrEqual,
+    GreaterThanOrNull,
+    LessThan,
+    LessThanOrEqual,
+    LessThanOrNull,
+    InBetween,
+    Includes,
+    IncludesAll,
+    IncludesNone,
+    IncludesNoneOrNull,
+    IsNull,
+    NotNull,
+    Search,
+    StartsWith,
+    EndsWith,
+    NotContains,
+    Wildcard,
+    NotWildcard,
+    OnWatchlist,
+    NotOnWatchlist,
+}
+
+/// The kind of query operator `value` is (`{"_type": ...}`), if it is one.
+fn query_operator_kind(value: &Value) -> Option<QueryOperatorKind> {
+    let ty = value.as_object()?.get("_type")?.as_str()?;
+    Some(match ty {
+        "EqualTo" => QueryOperatorKind::EqualTo,
+        "EqualToOrNull" => QueryOperatorKind::EqualToOrNull,
+        "NotEqual" => QueryOperatorKind::NotEqual,
+        "NotEqualOrNull" => QueryOperatorKind::NotEqualOrNull,
+        "GreaterThan" => QueryOperatorKind::GreaterThan,
+        "GreaterThanOrEqual" => QueryOperatorKind::GreaterThanOrEqual,
+        "GreaterThanOrNull" => QueryOperatorKind::GreaterThanOrNull,
+        "LessThan" => QueryOperatorKind::LessThan,
+        "LessThanOrEqual" => QueryOperatorKind::LessThanOrEqual,
+        "LessThanOrNull" => QueryOperatorKind::LessThanOrNull,
+        "InBetween" => QueryOperatorKind::InBetween,
+        "Includes" => QueryOperatorKind::Includes,
+        "IncludesAll" => QueryOperatorKind::IncludesAll,
+        "IncludesNone" => QueryOperatorKind::IncludesNone,
+        "IncludesNoneOrNull" => QueryOperatorKind::IncludesNoneOrNull,
+        "IsNull" => QueryOperatorKind::IsNull,
+        "NotNull" => QueryOperatorKind::NotNull,
+        "Search" => QueryOperatorKind::Search,
+        "StartsWith" => QueryOperatorKind::StartsWith,
+        "EndsWith" => QueryOperatorKind::EndsWith,
+        "NotContains" => QueryOperatorKind::NotContains,
+        "Wildcard" => QueryOperatorKind::Wildcard,
+        "NotWildcard" => QueryOperatorKind::NotWildcard,
+        "OnWatchlist" => QueryOperatorKind::OnWatchlist,
+        "NotOnWatchlist" => QueryOperatorKind::NotOnWatchlist,
+        _ => return None,
+    })
+}
+
+/// The `MultiSearch` operator `value` is, if it is one.
+fn multi_search(value: &Value) -> Option<&Map<String, Value>> {
+    value
+        .as_object()
+        .filter(|o| o.get("_type").and_then(Value::as_str) == Some("MultiSearch"))
+}
+
 /// Returns `true` when `value` is a serialized query operator object (`{"_type": ...}`).
 fn is_query_operator(value: &Value) -> bool {
-    let Some(ty) = value
-        .as_object()
-        .and_then(|o| o.get("_type"))
-        .and_then(Value::as_str)
-    else {
-        return false;
-    };
-    matches!(
-        ty,
-        "EqualTo"
-            | "EqualToOrNull"
-            | "NotEqual"
-            | "NotEqualOrNull"
-            | "GreaterThan"
-            | "GreaterThanOrEqual"
-            | "GreaterThanOrNull"
-            | "LessThan"
-            | "LessThanOrEqual"
-            | "LessThanOrNull"
-            | "InBetween"
-            | "Includes"
-            | "IncludesAll"
-            | "IncludesNone"
-            | "IncludesNoneOrNull"
-            | "IsNull"
-            | "NotNull"
-            | "Search"
-            | "StartsWith"
-            | "EndsWith"
-            | "NotContains"
-            | "Wildcard"
-            | "NotWildcard"
-            | "MultiSearch"
-            | "OnWatchlist"
-            | "NotOnWatchlist"
-    )
+    query_operator_kind(value).is_some() || multi_search(value).is_some()
 }
 
 // ============================================================================
@@ -696,6 +752,142 @@ pub fn to_attribute_operator(value: &Value) -> Value {
     }
 }
 
+/// The refusal of an attribute filter value that is a list or a map where
+/// `AttributeFilterStatement.ts` (`requirePrimitive`) wants one value.
+fn invalid_attribute_value(attribute_key: &str) -> ClickHouseError {
+    ClickHouseError::BadQuery(format!(
+        "Invalid value in the attribute filter for \"{attribute_key}\""
+    ))
+}
+
+/// The text of an attribute filter's value as `AttributeFilterStatement.ts`
+/// reads it (`requirePrimitive`, then `String()`): nothing is '', and a list
+/// or a map, tagged scalars included, is refused.
+fn attribute_text(value: &Value, attribute_key: &str) -> Result<String, ClickHouseError> {
+    match value {
+        Value::Array(_) | Value::Object(_) => Err(invalid_attribute_value(attribute_key)),
+        other => wire_value_to_string(other),
+    }
+}
+
+/// The values of an "is any of" attribute filter, each read as
+/// `attribute_text` reads one; a value that is not a list holds none
+/// (`membershipValues`).
+fn attribute_values(value: &Value, attribute_key: &str) -> Result<Vec<String>, ClickHouseError> {
+    value.as_array().map_or(Ok(Vec::new()), |items| {
+        items
+            .iter()
+            .map(|item| attribute_text(item, attribute_key))
+            .collect()
+    })
+}
+
+/// The globs of a Wildcard attribute filter: each of its list, or its one
+/// value, read as `attribute_text` reads one, blanks left out (`globTexts`).
+fn attribute_globs(value: &Value, attribute_key: &str) -> Result<Vec<String>, ClickHouseError> {
+    let entries = value
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+    let mut globs = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let glob = attribute_text(entry, attribute_key)?;
+        if !glob.is_empty() {
+            globs.push(glob);
+        }
+    }
+    Ok(globs)
+}
+
+/// The threshold of a numeric attribute filter as `numeric` reads it in
+/// `AttributeFilterStatement.ts`: `Number()` of the value, so `true` is 1, a
+/// text of white space 0 and `"0x1F"` 31; refused when nothing, blank or not
+/// a finite number.
+fn attribute_threshold(value: &Value, attribute_key: &str) -> Result<f64, ClickHouseError> {
+    let threshold = match value {
+        Value::Array(_) | Value::Object(_) => return Err(invalid_attribute_value(attribute_key)),
+        Value::Null => None,
+        Value::String(text) if text.is_empty() => None,
+        Value::String(text) => Some(js_number(text)),
+        Value::Number(number) => number.as_f64(),
+        Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
+    };
+    threshold.filter(|t| t.is_finite()).ok_or_else(|| {
+        ClickHouseError::BadQuery(format!(
+            "The attribute filter for \"{attribute_key}\" needs a numeric value"
+        ))
+    })
+}
+
+/// `Number(text)` in JavaScript: the white space around it is ignored, so a
+/// blank is 0; `0x`, `0o` and `0b` literals are integers and `Infinity` is
+/// infinite; any other text that is not a decimal literal is NaN.
+fn js_number(text: &str) -> f64 {
+    let text = text.trim_matches(is_js_white_space);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let radix_literal = [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ]
+    .into_iter()
+    .find_map(|(prefix, radix)| text.strip_prefix(prefix).map(|digits| (digits, radix)));
+    if let Some((digits, radix)) = radix_literal {
+        return js_digits_in_radix(digits, radix);
+    }
+    let unsigned = text.strip_prefix(|c| c == '+' || c == '-').unwrap_or(text);
+    if unsigned == "Infinity" {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    // Rust reads `inf` and `nan` too; JavaScript reads no letter but an exponent's.
+    if unsigned
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+    {
+        text.parse().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    }
+}
+
+/// The integer `digits` write in `radix`, as `Number("0x…")` reads it; NaN
+/// for no digit or a digit the radix has not.
+fn js_digits_in_radix(digits: &str, radix: u32) -> f64 {
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    digits
+        .chars()
+        .try_fold(0.0_f64, |total, c| {
+            c.to_digit(radix)
+                .map(|d| total * f64::from(radix) + f64::from(d))
+        })
+        .unwrap_or(f64::NAN)
+}
+
+/// White space as JavaScript's `Number()` and `trim()` read it.
+fn is_js_white_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
 /// Compiles one serialized attribute filter operator into a case-insensitive
 /// `arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({k}) AND ..., mapKeys(attributes), mapValues(attributes))`
 /// predicate with `idx_attribute_values` bloom prefilter (`AttributeFilterStatement.ts`).
@@ -706,7 +898,7 @@ pub fn append_attribute_operator_filter(
 ) -> Result<(), ClickHouseError> {
     let Some(op_obj) = operator.as_object() else {
         return Err(ClickHouseError::BadQuery(format!(
-            "Unsupported attribute filter for {attribute_key:?}"
+            "Unsupported attribute filter for \"{attribute_key}\""
         )));
     };
     let op_type = op_obj.get("_type").and_then(Value::as_str).unwrap_or("");
@@ -725,7 +917,7 @@ pub fn append_attribute_operator_filter(
 
     match op_type {
         "EqualTo" => {
-            let text = wire_value_to_string(raw_value)?;
+            let text = attribute_text(raw_value, attribute_key)?;
             if text.is_empty() {
                 statement.push_sql(" AND NOT ");
                 statement.append(&has_non_empty());
@@ -747,7 +939,7 @@ pub fn append_attribute_operator_filter(
             }
         }
         "NotEqual" => {
-            let text = wire_value_to_string(raw_value)?;
+            let text = attribute_text(raw_value, attribute_key)?;
             if text.is_empty() {
                 statement.push_sql(" AND ");
                 statement.append(&has_non_empty());
@@ -766,7 +958,7 @@ pub fn append_attribute_operator_filter(
             }
         }
         "Search" | "NotContains" | "StartsWith" | "EndsWith" => {
-            let text = wire_value_to_string(raw_value)?;
+            let text = attribute_text(raw_value, attribute_key)?;
             let escaped = escape_ilike_pattern(&text);
             let pattern = match op_type {
                 "StartsWith" => format!("{escaped}%"),
@@ -788,13 +980,13 @@ pub fn append_attribute_operator_filter(
             statement.append(&build_matches(pred));
         }
         "Wildcard" | "NotWildcard" => {
-            let globs = extract_glob_texts(raw_value)?;
+            let globs = attribute_globs(raw_value, attribute_key)?;
             if globs.is_empty() {
                 return Ok(());
             }
             if globs.len() > MAX_WILDCARD_PATTERNS {
                 return Err(ClickHouseError::BadQuery(format!(
-                    "The attribute filter for {attribute_key:?} has more than {MAX_WILDCARD_PATTERNS} patterns"
+                    "The attribute filter for \"{attribute_key}\" has more than {MAX_WILDCARD_PATTERNS} patterns"
                 )));
             }
             let keep = any_kept_out_of_plan(&globs);
@@ -827,7 +1019,7 @@ pub fn append_attribute_operator_filter(
                 "LessThan" => "<",
                 _ => "<=",
             };
-            let threshold = wire_value_to_f64(raw_value, attribute_key)?;
+            let threshold = attribute_threshold(raw_value, attribute_key)?;
             let mut pred = Statement::from_sql(format!("toFloat64OrNull(v) {cmp} "));
             pred.push_param(ChParamType::Double, threshold.to_string());
             statement.push_sql(" AND ");
@@ -842,7 +1034,7 @@ pub fn append_attribute_operator_filter(
             statement.append(&has_non_empty());
         }
         "Includes" | "IncludesNone" => {
-            let values = extract_string_list(raw_value)?;
+            let values = attribute_values(raw_value, attribute_key)?;
             if values.is_empty() {
                 return Ok(());
             }
@@ -863,7 +1055,7 @@ pub fn append_attribute_operator_filter(
         }
         _ => {
             return Err(ClickHouseError::BadQuery(format!(
-                "Unsupported attribute filter for {attribute_key:?}"
+                "Unsupported attribute filter for \"{attribute_key}\""
             )));
         }
     }
@@ -888,19 +1080,17 @@ where
     Ok(())
 }
 
+/// The globs of a Wildcard filter on a column or a map key, as Node's
+/// `Wildcard.fromJSON` reads them: each entry of a list as its text (nothing
+/// is ''), or the one value, '' when it is nothing, `false` or 0. A blank glob
+/// is kept: it matches a blank value.
 fn extract_glob_texts(raw: &Value) -> Result<Vec<String>, ClickHouseError> {
-    let entries: Vec<&Value> = match raw {
-        Value::Array(arr) => arr.iter().collect(),
-        other => vec![other],
-    };
-    let mut out = Vec::new();
-    for entry in entries {
-        let s = wire_value_to_string(entry)?;
-        if !s.is_empty() {
-            out.push(s);
-        }
+    match raw {
+        Value::Array(entries) => entries.iter().map(wire_value_to_string).collect(),
+        Value::Null | Value::Bool(false) => Ok(vec![String::new()]),
+        Value::Number(n) if n.as_f64() == Some(0.0) => Ok(vec![String::new()]),
+        other => Ok(vec![wire_value_to_string(other)?]),
     }
-    Ok(out)
 }
 
 fn extract_string_list(raw: &Value) -> Result<Vec<String>, ClickHouseError> {
@@ -917,6 +1107,10 @@ fn extract_string_list(raw: &Value) -> Result<Vec<String>, ClickHouseError> {
 // ============================================================================
 // Schema-IR-Driven StatementGenerator
 // ============================================================================
+
+/// How much of a column name a refused sort quotes back (`MAX_QUOTED_LENGTH`
+/// in `SortValidator.ts`).
+const MAX_QUOTED_SORT_COLUMN_CHARS: usize = 60;
 
 /// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
 #[derive(Debug, Clone)]
@@ -998,23 +1192,21 @@ impl<'a> StatementGenerator<'a> {
     ) -> Result<Statement, ClickHouseError> {
         let mut stmt = Statement::new();
         for (key, value) in query {
+            // A null filter is no filter. Node binds null as `\N`, which
+            // ClickHouse reads as '' for a text column (so it matches the blank
+            // rows) and refuses for a number or a date column.
             if value.is_null() {
                 continue;
             }
             if holds_postgres_query_operator(value, 0) {
                 return Err(ClickHouseError::BadQuery(format!(
-                    "The filter on {key} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read."
+                    "The filter on {key} uses a Postgres (TypeORM) query operator, which ClickHouse cannot read. Use ClickHouse's: Includes, InBetween and the others in Types/BaseDatabase, or Server/Types/AnalyticsDatabase/QueryHelper."
                 )));
             }
 
             // 1. MultiSearch synthetic operator
-            if value
-                .as_object()
-                .and_then(|o| o.get("_type"))
-                .and_then(Value::as_str)
-                == Some("MultiSearch")
-            {
-                self.append_multi_search(&mut stmt, value, table_alias)?;
+            if let Some(search) = multi_search(value) {
+                self.append_multi_search(&mut stmt, search, table_alias)?;
                 continue;
             }
 
@@ -1064,7 +1256,13 @@ impl<'a> StatementGenerator<'a> {
         if let Some(arr) = value.as_array() {
             if !arr.is_empty() && arr.iter().all(is_query_operator) {
                 for op in arr {
-                    self.append_column_predicate(stmt, col, op, table_alias)?;
+                    // A MultiSearch searches the fields it names, whichever
+                    // column holds it: Node compiles each element as a filter
+                    // of its own (`toWhereStatement({ [key]: operator })`).
+                    match multi_search(op) {
+                        Some(search) => self.append_multi_search(stmt, search, table_alias)?,
+                        None => self.append_column_predicate(stmt, col, op, table_alias)?,
+                    }
                 }
                 return Ok(());
             }
@@ -1145,12 +1343,8 @@ impl<'a> StatementGenerator<'a> {
         }
 
         // Tagged QueryOperator dispatch
-        if let Some(obj) = value.as_object() {
-            if let Some(op_type) = obj.get("_type").and_then(Value::as_str) {
-                if is_query_operator(value) {
-                    return self.append_operator_on_column(stmt, col, op_type, obj, table_alias);
-                }
-            }
+        if let (Some(kind), Some(obj)) = (query_operator_kind(value), value.as_object()) {
+            return self.append_operator_on_column(stmt, col, kind, obj, table_alias);
         }
 
         // Bare scalar / ObjectID / DateTime equality
@@ -1162,19 +1356,21 @@ impl<'a> StatementGenerator<'a> {
         &self,
         stmt: &mut Statement,
         col: &ChColumnDescriptor,
-        op_type: &str,
+        kind: QueryOperatorKind,
         obj: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
+        use QueryOperatorKind as K;
+        let op_type = obj.get("_type").and_then(Value::as_str).unwrap_or_default();
         let raw_val = obj.get("value").unwrap_or(&Value::Null);
         let is_arr = is_array_text_column(col);
         let is_txt = is_text_column(col);
 
-        match op_type {
-            "OnWatchlist" | "NotOnWatchlist" => Err(ClickHouseError::BadQuery(
+        match kind {
+            K::OnWatchlist | K::NotOnWatchlist => Err(ClickHouseError::BadQuery(
                 "A watchlist is matched only in a search of security events.".to_string(),
             )),
-            "EqualTo" => {
+            K::EqualTo => {
                 if !is_arr && raw_val.is_null() {
                     stmt.push_sql(" AND ");
                     stmt.push_column_ref(col.key, table_alias);
@@ -1199,7 +1395,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "EqualToOrNull" => {
+            K::EqualToOrNull => {
                 if is_arr {
                     return Err(ClickHouseError::BadQuery(format!(
                         "Unsupported query operator EqualToOrNull on column: {}",
@@ -1219,7 +1415,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "NotEqual" => {
+            K::NotEqual => {
                 if !is_arr && raw_val.is_null() {
                     stmt.push_sql(" AND ");
                     stmt.push_column_ref(col.key, table_alias);
@@ -1246,7 +1442,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "NotEqualOrNull" => {
+            K::NotEqualOrNull => {
                 if is_arr {
                     let s = wire_value_to_string(raw_val)?;
                     stmt.push_sql(" AND NOT has(");
@@ -1272,7 +1468,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" => {
+            K::GreaterThan | K::GreaterThanOrEqual | K::LessThan | K::LessThanOrEqual => {
                 let sym = match op_type {
                     "GreaterThan" => ">",
                     "GreaterThanOrEqual" => ">=",
@@ -1284,7 +1480,7 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(&format!(" {sym} "));
                 self.push_typed_value(stmt, col, raw_val, false)
             }
-            "GreaterThanOrNull" | "LessThanOrNull" => {
+            K::GreaterThanOrNull | K::LessThanOrNull => {
                 let sym = if op_type == "GreaterThanOrNull" {
                     ">="
                 } else {
@@ -1299,7 +1495,10 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(" IS NULL)");
                 Ok(())
             }
-            "InBetween" => {
+            // A range missing an end is refused here; Node sends it with
+            // the end's parameter unset, which ClickHouse refuses
+            // (UNKNOWN_QUERY_PARAMETER).
+            K::InBetween => {
                 let start_v = obj.get("startValue").ok_or_else(|| {
                     ClickHouseError::BadQuery(format!(
                         "InBetween on {} missing startValue",
@@ -1324,7 +1523,12 @@ impl<'a> StatementGenerator<'a> {
                 stmt.push_sql(&format!(" {end_op} "));
                 self.push_typed_value(stmt, col, end_v, false)
             }
-            "Includes" => {
+            // A value that is not a list is no list, so no filter, here and
+            // in the IncludesNone forms below (as AttributeFilterStatement's
+            // membershipValues reads one). Node's `Includes.fromJSON` iterates
+            // it instead: a text becomes the list of its characters, and a
+            // number fails to deserialize.
+            K::Includes => {
                 let Some(arr) = raw_val.as_array() else {
                     return Ok(());
                 };
@@ -1351,7 +1555,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "IncludesAll" => {
+            K::IncludesAll => {
                 if !is_arr {
                     return Err(ClickHouseError::BadQuery(format!(
                         "Unsupported query operator IncludesAll on column: {}",
@@ -1368,7 +1572,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "IncludesNone" => {
+            K::IncludesNone => {
                 let Some(arr) = raw_val.as_array() else {
                     return Ok(());
                 };
@@ -1395,7 +1599,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "IncludesNoneOrNull" => {
+            K::IncludesNoneOrNull => {
                 let Some(arr) = raw_val.as_array() else {
                     return Ok(());
                 };
@@ -1425,7 +1629,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "IsNull" => {
+            K::IsNull => {
                 if is_arr {
                     stmt.push_sql(" AND empty(");
                     stmt.push_column_ref(col.key, table_alias);
@@ -1443,7 +1647,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "NotNull" => {
+            K::NotNull => {
                 if is_arr {
                     stmt.push_sql(" AND notEmpty(");
                     stmt.push_column_ref(col.key, table_alias);
@@ -1461,7 +1665,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "Search" | "StartsWith" | "EndsWith" | "NotContains" => {
+            K::Search | K::StartsWith | K::EndsWith | K::NotContains => {
                 let raw_text = wire_value_to_string(raw_val)?;
                 let escaped = escape_ilike_pattern(&raw_text);
                 let pattern = match op_type {
@@ -1500,7 +1704,7 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            "Wildcard" | "NotWildcard" => {
+            K::Wildcard | K::NotWildcard => {
                 let globs = extract_glob_texts(raw_val)?;
                 if globs.is_empty() {
                     return Ok(());
@@ -1560,10 +1764,6 @@ impl<'a> StatementGenerator<'a> {
                 }
                 Ok(())
             }
-            other => Err(ClickHouseError::BadQuery(format!(
-                "Unsupported query operator {other} on column: {}",
-                col.key
-            ))),
         }
     }
 
@@ -1574,6 +1774,9 @@ impl<'a> StatementGenerator<'a> {
         map_obj: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
+        // Node also prunes KubernetesCostAllocationV1.labels on labelKeys
+        // (its mapKeysColumn); that prefilter only skips granules, so leaving
+        // it out reads more and answers the same.
         let has_attribute_keys =
             col.key == "attributes" && self.table.find_column("attributeKeys").is_some();
 
@@ -1766,6 +1969,10 @@ impl<'a> StatementGenerator<'a> {
                             );
                             return Ok(());
                         }
+                        // A threshold that is no number is refused, as
+                        // AttributeFilterStatement's `numeric` refuses one.
+                        // Node's map branch reads it with Number(): a blank is
+                        // 0, and other text NaN, which matches no row.
                         "GreaterThan" | "GreaterThanOrEqual" | "LessThan" | "LessThanOrEqual" => {
                             let sym = match op_type {
                                 "GreaterThan" => ">",
@@ -1781,6 +1988,12 @@ impl<'a> StatementGenerator<'a> {
                             stmt.push_param(ChParamType::Double, num.to_string());
                             return Ok(());
                         }
+                        // InBetween and the OrNull forms are read as their
+                        // names say. Node has no branch for them on a map key:
+                        // it compares the key's value with the operator's text
+                        // (QueryOperator.toString), so NotEqualOrNull "x"
+                        // matches the rows that equal "x", and a range matches
+                        // none.
                         "InBetween" => {
                             let start_v = obj.get("startValue").unwrap_or(&Value::Null);
                             let end_v = obj.get("endValue").unwrap_or(&Value::Null);
@@ -1828,32 +2041,33 @@ impl<'a> StatementGenerator<'a> {
                             stmt.push_sql(")");
                             return Ok(());
                         }
-                        "IncludesNone" | "IncludesNoneOrNull" => {
+                        "IncludesNone" => {
+                            // "is none of": a row without the attribute reads
+                            // '' and passes, as in Node.
                             let vals = extract_string_list(raw_val)?;
                             if vals.is_empty() {
                                 return Ok(());
                             }
-                            let allow_null = op_type == "IncludesNoneOrNull";
-                            if allow_null {
-                                stmt.push_sql(" AND (NOT mapContains(");
-                                stmt.push_column_ref(col.key, table_alias);
-                                stmt.push_sql(", ");
-                                stmt.push_text_param(map_key, ParamOptions::plain());
-                                stmt.push_sql(") OR ");
-                            } else {
-                                append_key_prefilter(stmt, false);
-                                stmt.push_sql(" AND mapContains(");
-                                stmt.push_column_ref(col.key, table_alias);
-                                stmt.push_sql(", ");
-                                stmt.push_text_param(map_key, ParamOptions::plain());
-                                stmt.push_sql(") AND ");
-                            }
+                            stmt.push_sql(" AND ");
                             append_subscript(stmt);
                             stmt.push_sql(" NOT IN ");
                             stmt.push_text_in_list(&vals, false);
-                            if allow_null {
-                                stmt.push_sql(")");
+                            return Ok(());
+                        }
+                        "IncludesNoneOrNull" => {
+                            let vals = extract_string_list(raw_val)?;
+                            if vals.is_empty() {
+                                return Ok(());
                             }
+                            stmt.push_sql(" AND (NOT mapContains(");
+                            stmt.push_column_ref(col.key, table_alias);
+                            stmt.push_sql(", ");
+                            stmt.push_text_param(map_key, ParamOptions::plain());
+                            stmt.push_sql(") OR ");
+                            append_subscript(stmt);
+                            stmt.push_sql(" NOT IN ");
+                            stmt.push_text_in_list(&vals, false);
+                            stmt.push_sql(")");
                             return Ok(());
                         }
                         "Includes" => {
@@ -1868,6 +2082,9 @@ impl<'a> StatementGenerator<'a> {
                             stmt.push_text_in_list(&vals, any_kept_out_of_plan(&vals));
                             return Ok(());
                         }
+                        // Any other operator is refused. Node compares the
+                        // key's value with its text, '[object Object]' for a
+                        // list, so it quietly matches nothing.
                         other => {
                             return Err(ClickHouseError::BadQuery(format!(
                                 "Unsupported query operator {other} on map key: {map_key}"
@@ -1896,12 +2113,9 @@ impl<'a> StatementGenerator<'a> {
     fn append_multi_search(
         &self,
         stmt: &mut Statement,
-        value: &Value,
+        obj: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
-        let Some(obj) = value.as_object() else {
-            return Ok(());
-        };
         let term = obj.get("value").and_then(Value::as_str).unwrap_or("");
         let Some(fields) = obj.get("fields").and_then(Value::as_array) else {
             return Ok(());
@@ -1942,10 +2156,11 @@ impl<'a> StatementGenerator<'a> {
         value: &Value,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
-        let Some(entity_keys_col) = self.table.find_column("entityKeys") else {
-            return Ok(());
-        };
-        if !is_array_text_column(entity_keys_col) {
+        if !self
+            .table
+            .find_column("entityKeys")
+            .is_some_and(is_array_text_column)
+        {
             return Ok(());
         }
         let Some(obj) = value.as_object() else {
@@ -2196,11 +2411,11 @@ impl<'a> StatementGenerator<'a> {
         value: &Value,
         table_alias: Option<&str>,
     ) -> Result<(), ClickHouseError> {
-        let Some(obs_col) = self.table.find_column("observables") else {
-            stmt.push_sql(" AND 0");
-            return Ok(());
-        };
-        if !is_array_text_column(obs_col) {
+        if !self
+            .table
+            .find_column("observables")
+            .is_some_and(is_array_text_column)
+        {
             stmt.push_sql(" AND 0");
             return Ok(());
         }
@@ -2252,14 +2467,18 @@ impl<'a> StatementGenerator<'a> {
                 .find_column("attributes")
                 .is_some_and(is_map_column)
         {
+            // Only SecurityEventItemV1 holds observables, and it keeps its
+            // attribute keys too: the key is looked for there first.
+            let key_present = self.table.find_column("attributeKeys").map(|_| {
+                let mut p = Statement::from_sql("has(");
+                p.push_column_ref("attributeKeys", table_alias);
+                p.push_sql(", ");
+                p.push_text_param(attr_key, ParamOptions::plain());
+                p.push_sql(") AND ");
+                p
+            });
             let mut b = Statement::from_sql("(");
-            if self.table.find_column("attributeKeys").is_some() {
-                b.push_sql("has(");
-                b.push_column_ref("attributeKeys", table_alias);
-                b.push_sql(", ");
-                b.push_text_param(attr_key, ParamOptions::plain());
-                b.push_sql(") AND ");
-            }
+            b.append(&key_present.unwrap_or_default());
             b.push_column_ref("attributes", table_alias);
             b.push_sql("[");
             b.push_text_param(attr_key, ParamOptions::plain());
@@ -2430,6 +2649,11 @@ impl<'a> StatementGenerator<'a> {
                 };
                 stmt.push_param(param_ty, formatted);
             }
+            // A bare list on an array of text: the array equal to it, as in Node.
+            ChParamType::ArrayString if value.is_array() => {
+                let texts = extract_string_list(value)?;
+                stmt.push_text_array_param(&texts, ParamOptions::plain());
+            }
             other => {
                 let s = wire_value_to_string(value)?;
                 stmt.push_param(other, s);
@@ -2505,10 +2729,7 @@ impl<'a> StatementGenerator<'a> {
         };
         for (col_name, _) in &base_sort {
             if self.table.find_column(col_name).is_none() {
-                return Err(ClickHouseError::BadQuery(format!(
-                    "{} have no column {col_name:?} to sort by.",
-                    self.table.plural_name
-                )));
+                return Err(self.no_column_to_sort_by(col_name));
             }
         }
         let mut stable_sort = base_sort.clone();
@@ -2603,18 +2824,14 @@ impl<'a> StatementGenerator<'a> {
         if self.table.find_column("_id").is_none() {
             return Ok(None);
         }
-        let Some((leading_key, leading_dir)) = base_sort.first() else {
+        // The base sort always has a leading key: the request's, or the
+        // table's default sort column.
+        let Some((leading_key, leading_dir)) = base_sort.first().filter(|(key, _)| {
+            self.table.sort_keys().contains(&key.as_str())
+                && self.table.find_column(key).is_some_and(|c| c.required)
+        }) else {
             return Ok(None);
         };
-        if !self.table.sort_keys().contains(&leading_key.as_str()) {
-            return Ok(None);
-        }
-        let Some(col) = self.table.find_column(leading_key) else {
-            return Ok(None);
-        };
-        if !col.required {
-            return Ok(None);
-        }
 
         let is_desc = *leading_dir != SortOrder::Asc;
         let narrow_where = self.to_where_statement(&req.query, None)?;
@@ -2776,9 +2993,7 @@ impl<'a> StatementGenerator<'a> {
         } else {
             for (c, _) in &req.sort {
                 if self.table.find_column(c).is_none() {
-                    return Err(ClickHouseError::BadQuery(format!(
-                        "Unknown sort column: {c}"
-                    )));
+                    return Err(self.no_column_to_sort_by(c));
                 }
             }
             req.sort.clone()
@@ -2795,7 +3010,9 @@ impl<'a> StatementGenerator<'a> {
         let limit = if req.limit == 0 { 1000 } else { req.limit };
         let settings = QuerySettings::for_aggregate();
 
-        // Single-pass Top-K grouped query
+        // Single-pass Top-K grouped query. Node's MetricService alone reads
+        // topK (the generic AnalyticsDatabaseService ignores it); only metric
+        // charts send one, and this applies it on any table.
         if let Some(top_k) = req.top_k {
             if !req.group_by.is_empty() || has_attr_keys {
                 let stmt = self.build_single_pass_top_k_statement(
@@ -2931,15 +3148,13 @@ impl<'a> StatementGenerator<'a> {
             .collect::<Vec<_>>()
             .join(", ");
 
+        // A top series is read only by a group (see to_aggregate_statement),
+        // so there is always a column to pass on.
         let mut pass_cols: Vec<String> = req.group_by.clone();
         if has_attr_keys {
             pass_cols.push("attributes".to_string());
         }
-        let pass_clause = if pass_cols.is_empty() {
-            String::new()
-        } else {
-            format!(", {}", pass_cols.join(", "))
-        };
+        let pass_clause = format!(", {}", pass_cols.join(", "));
 
         let mut stmt = Statement::new();
         if !bucket_by_time {
@@ -3049,6 +3264,23 @@ impl<'a> StatementGenerator<'a> {
         stmt.push_param(ChParamType::Int64, req.skip.to_string());
         stmt.push_sql(&settings.to_sql_clause());
         Ok(stmt)
+    }
+
+    /// The refusal of a sort by a column the table has not, in the words of
+    /// Node's `toSortStatement`: the name quoted as `SortValidator.quote`
+    /// quotes it (JSON, cut at 60 characters) and the table's default sort
+    /// column as the example.
+    fn no_column_to_sort_by(&self, column: &str) -> ClickHouseError {
+        let shown = match column.char_indices().nth(MAX_QUOTED_SORT_COLUMN_CHARS) {
+            Some((cut, _)) => format!("{}...", &column[..cut]),
+            None => column.to_string(),
+        };
+        ClickHouseError::BadQuery(format!(
+            "{} have no column {} to sort by. Sort by one of their columns, as in {{ {}: \"DESC\" }}.",
+            self.table.plural_name,
+            serde_json::Value::from(shown),
+            serde_json::Value::from(self.table.default_sort_column),
+        ))
     }
 
     fn append_attribute_group_map_select(
@@ -3181,6 +3413,11 @@ impl<'a> StatementGenerator<'a> {
     }
 }
 
+/// A bound given as a tagged date (`{"_type": "DateTime", ...}`) is read
+/// here. Node's comparison operators keep their value as the JSON it came
+/// in (`GreaterThan.fromJSON`), which `toValidDate` does not read, so Node
+/// falls back to the 7 days before now for such a bound: a scope looked at
+/// with an older time filter finds none of its occurrences there.
 fn resolve_exception_scope_time_bounds(
     query: &Map<String, Value>,
 ) -> (DateTime<Utc>, DateTime<Utc>) {

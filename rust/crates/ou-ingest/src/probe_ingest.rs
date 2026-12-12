@@ -189,20 +189,17 @@ pub fn read_probe_key_headers(headers: &HeaderMap) -> Option<(Option<String>, Op
     if raw_id.is_none() && raw_key.is_none() {
         return None;
     }
+    // Node's ProbeKeyHeaders.decode: decodeURIComponent, which refuses a `%`
+    // not followed by two hex digits and bytes that are not UTF-8. A value
+    // that is not empty never decodes to an empty one.
     let decode = |opt: Option<&str>| -> Option<String> {
-        let s = opt?;
-        if s.is_empty() {
-            return None;
-        }
-        let decoded = percent_encoding::percent_decode_str(s)
-            .decode_utf8()
-            .ok()?
-            .into_owned();
-        if decoded.is_empty() {
-            None
-        } else {
-            Some(decoded)
-        }
+        let s = opt.filter(|s| !s.is_empty())?;
+        let escapes_ok = s.split('%').skip(1).all(|escape| {
+            let hex = escape.as_bytes().get(..2);
+            hex.is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+        });
+        let decoded = percent_encoding::percent_decode_str(s).decode_utf8().ok();
+        decoded.filter(|_| escapes_ok).map(|d| d.into_owned())
     };
     Some((decode(raw_id), decode(raw_key)))
 }
@@ -338,10 +335,12 @@ pub struct SchedulingSlotGuard<'a> {
 
 impl Drop for SchedulingSlotGuard<'_> {
     fn drop(&mut self) {
+        // `try_acquire` made the lane's entry before handing out this slot,
+        // and entries are never removed.
         let mut guard = self.limiter.active.lock();
-        if let Some(count) = guard.get_mut(&self.lane) {
-            *count = count.saturating_sub(1);
-        }
+        guard
+            .entry(self.lane)
+            .and_modify(|count| *count = count.saturating_sub(1));
     }
 }
 
@@ -475,9 +474,12 @@ impl ProbeIngestState {
             let writes = Arc::clone(&self.last_alive_write_count);
             let id = probe_id.to_string();
             tokio::spawn(async move {
-                if let Some(p) = probes.write().get_mut(&id) {
-                    p.last_alive = Some(Utc::now());
-                }
+                // Probes are never removed, so the one a request
+                // authenticated as is still there.
+                probes
+                    .write()
+                    .entry(id.clone())
+                    .and_modify(|p| p.last_alive = Some(Utc::now()));
                 *writes.lock().entry(id).or_insert(0) += 1;
             });
         }
@@ -1144,6 +1146,10 @@ async fn probe_monitor_test_ingest(
     .await)
 }
 
+/// Node answers the number of this probe's monitors overdue by two minutes
+/// (ProbePendingWorkCount), which needs the monitor-probe tables and is not
+/// ported: this answers the job queue's backlog instead, and 503 when the
+/// queue cannot tell it.
 async fn probe_metrics_queue_size(
     State(state): State<ProbeIngestState>,
     headers: HeaderMap,
@@ -1409,16 +1415,75 @@ async fn probe_network_flow(
     Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
 }
 
+/// Node's refusal of an email addressed to nothing on the inbound domain.
+pub const INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE: &str = "Invalid recipient. The email was not sent to the address of a monitor or a workflow on the inbound email domain.";
+
+/// An address on the inbound domain, and its local part, read as Node's
+/// IncomingEmailMonitorAddress.parseRecipient reads it: the address in the
+/// first `<...>` that holds no other bracket, else the whole text, in lower
+/// case; the local part before its last `@` must be a well-formed custom
+/// name, which generated `monitor-<id>` names are, or a workflow's
+/// `workflow-<id>`. Node also sorts them into those kinds for the job; that
+/// is not ported, the job gets the address and its local part.
+fn inbound_recipient(text: &str, inbound_domain: &str) -> Option<(String, String)> {
+    let bracketed = text.match_indices('<').find_map(|(start, _)| {
+        let rest = &text[start + 1..];
+        let end = rest.find(['<', '>'])?;
+        (end > 0 && rest[end..].starts_with('>')).then(|| &rest[..end])
+    });
+    let address = bracketed.unwrap_or(text).trim().to_lowercase();
+    let (local, domain) = address.rsplit_once('@')?;
+    let accepted = is_custom_local_part(local) || is_workflow_local_part(local.trim());
+    (accepted && domain == inbound_domain).then(|| (address.clone(), local.to_string()))
+}
+
+/// Node's isStructurallyValidLocalPart: at most 64 characters of
+/// `[a-z0-9._-]`, starting and ending with a letter or digit, no `..`.
+fn is_custom_local_part(local: &str) -> bool {
+    let is_edge = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let bytes = local.as_bytes();
+    let is_name_byte = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(b);
+    local.len() <= 64
+        && is_edge(bytes.first())
+        && is_edge(bytes.last())
+        && bytes.iter().all(is_name_byte)
+        && !local.contains("..")
+}
+
+/// Node's IncomingEmailTrigger local part: `workflow-` and a whole UUID.
+fn is_workflow_local_part(local: &str) -> bool {
+    local.strip_prefix("workflow-").is_some_and(|id| {
+        let lengths = id.split('-').map(str::len);
+        lengths.eq([8, 4, 4, 4, 12]) && id.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
+    })
+}
+
+/// Node's answer when a syslog batch could not be stored, 503 with
+/// Retry-After: 5 (PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE).
+pub const PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE: &str =
+    "OneUptime could not store this batch of syslog messages right now. Send it again shortly.";
+
+/// Node refuses a batch without messages in these words
+/// (getUnreadableProbeReport for "syslog messages").
+pub const UNREADABLE_SYSLOG_BATCH_MESSAGE: &str = "This probe sent syslog messages this OneUptime server cannot read (syslogMessages is missing or empty). Update the probe to the release this OneUptime server runs, then restart it.";
+
+/// Writes a probe's syslog batch as log rows. Node's probe sends each
+/// message already read (ProbeSyslogIngestService's SyslogMessage:
+/// sourceIpAddress, facility, severity, message) and matches it to a
+/// network device; that is not ported. This reads each item as a raw
+/// syslog line (the item itself, or its `raw` or `message` text) and skips
+/// one that holds none, as Node skips a malformed message.
 async fn probe_syslog(
     State(state): State<ProbeIngestState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, &body)?;
-    let Some(messages) = data.get("syslogMessages").and_then(Value::as_array) else {
+    let messages = data.get("syslogMessages").and_then(Value::as_array);
+    let Some(messages) = messages.filter(|m| !m.is_empty()) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
-            "syslogMessages is missing or not an array.",
+            UNREADABLE_SYSLOG_BATCH_MESSAGE,
         ));
     };
     let project_id = probe.project_id.clone().unwrap_or_default();
@@ -1437,9 +1502,13 @@ async fn probe_syslog(
         .await
         .is_err()
     {
-        return Err(queue_unavailable_503());
+        return Err(json_error_with_retry_after(
+            StatusCode::SERVICE_UNAVAILABLE,
+            PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
+            PROBE_QUEUE_RETRY_AFTER_SECS,
+        ));
     }
-    Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
 }
 
 async fn collection_work(
@@ -1682,35 +1751,29 @@ async fn incoming_email_sendgrid(
         return json_error(StatusCode::BAD_REQUEST, "Malformed inbound email payload.");
     };
 
-    let domain_suffix = format!("@{}", domain.trim().to_ascii_lowercase());
-    let matched_recipients: Vec<String> = to
-        .split(',')
-        .map(|addr| {
-            let trimmed = addr.trim();
-            if let Some(start) = trimmed.find('<') {
-                if let Some(end) = trimmed[start + 1..].find('>') {
-                    return trimmed[start + 1..start + 1 + end]
-                        .trim()
-                        .to_ascii_lowercase();
-                }
-            }
-            trimmed.to_ascii_lowercase()
-        })
-        .filter(|addr| addr.ends_with(&domain_suffix))
-        .collect();
+    let inbound_domain = domain.trim().to_lowercase();
+    let mut matched_recipients: Vec<(String, String)> = Vec::new();
+    for addr in to.split(',') {
+        // Node's parseRecipients keeps each recipient once.
+        let recipient = inbound_recipient(addr, &inbound_domain);
+        let is_new = |(_, local): &(String, String)| {
+            !matched_recipients
+                .iter()
+                .any(|(_, seen)| seen.trim() == local.trim())
+        };
+        if let Some(recipient) = recipient.filter(is_new) {
+            matched_recipients.push(recipient);
+        }
+    }
 
     if matched_recipients.is_empty() {
         return json_error(
             StatusCode::BAD_REQUEST,
-            "Invalid recipient. Email was not sent to an address on the inbound email domain.",
+            INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE,
         );
     }
 
-    for recipient in matched_recipients {
-        let local = recipient
-            .strip_suffix(&domain_suffix)
-            .unwrap_or("")
-            .to_string();
+    for (recipient, local) in matched_recipients {
         let job = EnqueueJob::new(
             "incoming-email",
             json!({

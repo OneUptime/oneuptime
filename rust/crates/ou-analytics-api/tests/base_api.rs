@@ -1,10 +1,16 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{ndjson, owner_headers, send_json, MockClickHouse, TEST_TENANT_ID};
+use common::{
+    ndjson, owner_headers, send_json, send_json_with_headers, MockClickHouse, TEST_TENANT_ID,
+};
 use ou_analytics_api::base_api::{escape_csv_field, rows_to_csv, CLOUD_COST_FOCUS_VERSION};
 use ou_schema_ir::ch_tables;
 use serde_json::{json, Value};
+
+/// ClickHouse's answer to a query it stopped at its `max_execution_time`, as
+/// the server sends it: ou-db-ch tells a timeout by its code and type, as Node does.
+const TIMED_OUT: &str = "Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))";
 
 #[test]
 fn csv_escaping_and_formatting() {
@@ -52,9 +58,9 @@ async fn all_15_crud_analytics_models_mounted_and_working() -> Result<(), Box<dy
         let (st, body) = send_json(
             &router,
             Method::POST,
-            &format!("{path}/get-list"),
+            &format!("{path}/get-list?limit=1&skip=0"),
             &hdrs,
-            Some(json!({"query": {}, "limit": 1, "skip": 0, "select": {"_id": true}})),
+            Some(json!({"query": {}, "select": {"_id": true}})),
         )
         .await?;
         assert_eq!(st, StatusCode::OK, "get-list failed on {path}: {body}");
@@ -95,7 +101,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|req| {
         if req.contains("TIMEOUT_ROW") {
-            return (504, "Code: 159. TIMEOUT_EXCEEDED".to_string());
+            return (408, TIMED_OUT.to_string());
         }
         if req.contains("MISSING_ID") || req.contains("00000000-0000-0000-0000-000000000000") {
             return (200, String::new());
@@ -144,15 +150,19 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     let (st_get_list, _) = send_json(&router, Method::GET, "/logs/get-list", &hdrs, None).await?;
     assert_eq!(st_get_list, StatusCode::OK);
 
-    let (st_too_big, _) = send_json(
+    let (st_too_big, too_big) = send_json(
         &router,
         Method::POST,
-        "/logs/get-list",
+        "/logs/get-list?limit=10001",
         &hdrs,
-        Some(json!({"limit": 10_001})),
+        Some(json!({})),
     )
     .await?;
     assert_eq!(st_too_big, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_str::<Value>(&too_big)?["message"],
+        "Limit should be less than 10000"
+    );
 
     // 2. Aggregate: MV/projection routing + __total_groups + truncated + SnappedWindowCache hit!
     let reqs_before = mock.request_count();
@@ -399,6 +409,629 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     .await?;
     assert_eq!(st_del_422, StatusCode::UNPROCESSABLE_ENTITY);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn get_list_reads_its_page_from_the_query_string_as_node_does(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[
+                json!({"_id": "a"}),
+                json!({"_id": "b"}),
+                json!({"_id": "c"}),
+            ]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let list = |query: &str| {
+        let router = router.clone();
+        let uri = format!("/logs/get-list{query}");
+        async move {
+            let (status, body) = send_json(
+                &router,
+                Method::POST,
+                &uri,
+                &owner_headers(),
+                Some(json!({"limit": 1, "skip": 1})),
+            )
+            .await?;
+            let parsed: Value = serde_json::from_str(&body)?;
+            Ok::<_, Box<dyn std::error::Error>>((status, parsed))
+        }
+    };
+
+    // The page comes from the query string; one in the body is not read.
+    let (status, page) = list("?limit=2&skip=5").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["data"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        (
+            &page["skip"],
+            &page["limit"],
+            &page["count"],
+            &page["hasMore"]
+        ),
+        (&json!(5), &json!(2), &json!(8), &json!(true))
+    );
+    let (_, page) = list("").await?;
+    assert_eq!((&page["skip"], &page["limit"]), (&json!(0), &json!(10)));
+    assert_eq!(page["hasMore"], json!(false));
+    let (_, page) = list("?limit=&skip=").await?;
+    assert_eq!((&page["skip"], &page["limit"]), (&json!(0), &json!(10)));
+
+    // Each number as parseInt reads it: a sign, the leading digits, spaces around.
+    for (query, limit) in [
+        ("?limit=0", 0),
+        ("?limit=-0", 0),
+        ("?limit=%2B3", 3),
+        ("?limit=5.9", 5),
+        ("?limit=%2012%20", 12),
+        ("?limit=7abc", 7),
+        ("?limit=10000", 10_000),
+    ] {
+        let (status, page) = list(query).await?;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        assert_eq!(page["limit"], json!(limit), "{query}");
+    }
+    let (_, empty_page) = list("?limit=0").await?;
+    assert_eq!(empty_page["data"], json!([]));
+    assert_eq!(empty_page["count"], json!(1));
+
+    let long = "x".repeat(100);
+    let cut = format!("{}…", "x".repeat(80));
+    let astral = format!("{}%F0%9F%98%80b", "a".repeat(79));
+    let astral_cut = format!("{}…", "a".repeat(79));
+    for (query, message) in [
+        (
+            "?limit=10001",
+            "Limit should be less than 10000".to_string(),
+        ),
+        (
+            "?limit=99999999999999999999999",
+            "Limit should be less than 10000".to_string(),
+        ),
+        ("?limit=abc", "Invalid number: \"abc\".".to_string()),
+        ("?limit=%20", "Invalid number: \"\".".to_string()),
+        ("?limit=-", "Invalid number: \"-\".".to_string()),
+        (
+            &format!("?limit={long}"),
+            format!("Invalid number: \"{cut}\"."),
+        ),
+        (
+            &format!("?limit={astral}"),
+            format!("Invalid number: \"{astral_cut}\"."),
+        ),
+        (
+            "?limit=-1",
+            "positiveNumber cannot be less than 0".to_string(),
+        ),
+        (
+            "?skip=-2",
+            "positiveNumber cannot be less than 0".to_string(),
+        ),
+        ("?skip=later", "Invalid number: \"later\".".to_string()),
+    ] {
+        let (status, refusal) = list(query).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(refusal["message"], json!(message), "{query}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_aggregate_is_refused_as_node_refuses_it() -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let valid = json!({
+        "query": {},
+        "startTimestamp": "2026-05-01T10:00:00Z",
+        "endTimestamp": "2026-05-01T11:00:00Z",
+        "aggregationType": "Count",
+        "aggregateColumnName": "severityNumber",
+        "aggregationTimestampColumnName": "time"
+    });
+    let with = |changes: Value| {
+        let mut aggregate_by = valid.clone();
+        if let (Some(target), Some(changes)) = (aggregate_by.as_object_mut(), changes.as_object()) {
+            for (key, value) in changes {
+                if value == "<absent>" {
+                    target.remove(key);
+                } else {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        json!({ "aggregateBy": aggregate_by })
+    };
+    let types = "Max, Min, Sum, Avg, Count, P50, P75, P90, P95, P99";
+    let intervals =
+        "Minute, FiveMinutes, FifteenMinutes, ThirtyMinutes, Hour, Day, Week, Month, Year, Total";
+
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/logs/aggregate",
+        &hdrs,
+        Some(with(json!({}))),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answered = mock.request_count();
+
+    // Checked in the order AnalyticsDatabaseService.aggregateBy checks them.
+    let cases = [
+        (
+            json!({"aggregationType": "<absent>", "aggregateColumnName": "<absent>"}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": null}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": ""}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": 0}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": false}),
+            "aggregationType is required".to_string(),
+        ),
+        (
+            json!({"aggregationType": "Median"}),
+            format!("Invalid aggregationType: Median. Allowed values: {types}"),
+        ),
+        (
+            json!({"aggregationType": 5}),
+            format!("Invalid aggregationType: 5. Allowed values: {types}"),
+        ),
+        // A list is no falsy value, and no type: shown as JSON (documented).
+        (
+            json!({"aggregationType": ["Avg"]}),
+            format!("Invalid aggregationType: [\"Avg\"]. Allowed values: {types}"),
+        ),
+        (
+            json!({"aggregationInterval": "Fortnight", "aggregateColumnName": "<absent>"}),
+            format!("Invalid aggregationInterval: Fortnight. Allowed values: {intervals}"),
+        ),
+        (
+            json!({"aggregationInterval": null}),
+            format!("Invalid aggregationInterval: null. Allowed values: {intervals}"),
+        ),
+        (
+            json!({"aggregationTimestampColumnName": "<absent>", "aggregateColumnName": "<absent>"}),
+            "aggregationTimestampColumnName is required".to_string(),
+        ),
+        (
+            json!({"aggregationTimestampColumnName": ""}),
+            "aggregationTimestampColumnName is required".to_string(),
+        ),
+        (
+            json!({"aggregateColumnName": "<absent>"}),
+            "aggregateColumnName is required".to_string(),
+        ),
+        (
+            json!({"aggregateColumnName": "nope", "aggregationTimestampColumnName": "nope"}),
+            "Invalid aggregateColumnName: nope".to_string(),
+        ),
+        (
+            json!({"aggregationTimestampColumnName": "nope"}),
+            "Invalid aggregationTimestampColumnName: nope".to_string(),
+        ),
+        (
+            json!({"startTimestamp": "<absent>"}),
+            "startTimestamp is required".to_string(),
+        ),
+        (
+            json!({"endTimestamp": "<absent>"}),
+            "endTimestamp is required".to_string(),
+        ),
+    ];
+    for (changes, message) in cases {
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            "/logs/aggregate",
+            &hdrs,
+            Some(with(changes.clone())),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{changes}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?["message"],
+            json!(message),
+            "{changes}"
+        );
+    }
+
+    // No aggregateBy at all, sent or not.
+    for (method, payload) in [
+        (Method::POST, Some(json!({"groupBy": {}}))),
+        (Method::GET, None),
+    ] {
+        let (status, body) = send_json(&router, method, "/logs/aggregate", &hdrs, payload).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?["message"],
+            "AggregateBy is required"
+        );
+    }
+    assert_eq!(mock.request_count(), answered);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let create = |path: &'static str, headers: Vec<(&'static str, &'static str)>, data: Value| {
+        let router = router.clone();
+        async move {
+            let (status, body) = send_json(
+                &router,
+                Method::POST,
+                path,
+                &headers,
+                Some(json!({ "data": data })),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            Ok::<Value, Box<dyn std::error::Error>>(serde_json::from_str(&body)?)
+        }
+    };
+
+    // Every model with a CRUD path has the columns create stamps.
+    for table in ch_tables().iter().filter(|t| t.crud_api_path.is_some()) {
+        assert!(table.find_column("_id").is_some(), "{}", table.table_name);
+        assert!(
+            table.find_column("createdAt").is_some(),
+            "{}",
+            table.table_name
+        );
+    }
+
+    // The id sent is kept; the creation time is the server's, not the one sent.
+    let before = chrono::Utc::now() - chrono::Duration::seconds(5);
+    let row = create(
+        "/logs",
+        hdrs.to_vec(),
+        json!({"_id": "row-kept", "createdAt": "2020-01-01 00:00:00", "body": "b"}),
+    )
+    .await?;
+    assert_eq!(row["_id"], "row-kept");
+    assert_eq!(row["projectId"], TEST_TENANT_ID);
+    let created_at = row["createdAt"].as_str().ok_or("createdAt")?;
+    let created_at = chrono::NaiveDateTime::parse_from_str(created_at, "%Y-%m-%d %H:%M:%S")?;
+    assert!(created_at >= before.naive_utc(), "{created_at}");
+    // The answer is the row as inserted.
+    let inserted = mock.last_request().ok_or("no insert")?;
+    assert!(
+        inserted.contains("INSERT+INTO+LogItemV3+FORMAT+JSONEachRow"),
+        "{inserted}"
+    );
+
+    // A retention date sent is kept; a table without the column gets none.
+    let row = create(
+        "/logs",
+        hdrs.to_vec(),
+        json!({"retentionDate": "2030-01-01 00:00:00"}),
+    )
+    .await?;
+    assert_eq!(row["retentionDate"], "2030-01-01 00:00:00");
+    let cost = create("/cloud-cost", hdrs.to_vec(), json!({"service": "EC2"})).await?;
+    assert!(cost.get("retentionDate").is_none());
+    assert_eq!(
+        cost["_id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| id.get_version_num()),
+        Some(7)
+    );
+
+    // A master admin naming no project creates the row in the project it names.
+    let master_admin = vec![
+        ("x-ou-user-id", "33333333-3333-3333-3333-333333333333"),
+        ("x-ou-is-master-admin", "true"),
+    ];
+    let row = create("/logs", master_admin, json!({"projectId": "p-named"})).await?;
+    assert_eq!(row["projectId"], "p-named");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_csv_never_hands_a_spreadsheet_a_formula_or_a_browser_a_page(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|req| {
+        if req.contains("groupKey") {
+            return (
+                200,
+                ndjson(&[
+                    json!({"groupKey": "@SUM(A1)", "billedCost": -60.5, "effectiveCost": "7"}),
+                ]),
+            );
+        }
+        (
+            200,
+            ndjson(&[json!({
+                "_id": "+1-555",
+                "body": "=HYPERLINK(\"http://x\")",
+                "severityText": "-1",
+                "traceId": "\tcmd",
+                "spanId": "\rcmd",
+                "severityNumber": -3
+            })]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let select = json!({"select": {"_id": true, "body": true, "severityText": true,
+        "traceId": true, "spanId": true, "severityNumber": true}});
+
+    let (status, headers, csv) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/logs/get-list?output-type=csv",
+        &hdrs,
+        Some(select.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    for (name, value) in [
+        ("content-type", "text/csv; charset=utf-8"),
+        ("content-disposition", "attachment; filename=\"export.csv\""),
+        ("x-content-type-options", "nosniff"),
+        (
+            "content-security-policy",
+            "sandbox; default-src 'none'; frame-ancestors 'none'",
+        ),
+    ] {
+        assert_eq!(
+            headers.get(name).and_then(|v| v.to_str().ok()),
+            Some(value),
+            "{name}"
+        );
+    }
+    let row = csv.lines().nth(1).ok_or("no row")?;
+    for cell in [
+        "'+1-555",
+        "\"'=HYPERLINK(\"\"http://x\"\")\"",
+        "'-1",
+        "'\tcmd",
+        "-3",
+    ] {
+        assert!(row.contains(cell), "{cell} in {row}");
+    }
+    assert!(csv.contains("\"'\rcmd\""), "{csv}");
+
+    // Only "csv" asks for CSV, as Node compares it.
+    let (_, headers, body) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/logs/get-list?output-type=CSV",
+        &hdrs,
+        Some(select),
+    )
+    .await?;
+    assert!(serde_json::from_str::<Value>(&body)?["data"].is_array());
+    assert!(headers.get("content-disposition").is_none());
+
+    // A cost breakdown's names are defused too; its figures are figures.
+    let (status, csv) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &hdrs,
+        Some(json!({"by": "service", "period": "last-30-days", "format": "csv"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert!(csv.contains("'@SUM(A1),-60.5,7"), "{csv}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn audit_log_and_cloud_cost_reads_take_what_their_rows_and_bodies_hold(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const NO_TYPE: &str = "55555555-5555-5555-5555-555555555555";
+    const BLANK_TYPE: &str = "66666666-6666-6666-6666-666666666666";
+    const ACCOUNT: &str = "77777777-7777-7777-7777-777777777777";
+    let mock = MockClickHouse::start(|req| {
+        if req.contains(NO_TYPE) && req.contains("AuditLogV2") {
+            return (200, ndjson(&[json!({"_id": NO_TYPE, "resourceId": "r-1"})]));
+        }
+        if req.contains(BLANK_TYPE) && req.contains("AuditLogV2") {
+            return (
+                200,
+                ndjson(&[json!({"_id": BLANK_TYPE, "resourceType": "", "resourceId": "r-1"})]),
+            );
+        }
+        if req.contains("groupKey") {
+            return (
+                200,
+                ndjson(&[json!({"groupKey": "EC2", "billedCost": "12.5", "effectiveCost": null})]),
+            );
+        }
+        if req.contains("CloudCostV1") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "day": "2026-05-01",
+                    "billedCost": 3,
+                    "tags": {"team": "core"},
+                    "cloudAccountId": ACCOUNT
+                })]),
+            );
+        }
+        (200, ndjson(&[json!({"count": "4"})]))
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+
+    // A count sent no body counts every row.
+    let (status, body) = send_json(&router, Method::POST, "/logs/count", &hdrs, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body)?, json!({"count": 4}));
+
+    // An entry that names no resource type names no record.
+    for id in [NO_TYPE, BLANK_TYPE] {
+        let (status, body) = send_json(
+            &router,
+            Method::GET,
+            &format!("/audit-log/{id}/related-record-names"),
+            &hdrs,
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"records": {}})
+        );
+    }
+
+    // Figures ClickHouse sends as text are read as numbers, and none as 0.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &hdrs,
+        Some(json!({"cloudAccountIds": null})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let breakdown: Value = serde_json::from_str(&body)?;
+    assert_eq!(
+        breakdown["items"],
+        json!([{"key": "EC2", "billedCost": 12.5, "effectiveCost": 0.0}])
+    );
+    assert_eq!(breakdown["totalBilledCost"], json!(12.5));
+
+    // The export, of the accounts asked for, with each row's tags.
+    let (status, headers, csv) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/cloud-cost/export",
+        &hdrs,
+        Some(json!({"period": "this-month", "cloudAccountIds": [ACCOUNT]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert_eq!(
+        headers.get("x-focus-version").and_then(|v| v.to_str().ok()),
+        Some("1.2")
+    );
+    assert!(csv.contains("\"{\"\"team\"\":\"\"core\"\"}\""), "{csv}");
+    assert!(mock.last_request().is_some_and(|r| r.contains(ACCOUNT)));
+
+    // cloudAccountIds must be a list of IDs.
+    for (path, ids, message) in [
+        (
+            "/cloud-cost/export",
+            json!("all"),
+            "Send cloudAccountIds as a list of IDs.",
+        ),
+        (
+            "/cloud-cost/breakdown",
+            json!({"id": ACCOUNT}),
+            "Send cloudAccountIds as a list of IDs.",
+        ),
+        (
+            "/cloud-cost/export",
+            json!([123]),
+            "Send each of cloudAccountIds as an ID.",
+        ),
+    ] {
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &hdrs,
+            Some(json!({"cloudAccountIds": ids})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(serde_json::from_str::<Value>(&body)?["message"], message);
+    }
+
+    // CSV columns named by nobody are the rows' keys, a row that is no object
+    // giving empty cells.
+    let csv = rows_to_csv(
+        &[],
+        &[json!({"b": 2, "a": "x"}), json!(5), json!({"c": true})],
+    );
+    assert_eq!(csv, "a,b,c\nx,2,\n,,\n,,true\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_aggregate_is_answered_from_the_cache_only_for_the_same_question(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({"time": "2026-05-01 10:00:00", "severityNumber": 3})]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let aggregate = |body_filter: &str, start: &str| {
+        json!({
+            "aggregateBy": {
+                "query": {"body": body_filter},
+                "startTimestamp": {"_type": "DateTime", "value": start},
+                "endTimestamp": {"_type": "DateTime", "value": "2026-05-01T11:00:00Z"},
+                "aggregationType": "Count",
+                "aggregateColumnName": "severityNumber",
+                "aggregationTimestampColumnName": "time"
+            }
+        })
+    };
+
+    let first = aggregate("2026-05-01T10:12:31Z", "2026-05-01T10:00:01Z");
+    let (status, body) =
+        send_json(&router, Method::POST, "/logs/aggregate", &hdrs, Some(first)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(mock.request_count(), 1);
+
+    // A window a few seconds later, in the same bucket, asks the same question.
+    let jittered = aggregate("2026-05-01T10:12:31Z", "2026-05-01T10:00:07Z");
+    let (status, cached) = send_json(
+        &router,
+        Method::POST,
+        "/logs/aggregate",
+        &hdrs,
+        Some(jittered),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cached, body);
+    assert_eq!(mock.request_count(), 1);
+
+    // A filter on another text, though it reads as a time in the same bucket,
+    // is another question: ClickHouse answers it.
+    let other_text = aggregate("2026-05-01T10:12:44Z", "2026-05-01T10:00:01Z");
+    let (status, _) = send_json(
+        &router,
+        Method::POST,
+        "/logs/aggregate",
+        &hdrs,
+        Some(other_text),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mock.request_count(), 2);
     Ok(())
 }
 

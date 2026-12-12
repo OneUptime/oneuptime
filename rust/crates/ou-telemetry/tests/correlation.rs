@@ -603,3 +603,122 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
 
     Ok(())
 }
+
+#[test]
+fn resolvers_keep_resolving_once_their_memo_is_full() {
+    // Node's MESSAGING_ENTITY_KEY_MAX_MEMO_ENTRIES and its database and
+    // OpenStack counterparts: past 10,000 entries a row is resolved
+    // without being memoized, to the same key.
+    let mut db = DatabaseCallEntityKeys::new("proj-1");
+    let mut mq = MessagingEntityKeys::new("proj-1");
+    let mut os = OpenStackTraceEntityKeys::new("proj-1");
+    for i in 0..10_001 {
+        let host = format!("db-{i}.example.com");
+        let db_attrs = attrs(&[("db.system", "postgresql"), ("server.address", &host)]);
+        assert_eq!(
+            db.resolve_key(&db_attrs),
+            Some(key_for_database_endpoint("proj-1", &host, Some(5432), None))
+        );
+        let topic = format!("orders-{i}");
+        let mq_attrs = attrs(&[
+            ("messaging.system", "kafka"),
+            ("messaging.destination.name", &topic),
+        ]);
+        assert_eq!(
+            mq.resolve_key(None, &mq_attrs),
+            Some(key_for_message_queue("proj-1", "kafka", &topic, None))
+        );
+        let id = format!("vm-{i}");
+        let mut span = blank_span(
+            "SPAN_KIND_CLIENT",
+            attrs(&[
+                ("openstack.cloud.name", "east"),
+                ("openstack.instance.id", &id),
+            ]),
+        );
+        assert_eq!(os.append_to_span(&mut span), 1);
+        assert_eq!(
+            span.entity_keys,
+            vec![key_for_openstack_resource(
+                "proj-1", "east", "instance", &id
+            )]
+        );
+    }
+    // A database call naming no server address has no endpoint (Node: null).
+    assert_eq!(db.resolve_key(&attrs(&[("db.system", "postgresql")])), None);
+}
+
+#[test]
+fn messaging_systems_take_nodes_canonical_names() {
+    // MessagingSystem.ts normalizeMessagingSystem: an alias maps to its
+    // descriptor's system - "aws.sns" with a dot, "aws_sqs" with an
+    // underscore - and a name no descriptor knows is kept as it came.
+    let mut mq = MessagingEntityKeys::new("proj-1");
+    for (raw, system) in [
+        ("sns", "aws.sns"),
+        ("AWS_SNS", "aws.sns"),
+        ("amazonsns", "aws.sns"),
+        ("amazonsqs", "aws_sqs"),
+        ("aws.sqs", "aws_sqs"),
+        ("google_pubsub", "gcp_pubsub"),
+        ("azure.servicebus", "servicebus"),
+        ("azure.eventhubs", "eventhubs"),
+        ("microsoft.eventgrid", "eventgrid"),
+        ("artemis", "activemq"),
+        ("apache_pulsar", "pulsar"),
+        ("jetstream", "nats"),
+        ("amqp", "amqp"),
+        ("ibmmq", "ibmmq"),
+    ] {
+        let key = mq.resolve_key(
+            None,
+            &attrs(&[
+                ("messaging.system", raw),
+                ("messaging.destination.name", "orders"),
+            ]),
+        );
+        assert_eq!(
+            key,
+            Some(key_for_message_queue("proj-1", system, "orders", None)),
+            "{raw}"
+        );
+    }
+}
+
+/*
+ * resolve_cloud_monitored_resource is not Node's CloudMonitoredResource.ts
+ * (which reads `azuremonitor.resource_id`, `Namespace` and `Dimensions.*`):
+ * these pin the Rust resolver's own reading until it is ported.
+ */
+#[test]
+fn rust_cloud_resolver_reads_bare_arm_ids_regions_and_scrubbed_dimensions() -> TestResult {
+    let res = resolve_cloud_monitored_resource(
+        "cpu",
+        &attrs(&[
+            (
+                "azure.resource_id",
+                "/subscriptions/sub-1/resourceGroups/rg-1",
+            ),
+            ("resource.cloud.region", "westeurope"),
+        ]),
+    )
+    .ok_or("no resource for an ARM id")?;
+    assert_eq!(res.resource_type, "azure.resource");
+    assert_eq!(res.region.as_deref(), Some("westeurope"));
+    assert_eq!(res.account_id.as_deref(), Some("sub-1"));
+
+    // A scrubbed or loopback candidate dimension names no resource.
+    for value in ["[REDACTED]", "localhost"] {
+        assert_eq!(
+            resolve_cloud_monitored_resource(
+                "cpu",
+                &attrs(&[
+                    ("aws.cloudwatch.namespace", "AWS/EC2"),
+                    ("InstanceId", value)
+                ]),
+            ),
+            None
+        );
+    }
+    Ok(())
+}

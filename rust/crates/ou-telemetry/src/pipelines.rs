@@ -25,12 +25,20 @@ use thiserror::Error;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Reserved OneUptime internal metric prefixes that `RenameMetric` rules MUST NOT target.
+/// Prefixes of OneUptime's own metric names: a metric that `RenameMetric`
+/// rules rename into one is dropped, as Node's `OtelMetricsIngestService`
+/// drops it (session replay budget, product analytics, Kubernetes cost,
+/// VMware swap rate, telemetry ingestion budget and telemetry usage).
 pub const RESERVED_METRIC_PREFIXES: &[&str] = &[
-    "oneuptime.rum.session.replay.",
+    SESSION_REPLAY_METRIC_PREFIX,
     "oneuptime.rum.product.",
     "oneuptime.kubernetes.cost.",
+    "oneuptime.vmware.",
+    "oneuptime.telemetry.budget.",
+    "oneuptime.telemetry.usage.",
 ];
+
+const SESSION_REPLAY_METRIC_PREFIX: &str = "oneuptime.rum.session.replay.";
 
 /// Default redaction replacement string.
 pub const SCRUB_REDACTED_TEXT: &str = "[REDACTED]";
@@ -58,7 +66,10 @@ pub struct ScrubRulesUnreadableError {
 // 1. Linear-Time Filter Query Compiler & Evaluator
 // ============================================================================
 
-/// Compiled boolean filter AST (`=`, `!=`, `LIKE`, `IN`, `AND`, `OR`, `NOT`, `()`).
+/// Compiled boolean filter AST: a query as Node's `TelemetryFilterQuery`
+/// tokenizes and parses it and `LogFilterEvaluator` compiles it (`=`, `!=`,
+/// `LIKE`, `IN`, `AND`, `OR`, `NOT`, `()`). A query Node cannot parse - one
+/// using any other operator, say - never matches.
 #[derive(Debug)]
 pub enum CompiledFilter {
     /// Always matches (used for pipeline with empty filter query).
@@ -91,136 +102,142 @@ pub enum FilterOp {
     Eq(String),
     /// Inequality (`!=`).
     Ne(String),
-    /// Numeric greater-than (`>`).
-    Gt(f64),
-    /// Numeric greater-than-or-equal (`>=`).
-    Gte(f64),
-    /// Numeric less-than (`<`).
-    Lt(f64),
-    /// Numeric less-than-or-equal (`<=`).
-    Lte(f64),
-    /// Case-insensitive substring (`LIKE` without `%` or `_`, or `CONTAINS`).
+    /// `LIKE` whose pattern has no `%`: a substring, compared lowercased (an
+    /// `_` in it is literal).
     LikeSubstring(String),
-    /// Linear-time `regex-automata` wildcard regex (`LIKE` with `%` / `_`).
+    /// `LIKE` whose pattern has a `%`: the whole value must match, `%` any run
+    /// and `_` any one character, neither crossing a line break, case aside.
     LikeRegex(Regex),
-    /// O(1) membership (`IN (...)`).
+    /// Membership (`IN (...)`).
     In(HashSet<String>),
-    /// O(1) negated membership (`NOT IN (...)`).
-    NotIn(HashSet<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterOperator {
+    Eq,
+    Ne,
+    Like,
+    In,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
-    Ident(String),
-    Str(String),
-    Eq,
-    Ne,
-    Gt,
-    Gte,
-    Lt,
-    Lte,
-    LParen,
-    RParen,
-    Comma,
+    Field(String),
+    Operator(FilterOperator),
+    Value(String),
     And,
     Or,
     Not,
-    Like,
-    Contains,
-    In,
+    LParen,
+    RParen,
 }
 
-fn tokenize_filter(query: &str) -> Vec<Tok> {
+/// JavaScript's `\s`: its white space and line terminators.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// JavaScript's `\w`, whose edges `\b` matches.
+fn is_js_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The keyword Node's `/^(AND|OR|NOT|LIKE|IN|!=)\b/i` finds at the start of
+/// `rest`, with its length. (Its `!=` gives the same token as the plain `!=`
+/// check after it, so it is left to that.)
+fn keyword_at(rest: &[char]) -> Option<(Tok, usize)> {
+    [
+        ("AND", Tok::And),
+        ("OR", Tok::Or),
+        ("NOT", Tok::Not),
+        ("LIKE", Tok::Operator(FilterOperator::Like)),
+        ("IN", Tok::Operator(FilterOperator::In)),
+    ]
+    .into_iter()
+    .find(|(word, _)| {
+        rest.len() >= word.len()
+            && rest
+                .iter()
+                .zip(word.chars())
+                .all(|(c, w)| c.eq_ignore_ascii_case(&w))
+            && !rest.get(word.len()).copied().is_some_and(is_js_word)
+    })
+    .map(|(word, tok)| (tok, word.len()))
+}
+
+/// Tokens of `query` as Node's `tokenizeTelemetryFilterQuery` makes them: a
+/// word right after an operator is a value and any other word a field; a
+/// comma is part of a word. `None` for a `!` not followed by `=`, on which
+/// Node's loop stops advancing and never returns; here the query is then
+/// unparsable.
+fn tokenize_filter(query: &str) -> Option<Vec<Tok>> {
+    let chars: Vec<char> = query.chars().collect();
     let mut toks = Vec::new();
-    let bytes = query.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
+    while let Some(&c) = chars.get(i) {
+        if is_js_space(c) {
             i += 1;
-            continue;
-        }
-        match b {
-            b'(' => {
-                toks.push(Tok::LParen);
-                i += 1;
-            }
-            b')' => {
-                toks.push(Tok::RParen);
-                i += 1;
-            }
-            b',' => {
-                toks.push(Tok::Comma);
-                i += 1;
-            }
-            b'=' => {
-                toks.push(Tok::Eq);
-                i += 1;
-            }
-            b'!' if bytes.get(i + 1) == Some(&b'=') => {
-                toks.push(Tok::Ne);
-                i += 2;
-            }
-            b'>' if bytes.get(i + 1) == Some(&b'=') => {
-                toks.push(Tok::Gte);
-                i += 2;
-            }
-            b'>' => {
-                toks.push(Tok::Gt);
-                i += 1;
-            }
-            b'<' if bytes.get(i + 1) == Some(&b'=') => {
-                toks.push(Tok::Lte);
-                i += 2;
-            }
-            b'<' => {
-                toks.push(Tok::Lt);
-                i += 1;
-            }
-            b'\'' | b'"' => {
-                let quote = b;
-                i += 1;
-                let mut val = String::new();
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        val.push(bytes[i + 1] as char);
-                        i += 2;
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        let ch_start = i;
-                        i += 1;
-                        while i < bytes.len() && !query.is_char_boundary(i) {
-                            i += 1;
-                        }
-                        val.push_str(&query[ch_start..i]);
-                    }
-                }
-                toks.push(Tok::Str(val));
-            }
-            _ => {
-                let start = i;
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b'(' | b')' | b',' | b'=' | b'!' | b'>' | b'<')
-                {
+        } else if c == '(' {
+            toks.push(Tok::LParen);
+            i += 1;
+        } else if c == ')' {
+            toks.push(Tok::RParen);
+            i += 1;
+        } else if let Some((tok, len)) = keyword_at(&chars[i..]) {
+            toks.push(tok);
+            i += len;
+        } else if c == '!' && chars.get(i + 1) == Some(&'=') {
+            toks.push(Tok::Operator(FilterOperator::Ne));
+            i += 2;
+        } else if c == '=' {
+            toks.push(Tok::Operator(FilterOperator::Eq));
+            i += 1;
+        } else if c == '\'' || c == '"' {
+            i += 1;
+            let mut val = String::new();
+            while let Some(&ch) = chars.get(i).filter(|&&ch| ch != c) {
+                // A backslash takes the next character as it is, unless the
+                // backslash ends the query.
+                if ch == '\\' && i + 1 < chars.len() {
                     i += 1;
+                    val.push(chars[i]);
+                } else {
+                    val.push(ch);
                 }
-                let word = &query[start..i];
-                match word.to_ascii_uppercase().as_str() {
-                    "AND" => toks.push(Tok::And),
-                    "OR" => toks.push(Tok::Or),
-                    "NOT" => toks.push(Tok::Not),
-                    "LIKE" => toks.push(Tok::Like),
-                    "CONTAINS" => toks.push(Tok::Contains),
-                    "IN" => toks.push(Tok::In),
-                    _ => toks.push(Tok::Ident(word.to_string())),
-                }
+                i += 1;
             }
+            i += 1;
+            toks.push(Tok::Value(val));
+        } else {
+            let start = i;
+            while chars
+                .get(i)
+                .is_some_and(|&ch| !is_js_space(ch) && !matches!(ch, '(' | ')' | '=' | '!'))
+            {
+                i += 1;
+            }
+            if i == start {
+                return None;
+            }
+            let word: String = chars[start..i].iter().collect();
+            toks.push(if matches!(toks.last(), Some(Tok::Operator(_))) {
+                Tok::Value(word)
+            } else {
+                Tok::Field(word)
+            });
         }
     }
-    toks
+    Some(toks)
 }
 
 struct FilterParser {
@@ -229,24 +246,14 @@ struct FilterParser {
 }
 
 impl FilterParser {
-    fn peek(&self) -> Option<&Tok> {
-        self.toks.get(self.pos)
-    }
-
-    fn bump(&mut self) -> Option<Tok> {
-        if self.pos < self.toks.len() {
-            let t = self.toks[self.pos].clone();
-            self.pos += 1;
-            Some(t)
-        } else {
-            None
-        }
+    fn next_is(&self, tok: &Tok) -> bool {
+        self.toks.get(self.pos) == Some(tok)
     }
 
     fn parse_or(&mut self) -> Option<CompiledFilter> {
         let mut left = self.parse_and()?;
-        while self.peek() == Some(&Tok::Or) {
-            self.bump();
+        while self.next_is(&Tok::Or) {
+            self.pos += 1;
             let right = self.parse_and()?;
             left = CompiledFilter::Or(Box::new(left), Box::new(right));
         }
@@ -255,8 +262,8 @@ impl FilterParser {
 
     fn parse_and(&mut self) -> Option<CompiledFilter> {
         let mut left = self.parse_not()?;
-        while self.peek() == Some(&Tok::And) {
-            self.bump();
+        while self.next_is(&Tok::And) {
+            self.pos += 1;
             let right = self.parse_not()?;
             left = CompiledFilter::And(Box::new(left), Box::new(right));
         }
@@ -264,92 +271,94 @@ impl FilterParser {
     }
 
     fn parse_not(&mut self) -> Option<CompiledFilter> {
-        if self.peek() == Some(&Tok::Not) {
-            self.bump();
+        if self.next_is(&Tok::Not) {
+            self.pos += 1;
             let inner = self.parse_not()?;
             return Some(CompiledFilter::Not(Box::new(inner)));
         }
         self.parse_primary()
     }
 
+    /// A parenthesized expression (its `)` optional) or `field operator
+    /// value`; `None` where Node's parser throws.
     fn parse_primary(&mut self) -> Option<CompiledFilter> {
-        if self.peek() == Some(&Tok::LParen) {
-            self.bump();
+        if self.next_is(&Tok::LParen) {
+            self.pos += 1;
             let inner = self.parse_or()?;
-            if self.peek() == Some(&Tok::RParen) {
-                self.bump();
+            if self.next_is(&Tok::RParen) {
+                self.pos += 1;
             }
             return Some(inner);
         }
-        let field = match self.bump()? {
-            Tok::Ident(s) | Tok::Str(s) => s,
-            _ => return None,
+        let (Some(Tok::Field(field)), Some(Tok::Operator(operator))) =
+            (self.toks.get(self.pos), self.toks.get(self.pos + 1))
+        else {
+            return None;
         };
-        let op = match self.bump()? {
-            Tok::Eq => FilterOp::Eq(self.read_value()?),
-            Tok::Ne => FilterOp::Ne(self.read_value()?),
-            Tok::Gt => FilterOp::Gt(self.read_value()?.parse::<f64>().ok()?),
-            Tok::Gte => FilterOp::Gte(self.read_value()?.parse::<f64>().ok()?),
-            Tok::Lt => FilterOp::Lt(self.read_value()?.parse::<f64>().ok()?),
-            Tok::Lte => FilterOp::Lte(self.read_value()?.parse::<f64>().ok()?),
-            Tok::Contains => FilterOp::LikeSubstring(self.read_value()?.to_ascii_lowercase()),
-            Tok::Like => {
-                let raw = self.read_value()?;
-                if !raw.contains('%') && !raw.contains('_') {
-                    FilterOp::LikeSubstring(raw.to_ascii_lowercase())
-                } else {
-                    let mut pat = String::from("(?is)^");
-                    for ch in raw.chars() {
-                        match ch {
-                            '%' => pat.push_str(".*"),
-                            '_' => pat.push('.'),
-                            c => push_regex_escaped(&mut pat, c),
-                        }
-                    }
-                    pat.push('$');
-                    let re = Regex::new(&pat).ok()?;
-                    FilterOp::LikeRegex(re)
-                }
-            }
-            Tok::Not if self.peek() == Some(&Tok::In) => {
-                self.bump();
-                FilterOp::NotIn(self.read_in_set())
-            }
-            Tok::In => FilterOp::In(self.read_in_set()),
-            _ => return None,
+        let (field, operator) = (field.clone(), *operator);
+        self.pos += 2;
+        let op = match operator {
+            FilterOperator::In => FilterOp::In(self.parse_in_values()),
+            FilterOperator::Eq => FilterOp::Eq(self.take_value()?),
+            FilterOperator::Ne => FilterOp::Ne(self.take_value()?),
+            FilterOperator::Like => like_op(self.take_value()?)?,
         };
         Some(CompiledFilter::Comparison(FilterComparison { field, op }))
     }
 
-    fn read_in_set(&mut self) -> HashSet<String> {
-        if self.peek() == Some(&Tok::LParen) {
-            self.bump();
-        }
-        let mut set = HashSet::new();
-        while let Some(t) = self.peek() {
-            if t == &Tok::RParen {
-                self.bump();
-                break;
-            }
-            if t == &Tok::Comma {
-                self.bump();
-                continue;
-            }
-            if let Some(v) = self.read_value() {
-                set.insert(v);
-            } else {
-                break;
-            }
-        }
-        set
+    fn take_value(&mut self) -> Option<String> {
+        let Some(Tok::Value(value)) = self.toks.get(self.pos) else {
+            return None;
+        };
+        self.pos += 1;
+        Some(value.clone())
     }
 
-    fn read_value(&mut self) -> Option<String> {
-        match self.bump()? {
-            Tok::Str(s) | Tok::Ident(s) => Some(s),
-            _ => None,
+    /// Node's `parseInValues`: an optional `(`, then every value token up to
+    /// the next `)`, passing over any other token - a word holding a comma,
+    /// or the `AND` of a list left unclosed.
+    fn parse_in_values(&mut self) -> HashSet<String> {
+        if self.next_is(&Tok::LParen) {
+            self.pos += 1;
+        }
+        let mut values = HashSet::new();
+        while let Some(tok) = self.toks.get(self.pos) {
+            self.pos += 1;
+            match tok {
+                Tok::RParen => break,
+                Tok::Value(value) => {
+                    values.insert(value.clone());
+                }
+                _ => {}
+            }
+        }
+        values
+    }
+}
+
+/// JavaScript's `.` without the `s` flag: any character but a line break.
+const JS_DOT: &str = r"[^\n\r\x{2028}\x{2029}]";
+
+/// Node's `compileExpr` for `LIKE`: a pattern without `%` is a lowercased
+/// substring; one with `%` an anchored, case-insensitive pattern in which `%`
+/// is any run and `_` any one character (one UTF-16 unit in Node).
+fn like_op(raw: String) -> Option<FilterOp> {
+    if !raw.contains('%') {
+        return Some(FilterOp::LikeSubstring(raw.to_lowercase()));
+    }
+    let mut pat = String::from("(?i)^");
+    for ch in raw.chars() {
+        match ch {
+            '%' => {
+                pat.push_str(JS_DOT);
+                pat.push('*');
+            }
+            '_' => pat.push_str(JS_DOT),
+            c => push_regex_escaped(&mut pat, c),
         }
     }
+    pat.push('$');
+    Regex::new(&pat).ok().map(FilterOp::LikeRegex)
 }
 
 fn push_regex_escaped(out: &mut String, ch: char) {
@@ -362,18 +371,20 @@ fn push_regex_escaped(out: &mut String, ch: char) {
     out.push(ch);
 }
 
-/// Compiles a OneUptime telemetry filter query.
-/// Set `empty_query_matches = false` for drop filters (so an empty filter NEVER drops everything!).
+/// Compiles a OneUptime telemetry filter query as Node's `compileFilter`
+/// does. Set `empty_query_matches = false` for drop filters (so an empty
+/// filter NEVER drops everything!).
 pub fn compile_filter(query: &str, empty_query_matches: bool) -> CompiledFilter {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
+    let Some(toks) = tokenize_filter(query) else {
+        return CompiledFilter::AlwaysFalse;
+    };
+    if toks.is_empty() {
         return if empty_query_matches {
             CompiledFilter::AlwaysTrue
         } else {
             CompiledFilter::AlwaysFalse
         };
     }
-    let toks = tokenize_filter(trimmed);
     let mut parser = FilterParser { toks, pos: 0 };
     parser.parse_or().unwrap_or(CompiledFilter::AlwaysFalse)
 }
@@ -443,14 +454,9 @@ pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> b
             match &cmp.op {
                 FilterOp::Eq(target) => &val == target,
                 FilterOp::Ne(target) => &val != target,
-                FilterOp::Gt(n) => val.trim().parse::<f64>().is_ok_and(|v| v > *n),
-                FilterOp::Gte(n) => val.trim().parse::<f64>().is_ok_and(|v| v >= *n),
-                FilterOp::Lt(n) => val.trim().parse::<f64>().is_ok_and(|v| v < *n),
-                FilterOp::Lte(n) => val.trim().parse::<f64>().is_ok_and(|v| v <= *n),
-                FilterOp::LikeSubstring(sub) => val.to_ascii_lowercase().contains(sub.as_str()),
+                FilterOp::LikeSubstring(sub) => val.to_lowercase().contains(sub.as_str()),
                 FilterOp::LikeRegex(re) => re.is_match(&val),
                 FilterOp::In(set) => set.contains(&val),
-                FilterOp::NotIn(set) => !set.contains(&val),
             }
         }
     }
@@ -582,6 +588,14 @@ impl LogDropFilterService {
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
     ) -> bool {
+        Self::should_drop_log_with(log, filters, &mut random_unit_fn)
+    }
+
+    fn should_drop_log_with(
+        log: &LogItemV3,
+        filters: &[CompiledDropFilter],
+        random_unit_fn: &mut dyn FnMut() -> f64,
+    ) -> bool {
         for f in filters {
             if !evaluate_filter(log, &f.compiled) {
                 continue;
@@ -630,6 +644,14 @@ impl TraceDropFilterService {
         span: &SpanItemV3,
         filters: &[CompiledDropFilter],
         mut random_unit_fn: F,
+    ) -> bool {
+        Self::should_drop_span_with(span, filters, &mut random_unit_fn)
+    }
+
+    fn should_drop_span_with(
+        span: &SpanItemV3,
+        filters: &[CompiledDropFilter],
+        random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> bool {
         for f in filters {
             if !evaluate_filter(span, &f.compiled) {
@@ -891,18 +913,17 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             .filter(|k| !k.is_empty())
             .collect();
 
-        if rule.pattern_type == ScrubPatternType::NamedKeys {
-            if !key_set.is_empty() {
-                out.push(CompiledScrubRule {
-                    rule,
-                    regex: None,
-                    key_set,
-                });
-            }
-            continue;
-        }
-
         let regex = match rule.pattern_type {
+            ScrubPatternType::NamedKeys => {
+                if !key_set.is_empty() {
+                    out.push(CompiledScrubRule {
+                        rule,
+                        regex: None,
+                        key_set,
+                    });
+                }
+                continue;
+            }
             ScrubPatternType::Email => builtins.email.clone(),
             ScrubPatternType::CreditCard => builtins.credit_card.clone(),
             ScrubPatternType::Ssn => builtins.ssn.clone(),
@@ -911,16 +932,19 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             ScrubPatternType::PostalCode => builtins.postal_code.clone(),
             ScrubPatternType::Coordinates => builtins.coordinates.clone(),
             ScrubPatternType::SensitiveKeys => builtins.sensitive_keys.clone(),
-            ScrubPatternType::NamedKeys => None,
             ScrubPatternType::Custom => {
-                let pat = rule.custom_regex.as_deref().unwrap_or("").trim();
+                // Compiled as stored, as Node's compileScrubRuleCustomRegex
+                // compiles it: only an empty pattern is none.
+                let pat = rule.custom_regex.as_deref().unwrap_or("");
                 if pat.is_empty() {
                     continue;
                 }
-                match Regex::new(pat) {
-                    Ok(re) if !re.is_match("") => Some(re),
-                    _ => continue,
-                }
+                // One that matches empty text still scrubs: the API refuses
+                // to save it, but ingest scrubs with one saved before.
+                let Ok(re) = Regex::new(pat) else {
+                    continue;
+                };
+                Some(re)
             }
         };
 
@@ -950,34 +974,37 @@ pub fn canonicalize_ip(raw: &str) -> String {
     trimmed.to_ascii_lowercase()
 }
 
+/// HMAC-SHA256 of `data` under `key`. HMAC takes a key of any length, so the
+/// zero fallback is never taken.
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    HmacSha256::new_from_slice(key)
+        .map(|mut mac| {
+            mac.update(data);
+            mac.finalize().into_bytes().into()
+        })
+        .unwrap_or([0u8; 32])
+}
+
 /// Computes project-keyed HMAC scrub hash token (`[HASHED:<16-lower-hex>]`, never all digits).
 pub fn scrub_hash_token(secret: &str, project_id: &str, value: &str) -> String {
     let pid = project_id.trim().to_lowercase();
     if pid.is_empty() {
         return SCRUB_REDACTED_TEXT.to_string();
     }
-    let Ok(mut key_mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
-        return SCRUB_REDACTED_TEXT.to_string();
-    };
-    key_mac.update(format!("{SCRUB_HASH_DERIVATION_LABEL}:{pid}").as_bytes());
-    let project_key = key_mac.finalize().into_bytes();
+    let project_key = hmac_sha256(
+        secret.as_bytes(),
+        format!("{SCRUB_HASH_DERIVATION_LABEL}:{pid}").as_bytes(),
+    );
+    let digest_hex = hex::encode(hmac_sha256(&project_key, value.as_bytes()));
 
-    let Ok(mut val_mac) = HmacSha256::new_from_slice(&project_key) else {
-        return SCRUB_REDACTED_TEXT.to_string();
-    };
-    val_mac.update(value.as_bytes());
-    let digest_hex = hex::encode(val_mac.finalize().into_bytes());
-
-    // Select first 16-hex chunk that contains at least one hex letter (a-f) so it never looks like a 16-digit card.
-    let mut chosen = None;
-    for chunk_start in (0..=digest_hex.len().saturating_sub(16)).step_by(16) {
-        let slice = &digest_hex[chunk_start..chunk_start + 16];
-        if !slice.bytes().all(|b| b.is_ascii_digit()) {
-            chosen = Some(slice.to_string());
-            break;
-        }
-    }
-    let hex_part = chosen.unwrap_or_else(|| format!("f{}", &digest_hex[1..16]));
+    // The first 16-hex chunk holding a hex letter (a-f), so the token never
+    // reads as a 16-digit card number; Node's fallback for a digest of
+    // digits alone (never seen: a chance in ten trillion) is kept.
+    let all_digits_fallback = format!("f{}", &digest_hex[1..16]);
+    let hex_part = (0..digest_hex.len() / 16)
+        .map(|chunk| &digest_hex[chunk * 16..chunk * 16 + 16])
+        .find(|chunk| !chunk.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(all_digits_fallback, str::to_string);
     format!("[HASHED:{hex_part}]")
 }
 
@@ -1068,6 +1095,31 @@ fn apply_scrub_action(
     }
 }
 
+/// Every match of `re` in `input` as a global JavaScript pattern finds them
+/// (`String.prototype.replace`, Node's `LinearRegExp`): left to right, none
+/// overlapping, an empty match kept even right after another match, and
+/// the next search after an empty match one character on. (Node moves one
+/// UTF-16 unit on, which can put a match between a surrogate pair's halves;
+/// text here holds whole characters only.)
+fn js_global_matches<'a>(
+    re: &'a Regex,
+    input: &'a str,
+) -> impl Iterator<Item = regex_automata::Match> + 'a {
+    let mut from = Some(0usize);
+    std::iter::from_fn(move || {
+        let m = re.search(&regex_automata::Input::new(input).range(from?..))?;
+        from = if m.is_empty() {
+            input[m.end()..]
+                .chars()
+                .next()
+                .map(|c| m.end() + c.len_utf8())
+        } else {
+            Some(m.end())
+        };
+        Some(m)
+    })
+}
+
 fn scrub_string_with_rule(
     input: &str,
     compiled: &CompiledScrubRule,
@@ -1076,16 +1128,14 @@ fn scrub_string_with_rule(
     now_str: &str,
     sidecars: &mut ScrubSidecars,
 ) -> (String, u64) {
-    let Some(re) = &compiled.regex else {
-        return (input.to_string(), 0);
-    };
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
     let mut count = 0u64;
-    for m in re.find_iter(input) {
-        if m.end() <= m.start() {
-            continue;
-        }
+    for m in compiled
+        .regex
+        .iter()
+        .flat_map(|re| js_global_matches(re, input))
+    {
         out.push_str(&input[last..m.start()]);
         let rep = apply_scrub_action(
             &input[m.start()..m.end()],
@@ -1127,10 +1177,9 @@ fn truncate_hour_str(dt: DateTime<Utc>) -> String {
     format_ch_datetime(floored)
 }
 
+/// Adds `delta` (callers pass only counts above zero) to `rule_id`'s count.
 fn record_value_count(counts: &mut HashMap<String, u64>, rule_id: &str, delta: u64) {
-    if delta > 0 {
-        *counts.entry(rule_id.to_string()).or_insert(0) += delta;
-    }
+    *counts.entry(rule_id.to_string()).or_insert(0) += delta;
 }
 
 fn flush_value_counts(
@@ -2210,12 +2259,20 @@ pub struct MetricPipelineRule {
     pub sort_order: i32,
 }
 
-/// Returns `true` if `metric_name` begins with a reserved OneUptime internal prefix.
+/// Returns `true` if `metric_name` begins with a reserved OneUptime prefix,
+/// lowercased and trimmed as JavaScript does - except that Node's
+/// session-replay check does not trim.
 pub fn is_reserved_metric_name(metric_name: &str) -> bool {
-    let lower = metric_name.trim().to_ascii_lowercase();
-    RESERVED_METRIC_PREFIXES
-        .iter()
-        .any(|p| lower.starts_with(p))
+    let lower = metric_name.to_lowercase();
+    let trimmed = lower.trim_matches(is_js_space);
+    RESERVED_METRIC_PREFIXES.iter().any(|prefix| {
+        let name = if *prefix == SESSION_REPLAY_METRIC_PREFIX {
+            lower.as_str()
+        } else {
+            trimmed
+        };
+        name.starts_with(prefix)
+    })
 }
 
 /// Metric pipeline rule engine (service-scoped rules before project-wide rules).
@@ -2224,12 +2281,20 @@ pub struct MetricPipelineRuleService;
 
 impl MetricPipelineRuleService {
     /// Applies all applicable rules to `row`. Returns `Some(row)` if surviving,
-    /// or `None` if dropped (including when a `RenameMetric` attempts to rename into
-    /// a reserved OneUptime prefix).
+    /// or `None` if dropped (including when the rules leave it renamed into a
+    /// reserved OneUptime prefix).
     pub fn apply_rules<F: FnMut() -> f64>(
-        mut row: MetricItemV3,
+        row: MetricItemV3,
         all_rules: &[MetricPipelineRule],
         mut random_unit_fn: F,
+    ) -> Option<MetricItemV3> {
+        Self::apply_rules_with(row, all_rules, &mut random_unit_fn)
+    }
+
+    fn apply_rules_with(
+        mut row: MetricItemV3,
+        all_rules: &[MetricPipelineRule],
+        random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<MetricItemV3> {
         let original_name = row.name.clone();
 
@@ -2247,7 +2312,7 @@ impl MetricPipelineRuleService {
 
         let mut dirty_keys = false;
         for rule in service_rules.into_iter().chain(project_rules) {
-            row = Self::apply_one(row, rule, &mut dirty_keys, &mut random_unit_fn)?;
+            row = Self::apply_one(row, rule, &mut dirty_keys, random_unit_fn)?;
         }
 
         if row.name != original_name && is_reserved_metric_name(&row.name) {
@@ -2260,18 +2325,16 @@ impl MetricPipelineRuleService {
         Some(row)
     }
 
-    fn apply_one<F: FnMut() -> f64>(
+    fn apply_one(
         mut row: MetricItemV3,
         rule: &MetricPipelineRule,
         dirty_keys: &mut bool,
-        random_unit_fn: &mut F,
+        random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<MetricItemV3> {
-        let matched = Self::matches_rule(&row, rule);
-        if rule.rule_type == MetricPipelineRuleType::Filter {
-            return if matched { Some(row) } else { None };
-        }
-        if !matched {
-            return Some(row);
+        if !Self::matches_rule(&row, rule) {
+            // A filter keeps only the rows it matches; any other rule leaves
+            // the rest as they are.
+            return (rule.rule_type != MetricPipelineRuleType::Filter).then_some(row);
         }
 
         match rule.rule_type {
@@ -2287,9 +2350,6 @@ impl MetricPipelineRuleService {
             }
             MetricPipelineRuleType::RenameMetric => {
                 if let Some(to) = rule.rename_to_key.as_deref().filter(|s| !s.is_empty()) {
-                    if is_reserved_metric_name(to) {
-                        return None;
-                    }
                     row.name = to.to_string();
                 }
                 Some(row)
@@ -2317,12 +2377,7 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RemoveAttribute => {
-                if let Some(key) = rule
-                    .add_attribute_key
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| rule.rename_from_key.as_deref().filter(|s| !s.is_empty()))
-                {
+                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
                     if row.attributes.remove(key).is_some() {
                         *dirty_keys = true;
                     }
@@ -2330,12 +2385,7 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RedactAttribute => {
-                if let Some(key) = rule
-                    .add_attribute_key
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| rule.rename_from_key.as_deref().filter(|s| !s.is_empty()))
-                {
+                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
                     if let Some(slot) = row.attributes.get_mut(key) {
                         *slot = rule
                             .redact_replacement
@@ -2421,6 +2471,22 @@ pub struct LlmModelPrice {
     pub cache_write_price_per_million: Option<f64>,
 }
 
+/// JavaScript's `text.trim().toLowerCase()`.
+fn js_lowercase_trim(text: &str) -> String {
+    text.trim_matches(is_js_space).to_lowercase()
+}
+
+/// A string's length as JavaScript counts it, in UTF-16 units.
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn push_unique(cands: &mut Vec<String>, cand: String) {
+    if !cands.contains(&cand) {
+        cands.push(cand);
+    }
+}
+
 const ROUTING_PREFIX_TOKENS: &[&str] = &[
     "us",
     "eu",
@@ -2436,6 +2502,7 @@ const ROUTING_PREFIX_TOKENS: &[&str] = &[
     "mistral",
     "mistralai",
     "cohere",
+    "ai21",
     "deepseek",
     "xai",
     "azure",
@@ -2699,40 +2766,38 @@ pub struct LlmModelPriceService;
 
 impl LlmModelPriceService {
     /// Expands a decorated model ID (`us.anthropic.claude-3-5-sonnet-20241022-v2:0`,
-    /// `models/gemini-2.5-pro`, `anthropic/claude-sonnet-4.5`) into normalized candidates.
+    /// `models/gemini-2.5-pro`, `anthropic/claude-sonnet-4.5`) into normalized
+    /// candidates, as Node's `normalizedCandidates` does - except that a
+    /// dotted Claude ID is dashed here where Node canonicalizes it with
+    /// `ClaudeModelId` (not ported).
     pub fn normalized_candidates(model: &str) -> Vec<String> {
-        let norm = model.trim().to_ascii_lowercase();
+        let norm = js_lowercase_trim(model);
         if norm.is_empty() {
             return Vec::new();
         }
         let mut cands = vec![norm.clone()];
-        if let Some(last_seg) = norm.rsplit('/').next() {
-            if !last_seg.is_empty() && !cands.contains(&last_seg.to_string()) {
-                cands.push(last_seg.to_string());
-            }
+        let last_seg = norm
+            .rsplit_once('/')
+            .map_or(norm.as_str(), |(_, last)| last);
+        if !last_seg.is_empty() {
+            push_unique(&mut cands, last_seg.to_string());
         }
-        let bases = cands.clone();
-        for base in bases {
+        for base in cands.clone() {
             let mut rem = base.as_str();
-            while let Some(dot) = rem.find('.') {
-                let lead = &rem[..dot];
-                if !ROUTING_PREFIX_TOKENS.contains(&lead) {
+            while let Some(dot) = rem.find('.').filter(|&dot| dot > 0) {
+                if !ROUTING_PREFIX_TOKENS.contains(&&rem[..dot]) {
                     break;
                 }
                 rem = &rem[dot + 1..];
-                if !rem.is_empty() && !cands.contains(&rem.to_string()) {
-                    cands.push(rem.to_string());
+                if !rem.is_empty() {
+                    push_unique(&mut cands, rem.to_string());
                 }
             }
         }
         // Normalize dotted Claude 4.x minor version (e.g. `claude-sonnet-4.5` -> `claude-sonnet-4-5`)
-        let snap = cands.clone();
-        for c in snap {
+        for c in cands.clone() {
             if c.starts_with("claude-") && c.contains('.') {
-                let dashed = c.replace('.', "-");
-                if !cands.contains(&dashed) {
-                    cands.push(dashed);
-                }
+                push_unique(&mut cands, c.replace('.', "-"));
             }
         }
         cands
@@ -2778,65 +2843,59 @@ impl LlmModelPriceService {
         true
     }
 
-    /// Finds the best price entry across project custom overrides and the built-in catalog.
-    /// Longest prefix wins; on equal prefix length, project override beats built-in.
+    /// Finds the best price entry across project custom overrides and the
+    /// built-in catalog, as Node's `findPriceForModel`: the longest prefix
+    /// wins (in UTF-16 units); on equal length, a project override beats a
+    /// built-in entry.
     pub fn find_price(model: &str, overrides: &[LlmModelPrice]) -> Option<LlmModelPrice> {
-        let cands = Self::normalized_candidates(model);
-        let mut best: Option<(LlmModelPrice, bool)> = None;
-
-        for cand in &cands {
-            for ov in overrides {
-                let prefix = ov.model_prefix.trim().to_ascii_lowercase();
-                if prefix.is_empty()
-                    || !ov.input_price_per_million.is_finite()
-                    || ov.input_price_per_million < 0.0
-                    || !ov.output_price_per_million.is_finite()
-                    || ov.output_price_per_million < 0.0
+        let overrides = Self::sanitize_overrides(overrides);
+        let mut best: Option<(&LlmModelPrice, bool)> = None;
+        for cand in Self::normalized_candidates(model) {
+            for entry in &overrides {
+                if cand.starts_with(&entry.model_prefix)
+                    && best.is_none_or(|(b, is_override)| {
+                        let (len, best_len) =
+                            (utf16_len(&entry.model_prefix), utf16_len(&b.model_prefix));
+                        len > best_len || (len == best_len && !is_override)
+                    })
                 {
-                    continue;
-                }
-                if cand.starts_with(&prefix) {
-                    let take = match &best {
-                        None => true,
-                        Some((b, is_ov)) => {
-                            prefix.len() > b.model_prefix.len()
-                                || (prefix.len() == b.model_prefix.len() && !is_ov)
-                        }
-                    };
-                    if take {
-                        best = Some((
-                            LlmModelPrice {
-                                model_prefix: prefix,
-                                input_price_per_million: ov.input_price_per_million,
-                                output_price_per_million: ov.output_price_per_million,
-                                cache_read_price_per_million: ov
-                                    .cache_read_price_per_million
-                                    .filter(|v| v.is_finite() && *v >= 0.0),
-                                cache_write_price_per_million: ov
-                                    .cache_write_price_per_million
-                                    .filter(|v| v.is_finite() && *v >= 0.0),
-                            },
-                            true,
-                        ));
-                    }
+                    best = Some((entry, true));
                 }
             }
-
             for entry in builtin_llm_pricing_catalog() {
-                if !Self::builtin_prefix_matches(&entry.model_prefix, cand) {
-                    continue;
-                }
-                let take = match &best {
-                    None => true,
-                    Some((b, _)) => entry.model_prefix.len() > b.model_prefix.len(),
-                };
-                if take {
-                    best = Some((entry.clone(), false));
+                if Self::builtin_prefix_matches(&entry.model_prefix, &cand)
+                    && best.is_none_or(|(b, _)| {
+                        utf16_len(&entry.model_prefix) > utf16_len(&b.model_prefix)
+                    })
+                {
+                    best = Some((entry, false));
                 }
             }
         }
+        best.map(|(price, _)| price.clone())
+    }
 
-        best.map(|(p, _)| p)
+    /// Node's `sanitizeOverrides`: an override keeps its prefix, trimmed and
+    /// lowercased, and its input and output prices if both are finite and
+    /// not negative - and nothing else, so its cached tokens are priced as
+    /// input.
+    fn sanitize_overrides(overrides: &[LlmModelPrice]) -> Vec<LlmModelPrice> {
+        let usable = |price: f64| price.is_finite() && price >= 0.0;
+        overrides
+            .iter()
+            .map(|ov| LlmModelPrice {
+                model_prefix: js_lowercase_trim(&ov.model_prefix),
+                input_price_per_million: ov.input_price_per_million,
+                output_price_per_million: ov.output_price_per_million,
+                cache_read_price_per_million: None,
+                cache_write_price_per_million: None,
+            })
+            .filter(|ov| {
+                !ov.model_prefix.is_empty()
+                    && usable(ov.input_price_per_million)
+                    && usable(ov.output_price_per_million)
+            })
+            .collect()
     }
 
     /// Computes estimated USD cost rounded to 8 decimal places, or `None` if model unknown/0 tokens.

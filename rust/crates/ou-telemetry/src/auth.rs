@@ -406,20 +406,20 @@ impl OriginAllowList {
             if normalized_allowed == normalized_origin {
                 return true;
             }
-            if !normalized_allowed.starts_with("http://*.")
-                && !normalized_allowed.starts_with("https://*.")
-            {
+            // Wildcards exist only for HTTP(S) host names, as a leading "*.".
+            let scheme = if normalized_allowed.starts_with("http://*.") {
+                "http://"
+            } else if normalized_allowed.starts_with("https://*.") {
+                "https://"
+            } else {
                 continue;
-            }
-            if let Some(wildcard_idx) = normalized_allowed.find("://*.") {
-                let scheme = &normalized_allowed[..wildcard_idx + 3];
-                let suffix = &normalized_allowed[wildcard_idx + 4..]; // keeps leading '.'
-                if normalized_origin.starts_with(scheme)
-                    && normalized_origin.ends_with(suffix)
-                    && normalized_origin.len() > scheme.len() + suffix.len()
-                {
-                    return true;
-                }
+            };
+            let suffix = &normalized_allowed[scheme.len() + 1..]; // keeps leading '.'
+            if normalized_origin.starts_with(scheme)
+                && normalized_origin.ends_with(suffix)
+                && normalized_origin.len() > scheme.len() + suffix.len()
+            {
+                return true;
             }
         }
         false
@@ -716,6 +716,24 @@ pub trait IngestionBudgetGate: Send + Sync {
     ) -> Result<(), BudgetRefusal>;
 }
 
+/// The three budget tiers `InMemoryBudgetGate` checks, in order.
+#[derive(Debug, Clone, Copy)]
+enum BudgetTier {
+    ProjectTotal,
+    ProjectSignal,
+    IngestionKey,
+}
+
+impl BudgetTier {
+    fn scope(self) -> BudgetScope {
+        match self {
+            Self::ProjectTotal => BudgetScope::ProjectTotal,
+            Self::ProjectSignal => BudgetScope::ProjectSignal,
+            Self::IngestionKey => BudgetScope::IngestionKey,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct BudgetUsage {
     day_bucket: i64,
@@ -775,7 +793,7 @@ impl InMemoryBudgetGate {
         usage_map: &mut HashMap<String, BudgetUsage>,
         usage_key: &str,
         limits: BudgetLimits,
-        scope: BudgetScope,
+        tier: BudgetTier,
         signal: BudgetSignal,
         bytes: u64,
         now: DateTime<Utc>,
@@ -786,14 +804,15 @@ impl InMemoryBudgetGate {
         let day_bucket = now.timestamp() / 86_400;
         let sec_bucket = now.timestamp();
         let next_day_ts = (day_bucket + 1) * 86_400;
+        // The next UTC midnight and second after `Utc::now()` are always representable.
         let next_day = Utc
             .timestamp_opt(next_day_ts, 0)
             .single()
-            .unwrap_or_else(|| now + ChronoDuration::hours(24));
+            .unwrap_or(now + ChronoDuration::hours(24));
         let next_sec = Utc
             .timestamp_opt(sec_bucket + 1, 0)
             .single()
-            .unwrap_or_else(|| now + ChronoDuration::seconds(1));
+            .unwrap_or(now + ChronoDuration::seconds(1));
 
         let entry = usage_map.entry(usage_key.to_string()).or_default();
         if entry.day_bucket != day_bucket {
@@ -808,21 +827,20 @@ impl InMemoryBudgetGate {
         // Daily budget checked first (non-retryable 403, no Retry-After)
         if let Some(daily_cap) = limits.daily_bytes {
             if entry.day_bytes.saturating_add(bytes) > daily_cap {
-                let label = match scope {
-                    BudgetScope::ProjectTotal => {
+                let label = match tier {
+                    BudgetTier::ProjectTotal => {
                         "project's total daily telemetry budget".to_string()
                     }
-                    BudgetScope::ProjectSignal => {
+                    BudgetTier::ProjectSignal => {
                         format!("project's daily {} budget", signal.words())
                     }
-                    BudgetScope::IngestionKey => {
+                    BudgetTier::IngestionKey => {
                         format!("ingestion key's daily {} budget", signal.words())
                     }
-                    BudgetScope::QueueShedding => "telemetry budget".to_string(),
                 };
                 return Err(BudgetRefusal {
                     kind: BudgetRefusalKind::DailyBudgetExhausted,
-                    scope,
+                    scope: tier.scope(),
                     message: format!(
                         "Daily ingestion budget exceeded for the {label}. Telemetry will resume after reset."
                     ),
@@ -835,19 +853,18 @@ impl InMemoryBudgetGate {
         // Per-second rate checked second (retryable 429 + Retry-After)
         if let Some(rate_cap) = limits.rate_bytes_per_sec {
             if entry.sec_bytes.saturating_add(bytes) > rate_cap {
-                let label = match scope {
-                    BudgetScope::ProjectTotal => "project's total ingestion rate limit".to_string(),
-                    BudgetScope::ProjectSignal => {
+                let label = match tier {
+                    BudgetTier::ProjectTotal => "project's total ingestion rate limit".to_string(),
+                    BudgetTier::ProjectSignal => {
                         format!("project's {} ingestion rate limit", signal.words())
                     }
-                    BudgetScope::IngestionKey => {
+                    BudgetTier::IngestionKey => {
                         format!("ingestion key's {} ingestion rate limit", signal.words())
                     }
-                    BudgetScope::QueueShedding => "telemetry rate limit".to_string(),
                 };
                 return Err(BudgetRefusal {
                     kind: BudgetRefusalKind::RateLimited,
-                    scope,
+                    scope: tier.scope(),
                     message: format!(
                         "Ingestion rate limit exceeded for the {label}. Please retry shortly."
                     ),
@@ -921,7 +938,7 @@ impl IngestionBudgetGate for InMemoryBudgetGate {
             &mut usage,
             &total_key,
             proj_total,
-            BudgetScope::ProjectTotal,
+            BudgetTier::ProjectTotal,
             signal,
             bytes,
             now,
@@ -930,7 +947,7 @@ impl IngestionBudgetGate for InMemoryBudgetGate {
             &mut usage,
             &proj_sig_key,
             proj_signal,
-            BudgetScope::ProjectSignal,
+            BudgetTier::ProjectSignal,
             signal,
             bytes,
             now,
@@ -939,7 +956,7 @@ impl IngestionBudgetGate for InMemoryBudgetGate {
             &mut usage,
             &key_sig_key,
             key_signal,
-            BudgetScope::IngestionKey,
+            BudgetTier::IngestionKey,
             signal,
             bytes,
             now,
@@ -1036,9 +1053,7 @@ pub fn format_refusal_response(
 ) -> FormattedRefusalResponse {
     let mut headers = Vec::new();
     if let Some(secs) = refusal.retry_after_seconds {
-        if let Ok(hv) = HeaderValue::from_str(&secs.to_string()) {
-            headers.push((http::header::RETRY_AFTER, hv));
-        }
+        headers.push((http::header::RETRY_AFTER, HeaderValue::from(secs)));
     }
 
     if let Some(budget) = &refusal.budget_refusal {

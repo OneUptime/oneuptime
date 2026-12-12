@@ -23,21 +23,22 @@ use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use regex_automata::meta::Regex;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Maximum stack trace bytes inspected for grouping.
+/// Maximum stack trace length inspected for grouping, in UTF-16 code units as Node counts.
 pub const MAX_GROUPING_STACK_TRACE_LEN: usize = 64 * 1024;
-/// Maximum message bytes inspected for grouping.
+/// Maximum message length inspected for grouping, in UTF-16 code units as Node counts.
 pub const MAX_GROUPING_MESSAGE_LEN: usize = 64 * 1024;
 /// Maximum frames retained in a grouping key.
 pub const MAX_GROUPING_FRAMES: usize = 50;
 /// Maximum trailing path segments retained in a normalized module path.
 pub const GROUPING_MODULE_SEGMENTS: usize = 3;
-/// Maximum frame file/function text length.
+/// Maximum frame file/function text length, in UTF-16 code units as Node counts.
 const MAX_FRAME_TEXT_LEN: usize = 1024;
 /// Project key derivation label for HMAC-keyed exception fingerprints.
 pub const KEYED_FINGERPRINT_DERIVATION_LABEL: &str = "oneuptime-exception-fingerprint";
@@ -232,13 +233,12 @@ fn sanitizer_regexes() -> &'static SanitizerRegexes {
     })
 }
 
+/// Replaces every match of `re` with `replacement`. A pattern that did not
+/// compile (`None`) matches nothing.
 fn replace_all(re: &Option<Regex>, input: &str, replacement: &str) -> String {
-    let Some(re) = re else {
-        return input.to_string();
-    };
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
-    for m in re.find_iter(input) {
+    for m in re.iter().flat_map(|re| re.find_iter(input)) {
         out.push_str(&input[last..m.start()]);
         out.push_str(replacement);
         last = m.end();
@@ -250,18 +250,17 @@ fn replace_all(re: &Option<Regex>, input: &str, replacement: &str) -> String {
     out
 }
 
-fn replace_all_with<F: Fn(&str, usize, usize) -> Option<String>>(
+/// Replaces each match of `re` that `f` gives a replacement for. A pattern
+/// that did not compile (`None`) matches nothing.
+fn replace_all_with(
     re: &Option<Regex>,
     input: &str,
-    f: F,
+    f: &dyn Fn(&str, usize, usize) -> Option<String>,
 ) -> String {
-    let Some(re) = re else {
-        return input.to_string();
-    };
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
     let mut changed = false;
-    for m in re.find_iter(input) {
+    for m in re.iter().flat_map(|re| re.find_iter(input)) {
         if let Some(rep) = f(input, m.start(), m.end()) {
             out.push_str(&input[last..m.start()]);
             out.push_str(&rep);
@@ -293,7 +292,7 @@ pub fn normalize_exception_text(text: &str) -> String {
     s = replace_all(&re.ipv6_full, &s, "<IPV6>");
     s = replace_all(&re.ipv6_local, &s, "<IPV6>");
     s = replace_all(&re.email, &s, "<EMAIL>");
-    s = replace_all_with(&re.url_hex_id, &s, |src, _start, end| {
+    s = replace_all_with(&re.url_hex_id, &s, &|src, _start, end| {
         let next = src.as_bytes().get(end).copied();
         if matches!(
             next,
@@ -317,7 +316,7 @@ pub fn normalize_exception_text(text: &str) -> String {
     s = replace_all(&re.hex_id, &s, "<HEX_ID>");
     s = replace_all(&re.single_quoted_id, &s, "'<ID>'");
     s = replace_all(&re.double_quoted_id, &s, "\"<ID>\"");
-    s = replace_all_with(&re.port_num, &s, |src, _start, end| {
+    s = replace_all_with(&re.port_num, &s, &|src, _start, end| {
         let next = src.as_bytes().get(end).copied();
         if matches!(next, None | Some(b'/' | b' ' | b'\t' | b'\n' | b'\r')) {
             Some(":<PORT>".to_string())
@@ -346,7 +345,7 @@ pub fn fold_separated_numbers_v3(normalized: &str) -> String {
     let re = sanitizer_regexes();
     let s = replace_all(&re.grouped_card, normalized, "<CARD>");
     let s = replace_all(&re.ssn, &s, "<SSN>");
-    replace_all_with(&re.phone_v3, &s, |src, start, end| {
+    replace_all_with(&re.phone_v3, &s, &|src, start, end| {
         if start > 0 && is_word_or_plus_or_lparen(src.as_bytes()[start - 1]) {
             return None;
         }
@@ -376,7 +375,7 @@ pub fn fold_separated_numbers_v4(v3_text: &str) -> String {
     let re = sanitizer_regexes();
     let s = replace_all(&re.amex_card, v3_text, "<CARD>");
     let s = replace_all(&re.card_19, &s, "<CARD>");
-    replace_all_with(&re.intl_phone, &s, |src, start, end| {
+    replace_all_with(&re.intl_phone, &s, &|src, start, end| {
         if start > 0 {
             let prev = src.as_bytes()[start - 1];
             if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'+' {
@@ -437,7 +436,8 @@ fn is_content_hash(piece: &str) -> bool {
 /// scheme/host, drops `>=6`-char hex build hashes between name and extension,
 /// collapses `4+`-digit runs to `<n>`, and keeps at most the last 3 segments.
 pub fn normalize_frame_module(file_name: &str) -> String {
-    let mut path = truncate_chars(file_name, MAX_FRAME_TEXT_LEN).trim();
+    let bounded = truncate_utf16(file_name, MAX_FRAME_TEXT_LEN);
+    let mut path = bounded.trim();
     for sep in ['?', '#'] {
         if let Some(idx) = path.find(sep) {
             path = &path[..idx];
@@ -473,7 +473,8 @@ pub fn normalize_frame_module(file_name: &str) -> String {
 
 /// Normalizes a stack frame's function name.
 pub fn normalize_frame_function(function_name: &str) -> String {
-    let mut name = truncate_chars(function_name, MAX_FRAME_TEXT_LEN).trim();
+    let bounded = truncate_utf16(function_name, MAX_FRAME_TEXT_LEN);
+    let mut name = bounded.trim();
     while let Some(rest) = name.strip_prefix("async ") {
         name = rest.trim();
     }
@@ -489,15 +490,29 @@ pub fn normalize_frame_function(function_name: &str) -> String {
     collapse_long_digit_runs(&collapsed)
 }
 
-fn truncate_chars(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
+/// The first `max_units` UTF-16 code units of `s`, as Node's `slice(0, max_units)`
+/// cuts a string. Where the cut halves an astral character, Node keeps its first
+/// surrogate alone, which UTF-8 - and so every fingerprint hash - writes as
+/// U+FFFD; here that half is U+FFFD. (Node's unkeyed SHA-256 refuses such a
+/// text outright, `FingerprintHash.ts`; that refusal is not copied.)
+fn truncate_utf16(s: &str, max_units: usize) -> Cow<'_, str> {
+    // A string never has more UTF-16 units than UTF-8 bytes.
+    if s.len() <= max_units {
+        return Cow::Borrowed(s);
     }
-    let mut idx = max_bytes;
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
+    let mut units = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > max_units {
+            return if units < max_units {
+                Cow::Owned(format!("{}\u{FFFD}", &s[..idx]))
+            } else {
+                Cow::Borrowed(&s[..idx])
+            };
+        }
+        units = next;
     }
-    &s[..idx]
+    Cow::Borrowed(s)
 }
 
 fn is_library_frame(file_name: &str, function_name: &str) -> bool {
@@ -521,7 +536,7 @@ fn is_library_frame(file_name: &str, function_name: &str) -> bool {
 /// Parses common multi-language stack traces (JS/TS, Python, Java, Go/Rust)
 /// into structured `StackFrame`s with in-app classification.
 pub fn parse_stack_trace(stack_trace: &str) -> Vec<StackFrame> {
-    let bounded = truncate_chars(stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
+    let bounded = truncate_utf16(stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
     let mut frames = Vec::new();
     let lines: Vec<&str> = bounded.lines().collect();
 
@@ -693,7 +708,7 @@ pub fn grouping_key_v2(content: &ExceptionContent) -> ExceptionGroupingKey {
         };
     }
 
-    let msg = normalize_exception_text(truncate_chars(&content.message, MAX_GROUPING_MESSAGE_LEN))
+    let msg = normalize_exception_text(&truncate_utf16(&content.message, MAX_GROUPING_MESSAGE_LEN))
         .trim()
         .to_string();
     ExceptionGroupingKey {
@@ -748,25 +763,20 @@ pub fn grouping_text(
     lines.join("\n")
 }
 
-/// Formats grouping v1 preimage text.
+/// Formats grouping v1 preimage text as Node's `ExceptionUtil.getGroupingTextV1`
+/// writes it: the project id, the primary entity id, the normalized message,
+/// the normalized stack trace and the type, run together with nothing between
+/// them, neither trimmed nor cut - so a group Node made under v1 is found again.
 pub fn grouping_text_v1(
     project_id: &str,
     primary_entity_id: &str,
     content: &ExceptionContent,
 ) -> String {
-    let norm_msg =
-        normalize_exception_text(truncate_chars(&content.message, MAX_GROUPING_MESSAGE_LEN));
-    let norm_stack = normalize_exception_text(truncate_chars(
-        &content.stack_trace,
-        MAX_GROUPING_STACK_TRACE_LEN,
-    ));
     format!(
-        "{}|{}|{}|{}|{}",
-        project_id,
-        primary_entity_id,
-        content.exception_type.trim(),
-        norm_msg.trim(),
-        norm_stack.trim()
+        "{project_id}{primary_entity_id}{}{}{}",
+        normalize_exception_text(&content.message),
+        normalize_exception_text(&content.stack_trace),
+        content.exception_type
     )
 }
 
@@ -780,25 +790,23 @@ pub fn sha256_hex(text: &str) -> String {
 pub fn derive_project_fingerprint_key(secret: &str, project_id: &str) -> [u8; 32] {
     let id = project_id.trim().to_lowercase();
     let label = format!("{KEYED_FINGERPRINT_DERIVATION_LABEL}:{id}");
-    // HMAC-SHA256 accepts any key length; `new_from_slice` never fails for HMAC.
-    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
-        return [0u8; 32];
-    };
-    mac.update(label.as_bytes());
-    let bytes = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
-    out
+    hmac_sha256(secret.as_bytes(), label.as_bytes()).unwrap_or([0u8; 32])
 }
 
 /// Computes HMAC-keyed fingerprint for v2/v3/v4 grouping text.
 pub fn keyed_fingerprint_of_text(secret: &str, project_id: &str, text: &str) -> String {
     let project_key = derive_project_fingerprint_key(secret, project_id);
-    let Ok(mut mac) = HmacSha256::new_from_slice(&project_key) else {
-        return String::new();
-    };
-    mac.update(text.as_bytes());
-    hex::encode(mac.finalize().into_bytes())
+    hmac_sha256(&project_key, text.as_bytes())
+        .map(hex::encode)
+        .unwrap_or_default()
+}
+
+/// HMAC-SHA256 of `data` under `key`. HMAC takes a key of any length, so
+/// `new_from_slice`'s error - and this `None` - cannot happen.
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Option<[u8; 32]> {
+    let mut mac = HmacSha256::new_from_slice(key).ok()?;
+    mac.update(data);
+    Some(mac.finalize().into_bytes().into())
 }
 
 /// Computes HMAC-keyed fingerprint for v1 grouping text (with `"grouping-v1\n"` prefix).
@@ -1013,6 +1021,13 @@ pub fn resolve_group_fingerprint<F>(
 where
     F: FnMut(&str) -> bool,
 {
+    resolve_group_fingerprint_with(fps, &mut group_exists)
+}
+
+fn resolve_group_fingerprint_with(
+    fps: &OccurrenceFingerprints,
+    group_exists: &mut dyn FnMut(&str) -> bool,
+) -> ResolvedExceptionGroup {
     for candidate in &fps.candidates {
         if group_exists(candidate) {
             if let Some(keyed) = fps.rekeys.get(candidate) {

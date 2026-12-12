@@ -17,6 +17,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const P1: &str = "11111111-1111-4111-8111-111111111111";
+const P2: &str = "22222222-2222-4222-8222-222222222222";
 const U1: &str = "33333333-3333-4333-8333-333333333333";
 const U2: &str = "44444444-4444-4444-8444-444444444444";
 const T1: &str = "55555555-5555-4555-8555-555555555555";
@@ -118,22 +119,20 @@ fn query_compiler_negative_and_boundary_matrix() -> Result<(), Box<dyn std::erro
         assert_eq!(err.http_status(), 400, "wrong status for {bad}");
     }
 
-    // Untagged top-level `owners`, `linkedTo`, `filterGroups` compile cleanly when valid
-    let mut ok_b = ParamBinder::new();
-    let ok_sql = compile_branches_where(
-        incident,
-        "t0",
-        &[branch(json!({
-            "owners": {"match": "AnyOwner"},
-            "linkedTo": {"match": "AnyOf", "relations": {"labels": [L1]}},
-            "filterGroups": {"match": "AnyOf", "groups": [{"title": "X"}]}
-        }))],
-        &props,
-        false,
-        &mut ok_b,
-    )?;
-    assert!(ok_sql.contains("IncidentOwnerUser"));
-    assert!(ok_sql.contains("IncidentLabel"));
+    // Untagged top-level `owners`, `linkedTo`, `filterGroups` are no filters: a composite
+    // filter is told by its type (Node's QueryUtil), so each is a column no table holds.
+    for untagged in [
+        json!({"owners": {"match": "AnyOwner"}}),
+        json!({"linkedTo": {"match": "AnyOf", "relations": {"labels": [L1]}}}),
+        json!({"filterGroups": {"match": "AnyOf", "groups": [{"title": "X"}]}}),
+    ] {
+        let mut b = ParamBinder::new();
+        let refused =
+            compile_branches_where(incident, "t0", &[branch(untagged)], &props, false, &mut b);
+        assert!(
+            matches!(refused, Err(DbError::BadData(m)) if m.starts_with("Unknown query column"))
+        );
+    }
 
     Ok(())
 }
@@ -486,7 +485,8 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
     assert!(utf8_slug.ends_with("-1234567890"));
     assert!(utf8_slug.len() <= 18);
 
-    // 2. PostgresErrorTranslator ValueTaken with no DETAIL key columns
+    // 2. PostgresErrorTranslator: a unique violation without the DETAIL that says which
+    // key was taken is left as it is, as Node leaves it.
     let uq_bare = PostgresErrorTranslator::translate(
         &PgDriverErrorInfo {
             code: Some("23505".into()),
@@ -496,7 +496,7 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
         },
         None,
     );
-    assert!(matches!(uq_bare, DbError::ValueTaken { .. }));
+    assert_eq!(uq_bare, DbError::Database("duplicate key".into()));
 
     // 3. ReadReplicaRouter::default & cross-user tenant-table stickiness
     let _ = ReadReplicaRouter::default();
@@ -810,20 +810,24 @@ fn props_serde_defaults_and_unique_error_wire_details() -> Result<(), Box<dyn st
     };
     let wire_nt = name_taken.to_wire_error(ou_wire::ErrorField::Message, Some("req-1"));
     assert_eq!(wire_nt.status, 400);
-    assert_eq!(wire_nt.body["refusalCode"], "name_taken");
-    assert_eq!(wire_nt.body["keyColumns"][0], "name");
-    assert_eq!(wire_nt.body["constraint"], "UQ_incident_name");
+    // NameTakenException's answer: the index and its columns stay on the server.
+    assert_eq!(
+        Value::Object(wire_nt.body),
+        json!({"refusalCode": "name_taken", "message": "name exists"})
+    );
 
     let value_taken = DbError::ValueTaken {
         message: "value exists".to_string(),
         key_columns: vec!["email".to_string()],
         constraint: Some("UQ_user_email".to_string()),
+        field: Some("email".to_string()),
     };
     let wire_vt = value_taken.to_wire_error(ou_wire::ErrorField::Message, None);
     assert_eq!(wire_vt.status, 400);
-    assert_eq!(wire_vt.body["refusalCode"], "value_taken");
-    assert_eq!(wire_vt.body["keyColumns"][0], "email");
-    assert_eq!(wire_vt.body["constraint"], "UQ_user_email");
+    assert_eq!(
+        Value::Object(wire_vt.body),
+        json!({"refusalCode": "value_taken", "field": "email", "message": "value exists"})
+    );
     Ok(())
 }
 
@@ -1229,7 +1233,8 @@ fn rbac_current_user_self_scope_missing_uid_and_mismatched_uid(
         DatabaseRequestType::Read,
         None,
     );
-    assert!(matches!(err, Err(DbError::NotAuthorized(_))));
+    let another = "You do not have permission to access another user's Email for Notifications.";
+    assert_eq!(err.err(), Some(DbError::NotAuthorized(another.to_string())));
 
     // Querying own email pins userId = U1 and populates default owner-only withholding
     let ok_res = rbac.check_query_permissions(
@@ -1247,13 +1252,14 @@ fn rbac_current_user_self_scope_missing_uid_and_mismatched_uid(
         .owner_only_columns
         .contains(&"email".to_string()));
 
-    // Missing user_id with explicit CurrentUser global permission -> 401
+    // Missing user_id with explicit CurrentUser global permission -> 422, as Node's
+    // TenantPermission refuses it: such a grant can never be turned into an owner.
     let mut no_uid = InteractionProps::for_api_key(P1, U1, Some("k".to_string()));
     no_uid.user_global_access_permission = Some(UserGlobalAccessPermission {
         project_ids: vec![P1.to_string()],
         global_permissions: vec!["CurrentUser".to_string()],
     });
-    let err_401 = rbac.check_query_permissions(
+    let err_no_session = rbac.check_query_permissions(
         user_email,
         &Map::new(),
         None,
@@ -1262,7 +1268,11 @@ fn rbac_current_user_self_scope_missing_uid_and_mismatched_uid(
         DatabaseRequestType::Read,
         None,
     );
-    assert!(matches!(err_401, Err(DbError::NotAuthenticated(_))));
+    let no_session = "A user session is required to read Email for Notifications.";
+    assert_eq!(
+        err_no_session.err(),
+        Some(DbError::NotAuthorized(no_session.to_string()))
+    );
     Ok(())
 }
 
@@ -1546,9 +1556,9 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
             incident,
             json!({
                 "search": { "_type": "MultiSearch", "value": "outage", "fields": ["title", "description"] },
-                "fg": { "_type": "FilterGroups", "match": "AnyOf", "groups": [{ "title": "a" }] },
+                "filterGroups": { "_type": "FilterGroups", "match": "AnyOf", "groups": [{ "title": "a" }] },
                 "owners": { "_type": "OwnedBy", "match": "AnyOwner" },
-                "linked": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "labels": [L1], "incidentSeverity": [L2], "projectId": [P1] } }
+                "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "labels": [L1], "incidentSeverity": [L2], "projectId": [P1] } }
             })
             .as_object()
             .ok_or("o")?,
@@ -1560,7 +1570,7 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
         .check_query_columns_permission(
             team,
             json!({
-                "linked": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "members": [U1] } }
+                "linkedTo": { "_type": "LinkedTo", "match": "AnyOf", "relations": { "members": [U1] } }
             })
             .as_object()
             .ok_or("o")?,
@@ -1693,7 +1703,7 @@ fn service_helpers_slug_utf8_error_translator_list_changes_and_move_tiebreak(
         &PgDriverErrorInfo {
             code: Some("23505".to_string()),
             message: "duplicate".to_string(),
-            detail: Some("something else".to_string()),
+            detail: Some("something else already exists.".to_string()),
             table: None,
             constraint: None,
         },
@@ -1705,7 +1715,7 @@ fn service_helpers_slug_utf8_error_translator_list_changes_and_move_tiebreak(
         &PgDriverErrorInfo {
             code: Some("23505".to_string()),
             message: "duplicate".to_string(),
-            detail: Some("Key (name) missing eq".to_string()),
+            detail: Some("Key (name) already exists, missing eq".to_string()),
             table: None,
             constraint: None,
         },
@@ -2148,7 +2158,7 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     let r_team = service
         .find_by(
             team_tbl,
-            json!({"linked": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}})
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"members": [U1]}}})
                 .as_object()
                 .cloned()
                 .ok_or("o")?,
@@ -2165,7 +2175,7 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     let r_m2o_linked = service
         .find_by(
             incident,
-            json!({"linked": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"incidentSeverity": [sev1_id]}}})
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {"incidentSeverity": [sev1_id]}}})
                 .as_object()
                 .cloned()
                 .ok_or("o")?,
@@ -2773,7 +2783,7 @@ fn query_filter_groups_rejects_nested_relations() -> Result<(), Box<dyn std::err
         inc,
         "t0",
         &[branch(json!({
-            "fg": {
+            "filterGroups": {
                 "_type": "FilterGroups",
                 "match": "AnyOf",
                 "groups": [{ "labels": [L1] }]
@@ -3607,5 +3617,303 @@ async fn service_realtime_emitter_publishes_to_local_cache_pubsub(
         )
         .await?;
     assert!(created.record.get("_id").is_some());
+    Ok(())
+}
+
+/// DatabaseService.stampTenantOnCreate: a create made in a project lands in that project,
+/// whatever the payload said, for OneUptime itself too; a project, whose tenant column is its
+/// own id, is a new tenant and is not given the id of the request's project.
+#[test]
+fn rbac_root_create_lands_in_the_project_the_request_names(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let project = find_table("Project").ok_or("Project")?;
+    let create = |table: &PgTableDescriptor, props: &InteractionProps, data: Value| {
+        let data = data.as_object().cloned().unwrap_or_default();
+        let created = rbac.check_create_permission(table, &data, props, Vec::new())?;
+        Ok::<_, DbError>(Value::Object(created.data))
+    };
+    let mut root = InteractionProps::root();
+    root.tenant_id = Some(P1.to_string());
+    let elsewhere = json!({"title": "t", "projectId": P2});
+    assert_eq!(
+        create(incident, &root, elsewhere.clone())?,
+        json!({"title": "t", "projectId": P1})
+    );
+    assert_eq!(
+        create(incident, &root, json!({"title": "t"}))?,
+        json!({"title": "t", "projectId": P1})
+    );
+    assert_eq!(
+        create(project, &root, json!({"name": "New"}))?,
+        json!({"name": "New"})
+    );
+    assert_eq!(
+        create(incident, &InteractionProps::root(), elsewhere.clone())?,
+        elsewhere
+    );
+    Ok(())
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+/// Enterprise configuration needs the license to be created; reading a public table needs no
+/// login; a caller's own global "Public" is not counted twice.
+#[test]
+fn rbac_edition_public_reads_and_global_markers() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let scim = find_table("ProjectSCIM").ok_or("ProjectSCIM")?;
+    let reseller = find_table("Reseller").ok_or("Reseller")?;
+    let mut community = tenant_user(U1, P1, vec![UserPermission::allow("ProjectOwner")]);
+    community.is_enterprise_edition = false;
+    let create = DatabaseRequestType::Create;
+    let refused = rbac
+        .check_edition_permissions(scim, &community, create, None)
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        refused,
+        DbError::PaymentRequired(
+            "SCIM requires an active OneUptime Enterprise Edition license to create.".to_string()
+        )
+    );
+    let update = DatabaseRequestType::Update;
+    let refused = rbac
+        .check_edition_permissions(scim, &community, update, None)
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "SCIM requires an active OneUptime Enterprise Edition license to update."
+    );
+    let anonymous = InteractionProps::public();
+    assert_eq!(
+        rbac.check_public_and_credential_rules(reseller, &anonymous, DatabaseRequestType::Read),
+        Ok(())
+    );
+    let mut marked = tenant_user(U1, P1, Vec::new());
+    marked.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["Public".to_string()],
+    });
+    let held = RbacEngine::held_permissions_for(&marked, Some(P1));
+    let mut allowed: Vec<_> = held.allowed.iter().cloned().collect();
+    allowed.sort();
+    assert_eq!(
+        allowed,
+        vec!["CurrentUser".to_string(), "Public".to_string()]
+    );
+    Ok(())
+}
+
+/// SelectPermission: columns left out of a select ask nothing, a relation asks for a read of
+/// its table, a column no one may read is refused, and a column read only on owned records is
+/// withheld from the rest (a grant's team that is no id reaches nothing).
+#[test]
+fn rbac_select_permission_edges() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let owner = tenant_user(U1, P1, vec![UserPermission::allow("ProjectOwner")]);
+    let held = RbacEngine::held_permissions_for(&owner, Some(P1));
+    let left_out = object(
+        json!({"title": false, "description": null, "deletedByUserId": true, "project": true}),
+    );
+    assert!(rbac
+        .check_select_permission(incident, &left_out, &owner, &held)?
+        .is_empty());
+    let secret = object(json!({"aiInvestigationDecision": true}));
+    let refused = rbac
+        .check_select_permission(incident, &secret, &owner, &held)
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "Column 'aiInvestigationDecision' on Incident cannot be read."
+    );
+    let owned = |team: Option<&str>| {
+        let row = UserPermission::allow("ReadProjectIncident").with_scope(PermissionScope::Owned);
+        match team {
+            Some(team) => row.with_team(team, None::<String>),
+            None => row,
+        }
+    };
+    let held = HeldPermissions::from_rows(&[owned(Some("not-a-team")), owned(None)], &[]);
+    let plan =
+        rbac.check_select_permission(incident, &object(json!({"title": true})), &owner, &held)?;
+    let owners = plan
+        .columns_kept_to_owners
+        .get("title")
+        .ok_or("kept to owners")?;
+    assert_eq!(owners, &(Some(Uuid::parse_str(U1)?), Vec::new()));
+    Ok(())
+}
+
+/// SortValidator: a sort by a column whose read is blocked names the block; a key that is no
+/// column is left to the compiler.
+#[test]
+fn rbac_sort_permission_blocked_column_and_unknown_key() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let props = tenant_user(U1, P1, Vec::new());
+    let rows = [
+        UserPermission::allow("ReadProjectIncident"),
+        UserPermission::block("ReadProjectIncident").with_team(T1, Some("Ops")),
+    ];
+    let held = HeldPermissions::from_rows(&rows, &[]);
+    let sort = object(json!({"title": "Ascending"}));
+    let refused = rbac
+        .check_sort_permission(incident, &sort, &props, &held)
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refused.to_string(), "Permission 'ReadProjectIncident' to sort by column 'title' on Incident is blocked by team Ops.");
+    let reader = HeldPermissions::from_rows(&rows[..1], &[]);
+    assert_eq!(
+        rbac.check_sort_permission(
+            incident,
+            &object(json!({"nowhere": "Ascending"})),
+            &props,
+            &reader
+        ),
+        Ok(())
+    );
+    Ok(())
+}
+
+/// CreatePermission: a master admin sets any column and keeps to the request's project; a
+/// column left out once is listed once; an id named is left out; a project named as the request's,
+/// or loosely, is the request's; a table with no project, or a create that may name none,
+/// needs none; and a column that does not exist is refused.
+#[test]
+fn rbac_create_permission_edges() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let project = find_table("Project").ok_or("Project")?;
+    let file = find_table("File").ok_or("File")?;
+    let owner = tenant_user(U1, P1, vec![UserPermission::allow("ProjectOwner")]);
+    let create =
+        |table: &PgTableDescriptor, props: &InteractionProps, data: Value, left_out: &[&str]| {
+            let left_out = left_out.iter().map(ToString::to_string).collect();
+            rbac.check_create_permission(table, &object(data), props, left_out)
+        };
+    let mut admin = InteractionProps::master_admin(Some(U1));
+    admin.tenant_id = Some(P1.to_string());
+    let by_admin = create(
+        incident,
+        &admin,
+        json!({"title": "t", "projectId": P2, "createdAt": "x"}),
+        &[],
+    )?;
+    assert_eq!(
+        Value::Object(by_admin.data),
+        json!({"title": "t", "projectId": P1, "createdAt": "x"})
+    );
+    let tenantless_admin = InteractionProps::master_admin(Some(U1));
+    let anywhere = create(incident, &tenantless_admin, json!({"title": "t"}), &[])?;
+    assert_eq!(Value::Object(anywhere.data), json!({"title": "t"}));
+
+    let twice = create(
+        incident,
+        &owner,
+        json!({"title": "t", "deletedByUserId": U1, "createdAt": "x"}),
+        &["deletedByUserId", "createdAt"],
+    )?;
+    assert_eq!(
+        twice.fields_left_out,
+        vec!["deletedByUserId".to_string(), "createdAt".to_string()]
+    );
+    let named = create(incident, &owner, json!({"_id": U2, "title": "t"}), &[])?;
+    assert_eq!(
+        Value::Object(named.data),
+        json!({"title": "t", "projectId": P1})
+    );
+    assert_eq!(named.fields_left_out, vec!["_id".to_string()]);
+    let loose = create(
+        incident,
+        &owner,
+        json!({"title": "t", "projectId": {"_type": "Includes", "value": [P2]}}),
+        &[],
+    )?;
+    assert_eq!(
+        Value::Object(loose.data),
+        json!({"title": "t", "projectId": P1})
+    );
+
+    let mut signed_up = tenant_user(U1, P1, Vec::new());
+    signed_up.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["User".to_string()],
+    });
+    let new_project = create(project, &signed_up, json!({"name": "New"}), &[])?;
+    assert_eq!(Value::Object(new_project.data), json!({"name": "New"}));
+    let upload = create(file, &owner, json!({"name": "a.txt"}), &[])?;
+    assert_eq!(Value::Object(upload.data), json!({"name": "a.txt"}));
+    let unknown = create(incident, &owner, json!({"nowhere": 1}), &[])
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(
+        unknown,
+        DbError::BadData("Unknown column 'nowhere' on Incident.".to_string())
+    );
+    Ok(())
+}
+
+/// UpdatePermission: an update may not change a record's id or project, names columns and
+/// relations of the table only, and a relation passes on to the many-to-many write.
+#[test]
+fn rbac_update_permission_edges() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let owner = tenant_user(U1, P1, vec![UserPermission::allow("ProjectOwner")]);
+    let update =
+        |data: Value| rbac.check_update_permission(incident, &Map::new(), &object(data), &owner);
+    let refused = |data: Value| update(data).err().map(|e| e.to_string());
+    assert_eq!(
+        refused(json!({"_id": U2})),
+        Some("Cannot modify primary key '_id' on update.".to_string())
+    );
+    assert_eq!(
+        refused(json!({"projectId": P2})),
+        Some("Cannot change tenant column 'projectId' on update.".to_string())
+    );
+    assert_eq!(
+        refused(json!({"nowhere": 1})),
+        Some("Unknown update column 'nowhere' on Incident.".to_string())
+    );
+    let labels = json!({"labels": [{"_id": L1}]});
+    assert_eq!(Value::Object(update(labels.clone())?.data), labels);
+    Ok(())
+}
+
+/// @OwnerOnlyColumn on a create: a payload that names no user, or names one loosely, is left
+/// to the ownership check, which stamps the caller or refuses another user; a caller whose id
+/// is no id is refused there too.
+#[test]
+fn rbac_owner_only_column_create_names_its_user() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let email = find_table("UserEmail").ok_or("UserEmail")?;
+    let me = tenant_user(U1, P1, Vec::new());
+    let create = |props: &InteractionProps, data: Value| {
+        rbac.check_create_permission(email, &object(data), props, Vec::new())
+    };
+    let mine = create(&me, json!({"email": "me@example.com"}))?;
+    assert_eq!(
+        Value::Object(mine.data),
+        json!({"email": "me@example.com", "userId": U1, "projectId": P1})
+    );
+    let loose = json!({"email": "me@example.com", "userId": {"_type": "Includes", "value": [U1]}});
+    let another = "You do not have permission to create another user's Email for Notifications.";
+    assert_eq!(
+        create(&me, loose).err(),
+        Some(DbError::NotAuthorized(another.to_string()))
+    );
+    let mut no_id = tenant_user(U1, P1, Vec::new());
+    no_id.user_id = Some("not-a-user-id".to_string());
+    let refused = create(&no_id, json!({"email": "me@example.com", "userId": U2}))
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refused.http_status(), 400);
     Ok(())
 }

@@ -6,14 +6,13 @@
 //! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
 
 use crate::auth::{
-    authenticate_http, authenticate_telemetry_token, check_signal_shed_429, read_oneuptime_token,
-    IngestSignal, TelemetryAuthPolicy, TelemetryState,
+    authenticate_http, authenticate_telemetry_token, check_signal_shed_429, IngestSignal,
+    TelemetryAuthPolicy, TelemetryState,
 };
 use crate::secondary::{severity_number_from_text, LARGE_BODY_LIMIT};
 use crate::wire::{
-    decode_body_http, extract_basic_credentials, extract_bearer_token, extract_splunk_token,
-    header_str, json_error, json_error_with_retry_after, snappy_decompress, write_ch_rows,
-    write_rows_http, ProtoReader, WireCodecError,
+    decode_body_http, header_str, json_error, json_error_with_retry_after, snappy_decompress,
+    write_ch_rows, write_rows_http, ProtoReader, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -50,7 +49,7 @@ pub fn router(state: TelemetryState) -> Router {
         .route("/datadog/api/v0.2/stats", post(datadog_accept_stats))
         .route(
             "/datadog/v0.3/traces",
-            post(datadog_tracer_traces).put(datadog_tracer_traces),
+            post(datadog_tracer_traces_v03).put(datadog_tracer_traces_v03),
         )
         .route(
             "/datadog/v0.4/traces",
@@ -73,20 +72,173 @@ pub fn router(state: TelemetryState) -> Router {
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
-fn bearer_or_basic_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(tok) = read_oneuptime_token(headers) {
-        return Some(tok);
+// ============================================================================
+// 0. The ingestion key, where another tool's client puts it
+//    (CompatibleIngestCredential.ts)
+// ============================================================================
+
+/// Where a compatible client puts its ingestion key (Node's
+/// `CompatibleCredentialScheme`); each route tries the ones its clients use,
+/// in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyScheme {
+    /// `Authorization: Bearer <key>` (Prometheus, Loki clients, Grafana Alloy).
+    Bearer,
+    /// `Authorization: Basic base64(<user>:<key>)`: the username can be
+    /// anything; a key given as the username with no password is read too.
+    Basic,
+    /// `Authorization: Splunk <key>` (HEC clients).
+    Splunk,
+    /// `DD-API-KEY: <key>` (the Datadog Agent and Datadog's API clients).
+    DatadogApiKey,
+}
+
+const PROMETHEUS_KEY_SCHEMES: &[KeyScheme] = &[KeyScheme::Bearer, KeyScheme::Basic];
+const LOKI_KEY_SCHEMES: &[KeyScheme] = &[KeyScheme::Basic, KeyScheme::Bearer];
+const SPLUNK_KEY_SCHEMES: &[KeyScheme] = &[KeyScheme::Splunk, KeyScheme::Basic, KeyScheme::Bearer];
+const DATADOG_KEY_SCHEMES: &[KeyScheme] = &[KeyScheme::DatadogApiKey];
+const DATADOG_TRACER_KEY_SCHEMES: &[KeyScheme] = &[
+    KeyScheme::DatadogApiKey,
+    KeyScheme::Basic,
+    KeyScheme::Bearer,
+];
+
+/// The headers OneUptime's own clients send the key in, in the order
+/// Node's `TelemetryIngest` reads them.
+const ONEUPTIME_KEY_HEADERS: [&str; 3] = [
+    "x-oneuptime-token",
+    "x-oneuptime-service-token",
+    "x-oneuptime-ingestion-key",
+];
+
+/// A key longer than this (in UTF-16 units, as JavaScript counts) is not one.
+const MAX_KEY_LENGTH: usize = 256;
+
+/// The ingestion key of a request to a compatible endpoint, as Node's
+/// `CompatibleIngestCredential.apply` passes it on: a key in one of
+/// OneUptime's own headers wins, so a client that can send one is not
+/// second-guessed; else the first of `schemes` that holds a usable key.
+fn compatible_key(headers: &HeaderMap, schemes: &[KeyScheme]) -> Option<String> {
+    oneuptime_header_key(headers).or_else(|| {
+        schemes
+            .iter()
+            .find_map(|&scheme| scheme_key(headers, scheme))
+            .map(|key| normalize_key(&key))
+    })
+}
+
+fn oneuptime_header_key(headers: &HeaderMap) -> Option<String> {
+    ONEUPTIME_KEY_HEADERS
+        .iter()
+        .find_map(|name| header_str(headers, name).filter(|value| !value.trim().is_empty()))
+        .map(normalize_key)
+}
+
+fn scheme_key(headers: &HeaderMap, scheme: KeyScheme) -> Option<String> {
+    match scheme {
+        KeyScheme::Bearer => authorization_credential(headers, "bearer"),
+        KeyScheme::Splunk => authorization_credential(headers, "splunk"),
+        KeyScheme::Basic => basic_key(headers),
+        KeyScheme::DatadogApiKey => header_str(headers, "dd-api-key").and_then(usable_key),
     }
-    if let Some(tok) = extract_bearer_token(headers) {
-        return Some(tok);
+}
+
+/// A key as the key check reads it: trimmed, and in UUID form when it was
+/// written as 32 hex digits without hyphens, as Sentry DSNs and Datadog API
+/// keys must be.
+fn normalize_key(raw: &str) -> String {
+    let key = raw.trim();
+    if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let hex = key.to_ascii_lowercase();
+        format!(
+            "{}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        )
+    } else {
+        key.to_string()
     }
-    if let Some((user, pass)) = extract_basic_credentials(headers) {
-        let candidate = if !pass.trim().is_empty() { pass } else { user };
-        if !candidate.trim().is_empty() {
-            return Some(candidate);
-        }
+}
+
+/// Whether `value`, normalized, is a key: a UUID in its hyphenated form.
+fn looks_like_key(value: &str) -> bool {
+    let key = normalize_key(value);
+    key.len() == 36
+        && key.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// `value` trimmed, when it can be a key: not empty, and not too long.
+fn usable_key(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty() && trimmed.encode_utf16().count() <= MAX_KEY_LENGTH)
+        .then(|| trimmed.to_string())
+}
+
+/// The credential of `Authorization: <scheme> <credential>` when its scheme
+/// is `scheme` in any case, matched as Node matches `^(\S+)\s+(.+)$`.
+fn authorization_credential(headers: &HeaderMap, scheme: &str) -> Option<String> {
+    let value = header_str(headers, "authorization")?.trim();
+    let (name, credential) = value.split_once(char::is_whitespace)?;
+    if name.eq_ignore_ascii_case(scheme) {
+        usable_key(credential)
+    } else {
+        None
     }
-    None
+}
+
+/// The key of `Authorization: Basic base64(<user>:<password>)`: the
+/// password, whatever the username is, unless only the username looks like
+/// a key (a key pasted into the wrong field); the username when there is no
+/// password. A password of spaces is no key, as in Node.
+fn basic_key(headers: &HeaderMap) -> Option<String> {
+    let encoded = authorization_credential(headers, "basic")?;
+    let decoded = String::from_utf8_lossy(&decode_base64_like_node(&encoded)).into_owned();
+    let (username, password) = decoded.split_once(':').unwrap_or((decoded.as_str(), ""));
+    if !password.is_empty() && !looks_like_key(password) && looks_like_key(username) {
+        return usable_key(username);
+    }
+    usable_key(if password.is_empty() {
+        username
+    } else {
+        password
+    })
+}
+
+/// Base64 decoded as Node's `Buffer.from(text, "base64")` decodes it: the
+/// URL-safe alphabet too, up to the first `=`, skipping any other character,
+/// with or without padding; a last lone character holds no byte.
+fn decode_base64_like_node(text: &str) -> Vec<u8> {
+    const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut cleaned: String = text
+        .chars()
+        .take_while(|&c| c != '=')
+        .filter_map(|c| match c {
+            '-' => Some('+'),
+            '_' => Some('/'),
+            c if c.is_ascii_alphanumeric() || c == '+' || c == '/' => Some(c),
+            _ => None,
+        })
+        .collect();
+    if cleaned.len() % 4 == 1 {
+        cleaned.pop();
+    }
+    // Only the alphabet is left, in whole groups or a 2- or 3-character tail,
+    // which the lenient engine always decodes.
+    base64::Engine::decode(&LENIENT, cleaned).unwrap_or_default()
 }
 
 // ============================================================================
@@ -102,7 +254,7 @@ async fn prometheus_remote_write(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
 
-    let token = bearer_or_basic_token(&headers);
+    let token = compatible_key(&headers, PROMETHEUS_KEY_SCHEMES);
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
@@ -119,9 +271,8 @@ async fn prometheus_remote_write(
             "OneUptime is temporarily busy; retry remote write.",
         )
             .into_response();
-        if let Ok(val) = HeaderValue::from_str(&retry.to_string()) {
-            resp.headers_mut().insert(header::RETRY_AFTER, val);
-        }
+        resp.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(retry));
         return Ok(resp);
     }
 
@@ -136,7 +287,7 @@ async fn prometheus_remote_write(
         decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, true)?
     };
 
-    let rows =
+    let write =
         decode_prometheus_write_request(&policy.project_id, &proto_bytes).map_err(|msg| {
             (
                 StatusCode::BAD_REQUEST,
@@ -146,7 +297,8 @@ async fn prometheus_remote_write(
                 .into_response()
         })?;
 
-    if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await {
+    if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &write.rows).await
+    {
         let mut resp = (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -158,30 +310,113 @@ async fn prometheus_remote_write(
         return Ok(resp);
     }
 
+    // A partial write: the rest is stored, and the 400's text, which
+    // senders log, says what was refused; they do not send it again.
+    if let Some(refused) = write.refusal_text() {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            refused,
+        )
+            .into_response());
+    }
+
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// Decodes `prometheus.WriteRequest` (`timeseries = 1`, `metadata = 3`) into `MetricItemV3` rows.
+/// Why Node's remote write refuses samples (`PrometheusRefusalReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrometheusRefusal {
+    MissingName,
+    InvalidLabels,
+    InvalidTimestamp,
+}
+
+impl PrometheusRefusal {
+    /// How the partial write's answer says it, after "Refused 2 samples".
+    fn words(self) -> &'static str {
+        match self {
+            Self::MissingName => "of series with no metric name (__name__)",
+            Self::InvalidLabels => {
+                "of series with a label that has no name, or a label reference outside the symbols"
+            }
+            Self::InvalidTimestamp => "with a negative timestamp",
+        }
+    }
+}
+
+/// A remote write request as `MetricItemV3` rows, and what of it is refused.
+#[derive(Debug, Default)]
+pub struct PrometheusWrite {
+    /// The rows of the samples kept.
+    pub rows: Vec<Value>,
+    /// Samples accepted, staleness markers (NaN) among them, stored or not.
+    samples_written: usize,
+    /// Samples refused, by reason, in the order each reason was first met.
+    refused: Vec<(PrometheusRefusal, usize)>,
+}
+
+impl PrometheusWrite {
+    fn refuse(&mut self, reason: PrometheusRefusal, samples: usize) {
+        if samples == 0 {
+            return;
+        }
+        match self.refused.iter_mut().find(|(seen, _)| *seen == reason) {
+            Some((_, count)) => *count += samples,
+            None => self.refused.push((reason, samples)),
+        }
+    }
+
+    /// The text of the partial write's 400, as Node's `describeRefusals`
+    /// writes it, or `None` when nothing was refused. Native histograms
+    /// are not read here, so none is ever written.
+    pub fn refusal_text(&self) -> Option<String> {
+        if self.refused.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = self
+            .refused
+            .iter()
+            .map(|(reason, count)| {
+                let noun = if *count == 1 { "sample" } else { "samples" };
+                format!("{count} {noun} {}", reason.words())
+            })
+            .collect();
+        Some(format!(
+            "Refused {}. The rest of the request ({} samples and 0 native histograms) was accepted.",
+            parts.join("; "),
+            self.samples_written
+        ))
+    }
+}
+
+/// Decodes `prometheus.WriteRequest` (`timeseries = 1`, `metadata = 3`) into
+/// `MetricItemV3` rows, refusing what Node refuses: a series with a label
+/// that has no name (but a value), a series with no `__name__`, and a sample
+/// with a negative timestamp. A NaN sample (a staleness marker) is accepted
+/// and not stored, and a label with no value is no attribute, as in Node.
 pub fn decode_prometheus_write_request(
     project_id: &str,
     proto_bytes: &[u8],
-) -> Result<Vec<Value>, String> {
+) -> Result<PrometheusWrite, String> {
     decode_prometheus_write_request_wire(project_id, proto_bytes).map_err(|e| e.to_string())
 }
 
 fn decode_prometheus_write_request_wire(
     project_id: &str,
     proto_bytes: &[u8],
-) -> Result<Vec<Value>, WireCodecError> {
+) -> Result<PrometheusWrite, WireCodecError> {
     let mut reader = ProtoReader::new(proto_bytes);
-    let mut rows = Vec::new();
+    let mut write = PrometheusWrite::default();
 
     while reader.has_remaining() {
         let (field, wt) = reader.read_tag()?;
         if field == 1 && wt == 2 {
             let mut ts_reader = reader.read_submessage()?;
-            let mut metric_name = String::new();
+            // The first `__name__` label names the series, as in Node.
+            let mut metric_name: Option<String> = None;
             let mut labels = Map::new();
+            let mut unnamed_label = false;
             let mut samples: Vec<(f64, i64)> = Vec::new();
 
             while ts_reader.has_remaining() {
@@ -200,8 +435,10 @@ fn decode_prometheus_write_request_wire(
                             }
                         }
                         if k == "__name__" {
-                            metric_name = v;
-                        } else if !k.is_empty() {
+                            metric_name.get_or_insert(v);
+                        } else if k.is_empty() {
+                            unnamed_label |= !v.is_empty();
+                        } else if !v.is_empty() {
                             labels.insert(k, json!(v));
                         }
                     }
@@ -217,22 +454,34 @@ fn decode_prometheus_write_request_wire(
                                 _ => samp.skip_field(swt)?,
                             }
                         }
-                        if val.is_finite() {
-                            samples.push((val, ts_ms));
-                        }
+                        samples.push((val, ts_ms));
                     }
                     _ => ts_reader.skip_field(twt)?,
                 }
             }
 
-            if metric_name.is_empty() {
-                metric_name = "prometheus_metric".to_string();
+            if unnamed_label {
+                write.refuse(PrometheusRefusal::InvalidLabels, samples.len());
+                continue;
             }
+            let Some(metric_name) = metric_name.filter(|name| !name.is_empty()) else {
+                write.refuse(PrometheusRefusal::MissingName, samples.len());
+                continue;
+            };
+            let mut invalid = 0;
             for (val, ts_ms) in samples {
+                if ts_ms < 0 {
+                    invalid += 1;
+                    continue;
+                }
+                write.samples_written += 1;
+                if !val.is_finite() {
+                    continue;
+                }
                 let time = DateTime::from_timestamp_millis(ts_ms)
                     .unwrap_or_else(Utc::now)
                     .to_rfc3339();
-                rows.push(json!({
+                write.rows.push(json!({
                     "projectId": project_id,
                     "time": time,
                     "name": metric_name,
@@ -241,12 +490,13 @@ fn decode_prometheus_write_request_wire(
                     "source": "prometheus",
                 }));
             }
+            write.refuse(PrometheusRefusal::InvalidTimestamp, invalid);
         } else {
             reader.skip_field(wt)?;
         }
     }
 
-    Ok(rows)
+    Ok(write)
 }
 
 // ============================================================================
@@ -262,7 +512,7 @@ async fn loki_push(
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
 
-    let token = bearer_or_basic_token(&headers);
+    let token = compatible_key(&headers, LOKI_KEY_SCHEMES);
     let policy = authenticate_http(
         state.key_store.as_ref(),
         &headers,
@@ -288,34 +538,49 @@ async fn loki_push(
         decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, true)?
     };
 
+    // Node answers a body it cannot read in plain text, which clients log.
     let rows = if is_proto {
         decode_loki_proto(&policy.project_id, &decoded)
     } else {
         decode_loki_json(&policy.project_id, &decoded)
     }
-    .map_err(|msg| json_error(StatusCode::BAD_REQUEST, msg))?;
+    .map_err(|msg| {
+        (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            msg,
+        )
+            .into_response()
+    })?;
 
     write_rows_http(state.ingest_buffer.as_ref(), "LogItemV3", &rows).await?;
 
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// Decodes a JSON push as Node's `LokiPush.parseJson` reads one: a label
+/// value is text, a number or a boolean (as text); an entry is an array
+/// whose second element is its line, and anything else is passed over.
 fn decode_loki_json(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
     let val: Value =
-        serde_json::from_slice(bytes).map_err(|_| "Malformed Loki JSON payload.".to_string())?;
+        serde_json::from_slice(bytes).map_err(|_| "The body is not valid JSON.".to_string())?;
     let streams = val
         .get("streams")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Loki payload requires a streams array.".to_string())?;
-    let now_iso = Utc::now().to_rfc3339();
+        .ok_or_else(|| {
+            r#"The body has no "streams" array. Send {"streams": [{"stream": {...}, "values": [["<unix ns>", "<line>"]]}]}."#
+                .to_string()
+        })?;
+    let now = Utc::now();
+    let now_iso = now.to_rfc3339();
     let mut rows = Vec::new();
 
     for stream in streams {
         let mut labels = Map::new();
         if let Some(obj) = stream.get("stream").and_then(Value::as_object) {
             for (k, v) in obj {
-                if let Some(s) = v.as_str() {
-                    labels.insert(k.clone(), json!(s));
+                if let Some(text) = loki_label_text(v) {
+                    labels.insert(k.clone(), json!(text));
                 }
             }
         }
@@ -325,45 +590,146 @@ fn decode_loki_json(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String
             .and_then(Value::as_str)
             .unwrap_or("INFO")
             .to_ascii_uppercase();
-        if let Some(values) = stream.get("values").and_then(Value::as_array) {
-            for entry in values {
-                if let Some(pair) = entry.as_array() {
-                    let ts_ns = pair
-                        .first()
-                        .and_then(Value::as_str)
-                        .and_then(|s| s.parse::<i64>().ok());
-                    let line = pair.get(1).and_then(Value::as_str).unwrap_or("");
-                    let time = ts_ns
-                        .map(DateTime::from_timestamp_nanos)
-                        .unwrap_or_else(Utc::now)
-                        .to_rfc3339();
-                    rows.push(json!({
-                        "projectId": project_id,
-                        "time": time,
-                        "observedTime": now_iso,
-                        "severityText": sev,
-                        "severityNumber": severity_number_from_text(&sev),
-                        "body": line,
-                        "attributes": labels,
-                        "source": "loki",
-                    }));
-                }
-            }
+        let values = stream.get("values").and_then(Value::as_array);
+        for entry in values.into_iter().flatten() {
+            let Some([time, Value::String(line), ..]) = entry.as_array().map(Vec::as_slice) else {
+                continue;
+            };
+            let time = loki_entry_time(time).unwrap_or(now).to_rfc3339();
+            rows.push(json!({
+                "projectId": project_id,
+                "time": time,
+                "observedTime": now_iso,
+                "severityText": sev,
+                "severityNumber": severity_number_from_text(&sev),
+                "body": line,
+                "attributes": labels,
+                "source": "loki",
+            }));
         }
     }
 
     Ok(rows)
 }
 
-/// Decodes `logproto.PushRequest` (`streams = 1` -> `labels = 1`, `entries = 2` -> `timestamp = 1`, `line = 2`).
-pub fn decode_loki_proto(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
-    decode_loki_proto_wire(project_id, bytes).map_err(|e| e.to_string())
+/// A JSON label value as Node's `stringPairs` keeps it: text as it is, a
+/// number or a boolean as JavaScript's `String()` writes it.
+fn loki_label_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        Value::Number(number) => number.as_f64().map(js_number_text),
+        _ => None,
+    }
 }
 
-fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, WireCodecError> {
-    let mut reader = ProtoReader::new(bytes);
-    let now_iso = Utc::now().to_rfc3339();
+/// `value` as JavaScript's `String(number)` writes it: the shortest digits
+/// that read back as `value`, in decimal from 1e-7 up to 1e21, else with an
+/// exponent ("1e+21", "1.5e-7").
+fn js_number_text(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    if value < 0.0 {
+        return format!("-{}", js_number_text(-value));
+    }
+    // Rust's `{:e}` writes the same shortest digits: "1.5e-7", "1e21".
+    let scientific = format!("{value:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let k = i64::try_from(digits.len()).unwrap_or(i64::MAX);
+    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
+    if k <= n && n <= 21 {
+        format!(
+            "{digits}{}",
+            "0".repeat(usize::try_from(n - k).unwrap_or(0))
+        )
+    } else if 0 < n && n <= 21 {
+        let (whole, fraction) = digits.split_at(usize::try_from(n).unwrap_or(0));
+        format!("{whole}.{fraction}")
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat(usize::try_from(-n).unwrap_or(0)))
+    } else {
+        let sign = if n - 1 < 0 { '-' } else { '+' };
+        let (first, rest) = digits.split_at(1);
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(".{rest}")
+        };
+        format!("{first}{rest}e{sign}{}", (n - 1).abs())
+    }
+}
+
+/// An entry's time from Loki's nanoseconds as Node's `timeFromNanos` reads
+/// them: up to 20 digits of text other than 0, or a positive number
+/// (truncated, so one below 1 is the epoch, as in Node). Anything else is
+/// no time: the entry takes the time the push was read.
+fn loki_entry_time(value: &Value) -> Option<DateTime<Utc>> {
+    let nanos = match value {
+        Value::String(text) => {
+            let text = text.trim();
+            let digits =
+                !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit());
+            // Past i64's nanoseconds (the year 2262) is no time chrono keeps.
+            digits
+                .then(|| text.parse::<i64>().ok())
+                .flatten()
+                .filter(|nanos| *nanos > 0)?
+        }
+        Value::Number(number) => number.as_f64().filter(|nanos| *nanos > 0.0)?.trunc() as i64,
+        _ => return None,
+    };
+    Some(DateTime::from_timestamp_nanos(nanos))
+}
+
+/// Decodes `logproto.PushRequest` (`streams = 1` -> `labels = 1`, `entries = 2` -> `timestamp = 1`, `line = 2`).
+/// A push whose bytes are not one, or with a stream whose labels are not a
+/// label set, is refused whole, as in Node.
+pub fn decode_loki_proto(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, String> {
+    let streams = read_loki_push_streams(bytes)
+        .map_err(|_| "The body is not a snappy-compressed logproto.PushRequest.".to_string())?;
+    let streams = streams
+        .into_iter()
+        .map(|(labels, entries)| Ok((parse_loki_label_set(&labels)?, entries)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let now = Utc::now();
+    let now_iso = now.to_rfc3339();
     let mut rows = Vec::new();
+    for (labels, entries) in streams {
+        // A label named twice keeps its last value, as Node's Map does.
+        let labels: Map<String, Value> = labels
+            .into_iter()
+            .map(|(name, value)| (name, Value::String(value)))
+            .collect();
+        let sev = labels
+            .get("level")
+            .and_then(Value::as_str)
+            .unwrap_or("INFO")
+            .to_ascii_uppercase();
+        for (ts, line) in entries {
+            rows.push(json!({
+                "projectId": project_id,
+                "time": ts.unwrap_or(now).to_rfc3339(),
+                "observedTime": now_iso,
+                "severityText": sev,
+                "severityNumber": severity_number_from_text(&sev),
+                "body": line,
+                "attributes": labels,
+                "source": "loki",
+            }));
+        }
+    }
+    Ok(rows)
+}
+
+/// A protobuf push's streams: each one's label set as sent, and its
+/// entries' times and lines.
+type LokiProtoStream = (String, Vec<(Option<DateTime<Utc>>, String)>);
+
+fn read_loki_push_streams(bytes: &[u8]) -> Result<Vec<LokiProtoStream>, WireCodecError> {
+    let mut reader = ProtoReader::new(bytes);
+    let mut streams = Vec::new();
 
     while reader.has_remaining() {
         let (field, wt) = reader.read_tag()?;
@@ -394,7 +760,14 @@ fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, 
                                             _ => tsr.skip_field(twt)?,
                                         }
                                     }
-                                    ts = DateTime::from_timestamp(secs, nanos);
+                                    // As Node's timeFromSecondsAndNanos: no
+                                    // seconds is no time, and nanoseconds
+                                    // stop short of the next second.
+                                    ts = (secs != 0)
+                                        .then(|| {
+                                            DateTime::from_timestamp(secs, nanos.min(999_999_999))
+                                        })
+                                        .flatten();
                                 }
                                 (2, 2) => line = entry.read_string()?,
                                 _ => entry.skip_field(ewt)?,
@@ -405,45 +778,156 @@ fn decode_loki_proto_wire(project_id: &str, bytes: &[u8]) -> Result<Vec<Value>, 
                     _ => stream.skip_field(swt)?,
                 }
             }
-            let labels = parse_loki_label_set(&labels_str);
-            let sev = labels
-                .get("level")
-                .and_then(Value::as_str)
-                .unwrap_or("INFO")
-                .to_ascii_uppercase();
-            for (ts, line) in entries {
-                rows.push(json!({
-                    "projectId": project_id,
-                    "time": ts.unwrap_or_else(Utc::now).to_rfc3339(),
-                    "observedTime": now_iso,
-                    "severityText": sev,
-                    "severityNumber": severity_number_from_text(&sev),
-                    "body": line,
-                    "attributes": labels,
-                    "source": "loki",
-                }));
-            }
+            streams.push((labels_str, entries));
         } else {
             reader.skip_field(wt)?;
         }
     }
 
-    Ok(rows)
+    Ok(streams)
 }
 
-fn parse_loki_label_set(s: &str) -> Map<String, Value> {
-    let mut map = Map::new();
-    let inner = s.trim().trim_start_matches('{').trim_end_matches('}');
-    for pair in inner.split(',') {
-        if let Some((k, v)) = pair.split_once('=') {
-            let key = k.trim();
-            let val = v.trim().trim_matches('"');
-            if !key.is_empty() {
-                map.insert(key.to_string(), json!(val));
+/// A label set as Prometheus and Loki write one, read as Node's
+/// `LokiPush.parseLabelSet` reads it: `{name="value", ...}`, braces
+/// optional, a value in double or single quotes or backticks, with Go's
+/// escapes outside backticks. A malformed set is refused, not guessed.
+fn parse_loki_label_set(text: &str) -> Result<Vec<(String, String)>, String> {
+    let input = text.trim_matches(js_is_space);
+    let fail = || {
+        // The first 200 UTF-16 units, as JavaScript's slice(0, 200) takes
+        // them (a character that would straddle the 200th is left out).
+        let mut units = 0;
+        let shown: String = input
+            .chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= 200
+            })
+            .collect();
+        format!("The stream's labels are not a valid label set: {shown}")
+    };
+    let mut labels = Vec::new();
+    if input.is_empty() || input == "{}" {
+        return Ok(labels);
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let has_braces = input.starts_with('{');
+    if has_braces && !input.ends_with('}') {
+        return Err(fail());
+    }
+    let end = chars.len() - usize::from(has_braces);
+    let mut pos = usize::from(has_braces);
+    let skip_space = |pos: &mut usize| {
+        while chars.get(*pos).is_some_and(|&c| js_is_space(c)) {
+            *pos += 1;
+        }
+    };
+    loop {
+        skip_space(&mut pos);
+        if pos >= end {
+            break;
+        }
+        let name_start = pos;
+        while pos < end && is_label_name_char(chars[pos]) {
+            pos += 1;
+        }
+        if pos == name_start {
+            return Err(fail());
+        }
+        let name: String = chars[name_start..pos].iter().collect();
+        skip_space(&mut pos);
+        if chars.get(pos) != Some(&'=') {
+            return Err(fail());
+        }
+        pos += 1;
+        skip_space(&mut pos);
+        let quote = match chars.get(pos) {
+            Some(&quote @ ('"' | '\'' | '`')) => quote,
+            _ => return Err(fail()),
+        };
+        pos += 1;
+        let mut value = String::new();
+        loop {
+            let Some(&c) = chars.get(pos).filter(|_| pos < end) else {
+                return Err(fail());
+            };
+            if c == quote {
+                pos += 1;
+                break;
             }
+            if c == '\\' && quote != '`' {
+                let (escaped, length) = read_label_escape(&chars, pos).ok_or_else(fail)?;
+                value.push(escaped);
+                pos += length;
+                continue;
+            }
+            value.push(c);
+            pos += 1;
+        }
+        labels.push((name, value));
+        skip_space(&mut pos);
+        if pos < end {
+            if chars[pos] != ',' {
+                return Err(fail());
+            }
+            pos += 1;
         }
     }
-    map
+    Ok(labels)
+}
+
+/// JavaScript's `\s`: what `trim()` and Node's label set reader skip.
+fn js_is_space(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t'..='\r'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}'
+            | '\u{feff}'
+    )
+}
+
+/// A label name's characters: Prometheus allows `[a-zA-Z_:][a-zA-Z0-9_:]*`,
+/// and Loki's clients send dots too.
+fn is_label_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':')
+}
+
+/// The character a Go escape at `pos` (its backslash) stands for, and how
+/// many characters it takes.
+fn read_label_escape(chars: &[char], pos: usize) -> Option<(char, usize)> {
+    let escaped = match chars.get(pos + 1)? {
+        &c @ ('"' | '\'' | '\\') => c,
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        'a' => '\u{7}',
+        'b' => '\u{8}',
+        'f' => '\u{c}',
+        'v' => '\u{b}',
+        'x' => return read_label_hex_escape(chars, pos, 2),
+        'u' => return read_label_hex_escape(chars, pos, 4),
+        'U' => return read_label_hex_escape(chars, pos, 8),
+        _ => return None,
+    };
+    Some((escaped, 2))
+}
+
+/// `\xHH`, `\uHHHH` or `\UHHHHHHHH` at `pos`. A code point past U+10FFFF
+/// is refused, as in Node; a lone surrogate, which JavaScript keeps in a
+/// string and Rust cannot, is read as U+FFFD, as it is stored.
+fn read_label_hex_escape(chars: &[char], pos: usize, digits: usize) -> Option<(char, usize)> {
+    let hex: String = chars.get(pos + 2..pos + 2 + digits)?.iter().collect();
+    let code = u32::from_str_radix(&hex, 16)
+        .ok()
+        .filter(|_| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    (code <= 0x10ffff).then(|| (char::from_u32(code).unwrap_or('\u{fffd}'), 2 + digits))
 }
 
 // ============================================================================
@@ -476,9 +960,8 @@ fn splunk_invalid_event(text: &str, code: u32, event_num: usize) -> Response {
 
 fn splunk_shed_response(retry_after: u64) -> Response {
     let mut resp = splunk_json(StatusCode::SERVICE_UNAVAILABLE, "Server is busy", 9);
-    if let Ok(val) = HeaderValue::from_str(&retry_after.max(1).to_string()) {
-        resp.headers_mut().insert(header::RETRY_AFTER, val);
-    }
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after.max(1)));
     resp
 }
 
@@ -486,7 +969,7 @@ async fn authenticate_splunk(
     state: &TelemetryState,
     headers: &HeaderMap,
 ) -> Result<crate::auth::TelemetryKeyPolicy, Response> {
-    let token = extract_splunk_token(headers).or_else(|| bearer_or_basic_token(headers));
+    let token = compatible_key(headers, SPLUNK_KEY_SCHEMES);
     if token.as_deref().map(str::trim).unwrap_or("").is_empty() {
         return Err(splunk_json(
             StatusCode::UNAUTHORIZED,
@@ -615,34 +1098,16 @@ async fn splunk_hec_events(
         }
 
         if ev_field.as_str() == Some("metric") {
-            if let Some(fields) = obj.get("fields").and_then(Value::as_object) {
-                if let (Some(name), Some(val)) = (
-                    fields.get("metric_name").and_then(Value::as_str),
-                    fields.get("_value").and_then(Value::as_f64),
-                ) {
-                    metric_rows.push(json!({
-                        "projectId": policy.project_id,
-                        "time": time,
-                        "name": name,
-                        "value": val,
-                        "attributes": attrs,
-                        "source": "splunk-hec",
-                    }));
-                }
-                for (fk, fv) in fields {
-                    if let Some(mname) = fk.strip_prefix("metric_name:") {
-                        if let Some(val) = fv.as_f64() {
-                            metric_rows.push(json!({
-                                "projectId": policy.project_id,
-                                "time": time,
-                                "name": mname,
-                                "value": val,
-                                "attributes": attrs,
-                                "source": "splunk-hec",
-                            }));
-                        }
-                    }
-                }
+            let fields = obj.get("fields").and_then(Value::as_object);
+            for (name, value) in splunk_measurements(fields) {
+                metric_rows.push(json!({
+                    "projectId": policy.project_id,
+                    "time": time,
+                    "name": name,
+                    "value": value,
+                    "attributes": attrs,
+                    "source": "splunk-hec",
+                }));
             }
         } else {
             let body_text = match ev_field {
@@ -685,6 +1150,66 @@ async fn splunk_hec_events(
     }
 
     Ok(splunk_json(StatusCode::OK, "Success", 0))
+}
+
+/// A metric event's measurements as Node's `measurementsOf` and
+/// `readMetricValue` read them: `metric_name` with `_value`, then each
+/// `metric_name:<name>` with its own value. A name is trimmed and a blank
+/// one passed over; a value is a number, or numeric text of at most 64
+/// characters ("42", "0.5", "1e3"); "NaN", "+Inf" and anything else are no
+/// value.
+fn splunk_measurements(fields: Option<&Map<String, Value>>) -> Vec<(String, f64)> {
+    let Some(fields) = fields else {
+        return Vec::new();
+    };
+    let single = fields
+        .get("metric_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| (name, fields.get("_value")));
+    let prefixed = fields.iter().filter_map(|(key, value)| {
+        let name = key.strip_prefix("metric_name:")?.trim();
+        (!name.is_empty()).then_some((name, Some(value)))
+    });
+    single
+        .into_iter()
+        .chain(prefixed)
+        .filter_map(|(name, value)| Some((name.to_string(), splunk_metric_value(value?)?)))
+        .collect()
+}
+
+fn splunk_metric_value(value: &Value) -> Option<f64> {
+    match value {
+        Value::String(text) => (text.trim().len() <= 64)
+            .then(|| numeric_text_value(text))
+            .flatten(),
+        other => other.as_f64(),
+    }
+}
+
+/// The number `text` (trimmed) writes, when it is one as Node's NUMBER_TEXT
+/// / NUMERIC_TEXT reads numbers, `[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?`,
+/// and finite.
+fn numeric_text_value(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let mantissa_ok =
+        digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty());
+    let exponent_ok = exponent.is_none_or(|exponent| {
+        let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        !exponent.is_empty() && digits(exponent)
+    });
+    (mantissa_ok && exponent_ok)
+        .then(|| text.parse::<f64>().ok())
+        .flatten()
+        .filter(|value| value.is_finite())
 }
 
 async fn splunk_hec_raw(
@@ -746,16 +1271,12 @@ async fn splunk_hec_raw(
 // ============================================================================
 
 fn extract_datadog_token(headers: &HeaderMap, allow_tracer_auth: bool) -> Option<String> {
-    if let Some(key) = header_str(headers, "dd-api-key")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(key.to_string());
-    }
-    if allow_tracer_auth {
-        return bearer_or_basic_token(headers);
-    }
-    read_oneuptime_token(headers)
+    let schemes = if allow_tracer_auth {
+        DATADOG_TRACER_KEY_SCHEMES
+    } else {
+        DATADOG_KEY_SCHEMES
+    };
+    compatible_key(headers, schemes)
 }
 
 async fn datadog_root_logs(
@@ -875,40 +1396,7 @@ async fn datadog_series_v1(
     )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Datadog v1 series JSON."))?;
-    let mut rows = Vec::new();
-    if let Some(series) = val.get("series").and_then(Value::as_array) {
-        for s in series {
-            let name = s
-                .get("metric")
-                .and_then(Value::as_str)
-                .unwrap_or("dd.metric");
-            let attrs = datadog_tags_to_attrs(
-                s.get("tags").and_then(Value::as_array),
-                s.get("host").and_then(Value::as_str),
-            );
-            if let Some(points) = s.get("points").and_then(Value::as_array) {
-                for pt in points {
-                    if let Some(arr) = pt.as_array() {
-                        let ts_s = arr.first().and_then(Value::as_i64).unwrap_or(0);
-                        let val_f = arr.get(1).and_then(Value::as_f64).unwrap_or(0.0);
-                        let time = DateTime::from_timestamp(ts_s, 0)
-                            .unwrap_or_else(Utc::now)
-                            .to_rfc3339();
-                        rows.push(json!({
-                            "projectId": policy.project_id,
-                            "time": time,
-                            "name": name,
-                            "value": val_f,
-                            "attributes": attrs,
-                            "source": "datadog-v1",
-                        }));
-                    }
-                }
-            }
-        }
-    }
+    let rows = datadog_series_rows(&policy.project_id, &decoded, DatadogSeriesVersion::V1)?;
 
     write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await?;
 
@@ -938,41 +1426,199 @@ async fn datadog_series_v2(
     )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = serde_json::from_slice(&decoded)
-        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Datadog v2 series JSON."))?;
-    let mut rows = Vec::new();
-    if let Some(series) = val.get("series").and_then(Value::as_array) {
-        for s in series {
-            let name = s
-                .get("metric")
-                .and_then(Value::as_str)
-                .unwrap_or("dd.metric");
-            let attrs = datadog_tags_to_attrs(s.get("tags").and_then(Value::as_array), None);
-            if let Some(points) = s.get("points").and_then(Value::as_array) {
-                for pt in points {
-                    let ts_s = pt.get("timestamp").and_then(Value::as_i64).unwrap_or(0);
-                    let val_f = pt.get("value").and_then(Value::as_f64).unwrap_or(0.0);
-                    let time = DateTime::from_timestamp(ts_s, 0)
-                        .unwrap_or_else(Utc::now)
-                        .to_rfc3339();
-                    rows.push(json!({
-                        "projectId": policy.project_id,
-                        "time": time,
-                        "name": name,
-                        "value": val_f,
-                        "attributes": attrs,
-                        "source": "datadog-v2",
-                    }));
-                }
-            }
-        }
-    }
+    let rows = datadog_series_rows(&policy.project_id, &decoded, DatadogSeriesVersion::V2)?;
 
     write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await?;
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "errors": [] }))).into_response())
 }
 
+/// Which series payload a body is: v1 points are `[time, value]` arrays
+/// and its host a field; v2 points are `{"timestamp", "value"}` objects
+/// and its host a `{"type": "host"}` resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatadogSeriesVersion {
+    V1,
+    V2,
+}
+
+/// A Datadog failure as Node answers one: `{"errors": [message]}`.
+fn datadog_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "errors": [message] }))).into_response()
+}
+
+/// The `MetricItemV3` rows of a JSON series payload, as Node's
+/// `seriesV1ToOtlp` / `seriesV2ToOtlp` read one: a series with no metric
+/// name is dropped, and so is a point whose value is not a number (or
+/// numeric text) or whose time cannot be read; a point with no time, or 0,
+/// is now. (Metric types, intervals, units, devices and other resources,
+/// and v2's protobuf payload are not ported.)
+fn datadog_series_rows(
+    project_id: &str,
+    body: &[u8],
+    version: DatadogSeriesVersion,
+) -> Result<Vec<Value>, Response> {
+    let payload: Value = serde_json::from_slice(body)
+        .map_err(|_| datadog_error(StatusCode::BAD_REQUEST, "The body is not valid JSON."))?;
+    let entries = match &payload {
+        Value::Array(entries) => entries,
+        Value::Object(record) => match record.get("series") {
+            Some(Value::Array(entries)) => entries,
+            _ => return Err(datadog_not_a_series_payload()),
+        },
+        _ => return Err(datadog_not_a_series_payload()),
+    };
+    let now = Utc::now();
+    let source = match version {
+        DatadogSeriesVersion::V1 => "datadog-v1",
+        DatadogSeriesVersion::V2 => "datadog-v2",
+    };
+    let mut rows = Vec::new();
+    for entry in entries.iter().filter_map(Value::as_object) {
+        let metric = datadog_text(entry.get("metric"));
+        if metric.is_empty() {
+            continue;
+        }
+        let host = match version {
+            DatadogSeriesVersion::V1 => datadog_text(entry.get("host")),
+            DatadogSeriesVersion::V2 => datadog_v2_host(entry.get("resources")),
+        };
+        let attrs = datadog_tags_to_attrs(&datadog_tag_list(entry.get("tags")), Some(&host));
+        let points = entry.get("points").and_then(Value::as_array);
+        for point in points.into_iter().flatten() {
+            let (timestamp, value) = match (version, point) {
+                (DatadogSeriesVersion::V1, Value::Array(pair)) => (pair.first(), pair.get(1)),
+                (DatadogSeriesVersion::V2, Value::Object(point)) => {
+                    (point.get("timestamp"), point.get("value"))
+                }
+                _ => (None, None),
+            };
+            let (Some(time), Some(value)) = (
+                datadog_point_time(timestamp, now),
+                datadog_point_value(value),
+            ) else {
+                continue;
+            };
+            rows.push(json!({
+                "projectId": project_id,
+                "time": time.to_rfc3339(),
+                "name": metric,
+                "value": value,
+                "attributes": attrs,
+                "source": source,
+            }));
+        }
+    }
+    Ok(rows)
+}
+
+fn datadog_not_a_series_payload() -> Response {
+    datadog_error(
+        StatusCode::BAD_REQUEST,
+        r#"The body is not a Datadog series payload ({"series": [...]})."#,
+    )
+}
+
+/// Text as Node's `readText` reads it: trimmed, and "" for anything else.
+fn datadog_text(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|text| text.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// A v2 series' host: the name of its first `host` resource.
+fn datadog_v2_host(resources: Option<&Value>) -> String {
+    let resources = resources.and_then(Value::as_array);
+    resources
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .find_map(|resource| {
+            let kind = datadog_text(resource.get("type"));
+            let name = datadog_text(resource.get("name"));
+            (kind.eq_ignore_ascii_case("host") && !name.is_empty()).then_some(name)
+        })
+        .unwrap_or_default()
+}
+
+/// A tag list as Node's `readTagList` reads one: an array's strings, or
+/// `"a:b,c"` split at its commas.
+fn datadog_tag_list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(text)) => text.split(',').map(ToString::to_string).collect(),
+        Some(Value::Array(tags)) => tags
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToString::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A point's time as Node's `pointTime` reads it: none, null or 0 is now;
+/// a number or text is an epoch time (`datadog_epoch_nanos`); anything else,
+/// and a time past what i64 nanoseconds hold, is no time and drops the point.
+fn datadog_point_time(timestamp: Option<&Value>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let text = match timestamp {
+        None | Some(Value::Null) => return Some(now),
+        Some(Value::Number(number)) => {
+            let value = number.as_f64()?;
+            if value == 0.0 {
+                return Some(now);
+            }
+            if value < 0.0 {
+                return None;
+            }
+            js_number_text(value)
+        }
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(_) => return None,
+    };
+    let nanos = datadog_epoch_nanos(&text)?;
+    Some(DateTime::from_timestamp_nanos(i64::try_from(nanos).ok()?))
+}
+
+/// Nanoseconds since the epoch from digits with an optional fraction, as
+/// Node's `epochToUnixNano` reads them: up to 11 whole digits are seconds,
+/// up to 14 milliseconds, 17 microseconds and 19 nanoseconds; more, or 0,
+/// is no time.
+fn datadog_epoch_nanos(text: &str) -> Option<i128> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || (text.contains('.') && !digits(fraction)) {
+        return None;
+    }
+    let whole = whole.trim_start_matches('0');
+    let fraction_digits: usize = match whole.len() {
+        0..=11 => 9,
+        12..=14 => 6,
+        15..=17 => 3,
+        18..=19 => 0,
+        _ => return None,
+    };
+    let scale = 10_i128.pow(u32::try_from(fraction_digits).ok()?);
+    let kept: String = fraction.chars().take(fraction_digits).collect();
+    let fraction_value = format!("{kept:0<fraction_digits$}");
+    let nanos =
+        whole.parse::<i128>().unwrap_or(0) * scale + fraction_value.parse::<i128>().unwrap_or(0);
+    (nanos != 0).then_some(nanos)
+}
+
+/// A point's value as Node's `pointValue` reads it: a number, or text that
+/// is one.
+fn datadog_point_value(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::String(text) => numeric_text_value(text),
+        other => other.as_f64(),
+    }
+}
+
+/// The Agent's distribution metrics. Node reads its protobuf
+/// `SketchPayload` (each sketch a summary point: count, sum, minimum and
+/// maximum); that is not ported, and this reads only a JSON stand-in,
+/// `{"sketches": [{"metric", "avg"}]}`: any other body stores nothing and
+/// is answered as taken (a follow-up).
 async fn datadog_sketches(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
@@ -1051,7 +1697,7 @@ async fn datadog_check_run(
                 .unwrap_or("service");
             let status_num = chk.get("status").and_then(Value::as_f64).unwrap_or(0.0);
             let attrs = datadog_tags_to_attrs(
-                chk.get("tags").and_then(Value::as_array),
+                &datadog_tag_list(chk.get("tags")),
                 chk.get("host_name").and_then(Value::as_str),
             );
             json!({
@@ -1119,12 +1765,51 @@ async fn datadog_accept_stats(
     Ok((StatusCode::OK, Json(json!({}))).into_response())
 }
 
+/// Which traces route a request came in on: what it may authenticate with
+/// and how a batch taken is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatadogTracesRoute {
+    /// `/api/v0.2/traces`, the Agent's: DD-API-KEY only.
+    Agent,
+    /// `/v0.3/traces`, a tracer's: answered with "OK\n".
+    TracerV03,
+    /// `/v0.4/traces` and `/v0.5/traces`: answered with the sampling rates
+    /// by service, none.
+    Tracer,
+}
+
+impl DatadogTracesRoute {
+    /// Node's answer to a batch taken (DatadogIngestService).
+    fn taken(self) -> Response {
+        match self {
+            Self::Agent => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+            Self::TracerV03 => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                "OK\n",
+            )
+                .into_response(),
+            Self::Tracer => {
+                (StatusCode::OK, Json(json!({ "rate_by_service": {} }))).into_response()
+            }
+        }
+    }
+}
+
 async fn datadog_agent_traces(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    handle_datadog_traces(state, headers, body, false).await
+    handle_datadog_traces(state, headers, body, DatadogTracesRoute::Agent).await
+}
+
+async fn datadog_tracer_traces_v03(
+    State(state): State<TelemetryState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    handle_datadog_traces(state, headers, body, DatadogTracesRoute::TracerV03).await
 }
 
 async fn datadog_tracer_traces(
@@ -1132,15 +1817,20 @@ async fn datadog_tracer_traces(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    handle_datadog_traces(state, headers, body, true).await
+    handle_datadog_traces(state, headers, body, DatadogTracesRoute::Tracer).await
 }
 
+/// Datadog traces, read from JSON only. Tracers send v0.3-v0.5 as msgpack,
+/// and the Agent v0.2 as protobuf; Node decodes both (DatadogTraces), Rust
+/// does not yet, so such a batch is answered as taken and nothing of it is
+/// stored (a follow-up).
 async fn handle_datadog_traces(
     state: TelemetryState,
     headers: HeaderMap,
     body: Bytes,
-    allow_tracer_auth: bool,
+    route: DatadogTracesRoute,
 ) -> Result<Response, Response> {
+    let allow_tracer_auth = route != DatadogTracesRoute::Agent;
     if state.shedding.is_ingestion_disabled() {
         return Ok((StatusCode::OK, Json(json!({}))).into_response());
     }
@@ -1212,22 +1902,50 @@ async fn handle_datadog_traces(
 
     write_rows_http(state.ingest_buffer.as_ref(), "SpanItemV3", &span_rows).await?;
 
-    Ok((StatusCode::OK, Json(json!({}))).into_response())
+    Ok(route.taken())
 }
 
-fn datadog_tags_to_attrs(tags: Option<&Vec<Value>>, host: Option<&str>) -> Map<String, Value> {
-    let mut attrs = Map::new();
-    if let Some(h) = host.filter(|s| !s.is_empty()) {
-        attrs.insert("host.name".to_string(), json!(h));
-    }
-    if let Some(list) = tags {
-        for tag in list.iter().filter_map(Value::as_str) {
-            if let Some((k, v)) = tag.split_once(':') {
-                attrs.insert(k.trim().to_string(), json!(v.trim()));
-            } else if !tag.trim().is_empty() {
-                attrs.insert(tag.trim().to_string(), json!("true"));
+/// A series' attributes from its tags, as Node's `parseTags` and
+/// `tagAttributes` make them: "key:value" splits at its first colon, a key
+/// named twice keeps each distinct value, joined with commas, and the tags
+/// with no key (no colon, or nothing before it) are `datadog.tags`, joined
+/// with commas. A host is `host.name`.
+fn datadog_tags_to_attrs(tags: &[String], host: Option<&str>) -> Map<String, Value> {
+    let mut keyed: Vec<(String, Vec<String>)> = Vec::new();
+    let mut bare: Vec<String> = Vec::new();
+    for tag in tags
+        .iter()
+        .map(|tag| tag.trim())
+        .filter(|tag| !tag.is_empty())
+    {
+        let key = tag
+            .split_once(':')
+            .map(|(key, value)| (key.trim(), value.trim()))
+            .filter(|(key, _)| !key.is_empty());
+        let Some((key, value)) = key else {
+            if !bare.iter().any(|seen| seen == tag) {
+                bare.push(tag.to_string());
             }
+            continue;
+        };
+        match keyed.iter_mut().find(|(seen, _)| seen == key) {
+            Some((_, values)) if values.iter().any(|seen| seen == value) => {}
+            Some((_, values)) => values.push(value.to_string()),
+            None => keyed.push((key.to_string(), vec![value.to_string()])),
         }
+    }
+    let mut attrs = Map::new();
+    if let Some(host) = host.filter(|host| !host.is_empty()) {
+        attrs.insert("host.name".to_string(), json!(host));
+    }
+    for (key, values) in keyed {
+        attrs.entry(key).or_insert_with(|| json!(values.join(",")));
+    }
+    if !bare.is_empty() {
+        // A tag keyed datadog.tags keeps its place; the bare tags give way.
+        attrs
+            .entry("datadog.tags")
+            .or_insert_with(|| json!(bare.join(",")));
     }
     attrs
 }
@@ -1241,30 +1959,40 @@ struct SentryQuery {
     sentry_key: Option<String>,
 }
 
+/// The key of a Sentry SDK's request: `X-Sentry-Auth: Sentry sentry_key=<key>, ...`
+/// (server SDKs), else `?sentry_key=<key>` (browser SDKs, so a report is a
+/// simple request with no CORS preflight); a key in OneUptime's own headers
+/// wins, as on every compatible endpoint.
 fn extract_sentry_key(headers: &HeaderMap, query: &SentryQuery) -> Option<String> {
-    if let Some(auth) = header_str(headers, "x-sentry-auth") {
-        for part in auth.split(',') {
-            let cleaned = part
-                .trim()
-                .strip_prefix("Sentry ")
-                .or_else(|| part.trim().strip_prefix("sentry "))
-                .unwrap_or(part.trim())
-                .trim();
-            if let Some(val) = cleaned.strip_prefix("sentry_key=") {
-                let k = val.trim();
-                if !k.is_empty() {
-                    return Some(k.to_string());
-                }
+    oneuptime_header_key(headers).or_else(|| {
+        sentry_auth_key(headers)
+            .or_else(|| query.sentry_key.as_deref().and_then(usable_key))
+            .map(|key| normalize_key(&key))
+    })
+}
+
+/// `sentry_key` among the comma-separated pairs of `X-Sentry-Auth`, after an
+/// optional leading `Sentry` word, any case.
+fn sentry_auth_key(headers: &HeaderMap) -> Option<String> {
+    let header = header_str(headers, "x-sentry-auth")?.trim();
+    let pairs = match header.get(..6) {
+        Some(word) if word.eq_ignore_ascii_case("sentry") => {
+            let rest = header[6..].trim_start();
+            if rest.len() < header.len() - 6 {
+                rest
+            } else {
+                header
             }
         }
-    }
-    if let Some(ref k) = query.sentry_key {
-        let trimmed = k.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    read_oneuptime_token(headers)
+        _ => header,
+    };
+    pairs.split(',').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        // The first sentry_key pair decides, even when it holds no key.
+        name.trim()
+            .eq_ignore_ascii_case("sentry_key")
+            .then(|| usable_key(value))
+    })?
 }
 
 async fn write_sentry_rows(
@@ -1316,7 +2044,7 @@ async fn sentry_envelope(
 
     write_sentry_rows(&state, &exc_rows, &span_rows, &log_rows).await?;
 
-    Ok((StatusCode::OK, Json(json!({ "id": event_id }))).into_response())
+    Ok(sentry_answer(event_id))
 }
 
 async fn sentry_store(
@@ -1341,11 +2069,11 @@ async fn sentry_store(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ev: Value = serde_json::from_slice(&decoded)
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid Sentry store JSON."))?;
-    let event_id = ev
-        .get("event_id")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    // A body that is JSON but not an object holds no event, as in Node.
+    if !ev.is_object() {
+        return Ok(sentry_answer(None));
+    }
+    let event_id = sentry_event_id_or_new(&ev);
 
     let mut exc_rows = Vec::new();
     let mut span_rows = Vec::new();
@@ -1360,10 +2088,39 @@ async fn sentry_store(
 
     write_sentry_rows(&state, &exc_rows, &span_rows, &log_rows).await?;
 
-    Ok((StatusCode::OK, Json(json!({ "id": event_id }))).into_response())
+    Ok(sentry_answer(Some(event_id)))
 }
 
-type SentryEnvelopeParsed = (String, Vec<Value>, Vec<Value>, Vec<Value>);
+/// Node's answer to a Sentry request taken: the event's id, or nothing
+/// when the request held no event.
+fn sentry_answer(event_id: Option<String>) -> Response {
+    let body = event_id.map_or_else(|| json!({}), |id| json!({ "id": id }));
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+/// An event id as Node's `OtlpJson.hexId(value, 32)` reads one: text of at
+/// most 32 hex digits once its hyphens are taken out, lower-cased and
+/// padded to 32. All zeros, and anything else, is no id.
+fn sentry_event_id(value: Option<&Value>) -> Option<String> {
+    let text: String = value?
+        .as_str()?
+        .trim()
+        .chars()
+        .filter(|&c| c != '-')
+        .collect();
+    let usable =
+        !text.is_empty() && text.len() <= 32 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    let padded = usable.then(|| format!("{:0>32}", text.to_ascii_lowercase()))?;
+    padded.bytes().any(|b| b != b'0').then_some(padded)
+}
+
+/// The id of an event as Node's `translateEvent` gives one: its own, else
+/// a new one.
+fn sentry_event_id_or_new(event: &Value) -> String {
+    sentry_event_id(event.get("event_id")).unwrap_or_else(|| Uuid::new_v4().simple().to_string())
+}
+
+type SentryEnvelopeParsed = (Option<String>, Vec<Value>, Vec<Value>, Vec<Value>);
 
 fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelopeParsed, String> {
     let first_nl = bytes
@@ -1372,11 +2129,8 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
         .unwrap_or(bytes.len());
     let env_hdr: Value = serde_json::from_slice(&bytes[..first_nl])
         .map_err(|_| "Malformed Sentry envelope header JSON.".to_string())?;
-    let event_id = env_hdr
-        .get("event_id")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    // The envelope's id; else the first event's, as Node answers.
+    let mut event_id = sentry_event_id(env_hdr.get("event_id"));
 
     let mut exc_rows = Vec::new();
     let mut span_rows = Vec::new();
@@ -1400,10 +2154,10 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
 
         let item_type = item_hdr.get("type").and_then(Value::as_str).unwrap_or("");
         let payload_slice = if let Some(len) = item_hdr.get("length").and_then(Value::as_u64) {
-            let len_usize =
-                usize::try_from(len).map_err(|_| "Sentry item length overflow.".to_string())?;
-            let end = pos
-                .checked_add(len_usize)
+            // A length that does not fit a usize runs past any body.
+            let end = usize::try_from(len)
+                .ok()
+                .and_then(|len| pos.checked_add(len))
                 .filter(|&e| e <= bytes.len())
                 .ok_or_else(|| "Sentry item payload truncated.".to_string())?;
             let slice = &bytes[pos..end];
@@ -1419,20 +2173,28 @@ fn parse_sentry_envelope(project_id: &str, bytes: &[u8]) -> Result<SentryEnvelop
             slice
         };
 
-        if let Ok(item_json) = serde_json::from_slice::<Value>(payload_slice) {
-            match item_type {
-                "event" => route_sentry_event(
+        // An item whose payload is not a JSON object is malformed, and
+        // passed over, as in Node.
+        let Ok(item_json @ Value::Object(_)) = serde_json::from_slice::<Value>(payload_slice)
+        else {
+            continue;
+        };
+        match item_type {
+            "event" => {
+                event_id.get_or_insert_with(|| sentry_event_id_or_new(&item_json));
+                route_sentry_event(
                     project_id,
                     &item_json,
                     &mut exc_rows,
                     &mut span_rows,
                     &mut log_rows,
-                ),
-                "transaction" => {
-                    span_rows.push(sentry_transaction_to_span(project_id, &item_json));
-                }
-                _ => {}
+                );
             }
+            "transaction" => {
+                event_id.get_or_insert_with(|| sentry_event_id_or_new(&item_json));
+                span_rows.push(sentry_transaction_to_span(project_id, &item_json));
+            }
+            _ => {}
         }
     }
 

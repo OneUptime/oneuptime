@@ -1,10 +1,22 @@
 //! Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
 //! (`/loki/loki/api/v1/*`) query parsers, parameterized ClickHouse translators,
 //! evaluators, and Axum HTTP routers (`PrometheusAPI.ts`, `LokiAPI.ts`).
+//!
+//! The routes, and the refusals of a caller, are Node's. The engine is this
+//! port's own, not a port of Node's (`Utils/PromQL`, `Utils/LogQL`):
+//! - its grammar is a subset (no set operators, subqueries or `@`);
+//! - its parse errors are worded its own way;
+//! - a query it cannot evaluate, or a ClickHouse failure, is answered 500 in
+//!   the API's envelope, where Node answers its `execution` errors 422 and
+//!   passes other failures to its error handler;
+//! - an instant query always answers a vector, where Node answers a range
+//!   selector with a matrix;
+//! - only one `match[]` selector is read.
+//!
+//! Porting Node's engine is follow-up work.
 
-use crate::scope::{
-    authorize_and_scope_query, parse_caller_headers, OperationKind, TelemetryServiceFilter,
-};
+use crate::scope::TelemetryServiceFilter;
+use crate::telemetry_api::authorize_guarded_read;
 use crate::AnalyticsApiState;
 use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
@@ -17,7 +29,6 @@ use ou_db_ch::{
     escape_ilike_pattern, format_clickhouse_datetime, format_clickhouse_datetime64,
     parse_datetime_str, ChParamType, ClickHouseError, ParamOptions, QuerySettings, Statement,
 };
-use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -424,12 +435,7 @@ impl<'a> PromParser<'a> {
         }
         if ch == '{' {
             let matchers = self.parse_label_matchers()?;
-            let sel = VectorSelector {
-                metric_name: None,
-                matchers,
-                offset_ms: 0,
-            };
-            return self.parse_selector_suffix(sel.take_name_from_matchers());
+            return self.parse_selector_suffix(VectorSelector::named_by_matchers(matchers));
         }
 
         let ident = self.parse_ident()?;
@@ -685,18 +691,18 @@ impl<'a> PromParser<'a> {
 }
 
 impl VectorSelector {
-    fn take_name_from_matchers(mut self) -> Self {
-        if self.metric_name.is_none() {
-            if let Some(pos) = self
-                .matchers
-                .iter()
-                .position(|m| m.name == "__name__" && m.op == MatchOp::Eq)
-            {
-                let m = self.matchers.remove(pos);
-                self.metric_name = Some(m.value);
-            }
+    /// A selector written with no name before its braces, named by its first
+    /// `__name__="..."` matcher, if it has one.
+    fn named_by_matchers(mut matchers: Vec<LabelMatcher>) -> Self {
+        let metric_name = matchers
+            .iter()
+            .position(|m| m.name == "__name__" && m.op == MatchOp::Eq)
+            .map(|pos| matchers.remove(pos).value);
+        Self {
+            metric_name,
+            matchers,
+            offset_ms: 0,
         }
-        self
     }
 }
 
@@ -723,7 +729,7 @@ pub fn build_promql_selector_sql(
     selector: &VectorSelector,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) -> Result<Statement, ClickHouseError> {
+) -> Statement {
     let mut stmt = Statement::from_sql(
         "SELECT name, time, toFloat64(coalesce(value, sum, 0)) AS value, attributes FROM ",
     );
@@ -735,7 +741,7 @@ pub fn build_promql_selector_sql(
     stmt.push_sql(" AND time <= ");
     stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
     stmt.push_sql(" AND retentionDate >= now() AND (isNotNull(value) OR isNotNull(count))");
-    service_filter.append_to_statement(&mut stmt, "primaryEntityId")?;
+    service_filter.append_to_statement(&mut stmt, "primaryEntityId");
 
     if let Some(ref metric_name) = selector.metric_name {
         stmt.push_sql(" AND name = ");
@@ -797,7 +803,7 @@ pub fn build_promql_selector_sql(
     }
 
     stmt.push_sql(" ORDER BY time ASC LIMIT 100000");
-    Ok(stmt)
+    stmt
 }
 
 /// Map of metric/log label key-value pairs.
@@ -847,7 +853,7 @@ async fn fetch_selector_series(
         selector,
         eff_start,
         eff_end,
-    )?;
+    );
     let rows = state
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
@@ -1242,7 +1248,8 @@ fn compute_range_fn(func: &str, window: &[&SamplePoint], range_ms: i64) -> Optio
             };
             Some(dv / dt)
         }
-        "rate" | "increase" => {
+        // "rate" and "increase": the call site passes no other name.
+        _ => {
             if window.len() < 2 {
                 return None;
             }
@@ -1269,7 +1276,6 @@ fn compute_range_fn(func: &str, window: &[&SamplePoint], range_ms: i64) -> Optio
                 Some(total_delta / dt_secs)
             }
         }
-        _ => None,
     }
 }
 
@@ -1523,34 +1529,27 @@ fn parse_prom_time_ms(raw: Option<&String>, default_ms: i64) -> Result<i64, Stri
         .map_err(|_| format!("invalid timestamp {s:?}"))
 }
 
+/// What Node's Prometheus and Loki handlers tell a master admin whose request
+/// names no project.
+const NO_PROJECT: &str = "This request names no project. Use a project API key, or send the project's ID in the ProjectID header.";
+
+/// The project a Prometheus or Loki read names, and the services the caller
+/// may read in it. A caller is refused as Node's route guard and handler
+/// refuse it, in OneUptime's error envelope (`{"message": ...}`), not the
+/// API's: Node passes those refusals on to its error handler.
+fn authorize_compatible_read(
+    headers: &HeaderMap,
+    table: &str,
+) -> Result<(String, TelemetryServiceFilter), Response> {
+    let (project_id, scope) =
+        authorize_guarded_read(headers, table, NO_PROJECT).map_err(IntoResponse::into_response)?;
+    Ok((project_id, scope.to_service_filter(None, None)))
+}
+
 fn authorize_prom_caller(
     headers: &HeaderMap,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    let caller = parse_caller_headers(headers)
-        .map_err(|e| prom_error(StatusCode::BAD_REQUEST, "bad_data", &e.to_string()))?;
-    let table = find_ch_table("MetricItemV3").ok_or_else(|| {
-        prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "MetricItemV3 missing from Schema-IR",
-        )
-    })?;
-    let mut dummy = Map::new();
-    let scope = authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy, &[])
-        .map_err(|e| {
-            let status = StatusCode::from_u16(e.exception_code().http_status())
-                .unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
-            prom_error(status, "bad_data", &e.to_string())
-        })?;
-    let project_id = caller.tenant_id.ok_or_else(|| {
-        prom_error(
-            StatusCode::BAD_REQUEST,
-            "bad_data",
-            "This request names no project. Send tenantid or projectid header.",
-        )
-    })?;
-    let filter = scope.to_service_filter(None, None);
-    Ok((project_id, filter))
+    authorize_compatible_read(headers, "MetricItemV3")
 }
 
 fn format_prom_value(v: f64) -> String {
@@ -1598,10 +1597,19 @@ fn decode_form_component(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A request's parameters: the query string's, then the body's, a JSON object
+/// or a form, over them, as Node's `readParams` spreads the body over the
+/// query. Within the body the first of a repeated name is kept.
 fn merge_query_and_body_params(
     mut params: BTreeMap<String, String>,
     body: &Bytes,
 ) -> BTreeMap<String, String> {
+    params.extend(read_body_params(body));
+    params
+}
+
+fn read_body_params(body: &Bytes) -> BTreeMap<String, String> {
+    let mut params = BTreeMap::new();
     if body.is_empty() {
         return params;
     }
@@ -1848,13 +1856,7 @@ async fn prom_labels(State(state): State<Arc<AnalyticsApiState>>, headers: Heade
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
     stmt.push_sql(" AND retentionDate >= now()");
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        );
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
 
     match state
@@ -1906,13 +1908,7 @@ async fn prom_label_values(
         stmt.push_text_param(&label_name, ParamOptions::plain());
         stmt.push_sql(")");
     }
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        );
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
 
     match state
@@ -1946,6 +1942,15 @@ async fn prom_query_exemplars(headers: HeaderMap) -> Response {
     prom_success(json!([]))
 }
 
+/// Each metric's type, from the points ClickHouse holds.
+///
+/// Node answers `/metadata` from its metric catalog in Postgres
+/// (`listPromQLMetricMetadata`): help from each metric type's description,
+/// Prometheus' unit and family name, and "counter" or "unknown" from
+/// whether the metric is monotonic. This crate does not read Postgres, and
+/// the metric table holds no description or unit, so help and unit are
+/// empty here and the names and types are the table's. Porting the catalog
+/// is follow-up work.
 async fn prom_metadata(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: HeaderMap,
@@ -1955,9 +1960,7 @@ async fn prom_metadata(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let mut stmt = Statement::from_sql(
-        "SELECT name, any(metricPointType) AS pointType, any(description) AS help, any(unit) AS unit FROM ",
-    );
+    let mut stmt = Statement::from_sql("SELECT name, any(metricPointType) AS pointType FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
@@ -1966,13 +1969,7 @@ async fn prom_metadata(
         stmt.push_sql(" AND name = ");
         stmt.push_text_param(m, ParamOptions::plain());
     }
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return prom_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "execution",
-            &e.to_string(),
-        );
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" GROUP BY name LIMIT 1000");
 
     match state
@@ -1994,8 +1991,8 @@ async fn prom_metadata(
                         name.to_string(),
                         json!([{
                             "type": mtype,
-                            "help": row.get("help").and_then(Value::as_str).unwrap_or(""),
-                            "unit": row.get("unit").and_then(Value::as_str).unwrap_or(""),
+                            "help": "",
+                            "unit": "",
                         }]),
                     );
                 }
@@ -2219,7 +2216,7 @@ pub fn build_logql_where_sql(
     pipeline: &LogPipeline,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) -> Result<(), ClickHouseError> {
+) {
     stmt.push_sql(" WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
     stmt.push_sql(" AND time >= ");
@@ -2227,7 +2224,7 @@ pub fn build_logql_where_sql(
     stmt.push_sql(" AND time <= ");
     stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
     stmt.push_sql(" AND retentionDate >= now()");
-    service_filter.append_to_statement(stmt, "primaryEntityId")?;
+    service_filter.append_to_statement(stmt, "primaryEntityId");
 
     for matcher in &pipeline.matchers {
         let is_level = matches!(
@@ -2318,42 +2315,21 @@ pub fn build_logql_where_sql(
             }
         }
     }
-    Ok(())
 }
 
 fn loki_text_error(status: StatusCode, msg: &str) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(axum::body::Body::from(format!("{msg}\n")))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        format!("{msg}\n"),
+    )
+        .into_response()
 }
 
 fn authorize_loki_caller(
     headers: &HeaderMap,
 ) -> Result<(String, TelemetryServiceFilter), Response> {
-    let caller = parse_caller_headers(headers)
-        .map_err(|e| loki_text_error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    let table = find_ch_table("LogItemV3").ok_or_else(|| {
-        loki_text_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "LogItemV3 missing from Schema-IR",
-        )
-    })?;
-    let mut dummy = Map::new();
-    let scope = authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy, &[])
-        .map_err(|e| {
-            let status = StatusCode::from_u16(e.exception_code().http_status())
-                .unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
-            loki_text_error(status, &e.to_string())
-        })?;
-    let project_id = caller.tenant_id.ok_or_else(|| {
-        loki_text_error(
-            StatusCode::BAD_REQUEST,
-            "This request names no project. Send tenantid or projectid header.",
-        )
-    })?;
-    Ok((project_id, scope.to_service_filter(None, None)))
+    authorize_compatible_read(headers, "LogItemV3")
 }
 
 fn parse_loki_time_ns(raw: Option<&String>, default_ns: i128) -> Result<i128, String> {
@@ -2495,11 +2471,7 @@ async fn loki_query_range(
             );
             stmt.push_identifier(state.client.database());
             stmt.push_sql(".LogItemV3");
-            if let Err(e) =
-                build_logql_where_sql(&mut stmt, &project_id, &filter, &pipeline, start, end)
-            {
-                return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-            }
+            build_logql_where_sql(&mut stmt, &project_id, &filter, &pipeline, start, end);
             stmt.push_sql(&format!(" ORDER BY time {order} LIMIT {limit}"));
 
             let rows = match state
@@ -2605,9 +2577,7 @@ async fn run_loki_metric_query(
     ));
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".LogItemV3");
-    if let Err(e) = build_logql_where_sql(&mut stmt, project_id, filter, pipeline, start, end) {
-        return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
+    build_logql_where_sql(&mut stmt, project_id, filter, pipeline, start, end);
     stmt.push_sql(" GROUP BY bucket, detected_level ORDER BY bucket ASC LIMIT 10000");
 
     let rows = match state
@@ -2713,9 +2683,7 @@ async fn loki_labels(State(state): State<Arc<AnalyticsApiState>>, headers: Heade
     stmt.push_sql(".LogItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
     stmt.push_sql(" AND retentionDate >= now()");
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
 
     match state
@@ -2762,9 +2730,7 @@ async fn loki_label_values(
     stmt.push_sql(".LogItemV3 WHERE projectId = ");
     stmt.push_param(ChParamType::String, project_id);
     stmt.push_sql(" AND retentionDate >= now()");
-    if let Err(e) = filter.append_to_statement(&mut stmt, "primaryEntityId") {
-        return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
+    filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
 
     match state
@@ -2827,9 +2793,7 @@ async fn loki_series(
     let mut stmt = Statement::from_sql("SELECT DISTINCT severityText, attributes FROM ");
     stmt.push_identifier(state.client.database());
     stmt.push_sql(".LogItemV3");
-    if let Err(e) = build_logql_where_sql(&mut stmt, &project_id, &filter, &pipeline, start, end) {
-        return loki_text_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-    }
+    build_logql_where_sql(&mut stmt, &project_id, &filter, &pipeline, start, end);
     stmt.push_sql(" LIMIT 1000");
 
     match state

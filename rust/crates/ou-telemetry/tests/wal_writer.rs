@@ -188,6 +188,10 @@ async fn wal_flush_interval_byte_threshold_backpressure_and_background_flusher()
         )
         .await?;
     tokio::time::sleep(Duration::from_millis(80)).await;
+    // A change to `false` is no shutdown: the flusher keeps running.
+    stop_tx.send(false)?;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!handle.is_finished());
     let _ = stop_tx.send(true);
     let _ = handle.await;
 

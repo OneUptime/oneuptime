@@ -92,9 +92,9 @@ fn read_snappy_preamble(input: &[u8]) -> Result<(usize, usize), WireCodecError> 
         ));
     }
 
-    let len_usize = usize::try_from(length)
-        .map_err(|_| WireCodecError::InvalidSnappy("length overflow".to_string()))?;
-    Ok((len_usize, pos))
+    // A u32 always fits a usize on the targets OneUptime builds for; were it
+    // not to, the length saturates and is refused as too large.
+    Ok((usize::try_from(length).unwrap_or(usize::MAX), pos))
 }
 
 /// Decompresses a Snappy block-format buffer with strict pre-allocation bounds.
@@ -192,8 +192,9 @@ pub fn snappy_decompress(input: &[u8], max_output_bytes: usize) -> Result<Vec<u8
                     input[in_pos + 2],
                     input[in_pos + 3],
                 ]);
-                let offset = usize::try_from(offset_u32)
-                    .map_err(|_| WireCodecError::InvalidSnappy("offset overflow".to_string()))?;
+                // Saturates where a u32 would not fit a usize: such an offset
+                // points before the output's start, and is refused there.
+                let offset = usize::try_from(offset_u32).unwrap_or(usize::MAX);
                 in_pos += 4;
                 snappy_apply_copy(&mut output, &mut out_pos, offset, len)?;
             }
@@ -447,9 +448,9 @@ impl<'a> ProtoReader<'a> {
     /// Reads a length-delimited byte slice (`wire_type == 2`).
     pub fn read_bytes(&mut self) -> Result<&'a [u8], WireCodecError> {
         let len_u64 = self.read_varint()?;
-        let len = usize::try_from(len_u64)
-            .map_err(|_| WireCodecError::InvalidProtobuf("length overflow".to_string()))?;
-        self.read_exact_slice(len)
+        // Saturates where a u64 would not fit a usize: no buffer is that long,
+        // so the read is refused as running past the end.
+        self.read_exact_slice(usize::try_from(len_u64).unwrap_or(usize::MAX))
     }
 
     /// Reads a UTF-8 string (`wire_type == 2`).
@@ -652,15 +653,10 @@ pub fn parse_multipart_form(
             ));
         }
 
-        let next_delim = find_subsequence(body, &delimiter, pos).ok_or_else(|| {
-            WireCodecError::InvalidMultipart("closing boundary not found".to_string())
-        })?;
-        let mut part_end = next_delim;
-        if part_end >= 2 && body.get(part_end - 2..part_end) == Some(b"\r\n") {
-            part_end -= 2;
-        } else if part_end >= 1 && body.get(part_end - 1) == Some(&b'\n') {
-            part_end -= 1;
-        }
+        let (next_delim, part_end) =
+            next_line_delimiter(body, &delimiter, pos).ok_or_else(|| {
+                WireCodecError::InvalidMultipart("closing boundary not found".to_string())
+            })?;
 
         let part = &body[pos..part_end];
         let (header_bytes, payload) = if let Some(sep) = find_subsequence(part, b"\r\n\r\n", 0) {
@@ -698,6 +694,30 @@ pub fn parse_multipart_form(
     }
 
     Ok(result)
+}
+
+/// The next `delimiter` at the start of a line, searching from `part_start`
+/// (the start of a part), and where that part ends: before the line break
+/// that precedes the delimiter. RFC 2046 puts every boundary after a line
+/// break, so the delimiter's text anywhere else in a line is the part's
+/// content, as busboy (Node's parser) reads it. A delimiter straight after
+/// the previous boundary's line break leaves an empty part: that line break
+/// is the boundary's, so the part never ends before it starts.
+fn next_line_delimiter(body: &[u8], delimiter: &[u8], part_start: usize) -> Option<(usize, usize)> {
+    let mut from = part_start;
+    loop {
+        let at = find_subsequence(body, delimiter, from)?;
+        let before = &body[..at];
+        let line_break = if before.ends_with(b"\r\n") {
+            2
+        } else {
+            usize::from(before.ends_with(b"\n"))
+        };
+        if line_break > 0 {
+            return Some((at, (at - line_break).max(part_start)));
+        }
+        from = at + 1;
+    }
 }
 
 fn find_subsequence(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
@@ -754,42 +774,31 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(digest)
 }
 
+// HMAC takes a key of any length, so `new_from_slice` never fails for these:
+// the helpers below have no separate path for a key it refuses.
+
 /// Lowercase hex-encoded HMAC-SHA1 of `payload` keyed by `secret`.
 pub fn hmac_sha1_hex(secret: &[u8], payload: &[u8]) -> String {
-    type HmacSha1 = Hmac<Sha1>;
-    // HMAC accepts keys of any length; new_from_slice only fails for fixed-size primitives.
-    if let Ok(mut mac) = HmacSha1::new_from_slice(secret) {
-        mac.update(payload);
-        hex::encode(mac.finalize().into_bytes())
-    } else {
-        String::new()
-    }
+    Hmac::<Sha1>::new_from_slice(secret)
+        .map(|mac| hex::encode(mac.chain_update(payload).finalize().into_bytes()))
+        .unwrap_or_default()
 }
 
 /// Constant-time verification of a hex-encoded HMAC-SHA1 signature.
 pub fn verify_hmac_sha1_hex(secret: &[u8], payload: &[u8], presented_hex: &str) -> bool {
-    let cleaned = presented_hex.trim();
-    let Ok(presented) = hex::decode(cleaned) else {
+    let Ok(presented) = hex::decode(presented_hex.trim()) else {
         return false;
     };
-    type HmacSha1 = Hmac<Sha1>;
-    let Ok(mut mac) = HmacSha1::new_from_slice(secret) else {
-        return false;
-    };
-    mac.update(payload);
-    let expected = mac.finalize().into_bytes();
-    ct_eq_bytes(&expected, &presented)
+    // `verify_slice` compares the lengths, then the bytes in constant time.
+    Hmac::<Sha1>::new_from_slice(secret)
+        .is_ok_and(|mac| mac.chain_update(payload).verify_slice(&presented).is_ok())
 }
 
 /// Lowercase hex-encoded HMAC-SHA256 of `payload` keyed by `secret`.
 pub fn hmac_sha256_hex(secret: &[u8], payload: &[u8]) -> String {
-    type HmacSha256 = Hmac<Sha256>;
-    if let Ok(mut mac) = HmacSha256::new_from_slice(secret) {
-        mac.update(payload);
-        hex::encode(mac.finalize().into_bytes())
-    } else {
-        String::new()
-    }
+    Hmac::<Sha256>::new_from_slice(secret)
+        .map(|mac| hex::encode(mac.chain_update(payload).finalize().into_bytes()))
+        .unwrap_or_default()
 }
 
 /// Constant-time verification of a hex-encoded HMAC-SHA256 signature (optional `sha256=` prefix).
@@ -802,13 +811,8 @@ pub fn verify_hmac_sha256_hex(secret: &[u8], payload: &[u8], presented_sig: &str
     let Ok(presented) = hex::decode(hex_part) else {
         return false;
     };
-    type HmacSha256 = Hmac<Sha256>;
-    let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
-        return false;
-    };
-    mac.update(payload);
-    let expected = mac.finalize().into_bytes();
-    ct_eq_bytes(&expected, &presented)
+    Hmac::<Sha256>::new_from_slice(secret)
+        .is_ok_and(|mac| mac.chain_update(payload).verify_slice(&presented).is_ok())
 }
 
 // ============================================================================
@@ -822,14 +826,19 @@ pub fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 /// Extracts `<token>` from `Authorization: Bearer <token>`.
 pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    token_after_scheme(headers, "bearer ")
+}
+
+/// The credential after `scheme` (lowercase, with its trailing space) in the
+/// `Authorization` header. The value is trimmed and longer than the scheme,
+/// so what follows the scheme ends in a character that is not a space: the
+/// credential is never empty.
+fn token_after_scheme(headers: &HeaderMap, scheme: &str) -> Option<String> {
     let auth = header_str(headers, "authorization")?.trim();
-    if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
-        let token = auth[7..].trim();
-        if !token.is_empty() {
-            return Some(token.to_string());
-        }
-    }
-    None
+    let rest = auth.get(scheme.len()..).filter(|rest| !rest.is_empty())?;
+    auth[..scheme.len()]
+        .eq_ignore_ascii_case(scheme)
+        .then(|| rest.trim().to_string())
 }
 
 /// Extracts `(username, password)` from `Authorization: Basic <base64>`.
@@ -846,14 +855,7 @@ pub fn extract_basic_credentials(headers: &HeaderMap) -> Option<(String, String)
 
 /// Extracts a token from `Authorization: Splunk <token>`.
 pub fn extract_splunk_token(headers: &HeaderMap) -> Option<String> {
-    let auth = header_str(headers, "authorization")?.trim();
-    if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("splunk ") {
-        let token = auth[7..].trim();
-        if !token.is_empty() {
-            return Some(token.to_string());
-        }
-    }
-    None
+    token_after_scheme(headers, "splunk ")
 }
 
 /// Validates whether `s` is a well-formed RFC 4122 UUID.
@@ -872,9 +874,8 @@ pub async fn write_ch_rows(
     }
     let mut payload = Vec::with_capacity(rows.len() * 128);
     for row in rows {
-        let line = serde_json::to_string(row)
-            .map_err(|e| ClickHouseError::Protocol(format!("json encode failed: {e}")))?;
-        payload.extend_from_slice(line.as_bytes());
+        // A `Value` always serializes: its Display is its compact JSON.
+        payload.extend_from_slice(row.to_string().as_bytes());
         payload.push(b'\n');
     }
     buffer
@@ -897,9 +898,10 @@ pub fn json_error_with_retry_after(
     retry_after_seconds: u64,
 ) -> Response {
     let mut resp = json_error(status, message);
-    if let Ok(val) = HeaderValue::from_str(&retry_after_seconds.max(1).to_string()) {
-        resp.headers_mut().insert(header::RETRY_AFTER, val);
-    }
+    resp.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(retry_after_seconds.max(1)),
+    );
     resp
 }
 

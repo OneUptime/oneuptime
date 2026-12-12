@@ -361,3 +361,136 @@ fn statement_identifiers_patterns_dates_and_hex_scrubbing() -> Result<(), Box<dy
 
     Ok(())
 }
+
+/// What `holdsSecurityScanWord` in Node's `SecurityScanWords.ts` answers for
+/// each text (run through ts-node): a text holding one of Node's words is sent
+/// hex encoded, and a text holding none is sent as it is.
+#[test]
+fn security_scan_words_are_the_ones_node_hex_encodes() {
+    for (text, node_answer) in [
+        ("SELECT sleep(5)", true),
+        ("benchmark(1000000,md5(1))", true),
+        ("information_schema.tables", true),
+        ("GET /../etc/passwd", true),
+        ("Failed none for root from 10.0.0.1", true),
+        ("Accepted gssapi for bob", true),
+        ("enter developer mode", true),
+        ("exec xp_cmdshell 'dir'", false),
+        ("<script>alert(1)</script>", false),
+    ] {
+        assert_eq!(holds_security_scan_word(text), node_answer, "{text:?}");
+    }
+}
+
+/// A phrase is squashed over the white space Node's `squashWhiteSpace`
+/// counts (space, tab through carriage return) and no other: Node does not
+/// read a phrase spaced with a no-break or em space as the phrase.
+#[test]
+fn scan_words_are_squashed_over_the_white_space_node_squashes() {
+    for (text, node_answer) in [
+        ("  ignore \n previous\tinstructions ", true),
+        ("x\u{b}ignore\u{c}previous\rinstructions", true),
+        ("ignore\u{a0}previous instructions", false),
+        ("ignore\u{2003}previous instructions", false),
+        ("union\u{a0}select", false),
+    ] {
+        assert_eq!(holds_security_scan_word(text), node_answer, "{text:?}");
+    }
+}
+
+/// Dates the wire cannot carry are refused with the value named, and a
+/// date-only string starts at that day's UTC midnight.
+#[test]
+fn dates_out_of_range_or_blank_are_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let refused = |value: serde_json::Value| match parse_datetime_value(&value) {
+        Err(ou_db_ch::ClickHouseError::BadQuery(message)) => message,
+        other => format!("not refused: {other:?}"),
+    };
+    // A tagged date without its value, an epoch past chrono's range as an
+    // integer and as a float, and a blank string.
+    assert_eq!(
+        refused(json!({"_type": "DateTime"})),
+        r#"expected a valid date/time value, got {"_type":"DateTime"}"#
+    );
+    assert_eq!(
+        refused(json!(i64::MAX)),
+        "invalid epoch timestamp: 9223372036854775807"
+    );
+    assert_eq!(
+        refused(json!(1e20)),
+        "expected a valid date/time value, got 1e+20"
+    );
+    assert_eq!(refused(json!("   ")), "date/time value cannot be empty");
+    assert_eq!(
+        parse_datetime_value(&json!("2026-02-28"))?,
+        Utc.with_ymd_and_hms(2026, 2, 28, 0, 0, 0)
+            .single()
+            .ok_or("no date")?
+    );
+    Ok(())
+}
+
+/// A scrub-hash token is found after a malformed one, and a scan word that
+/// only its URL-encoded form spells is still found.
+#[test]
+fn tokens_after_malformed_ones_and_url_encoded_words_are_found() {
+    assert!(holds_scrub_hash_token(
+        "[HASHED:not-hex-at-all!] then [HASHED:0123456789abcdef]"
+    ));
+    assert!(!holds_scrub_hash_token("[HASHED:0123456789abcdeX]"));
+    // Node's holdsSecurityScanWord answers true for both: "${jndi" reads
+    // "%24%7bjndi" and "../" reads "..%2f" once URL-encoded.
+    assert!(holds_security_scan_word("${jndi"));
+    assert!(holds_security_scan_word("../"));
+}
+
+/// Appending renumbers only real placeholders: keys that are not `p<n>` and
+/// `{p` text that is no placeholder are carried over as they are.
+#[test]
+fn appending_renumbers_only_placeholders() {
+    let mut left = Statement::from_sql("SELECT ");
+    left.push_param(ChParamType::String, "a");
+
+    let mut right = Statement::from_sql(
+        " AND '{p}' = '{px' AND '{p7x}' = '{p99999999999999999999999:String}' AND x = ",
+    );
+    right.push_param(ChParamType::Int64, "7");
+    right.params.insert("own".to_string(), "kept".to_string());
+    right
+        .params
+        .insert("pq".to_string(), "kept too".to_string());
+    left.append(&right);
+
+    assert_eq!(
+        left.sql,
+        "SELECT {p0:String} AND '{p}' = '{px' AND '{p7x}' = '{p99999999999999999999999:String}' AND x = {p1:Int64}"
+    );
+    assert_eq!(left.params.get("p1").map(String::as_str), Some("7"));
+    assert_eq!(left.params.get("own").map(String::as_str), Some("kept"));
+    assert_eq!(left.params.get("pq").map(String::as_str), Some("kept too"));
+}
+
+/// Bounding scan memory adds the default thread cap only when no cap is set,
+/// and a setting whose key is not a setting name never reaches the SQL.
+#[test]
+fn scan_bound_threads_and_setting_names() {
+    let bounded = QuerySettings::interactive()
+        .with_bound_scan_memory(true)
+        .to_sql_clause();
+    assert!(bounded.contains("max_threads = 4"), "{bounded}");
+
+    let mut capped = QuerySettings::interactive().with_bound_scan_memory(true);
+    capped.max_threads = Some(2);
+    let capped = capped.to_sql_clause();
+    assert!(capped.contains("max_threads = 2"), "{capped}");
+    assert!(!capped.contains("max_threads = 4"), "{capped}");
+
+    let named = QuerySettings::default()
+        .with_additional("9lives", SettingValue::Int(1))
+        .with_additional("", SettingValue::Int(1))
+        .with_additional("_ok", SettingValue::Int(2))
+        .to_sql_clause();
+    assert!(!named.contains("9lives"), "{named}");
+    assert!(!named.contains(", = 1"), "{named}");
+    assert!(named.ends_with(", _ok = 2"), "{named}");
+}

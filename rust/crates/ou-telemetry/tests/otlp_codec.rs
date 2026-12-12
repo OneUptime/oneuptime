@@ -1435,7 +1435,7 @@ fn otlp_codec_packed_protobuf_minimal_roundtrips_and_json_primitives() -> TestRe
     let dec_prim = decode_logs_json(&serde_json::to_vec(&prim_json)?)?;
     assert_eq!(
         dec_prim.resource_logs[0].scope_logs[0].log_records[0].trace_id,
-        ""
+        "00000000000000000000000000000000"
     );
     assert_eq!(
         dec_prim.resource_logs[0].scope_logs[0].log_records[0].span_id,
@@ -1989,4 +1989,299 @@ fn otlp_codec_empty_json_objects_and_metric_profile_optional_branches() -> TestR
     );
 
     Ok(())
+}
+
+#[test]
+fn ids_read_as_nodes_convert_otlp_id_to_hex_reads_them() -> TestResult {
+    // Text.convertOtlpIdToHex, run in Node on each: a 16- or 32-character
+    // hex id is lowercased (zeros too), other base64 is decoded, and any
+    // other text is kept as it came.
+    for (wire, stored) in [
+        ("", ""),
+        ("0000000000000000", "0000000000000000"),
+        ("ABCDEF0123456789", "abcdef0123456789"),
+        ("AAAAAAAAAAA=", "0000000000000000"),
+        ("Q0RFRg==", "43444546"),
+        ("AB==", "00"),
+        ("abcdef12", "69b71d79fd76"),
+        ("NotHex", "NotHex"),
+        (" 0123456789abcdef", " 0123456789abcdef"),
+    ] {
+        let body = json!({
+            "resourceSpans": [{
+                "scopeSpans": [{
+                    "spans": [{ "traceId": wire, "spanId": "0102030405060708", "name": "op" }]
+                }]
+            }]
+        });
+        let decoded = decode_traces_json(&serde_json::to_vec(&body)?)?;
+        assert_eq!(
+            decoded.resource_spans[0].scope_spans[0].spans[0].trace_id, stored,
+            "{wire:?}"
+        );
+    }
+
+    // Off the protobuf wire an all-zero parent id is zeros, as protobufjs'
+    // base64 of it becomes in Node, so the span is no root there either.
+    let mut span_pb = ProtoWriter::new();
+    span_pb.write_bytes(1, &[0xaa; 16]);
+    span_pb.write_bytes(2, &[0xbb; 8]);
+    span_pb.write_bytes(4, &[0; 8]);
+    span_pb.write_string(5, "op");
+    let mut scope_spans = ProtoWriter::new();
+    scope_spans.write_bytes(2, &span_pb.into_bytes());
+    let mut resource_spans = ProtoWriter::new();
+    resource_spans.write_bytes(2, &scope_spans.into_bytes());
+    let mut request = ProtoWriter::new();
+    request.write_bytes(1, &resource_spans.into_bytes());
+    let decoded = decode_traces_protobuf(&request.into_bytes())?;
+    let span = &decoded.resource_spans[0].scope_spans[0].spans[0];
+    assert_eq!(span.parent_span_id, "0000000000000000");
+    let row = span_to_row(span, None, None, &sample_ctx());
+    assert!(!row.is_root_span);
+    Ok(())
+}
+
+#[test]
+fn encoders_write_what_decoders_read_back_for_the_rarer_fields() -> TestResult {
+    let kv = |k: &str| KeyValue {
+        key: k.to_string(),
+        value: AnyValue::String(format!("{k}-v")),
+    };
+    let exemplar = OtlpExemplar {
+        time_unix_nano: 7,
+        value: Some(NumberValue::Int(3)),
+        ..Default::default()
+    };
+
+    // A span status code with no message.
+    let traces = OtlpTracesRequest {
+        resource_spans: vec![ResourceSpans {
+            scope_spans: vec![ScopeSpans {
+                spans: vec![OtlpSpan {
+                    name: "s".to_string(),
+                    status_code: 2,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    };
+    assert_eq!(
+        decode_traces_protobuf(&encode_traces_protobuf(&traces))?,
+        traces
+    );
+
+    // A scope, data-point attributes of every point type, a sum with no
+    // temporality, and exponential-histogram exemplars.
+    let metric = |name: &str, data: OtlpMetricData| OtlpMetric {
+        name: name.to_string(),
+        data,
+        ..Default::default()
+    };
+    let metrics = OtlpMetricsRequest {
+        resource_metrics: vec![ResourceMetrics {
+            scope_metrics: vec![ScopeMetrics {
+                scope: Some(InstrumentationScope {
+                    name: "meter".to_string(),
+                    ..Default::default()
+                }),
+                metrics: vec![
+                    metric(
+                        "gauge",
+                        OtlpMetricData::Gauge(vec![NumberDataPoint {
+                            attributes: vec![kv("g")],
+                            value: Some(NumberValue::Double(1.5)),
+                            ..Default::default()
+                        }]),
+                    ),
+                    metric(
+                        "sum",
+                        OtlpMetricData::Sum {
+                            data_points: vec![NumberDataPoint {
+                                value: Some(NumberValue::Int(4)),
+                                ..Default::default()
+                            }],
+                            aggregation_temporality: 0,
+                            is_monotonic: false,
+                        },
+                    ),
+                    metric(
+                        "histogram",
+                        OtlpMetricData::Histogram {
+                            data_points: vec![HistogramDataPoint {
+                                attributes: vec![kv("h")],
+                                count: 1,
+                                ..Default::default()
+                            }],
+                            aggregation_temporality: 2,
+                        },
+                    ),
+                    metric(
+                        "exponential",
+                        OtlpMetricData::ExponentialHistogram {
+                            data_points: vec![ExponentialHistogramDataPoint {
+                                attributes: vec![kv("e")],
+                                count: 1,
+                                exemplars: vec![exemplar],
+                                ..Default::default()
+                            }],
+                            aggregation_temporality: 1,
+                        },
+                    ),
+                    metric(
+                        "summary",
+                        OtlpMetricData::Summary(vec![SummaryDataPoint {
+                            attributes: vec![kv("s")],
+                            count: 1,
+                            ..Default::default()
+                        }]),
+                    ),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    };
+    assert_eq!(
+        decode_metrics_protobuf(&encode_metrics_protobuf(&metrics))?,
+        metrics
+    );
+
+    // A mapping at address zero, and a request with no dictionary at all.
+    let profiles = OtlpProfilesRequest {
+        dictionary: ProfilesDictionary {
+            mapping_table: vec![ProfileMapping {
+                file_offset: 16,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        decode_profiles_protobuf(&encode_profiles_protobuf(&profiles))?,
+        profiles
+    );
+    let bare = OtlpProfilesRequest::default();
+    assert!(encode_profiles_protobuf(&bare).is_empty());
+    Ok(())
+}
+
+#[test]
+fn json_decoders_skip_what_they_cannot_read_and_fill_defaults() -> TestResult {
+    // Entries without the list below them, and an attribute that is no
+    // key-value object.
+    let logs = decode_logs_json(
+        br#"{"resourceLogs":[{},{"scopeLogs":[{"logRecords":[{"attributes":[1,{"key":"k","value":{"stringValue":"v"}}]}]}]}]}"#,
+    )?;
+    assert!(logs.resource_logs[0].scope_logs.is_empty());
+    let attributes = &logs.resource_logs[1].scope_logs[0].log_records[0].attributes;
+    assert_eq!(
+        attributes,
+        &vec![KeyValue {
+            key: "k".to_string(),
+            value: AnyValue::String("v".to_string()),
+        }]
+    );
+
+    let traces = decode_traces_json(
+        br#"{"resourceSpans":[{},{"scopeSpans":[{},{"spans":[{"status":{"code":2}}]}]}]}"#,
+    )?;
+    assert!(traces.resource_spans[0].scope_spans.is_empty());
+    assert!(traces.resource_spans[1].scope_spans[0].spans.is_empty());
+    assert_eq!(
+        traces.resource_spans[1].scope_spans[1].spans[0].status_code,
+        2
+    );
+
+    // A sum with no temporality reads as unspecified; exemplars read
+    // asDouble, and an asInt past int64 keeps its 64 bits while a fraction
+    // reads as 0 (Node reads both as doubles: a follow-up).
+    let metrics = decode_metrics_json(
+        br#"{"resourceMetrics":[{},{"scopeMetrics":[{},{"metrics":[{"name":"m","sum":{"dataPoints":[{"asInt":"5","exemplars":[{"asDouble":1.5},{"asInt":18446744073709551615},{"asInt":1.5}]}]}}]}]}]}"#,
+    )?;
+    assert!(metrics.resource_metrics[0].scope_metrics.is_empty());
+    assert!(metrics.resource_metrics[1].scope_metrics[0]
+        .metrics
+        .is_empty());
+    let OtlpMetricData::Sum {
+        data_points,
+        aggregation_temporality,
+        ..
+    } = &metrics.resource_metrics[1].scope_metrics[1].metrics[0].data
+    else {
+        return Err("expected a sum".into());
+    };
+    assert_eq!(*aggregation_temporality, 0);
+    let values: Vec<Option<NumberValue>> =
+        data_points[0].exemplars.iter().map(|e| e.value).collect();
+    assert_eq!(
+        values,
+        [
+            Some(NumberValue::Double(1.5)),
+            Some(NumberValue::Int(-1)),
+            Some(NumberValue::Int(0))
+        ]
+    );
+
+    let profiles = decode_profiles_json(br#"{"dictionary":{},"resourceProfiles":[{}]}"#)?;
+    assert!(profiles.dictionary.string_table.is_empty());
+    assert!(profiles.resource_profiles[0].scope_profiles.is_empty());
+
+    // A scope with a version and no name; a blank session id; an exemplar
+    // with no trace id before one with a trace id but no span id.
+    let scope = InstrumentationScope {
+        version: "1.2".to_string(),
+        ..Default::default()
+    };
+    let flat = flatten_attributes(None, Some(&scope), &[]);
+    assert_eq!(flat.get("scope.version").map(String::as_str), Some("1.2"));
+    assert!(!flat.contains_key("scope.name"));
+    let session: BTreeMap<String, String> = [
+        ("session.id".to_string(), "  ".to_string()),
+        ("resource.session.id".to_string(), " s-1 ".to_string()),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(extract_session_id(&session), "s-1");
+    let exemplars = [
+        OtlpExemplar::default(),
+        OtlpExemplar {
+            trace_id: "ab".repeat(16),
+            ..Default::default()
+        },
+    ];
+    assert_eq!(
+        extract_exemplar_ids(&exemplars),
+        (Some("ab".repeat(16)), None)
+    );
+    Ok(())
+}
+
+#[test]
+fn profile_rows_skip_indexes_past_the_dictionary() {
+    let dict = ProfilesDictionary {
+        string_table: vec![String::new(), "key".to_string()],
+        stack_table: vec![ProfileStack {
+            location_indices: vec![99],
+        }],
+        ..Default::default()
+    };
+    let prof = OtlpProfile {
+        attribute_indices: vec![99],
+        samples: vec![OtlpProfileSample {
+            stack_index: 0,
+            attribute_indices: vec![99],
+            values: vec![1],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (row, samples, _) = profile_to_rows(&prof, &dict, None, None, &sample_ctx());
+    assert!(row.attributes.is_empty());
+    assert_eq!(samples.len(), 1);
+    assert!(samples[0].stacktrace.is_empty());
+    assert!(samples[0].labels.is_empty());
 }

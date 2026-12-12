@@ -2594,7 +2594,9 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
             answer["message"],
-            json!("addToList must be an object mapping list fields to arrays of IDs.")
+            json!(
+                "addToList lists the entries of each list by its field, such as { \"labels\": [\"<label id>\"] }. Send an object."
+            )
         );
         Ok(())
     }

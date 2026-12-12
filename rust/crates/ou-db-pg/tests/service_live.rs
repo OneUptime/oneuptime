@@ -1,0 +1,543 @@
+//! `PgService` over `SqlxPgExecutor` against a real PostgreSQL holding the Node release's
+//! schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): every
+//! read and write the service makes, answered as Node's TypeORM service answers it.
+
+use ou_db_pg::{
+    compute_move_in_list, CompiledSql, DbError, InteractionProps, ListChange, ListChanges,
+    MoveInListExecRequest, PgExecutor, PgService, PgServiceConfig, PlanType, SqlParam,
+    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+};
+use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+const BLUE: &str = "22222222-2222-4222-8222-222222222222";
+const RED: &str = "33333333-3333-4333-8333-333333333333";
+const OWNER: &str = "44444444-4444-4444-8444-444444444444";
+const TEAM: &str = "55555555-5555-4555-8555-555555555555";
+const POLICY: &str = "66666666-6666-4666-8666-666666666666";
+const NO_LABEL: &str = "99999999-9999-4999-8999-999999999999";
+
+fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
+    find_pg_table(name).ok_or_else(|| format!("no table {name}"))
+}
+
+fn object(value: Value) -> Result<Map<String, Value>, String> {
+    match value {
+        Value::Object(map) => Ok(map),
+        other => Err(format!("not an object: {other}")),
+    }
+}
+
+/// A project, two of its labels, a user and a team of it, and an on-call policy.
+async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let statements = [
+        format!("INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{PROJECT}', 1, 'Acme', 'acme')"),
+        format!("INSERT INTO \"Label\" (_id, version, \"projectId\", name, slug, color) VALUES ('{BLUE}', 1, '{PROJECT}', 'Blue', 'blue', '#0000ff')"),
+        format!("INSERT INTO \"Label\" (_id, version, \"projectId\", name, slug, color) VALUES ('{RED}', 1, '{PROJECT}', 'Red', 'red', '#ff0000')"),
+        format!("INSERT INTO \"User\" (_id, version, email, slug) VALUES ('{OWNER}', 1, 'owner@example.com', 'owner')"),
+        format!("INSERT INTO \"Team\" (_id, version, \"projectId\", name, slug) VALUES ('{TEAM}', 1, '{PROJECT}', 'SRE', 'sre')"),
+        format!("INSERT INTO \"OnCallDutyPolicy\" (_id, version, \"projectId\", name, slug) VALUES ('{POLICY}', 1, '{PROJECT}', 'Primary', 'primary')"),
+    ];
+    for sql in statements {
+        sqlx::query(&sql).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// The labels the join table links `service` to, in id order.
+async fn linked_labels(pool: &PgPool, service: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT \"labelId\" FROM \"ServiceLabel\" WHERE \"serviceId\" = $1 ORDER BY \"labelId\"",
+    )
+    .bind(service)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id.to_string()).collect())
+}
+
+/// A user of the project holding `ProjectOwner`, and a member of the team.
+fn project_owner() -> InteractionProps {
+    let mut props = InteractionProps::for_user(OWNER, Some(PROJECT));
+    props.user_team_ids = vec![TEAM.to_string()];
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+fn list_change(add: &[&str], remove: &[&str]) -> Result<ListChanges, uuid::Error> {
+    let ids = |list: &[&str]| {
+        list.iter()
+            .map(|id| Uuid::parse_str(id))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let mut changes = BTreeMap::new();
+    changes.insert(
+        "labels".to_string(),
+        ListChange {
+            add: ids(add)?,
+            remove: ids(remove)?,
+        },
+    );
+    Ok(changes)
+}
+
+#[tokio::test]
+async fn a_record_is_written_and_read_back_as_node_writes_and_reads_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let services = table("Service")?;
+    let root = InteractionProps::root();
+
+    // A create writes the row and the links of its list, and answers with the row.
+    let created = service
+        .create(
+            services,
+            object(json!({"projectId": PROJECT, "name": "Checkout API", "labels": [BLUE]}))?,
+            &root,
+            vec![],
+        )
+        .await?;
+    let record = created.record;
+    let id = Uuid::parse_str(record.get("_id").and_then(Value::as_str).ok_or("no _id")?)?;
+    assert_eq!(record.get("name"), Some(&json!("Checkout API")));
+    assert_eq!(record.get("version"), Some(&json!(1)));
+    let slug = record
+        .get("slug")
+        .and_then(Value::as_str)
+        .ok_or("no slug")?;
+    assert!(
+        slug.starts_with("checkout-api-") && slug.len() == "checkout-api-".len() + 10,
+        "{slug}"
+    );
+    assert_eq!(linked_labels(&pool, id).await?, vec![BLUE.to_string()]);
+
+    // A read of the row with its project and its labels: the related records come with
+    // the columns asked for and their ids, as TypeORM loads them, and the column holding
+    // the project's id only when it is asked for too.
+    let select = object(
+        json!({"name": true, "slug": true, "project": {"name": true}, "labels": {"name": true}}),
+    )?;
+    let found = service
+        .find_by(
+            services,
+            object(json!({"_id": id.to_string()}))?,
+            Some(&select),
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?;
+    assert_eq!(found.rows.len(), 1);
+    assert_eq!(
+        Value::Object(found.rows[0].clone()),
+        json!({
+            "_id": id.to_string(),
+            "name": "Checkout API",
+            "slug": slug,
+            "project": {"_id": PROJECT, "name": "Acme"},
+            "labels": [{"_id": BLUE, "name": "Blue"}],
+        })
+    );
+    let deeper = object(json!({
+        "projectId": true,
+        "defaultOnCallDutyPolicy": {"name": true},
+        "labels": {"name": true, "project": {"name": true}},
+    }))?;
+    let nested = service
+        .find_one_by_id(services, id, Some(&deeper), &root)
+        .await?
+        .ok_or("the service is gone")?;
+    assert_eq!(
+        Value::Object(nested),
+        json!({
+            "_id": id.to_string(),
+            "projectId": PROJECT,
+            "defaultOnCallDutyPolicy": null,
+            "labels": [{"_id": BLUE, "name": "Blue", "project": {"_id": PROJECT, "name": "Acme"}}],
+        })
+    );
+
+    // A second service; counts, capped and grouped.
+    let payments = service
+        .create(
+            services,
+            object(json!({"projectId": PROJECT, "name": "Payments"}))?,
+            &root,
+            vec![],
+        )
+        .await?
+        .record;
+    let payments = Uuid::parse_str(
+        payments
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("no _id")?,
+    )?;
+    let in_project = object(json!({"projectId": PROJECT}))?;
+    let count = service
+        .count_by(services, in_project.clone(), None, &root, false)
+        .await?;
+    assert_eq!((count.count, count.is_capped), (2, false));
+    let capped = service
+        .count_by(services, in_project.clone(), Some(1), &root, false)
+        .await?;
+    assert_eq!((capped.count, capped.is_capped), (1, true));
+    let grouped = service
+        .count_by_group(
+            services,
+            in_project.clone(),
+            &["projectId".to_string()],
+            &root,
+            false,
+        )
+        .await?;
+    assert!(!grouped.has_more);
+    assert_eq!(grouped.groups.len(), 1);
+    assert_eq!(grouped.groups[0].count, 2);
+    assert_eq!(
+        grouped.groups[0].values.get("projectId"),
+        Some(&json!(PROJECT))
+    );
+
+    // A list sent whole in an update replaces the links; one changed entry by entry adds
+    // and takes off only those entries (Node: TypeORM's save of the relation, and
+    // updateRowWithListEntries).
+    let renamed = service
+        .update_one_by_id(
+            services,
+            id,
+            object(json!({"name": "Checkout", "labels": [RED]}))?,
+            None,
+            &root,
+        )
+        .await?;
+    assert_eq!(renamed, 1);
+    assert_eq!(linked_labels(&pool, id).await?, vec![RED.to_string()]);
+    let added = service
+        .update_one_by_id(
+            services,
+            id,
+            Map::new(),
+            Some(list_change(&[BLUE], &[])?),
+            &root,
+        )
+        .await?;
+    assert_eq!(added, 1);
+    assert_eq!(
+        linked_labels(&pool, id).await?,
+        vec![BLUE.to_string(), RED.to_string()]
+    );
+    let taken_off = service
+        .update_one_by_id(
+            services,
+            id,
+            Map::new(),
+            Some(list_change(&[], &[RED])?),
+            &root,
+        )
+        .await?;
+    assert_eq!(taken_off, 1);
+    assert_eq!(linked_labels(&pool, id).await?, vec![BLUE.to_string()]);
+    let reread = service
+        .find_one_by_id(services, id, Some(&select), &root)
+        .await?
+        .ok_or("the service is gone")?;
+    assert_eq!(reread.get("name"), Some(&json!("Checkout")));
+    assert_eq!(
+        reread.get("labels"),
+        Some(&json!([{"_id": BLUE, "name": "Blue"}]))
+    );
+
+    // A label deleted while still linked is not read with the service.
+    service
+        .update_one_by_id(
+            services,
+            id,
+            Map::new(),
+            Some(list_change(&[RED], &[])?),
+            &root,
+        )
+        .await?;
+    sqlx::query("UPDATE \"Label\" SET \"deletedAt\" = now() WHERE _id = $1")
+        .bind(Uuid::parse_str(RED)?)
+        .execute(&pool)
+        .await?;
+    let without_deleted = service
+        .find_one_by_id(services, id, Some(&select), &root)
+        .await?
+        .ok_or("the service is gone")?;
+    assert_eq!(
+        without_deleted.get("labels"),
+        Some(&json!([{"_id": BLUE, "name": "Blue"}]))
+    );
+
+    // Owners of the record, as the caller sees them.
+    sqlx::query("INSERT INTO \"ServiceOwnerUser\" (_id, version, \"projectId\", \"userId\", \"serviceId\") VALUES ($1, 1, $2, $3, $4)")
+        .bind(Uuid::new_v4())
+        .bind(Uuid::parse_str(PROJECT)?)
+        .bind(Uuid::parse_str(OWNER)?)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO \"ServiceOwnerTeam\" (_id, version, \"projectId\", \"teamId\", \"serviceId\") VALUES ($1, 1, $2, $3, $4)")
+        .bind(Uuid::new_v4())
+        .bind(Uuid::parse_str(PROJECT)?)
+        .bind(Uuid::parse_str(TEAM)?)
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let owners = service
+        .record_ownership(services, &[id], &project_owner())
+        .await?;
+    let info = owners.get(&id.to_string()).ok_or("no ownership")?;
+    assert!(info.is_owner);
+    assert_eq!(info.user_ids, vec![OWNER.to_string()]);
+    assert_eq!(info.team_ids, vec![TEAM.to_string()]);
+    let seen_by_root = service.record_ownership(services, &[id], &root).await?;
+    assert!(seen_by_root
+        .get(&id.to_string())
+        .is_some_and(|i| !i.is_owner));
+
+    // A soft delete hides the row and keeps it; a hard delete removes it and its links.
+    assert_eq!(
+        service
+            .delete_one_by_id(services, payments, false, &root)
+            .await?,
+        1
+    );
+    assert!(service
+        .find_one_by_id(services, payments, None, &root)
+        .await?
+        .is_none());
+    let left = service
+        .count_by(services, in_project.clone(), None, &root, false)
+        .await?;
+    assert_eq!(left.count, 1);
+    let kept = service
+        .count_by(services, in_project, None, &root, true)
+        .await?;
+    assert_eq!(kept.count, 2);
+    assert_eq!(
+        service.delete_one_by_id(services, id, true, &root).await?,
+        1
+    );
+    let gone: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM \"Service\" WHERE _id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(gone.0, 0);
+    assert!(linked_labels(&pool, id).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_write_postgres_refuses_leaves_nothing_behind() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let services = table("Service")?;
+    let root = InteractionProps::root();
+    let count_all = || service.count_by(services, Map::new(), None, &root, false);
+
+    // A link to a label that is not there: the row is not written either.
+    let missing = service
+        .create(
+            services,
+            object(json!({"projectId": PROJECT, "name": "Search", "labels": [NO_LABEL]}))?,
+            &root,
+            vec![],
+        )
+        .await
+        .err()
+        .ok_or("a link to no label was written")?;
+    assert_eq!(missing.http_status(), 400);
+    assert_eq!(missing.to_string(), "This request references Label that does not exist. Please check the request and try again.");
+    assert_eq!(count_all().await?.count, 0);
+
+    // A second service of the same name in the project.
+    service
+        .create(
+            services,
+            object(json!({"projectId": PROJECT, "name": "Search"}))?,
+            &root,
+            vec![],
+        )
+        .await?;
+    let taken = service
+        .create(
+            services,
+            object(json!({"projectId": PROJECT, "name": "Search"}))?,
+            &root,
+            vec![],
+        )
+        .await
+        .err()
+        .ok_or("a taken name was written")?;
+    assert!(matches!(taken, DbError::NameTaken { .. }), "{taken:?}");
+    assert_eq!(count_all().await?.count, 1);
+
+    // An update Postgres refuses writes none of the lists sent with it, and a list entry it
+    // refuses undoes the row's write too.
+    let ranking = service
+        .create(
+            services,
+            object(json!({"projectId": PROJECT, "name": "Ranking", "labels": [BLUE]}))?,
+            &root,
+            vec![],
+        )
+        .await?
+        .record;
+    let id = Uuid::parse_str(ranking.get("_id").and_then(Value::as_str).ok_or("no _id")?)?;
+    let renamed = service
+        .update_one_by_id(
+            services,
+            id,
+            object(json!({"name": "Search", "labels": [RED]}))?,
+            None,
+            &root,
+        )
+        .await
+        .err()
+        .ok_or("a taken name was written")?;
+    assert!(matches!(renamed, DbError::NameTaken { .. }), "{renamed:?}");
+    assert_eq!(linked_labels(&pool, id).await?, vec![BLUE.to_string()]);
+    let no_label = service
+        .update_one_by_id(
+            services,
+            id,
+            object(json!({"description": "Ranks results"}))?,
+            Some(list_change(&[NO_LABEL], &[BLUE])?),
+            &root,
+        )
+        .await
+        .err()
+        .ok_or("a link to no label was written")?;
+    assert_eq!(no_label.to_string(), "This request references Label that does not exist. Please check the request and try again.");
+    let row = service
+        .find_one_by_id(services, id, None, &root)
+        .await?
+        .ok_or("the service is gone")?;
+    assert_eq!(
+        (row.get("description"), row.get("version")),
+        (Some(&Value::Null), Some(&json!(1)))
+    );
+    assert_eq!(linked_labels(&pool, id).await?, vec![BLUE.to_string()]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_is_put_in_order_in_one_transaction() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let service = PgService::new(executor.clone(), PgServiceConfig::default());
+    let rules = table("OnCallDutyPolicyEscalationRule")?;
+    let root = InteractionProps::root();
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    for (order, id) in (1i32..).zip(ids) {
+        sqlx::query("INSERT INTO \"OnCallDutyPolicyEscalationRule\" (_id, version, \"projectId\", \"onCallDutyPolicyId\", name, \"order\") VALUES ($1, 1, $2, $3, $4, $5)")
+            .bind(id)
+            .bind(Uuid::parse_str(PROJECT)?)
+            .bind(Uuid::parse_str(POLICY)?)
+            .bind(format!("Rule {order}"))
+            .bind(order)
+            .execute(&pool)
+            .await?;
+    }
+    let orders = || async {
+        let rows: Vec<(Uuid, i32)> =
+            sqlx::query_as("SELECT _id, \"order\" FROM \"OnCallDutyPolicyEscalationRule\"")
+                .fetch_all(&pool)
+                .await?;
+        Ok::<_, sqlx::Error>(ids.map(|id| rows.iter().find(|(r, _)| *r == id).map(|(_, o)| *o)))
+    };
+
+    // The last rule into the first one's place: every rule moves one on.
+    let moved = service.move_in_list(rules, ids[2], ids[0], &root).await?;
+    assert_eq!(moved.column, "order");
+    let expected = compute_move_in_list(
+        &[
+            (ids[0].to_string(), Some(1), None),
+            (ids[1].to_string(), Some(2), None),
+            (ids[2].to_string(), Some(3), None),
+        ],
+        &ids[2].to_string(),
+        &ids[0].to_string(),
+        false,
+        false,
+    )?;
+    assert_eq!(moved.changed_rows, expected);
+    assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
+
+    // A statement of a move Postgres refuses: the statements before it are undone too.
+    let first = CompiledSql {
+        sql: "UPDATE \"OnCallDutyPolicyEscalationRule\" SET \"order\" = $1 WHERE \"_id\" = $2"
+            .into(),
+        params: vec![SqlParam::I64(9), SqlParam::Uuid(ids[0])],
+    };
+    let refused = CompiledSql {
+        sql: "UPDATE \"OnCallDutyPolicyEscalationRule\" SET \"order\" = $1 WHERE \"_id\" = $2"
+            .into(),
+        params: vec![SqlParam::Text("first".into()), SqlParam::Uuid(ids[1])],
+    };
+    let err = executor
+        .move_in_list(&MoveInListExecRequest {
+            table: rules,
+            column: "order".into(),
+            compiled_updates: vec![first, refused],
+            updates: vec![],
+        })
+        .await
+        .err()
+        .ok_or("Postgres wrote a word into a number")?;
+    assert_eq!(err.http_status(), 500);
+    assert_eq!(orders().await?, [Some(2), Some(3), Some(1)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn owners_and_replica_lag_are_read_from_postgres() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let record = Uuid::new_v4();
+
+    // An owner table that is not there is an error, not an empty answer.
+    let executor = SqlxPgExecutor::new(pool.clone(), Some(pool.clone()));
+    let err = executor
+        .read_owners(
+            "ServiceOwnerUser",
+            "NoSuchOwnerTeam",
+            "serviceId",
+            &[record],
+        )
+        .await
+        .err()
+        .ok_or("a missing owner table read as no owners")?;
+    assert_eq!(err.http_status(), 500);
+
+    // A primary standing in as the replica replays no WAL: it reads as far behind, so the
+    // router keeps reads on the primary.
+    assert_eq!(executor.replica_lag_ms().await?, Some(999_999));
+    Ok(())
+}

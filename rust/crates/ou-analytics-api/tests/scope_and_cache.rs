@@ -1,14 +1,15 @@
 use axum::http::{HeaderMap, HeaderValue};
 use base64::Engine;
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_analytics_api::scope::{
     authorize_and_scope_query, check_create_row_scope, extract_api_key_from_headers,
-    owned_through_for_table, parse_caller_headers, required_table_permissions, CallerContext,
-    OperationKind, ScopeError, SnappedWindowBucket, SnappedWindowCache, TelemetryReadScope,
-    MIN_AGGREGATE_CACHE_TTL_SECS, NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
+    extract_requested_ids, owned_through_for_table, parse_caller_headers,
+    required_table_permissions, CallerContext, OperationKind, ScopeError, SnappedWindowBucket,
+    SnappedWindowCache, TelemetryReadScope, TelemetryServiceFilter, MIN_AGGREGATE_CACHE_TTL_SECS,
+    NO_RESOURCE_ID, OWNED_THROUGH_REGISTRY,
 };
 use ou_db_ch::Statement;
-use ou_schema_ir::find_ch_table;
+use ou_schema_ir::{ch_tables, find_ch_table};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map};
 use std::collections::BTreeSet;
@@ -20,6 +21,115 @@ fn make_headers(pairs: &[(&str, &str)]) -> Result<HeaderMap, Box<dyn std::error:
         map.insert(name, HeaderValue::from_str(v)?);
     }
     Ok(map)
+}
+
+/// A project API key as Node writes one: a UUID.
+const KEY: &str = "5f1c9a7e-3b2d-4c8e-9a1f-0e2d3c4b5a69";
+
+fn key_from_authorization(value: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    Ok(extract_api_key_from_headers(&make_headers(&[(
+        "authorization",
+        value,
+    )])?))
+}
+
+fn basic(engine: &impl Engine, user_and_password: &str) -> String {
+    format!("Basic {}", engine.encode(user_and_password))
+}
+
+#[test]
+fn an_authorization_header_yields_an_api_key_only_as_node_reads_one(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    let key = Some(KEY.to_string());
+
+    // A bearer token is a key when it is a UUID, the scheme in any case and
+    // the words split by any run of whitespace.
+    assert_eq!(key_from_authorization(&format!("Bearer {KEY}"))?, key);
+    assert_eq!(key_from_authorization(&format!("BEARER {KEY}"))?, key);
+    assert_eq!(key_from_authorization(&format!(" bearer\t {KEY} "))?, key);
+    let upper = KEY.to_ascii_uppercase();
+    assert_eq!(
+        key_from_authorization(&format!("Bearer {upper}"))?,
+        Some(upper)
+    );
+    // A signed-in session's token, or anything else that is no UUID, is no key.
+    for value in [
+        "Bearer tok-abc",
+        "Bearer 5f1c9a7e-3b2d-4c8e-9a1f-0e2d3c4b5a6",
+        "Bearer 5f1c9a7e-3b2d-4c8e-9a1f-0e2d3c4b5a6z",
+        "Bearer 5f1c9a7e33b2d-4c8e-9a1f-0e2d3c4b5a69",
+        "Bearer",
+        "   ",
+        "Token 5f1c9a7e-3b2d-4c8e-9a1f-0e2d3c4b5a69",
+    ] {
+        assert_eq!(key_from_authorization(value)?, None, "{value}");
+    }
+    assert_eq!(
+        key_from_authorization(&format!("Bearer {KEY} {KEY}"))?,
+        None
+    );
+
+    // Basic auth: the password when it is a key, else the user name.
+    assert_eq!(
+        key_from_authorization(&basic(&STANDARD, &format!("grafana:{KEY}")))?,
+        key
+    );
+    assert_eq!(
+        key_from_authorization(&basic(&STANDARD, &format!("{KEY}:")))?,
+        key
+    );
+    assert_eq!(key_from_authorization(&basic(&STANDARD, KEY))?, key);
+    assert_eq!(
+        key_from_authorization(&basic(&STANDARD, &format!("{KEY}:not-a-key")))?,
+        key
+    );
+    assert_eq!(
+        key_from_authorization(&basic(&STANDARD, "user:basic-pw"))?,
+        None
+    );
+    assert_eq!(key_from_authorization("basic")?, None);
+
+    // The base64 is read as Node's Buffer reads it: the URL-safe alphabet and
+    // missing padding are taken ("~~~???" spells `-` and `_` there) ...
+    let url_safe = basic(&URL_SAFE_NO_PAD, &format!("~~~???:{KEY}"));
+    assert!(url_safe.contains('-') && url_safe.contains('_'));
+    assert_eq!(key_from_authorization(&url_safe)?, key);
+    // ... decoding stops at the first `=` ...
+    let padded = basic(&STANDARD, &format!("user:{KEY}"));
+    assert!(padded.ends_with('='));
+    assert_eq!(key_from_authorization(&format!("{padded}QUJD"))?, key);
+    // ... characters outside the alphabet are skipped ...
+    let encoded = STANDARD.encode(format!("user:{KEY}"));
+    let (head, tail) = encoded.split_at(8);
+    assert_eq!(
+        key_from_authorization(&format!("Basic {head}*.{tail}"))?,
+        key
+    );
+    // ... and a last lone symbol, less than a byte, is dropped.
+    let whole_groups = basic(&STANDARD_NO_PAD, &format!("ab:{KEY}"));
+    assert_eq!(key_from_authorization(&format!("{whole_groups}Q"))?, key);
+
+    // An ApiKey header already sent is kept; a blank one is not sent at all.
+    let both = make_headers(&[
+        ("apikey", "secret-key-1"),
+        ("authorization", &format!("Bearer {KEY}")),
+    ])?;
+    assert_eq!(
+        extract_api_key_from_headers(&both).as_deref(),
+        Some("secret-key-1")
+    );
+    let blank = make_headers(&[("apikey", " "), ("authorization", &format!("Bearer {KEY}"))])?;
+    assert_eq!(extract_api_key_from_headers(&blank), key);
+
+    // A caller whose only credential is a session token holds no key.
+    let session = parse_caller_headers(&make_headers(&[(
+        "authorization",
+        "Bearer eyJhbGciOi.x.y",
+    )])?)?;
+    assert_eq!(session.api_key, None);
+    assert!(session.is_anonymous());
+    Ok(())
 }
 
 #[test]
@@ -57,21 +167,6 @@ fn header_parsing_auth_modes_and_conflict_checks() -> Result<(), Box<dyn std::er
     assert_eq!(ctx1.blocked_resource_ids, vec!["svc-bad".to_string()]);
     assert_eq!(ctx1.llm_restricted_service_ids, vec!["svc-llm".to_string()]);
     assert!(ctx1.denied_columns.contains("body"));
-
-    // Bearer token
-    let h_bearer = make_headers(&[("authorization", "Bearer tok-abc")])?;
-    assert_eq!(
-        extract_api_key_from_headers(&h_bearer).as_deref(),
-        Some("tok-abc")
-    );
-
-    // Basic auth password as API key
-    let basic = base64::engine::general_purpose::STANDARD.encode("user:basic-pw");
-    let h_basic = make_headers(&[("authorization", &format!("Basic {basic}"))])?;
-    assert_eq!(
-        extract_api_key_from_headers(&h_basic).as_deref(),
-        Some("basic-pw")
-    );
 
     // Empty headers -> anonymous
     let anon = parse_caller_headers(&HeaderMap::new())?;
@@ -239,22 +334,22 @@ fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
     // TelemetryServiceFilter SQL generation
     let f1 = s_sub.to_service_filter(Some(&["svc-1".into(), "svc-99".into()]), None);
     let mut stmt1 = Statement::from_sql("WHERE TRUE");
-    f1.append_to_statement(&mut stmt1, "primaryEntityId")?;
+    f1.append_to_statement(&mut stmt1, "primaryEntityId");
     assert!(stmt1.sql.contains("IN"));
 
     let f_empty = s_empty.to_service_filter(None, None);
     let mut stmt2 = Statement::from_sql("WHERE TRUE");
-    f_empty.append_to_statement(&mut stmt2, "primaryEntityId")?;
+    f_empty.append_to_statement(&mut stmt2, "primaryEntityId");
     assert!(stmt2.sql.contains("IN") || stmt2.sql.contains("AND 0"));
 
     let f_block = s_blocked.to_service_filter(Some(&["svc-bad".into()]), None);
     let mut stmt3 = Statement::from_sql("WHERE TRUE");
-    f_block.append_to_statement(&mut stmt3, "primaryEntityId")?;
+    f_block.append_to_statement(&mut stmt3, "primaryEntityId");
     assert!(stmt3.sql.contains("IN") || stmt3.sql.contains("AND 0"));
 
     let f_block_ok = s_blocked.to_service_filter(None, Some(&["svc-extra".into()]));
     let mut stmt4 = Statement::from_sql("WHERE TRUE");
-    f_block_ok.append_to_statement(&mut stmt4, "primaryEntityId")?;
+    f_block_ok.append_to_statement(&mut stmt4, "primaryEntityId");
     assert!(stmt4.sql.contains("NOT IN"));
 
     // authorize_and_scope_query checks:
@@ -377,6 +472,47 @@ fn owned_through_registry_rbac_scope_intersection_and_llm_privacy(
     Ok(())
 }
 
+#[test]
+fn a_create_outside_the_scope_is_refused_with_nodes_messages(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3")?;
+    let cost_table = find_ch_table("CloudCostV1").ok_or("CloudCostV1")?;
+    let writer = CallerContext {
+        readable_resource_ids: Some(vec!["svc-ok".into(), "acct-ok".into()]),
+        writable_resource_ids: Some(vec!["svc-ok".into(), "acct-ok".into()]),
+        ..CallerContext::project_owner("t-1", "u-1")
+    };
+    let row = |column: &str, id: &str| {
+        let mut row = Map::new();
+        row.insert(column.to_string(), json!(id));
+        row
+    };
+    let refusal = |result: Result<(), ScopeError>| match result {
+        Err(ScopeError::NotAuthorized(message)) => Ok(message),
+        other => Err(format!("expected a refusal, got {other:?}")),
+    };
+
+    check_create_row_scope(&writer, log_table, &row("primaryEntityId", "svc-ok"))?;
+    assert_eq!(
+        refusal(check_create_row_scope(&writer, log_table, &row("primaryEntityId", " svc-nope ")))?,
+        "Your access lets you create Logs only for the resources whose Logs you may both create and read, and not for Service ID \"svc-nope\"."
+    );
+    assert_eq!(
+        refusal(check_create_row_scope(&writer, cost_table, &row("cloudAccountId", "acct-nope")))?,
+        "Your access lets you create Cloud Costs only for the resources whose Cloud Costs you may both create and read, and not for Cloud Account ID \"acct-nope\"."
+    );
+    // A row naming no resource belongs to the whole project.
+    assert_eq!(
+        refusal(check_create_row_scope(&writer, log_table, &row("primaryEntityId", "  ")))?,
+        "Your access lets you create Logs only for the resources whose Logs you may both create and read, and not for one that names no Service ID: that belongs to the whole project."
+    );
+    // Every spec names its column by the Node model's title.
+    for spec in OWNED_THROUGH_REGISTRY {
+        assert!(spec.fk_title.ends_with(" ID"), "{}", spec.table_name);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn snapped_window_cache_buckets_canonicalization_and_hit_miss(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -420,16 +556,40 @@ async fn snapped_window_cache_buckets_canonicalization_and_hit_miss(
     let payload_a = json!({
         "b": 2,
         "a": [1, {"_type": "DateTime", "value": "2026-05-01T10:12:31Z"}],
-        "ts": "2026-05-01T10:12:31Z"
+        "ts": {"value": "2026-05-01T10:12:31Z", "_type": "DateTime"}
     });
     let payload_b = json!({
-        "ts": "2026-05-01T10:12:44Z",
+        "ts": {"_type": "DateTime", "value": "2026-05-01T10:12:44Z"},
         "a": [1, {"_type": "DateTime", "value": "2026-05-01T10:12:44Z"}],
         "b": 2
     });
     let k_a = SnappedWindowCache::build_key("MetricItemV3", "t-1", &payload_a, b_short);
     let k_b = SnappedWindowCache::build_key("MetricItemV3", "t-1", &payload_b, b_short);
     assert_eq!(k_a, k_b);
+    assert!(k_a.starts_with("MetricItemV3:t-1:"));
+    assert_eq!(
+        SnappedWindowCache::canonicalize_value(&payload_b, b_short),
+        json!({"a": [1, "2026-05-01T10:12:30+00:00"], "b": 2, "ts": "2026-05-01T10:12:30+00:00"})
+    );
+
+    // Only DateTime values are snapped, as Node snaps only Dates: a string that
+    // reads as a time is a value the query compares, kept whole.
+    let body_a = json!({"body": "2026-05-01T10:12:31Z"});
+    let body_b = json!({"body": "2026-05-01T10:12:44Z"});
+    assert_ne!(
+        SnappedWindowCache::build_key("LogItemV3", "t-1", &body_a, b_short),
+        SnappedWindowCache::build_key("LogItemV3", "t-1", &body_b, b_short)
+    );
+    assert_eq!(
+        SnappedWindowCache::canonicalize_value(&body_a, b_short),
+        body_a
+    );
+    // A DateTime holding no time is kept as the object it is, keys sorted.
+    let not_a_time = json!({"value": "soon", "_type": "DateTime"});
+    assert_eq!(
+        SnappedWindowCache::canonicalize_value(&not_a_time, b_short),
+        json!({"_type": "DateTime", "value": "soon"})
+    );
 
     // Cache get/set hit/miss backed by ou-cache
     let cache = SnappedWindowCache::default();
@@ -670,5 +830,188 @@ fn lib_error_conversions_and_scope_edge_cases() -> Result<(), Box<dyn std::error
         authorize_and_scope_query(&admin, span_table, OperationKind::Read, &mut span_q, &[])?;
     assert!(!s_llm.is_readable("svc-llm"));
 
+    Ok(())
+}
+
+#[test]
+fn every_analytics_table_is_scoped_to_the_callers_project_root_included(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The tenant column of every ClickHouse model is projectId.
+    for table in ch_tables() {
+        let tenant: Vec<&str> = table
+            .columns()
+            .iter()
+            .filter(|c| c.is_tenant_id)
+            .map(|c| c.key)
+            .collect();
+        assert_eq!(tenant, ["projectId"], "{}", table.table_name);
+    }
+    let log_table = find_ch_table("LogItemV3").ok_or("LogItemV3")?;
+
+    // Root reads every resource, of the project it names.
+    let mut query = Map::new();
+    let scope = authorize_and_scope_query(
+        &CallerContext::root("t-1"),
+        log_table,
+        OperationKind::Read,
+        &mut query,
+        &[],
+    )?;
+    assert_eq!(scope, TelemetryReadScope::unrestricted());
+    assert_eq!(json!(query), json!({"projectId": "t-1"}));
+
+    // A master admin naming no project reads across projects.
+    let master_admin = CallerContext {
+        is_master_admin: true,
+        ..CallerContext::default()
+    };
+    let mut query = Map::new();
+    authorize_and_scope_query(
+        &master_admin,
+        log_table,
+        OperationKind::Read,
+        &mut query,
+        &[],
+    )?;
+    assert!(query.is_empty());
+
+    // Root creates rows of any resource, whatever scope it carries.
+    let root = CallerContext {
+        readable_resource_ids: Some(vec![]),
+        writable_resource_ids: Some(vec![]),
+        ..CallerContext::root("t-1")
+    };
+    let mut row = Map::new();
+    row.insert("primaryEntityId".into(), json!("svc-anything"));
+    check_create_row_scope(&root, log_table, &row)?;
+
+    // Each operation's grants, read's alone including the operational ones.
+    let expected = |op: OperationKind, extra: &[&str]| {
+        let mut perms = vec![
+            "ProjectOwner".to_string(),
+            "ProjectAdmin".to_string(),
+            format!("{}Log", op_prefix(op)),
+            format!("{}ProjectLog", op_prefix(op)),
+        ];
+        perms.extend(extra.iter().map(|p| p.to_string()));
+        perms
+    };
+    assert_eq!(
+        required_table_permissions(log_table, OperationKind::Read),
+        expected(
+            OperationKind::Read,
+            &[
+                "ProjectMember",
+                "ReadAllOperationalResources",
+                "ReadAllProjectResources"
+            ]
+        )
+    );
+    assert_eq!(
+        required_table_permissions(log_table, OperationKind::Create),
+        expected(OperationKind::Create, &["CreateAllProjectResources"])
+    );
+    assert_eq!(
+        required_table_permissions(log_table, OperationKind::Update),
+        expected(OperationKind::Update, &["EditAllProjectResources"])
+    );
+    assert_eq!(
+        required_table_permissions(log_table, OperationKind::Delete),
+        expected(OperationKind::Delete, &["DeleteAllProjectResources"])
+    );
+    Ok(())
+}
+
+fn op_prefix(op: OperationKind) -> &'static str {
+    match op {
+        OperationKind::Read => "Read",
+        OperationKind::Create => "Create",
+        OperationKind::Update => "Edit",
+        OperationKind::Delete => "Delete",
+    }
+}
+
+#[test]
+fn blank_ids_name_no_resource_and_empty_lists_filter_nothing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A blank restricted service blocks nothing.
+    let blocked = TelemetryReadScope::unrestricted()
+        .with_blocked_services(&["".to_string(), " SVC-A ".to_string()]);
+    assert_eq!(blocked.blocked_ids, ["svc-a"]);
+
+    // A blank id the caller leaves out leaves nothing out (toServiceFilter).
+    let filter = blocked.to_service_filter(None, Some(&["  ".to_string(), "SVC-B".to_string()]));
+    assert_eq!(
+        filter,
+        TelemetryServiceFilter {
+            service_ids: None,
+            excluded_service_ids: Some(vec!["svc-a".into(), "svc-b".into()]),
+        }
+    );
+
+    // An empty list adds nothing to the SQL (appendServiceFilter).
+    let empty = TelemetryServiceFilter {
+        service_ids: Some(vec![]),
+        excluded_service_ids: Some(vec![]),
+    };
+    let mut stmt = Statement::from_sql("WHERE TRUE");
+    empty.append_to_statement(&mut stmt, "primaryEntityId");
+    assert_eq!(stmt.sql, "WHERE TRUE");
+
+    // The resources a filter names outright (getRequestedIds).
+    let oid = |id: &str| json!({"_type": "ObjectID", "value": id});
+    assert_eq!(
+        extract_requested_ids(&json!("svc-1")),
+        Some(vec!["svc-1".into()])
+    );
+    assert_eq!(
+        extract_requested_ids(&oid("svc-1")),
+        Some(vec!["svc-1".into()])
+    );
+    assert_eq!(
+        extract_requested_ids(&json!({"_type": "Includes", "value": ["svc-1", oid("svc-2")]})),
+        Some(vec!["svc-1".into(), "svc-2".into()])
+    );
+    assert_eq!(
+        extract_requested_ids(&json!(["svc-1", "svc-2"])),
+        Some(vec!["svc-1".into(), "svc-2".into()])
+    );
+    for names_none in [
+        json!({"_type": "Includes", "value": []}),
+        json!({"_type": "Includes", "value": [5]}),
+        json!({"_type": "Includes"}),
+        json!({"_type": "ObjectID"}),
+        json!({"_type": "IncludesNone", "value": ["svc-1"]}),
+        json!([]),
+        json!(["svc-1", 5]),
+        json!(5),
+    ] {
+        assert_eq!(extract_requested_ids(&names_none), None, "{names_none}");
+    }
+    Ok(())
+}
+
+#[test]
+fn snapping_keeps_what_it_cannot_snap() -> Result<(), Box<dyn std::error::Error>> {
+    // No bucket: the time is kept (snapTimestampMs).
+    let no_bucket = SnappedWindowBucket {
+        bucket_ms: 0,
+        ttl_secs: 15,
+    };
+    assert_eq!(no_bucket.snap_ms(17_001), 17_001);
+    assert_eq!(no_bucket.snap_ms(-5), -5);
+
+    // A time that would snap to before the earliest time there is stays as it is.
+    let earliest = DateTime::<Utc>::MIN_UTC;
+    let wide = SnappedWindowBucket {
+        bucket_ms: earliest.timestamp_millis().abs() + 1,
+        ttl_secs: 60,
+    };
+    assert_eq!(wide.snap_datetime_iso(earliest), earliest.to_rfc3339());
+
+    assert_eq!(
+        format!("{:?}", SnappedWindowCache::default()),
+        "SnappedWindowCache"
+    );
     Ok(())
 }

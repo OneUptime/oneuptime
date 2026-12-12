@@ -551,7 +551,7 @@ async fn handle_validate(
 ) -> Response {
     let (status, payload) =
         evaluate_validate_endpoint(&headers, svc.key_lookup.as_ref(), Utc::now()).await;
-    let body = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
+    let body = serde_json::to_vec(&payload).unwrap_or(b"{}".to_vec());
     build_response(status, "application/json", Vec::new(), body)
 }
 

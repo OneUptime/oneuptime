@@ -41,6 +41,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 /// Default OTLP/gRPC listening port.
@@ -171,29 +172,38 @@ fn percent_encode_grpc_message(msg: &str) -> String {
     out
 }
 
+/// A header value from text known to be visible ASCII (percent-encoded or
+/// base64), which is always valid; the empty fallback is never taken.
+fn ascii_header_value(text: &str) -> HeaderValue {
+    HeaderValue::from_str(text).unwrap_or(HeaderValue::from_static(""))
+}
+
 fn grpc_error_response(
     code: u32,
     message: &str,
     retry_delay_seconds: Option<u64>,
 ) -> Response<BoxBody<Bytes, Infallible>> {
-    let mut builder = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/grpc")
-        .header("grpc-status", code.to_string())
-        .header("grpc-message", percent_encode_grpc_message(message));
+    let mut response = Response::new(Full::new(Bytes::new()).boxed());
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/grpc"),
+    );
+    headers.insert("grpc-status", HeaderValue::from(code));
+    headers.insert(
+        "grpc-message",
+        ascii_header_value(&percent_encode_grpc_message(message)),
+    );
 
-    if let Some(secs) = retry_delay_seconds {
-        if secs > 0 {
-            let status_pb = encode_google_rpc_status(code, message, Some(secs));
-            let b64 = BASE64_GRPC_BIN.encode(status_pb);
-            builder = builder.header("grpc-status-details-bin", b64);
-        }
+    // As Node's GrpcServer, a zero delay carries no RetryInfo.
+    if let Some(secs) = retry_delay_seconds.filter(|secs| *secs > 0) {
+        let status_pb = encode_google_rpc_status(code, message, Some(secs));
+        headers.insert(
+            "grpc-status-details-bin",
+            ascii_header_value(&BASE64_GRPC_BIN.encode(status_pb)),
+        );
     }
-
-    let body = Full::new(Bytes::new()).boxed();
-    builder
-        .body(body)
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()).boxed()))
+    response
 }
 
 fn grpc_ok_response() -> Response<BoxBody<Bytes, Infallible>> {
@@ -207,11 +217,12 @@ fn grpc_ok_response() -> Response<BoxBody<Bytes, Infallible>> {
         .with_trailers(async move { Some(Ok(trailers)) })
         .boxed();
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/grpc")
-        .body(body)
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()).boxed()))
+    let mut response = Response::new(body);
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/grpc"),
+    );
+    response
 }
 
 /// Handles a single OTLP/gRPC HTTP/2 request against `OtlpIngestService`.
@@ -369,7 +380,12 @@ async fn read_incoming_bounded(
     Ok(out)
 }
 
-/// Handle to a running native HTTP/2 OTLP/gRPC server.
+/// How long the accept loop pauses after a failed accept before trying again;
+/// a shutdown asked for meanwhile waits out the pause.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// Handle to a running native HTTP/2 OTLP/gRPC server. Dropping it without
+/// calling [`OtlpGrpcServerHandle::shutdown`] leaves the server running.
 pub struct OtlpGrpcServerHandle {
     /// Bound local socket address (e.g. `127.0.0.1:4317` or ephemeral port in tests).
     pub local_addr: SocketAddr,
@@ -402,13 +418,24 @@ pub async fn spawn_otlp_grpc_server(
     let local_addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
+    // Only `shutdown()` stops the server. A handle dropped without it closes
+    // the channel, which `wait_for` reports at once and on every later call;
+    // the server then serves on, waiting on accepts alone.
+    let stop = async move {
+        if shutdown_rx.wait_for(|stop| *stop).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+
     let task = tokio::spawn(async move {
+        tokio::pin!(stop);
         loop {
-            tokio::select! {
-                accept_res = listener.accept() => {
-                    let Ok((stream, _peer)) = accept_res else {
-                        break;
-                    };
+            let accepted = tokio::select! {
+                accepted = listener.accept() => accepted,
+                () = &mut stop => break,
+            };
+            match accepted {
+                Ok((stream, _peer)) => {
                     let svc = Arc::clone(&service);
                     tokio::spawn(async move {
                         let io = TokioIo::new(stream);
@@ -421,11 +448,10 @@ pub async fn spawn_otlp_grpc_server(
                             .await;
                     });
                 }
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
+                // A failed accept (EMFILE while the process is out of
+                // descriptors, say) is waited out, as axum::serve does for
+                // the HTTP listener, not the end of the server.
+                Err(_) => tokio::time::sleep(ACCEPT_RETRY_DELAY).await,
             }
         }
     });

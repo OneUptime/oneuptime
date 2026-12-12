@@ -606,3 +606,151 @@ fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
     );
     assert!(edge_frames.len() >= 2);
 }
+
+/*
+ * What Node's ExceptionSanitizer.ts and ExceptionGrouping.ts return for the
+ * same input (run through an esbuild bundle of those modules on Node v26).
+ */
+#[test]
+fn folds_keep_numbers_run_into_words_as_node_does() {
+    // foldSeparatedNumbers: a phone number running into a word is no phone number.
+    assert_eq!(
+        fold_separated_numbers_v3("call 555-123-4567x now"),
+        "call 555-123-4567x now"
+    );
+    assert_eq!(
+        fold_separated_numbers_v3("call 555-123-4567 now"),
+        "call <PHONE> now"
+    );
+    // foldSeparatedNumbersV4: nor is an international one after a word
+    // character or a "+", or before a word character or a "<".
+    for kept in [
+        "a+44 20 7946 0958 failed",
+        "++44 20 7946 0958 failed",
+        "call +44 20 7946 0958x failed",
+        "call +44 20 7946 0958<b failed",
+    ] {
+        assert_eq!(fold_separated_numbers_v4(kept), kept);
+    }
+    assert_eq!(
+        fold_separated_numbers_v4("call +44 20 7946 0958 failed"),
+        "call <PHONE> failed"
+    );
+    // A number that opens the message has nothing before it to run into.
+    assert_eq!(
+        fold_separated_numbers_v4("+44 20 7946 0958 failed"),
+        "<PHONE> failed"
+    );
+    assert_eq!(
+        fold_separated_numbers_v3("555-123-4567 failed"),
+        "<PHONE> failed"
+    );
+}
+
+#[test]
+fn frame_module_of_a_bare_host_is_the_host_as_in_node() {
+    assert_eq!(
+        normalize_frame_module("https://cdn.example.com"),
+        "cdn.example.com"
+    );
+    assert_eq!(
+        normalize_frame_module("https://cdn.example.com/static/js/main.3f2a9c1b.js?v=1#x"),
+        "static/js/main.js"
+    );
+}
+
+#[test]
+fn frame_text_is_cut_at_1024_utf16_units_as_node_slices_it() {
+    // Node: fileName.slice(0, 1024) counts UTF-16 code units, not bytes.
+    let accented = normalize_frame_function(&"é".repeat(1100));
+    assert_eq!(accented.chars().count(), 1024);
+    assert_eq!(
+        normalize_frame_module(&"é".repeat(1100)).chars().count(),
+        1024
+    );
+    // An astral character the cut halves leaves a lone surrogate in Node,
+    // which UTF-8 (and so every fingerprint hash) writes as U+FFFD.
+    let astral = normalize_frame_function(&format!("a{}", "😀".repeat(600)));
+    assert_eq!(astral.encode_utf16().count(), 1024);
+    assert!(astral.ends_with("😀\u{FFFD}"));
+    // A message is cut at 64 Ki units the same way before it is grouped.
+    let long_message = ExceptionContent {
+        exception_type: "Error".to_string(),
+        message: "é".repeat(40_000),
+        stack_trace: String::new(),
+    };
+    let key = grouping_key_v2(&long_message);
+    assert_eq!(key.parts.len(), 1);
+    assert_eq!(key.parts[0].chars().count(), 40_000);
+}
+
+#[test]
+fn changed_only_where_folded_reads_adjacent_placeholders_as_node_does() {
+    // isChangedOnlyWhereFolded: two placeholders side by side leave an empty
+    // literal between them, which matches anywhere.
+    assert!(is_changed_only_where_folded("a<UUID><EMAIL>b", "aXYb"));
+    assert!(is_changed_only_where_folded(
+        "x<UUID>m<EMAIL><IP>y",
+        "x1m23y"
+    ));
+    assert!(!is_changed_only_where_folded(
+        "x<UUID>m<EMAIL><IP>y",
+        "x1n23y"
+    ));
+}
+
+#[test]
+fn stack_lines_the_parser_cannot_read_leave_the_message_as_in_node() {
+    let key_of = |stack: &str| {
+        grouping_key_v2(&ExceptionContent {
+            exception_type: "Error".to_string(),
+            message: "boom".to_string(),
+            stack_trace: stack.to_string(),
+        })
+    };
+    // A Python frame whose file name never closes, and a JS frame whose
+    // parentheses are the wrong way round, are no frames.
+    for unread in [
+        "Traceback (most recent call last):\n  File \"/app/src/cart.py, line 42, in checkout\nValueError: boom",
+        "Error: boom\n    at foo) bar (baz",
+    ] {
+        let key = key_of(unread);
+        assert_eq!(key.basis, ExceptionGroupingBasis::Message);
+        assert_eq!(key.parts, vec!["boom".to_string()]);
+    }
+    // A bare "at file:line:col" frame without a directory is read by its extension.
+    for (stack, part) in [
+        ("Error: boom\n    at cart.ts:10:5", "cart.ts|<anonymous>"),
+        ("Error: boom\n    at cart.js:10:5", "cart.js|<anonymous>"),
+    ] {
+        let key = key_of(stack);
+        assert_eq!(key.basis, ExceptionGroupingBasis::InAppFrames);
+        assert_eq!(key.parts, vec![part.to_string()]);
+    }
+}
+
+#[test]
+fn grouping_v1_text_and_fingerprints_are_the_ones_node_makes() {
+    // ExceptionUtil.getGroupingTextV1: project id, primary entity id,
+    // normalized message, normalized stack trace and type, run together.
+    let content = ExceptionContent {
+        exception_type: " TypeError ".to_string(),
+        message: "  Cannot read id=42 of undefined  ".to_string(),
+        stack_trace: "TypeError: x\n    at f (/app/a.js:1:2)\n".to_string(),
+    };
+    let text = grouping_text_v1("proj-1", "svc-1", &content);
+    assert_eq!(
+        text,
+        "proj-1svc-1  Cannot read id=<ID> of undefined  TypeError: x\n    at f (/app/a.js:<LINE>:<COL>)\n TypeError "
+    );
+    // Node: fingerprintSha256(text) and KeyedExceptionFingerprint.ofFirstGroupingText
+    // with ENCRYPTION_SECRET "test-secret".
+    let v1 = "e2d7602a9c7792af0d4a2dbc0a4af159032365f3e2eb1f6f73f6a93e03b6be0a";
+    let kv1 = "3befd46f605812e3fd94594756fe59778a2329d6ad4c895bfddec59bde9af4e1";
+    assert_eq!(sha256_hex(&text), v1);
+    assert_eq!(keyed_fingerprint_v1("test-secret", "proj-1", &text), kv1);
+    let fps = compute_occurrence_fingerprints("proj-1", "svc-1", &content, None, "test-secret");
+    assert_eq!(fps.hashes.v1, v1);
+    assert_eq!(fps.hashes.kv1, kv1);
+    assert_eq!(fps.fingerprint_v1, v1);
+}

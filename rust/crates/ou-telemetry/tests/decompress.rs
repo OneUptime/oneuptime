@@ -352,3 +352,143 @@ fn decompress_empty_zstd_frame_reserved_bit_and_single_encoding_multi() -> TestR
     ));
     Ok(())
 }
+
+/*
+ * Frames Node's `zlib.zstdCompressSync` wrote (libzstd), and what Node's
+ * `zlib.zstdDecompress` - which `OtelPayloadDecompression.ts` undoes a zstd
+ * body with, `ZSTD_d_windowLogMax` 24 - makes of bodies built from them.
+ */
+const NODE_ZSTD_HELLO: &str = "28b52ffd200631000068656c6c6f20"; // "hello "
+const NODE_ZSTD_WORLD: &str = "28b52ffd2005290000776f726c64"; // "world"
+
+fn node_frame(hex_text: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    Ok(hex::decode(hex_text)?)
+}
+
+fn skippable_frame(payload: &[u8]) -> Vec<u8> {
+    let mut frame = 0x184D_2A50u32.to_le_bytes().to_vec();
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn unzstd(body: &[u8]) -> Result<Vec<u8>, DecompressError> {
+    decompress_payload(body, ContentEncoding::Zstd)
+}
+
+#[test]
+fn zstd_body_of_several_frames_decodes_every_frame_as_node_does() -> TestResult {
+    let hello = node_frame(NODE_ZSTD_HELLO)?;
+    let world = node_frame(NODE_ZSTD_WORLD)?;
+    let skip = skippable_frame(b"abc");
+
+    // Node: "hello world" - libzstd decodes concatenated frames one after another.
+    assert_eq!(
+        unzstd(&[hello.clone(), world.clone()].concat())?,
+        b"hello world"
+    );
+    // A skippable frame before, between or after frames is passed over.
+    assert_eq!(unzstd(&[skip.clone(), hello.clone()].concat())?, b"hello ");
+    assert_eq!(
+        unzstd(&[hello.clone(), skip.clone(), world.clone()].concat())?,
+        b"hello world"
+    );
+    // A body of skippable frames only decodes to nothing, as in Node.
+    assert_eq!(unzstd(&skip)?, b"");
+
+    // Once a frame was read, bytes that start no frame are left unread:
+    // garbage, a partial magic number, or garbage before another frame.
+    assert_eq!(
+        unzstd(&[hello.clone(), b"garbage!".to_vec()].concat())?,
+        b"hello "
+    );
+    assert_eq!(unzstd(&[skip.clone(), b"garbage!".to_vec()].concat())?, b"");
+    assert_eq!(
+        unzstd(&[hello.clone(), vec![0x28, 0xb5, 0x2f]].concat())?,
+        b"hello "
+    );
+    assert_eq!(
+        unzstd(&[hello.clone(), b"xx".to_vec(), world.clone()].concat())?,
+        b"hello "
+    );
+    assert_eq!(
+        unzstd(&[hello.clone(), world.clone(), b"garbage".to_vec()].concat())?,
+        b"hello world"
+    );
+
+    // Bytes that do start a frame must hold all of it (Node: "unexpected end of file").
+    for truncated_tail in [
+        skip[..6].to_vec(),
+        skip[..9].to_vec(),
+        0xFD2F_B528u32.to_le_bytes().to_vec(),
+        world[..6].to_vec(),
+    ] {
+        assert!(matches!(
+            unzstd(&[hello.clone(), truncated_tail].concat()),
+            Err(DecompressError::InvalidStream(_))
+        ));
+    }
+    // A body that starts with no frame at all is refused (Node: "Unknown frame descriptor").
+    assert!(matches!(
+        unzstd(b"garbage!"),
+        Err(DecompressError::InvalidStream(_))
+    ));
+
+    // Every frame's window is held to 2^24, not just the first one's.
+    let wide = build_raw_zstd_frame(b"x", Some(MAX_ZSTD_WINDOW_LOG + 1));
+    assert!(matches!(
+        unzstd(&[hello.clone(), wide].concat()),
+        Err(DecompressError::ZstdWindowTooLarge { .. })
+    ));
+
+    // A frame that names a dictionary cannot be decoded (Node: "Dictionary mismatch").
+    let dict_frame = [0x28, 0xb5, 0x2f, 0xfd, 0x21, 0x07, 0x01, 0x01, 0x00, 0x00];
+    let err = unzstd(&dict_frame)
+        .err()
+        .ok_or("a frame naming a dictionary decoded")?;
+    assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+
+    // The output cap holds for the frames together: 6 + 5 bytes.
+    let both = [hello, world].concat();
+    assert_eq!(
+        decompress_payload_with_limit(&both, ContentEncoding::Zstd, 10, MAX_ZSTD_WINDOW_BYTES),
+        Err(DecompressError::DecompressedTooLarge { limit: 10 })
+    );
+    assert_eq!(
+        decompress_payload_with_limit(&both, ContentEncoding::Zstd, 11, MAX_ZSTD_WINDOW_BYTES)?,
+        b"hello world"
+    );
+    Ok(())
+}
+
+#[test]
+fn zstd_frame_whose_checksum_does_not_match_is_refused_as_in_node() -> TestResult {
+    // Node's zstdCompressSync with ZSTD_c_checksumFlag 1: each frame ends in
+    // the low 32 bits of the XXH64 of its content.
+    let hello = node_frame("28b52ffd240631000068656c6c6f20d23be1a9")?;
+    let world = node_frame("28b52ffd2405290000776f726c64ef51ee66")?;
+    // A compressed (not raw) block: 86 bytes from 35.
+    let repeated = node_frame("28b52ffd24568d0000586162632d74686520656e64010028ea86767cf903")?;
+
+    assert_eq!(
+        unzstd(&[hello.clone(), world.clone()].concat())?,
+        b"hello world"
+    );
+    let mut expected = b"abc".repeat(26);
+    expected.extend_from_slice(b"-the end");
+    assert_eq!(unzstd(&repeated)?, expected);
+
+    // Node: "Restored data doesn't match checksum".
+    let mut corrupt = hello;
+    if let Some(last) = corrupt.last_mut() {
+        *last ^= 0xff;
+    }
+    for body in [corrupt.clone(), [corrupt, world].concat()] {
+        let err = unzstd(&body)
+            .err()
+            .ok_or("a frame with a wrong checksum decoded")?;
+        assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+        assert!(matches!(err, DecompressError::InvalidStream(_)));
+    }
+    Ok(())
+}

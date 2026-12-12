@@ -55,6 +55,17 @@ fn make_replay_frame(envelope: Value, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Waits, if need be, until at least five seconds of this wall-clock minute
+/// are left: session replay counts chunks per minute.
+async fn clear_of_minute_boundary() -> Result<(), Box<dyn std::error::Error>> {
+    let into_minute = chrono::Utc::now().timestamp().rem_euclid(60);
+    if into_minute >= 55 {
+        let wait = u64::try_from(61 - into_minute)?;
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+    Ok(())
+}
+
 async fn send(
     app: &axum::Router,
     req: Request<Body>,
@@ -382,6 +393,7 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
     pol.require_consent = true;
     pol.max_requests_per_minute = 2;
     state.upsert_policy(pol.clone());
+    clear_of_minute_boundary().await?;
 
     let consent_frame = make_replay_frame(
         json!({"v":1,"appIdentifier":"gated-app","sessionId":"s","tabId":"t","chunkIndex":0,"payloadEncoding":"identity","payloadBytes":1,"consentState":"Unknown"}),
@@ -436,7 +448,7 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
             .body(Body::from(consent_frame.clone()))?,
     )
     .await?;
-    let (st, hdrs, _) = send(
+    let (st, hdrs, b) = send(
         &app,
         Request::builder()
             .method(Method::POST)
@@ -447,7 +459,23 @@ async fn session_replay_routes_etag_recorder_and_ou_blob_offload_with_legacy_fal
     )
     .await?;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-    assert!(hdrs.get("retry-after").is_some());
+    let retry_after: i64 = hdrs
+        .get("retry-after")
+        .ok_or("no retry-after")?
+        .to_str()?
+        .parse()?;
+    // Node's SessionReplayRateLimiter: the rest of this wall-clock minute,
+    // and 0-14 seconds of jitter.
+    let left_in_minute = 60 - chrono::Utc::now().timestamp().rem_euclid(60);
+    assert!(
+        (left_in_minute..left_in_minute + 15).contains(&retry_after),
+        "{retry_after} with {left_in_minute}s left"
+    );
+    // Node's sendChunkDirective: "throttle", why, and when, also in the body.
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?,
+        json!({"directive": "throttle", "configEpoch": 1, "reason": "rate-limited", "retryAfterSeconds": retry_after})
+    );
 
     // 4. GET /session-replay/v1/config ETag + Vary + 304 Not Modified
     let (st, hdrs, _) = send(
@@ -1610,4 +1638,412 @@ async fn source_maps_upload_validation_vlq_edge_cases_and_stack_formats() -> Tes
         .is_empty());
 
     Ok(())
+}
+
+#[tokio::test]
+async fn a_session_replay_chunk_that_cannot_be_stored_is_throttled_as_node_does() -> TestResult {
+    // A blob store whose root has become a file: every write fails.
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("blobs");
+    let blob = BlobStore::from_config(&BlobBackendConfig::LocalFs {
+        root_dir: root.clone(),
+    })?;
+    std::fs::remove_dir(&root)?;
+    std::fs::write(&root, b"not a directory")?;
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let storage = SessionReplayChunkStorage::new(blob, buffer.clone(), true);
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::browser("k-t", "proj-t", "replay-t"));
+    let state = SessionReplayState::new(keys, storage);
+    let mut policy = SessionReplayAppPolicy::enabled("proj-t", "app-t");
+    policy.config_epoch = 7;
+    state.upsert_policy(policy);
+    let app = session_replay::router(state);
+
+    let frame = make_replay_frame(
+        json!({
+            "v": 1, "appIdentifier": "app-t", "sessionId": "s", "tabId": "t", "chunkIndex": 0,
+            "payloadEncoding": "identity", "payloadBytes": 1, "consentState": "Granted"
+        }),
+        b"a",
+    );
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/session-replay/v1/chunk")
+        .header("x-oneuptime-token", "replay-t")
+        .header("x-oneuptime-app-identifier", "app-t")
+        .body(Body::from(frame))?;
+    let (status, headers, body) = send(&app, req).await?;
+    // Node's answer to a chunk it could not stage.
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("30")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)?,
+        json!({"directive": "throttle", "configEpoch": 7, "reason": "staging-failed", "retryAfterSeconds": 30})
+    );
+    assert!(buffer.rows_for_table("RumSessionChunkV1").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_replay_schema_versions_legacy_payloads_and_validated_policies() -> TestResult {
+    // The envelope's schemaVersion, 1 when it is not given.
+    for (sent, read) in [(json!(2), 2), (Value::Null, 1)] {
+        let mut envelope = json!({
+            "v": 1, "appIdentifier": "app-v", "sessionId": "s", "tabId": "t", "chunkIndex": 0,
+            "payloadEncoding": "identity", "payloadBytes": 1, "consentState": "Granted"
+        });
+        envelope["schemaVersion"] = sent;
+        let parsed =
+            SessionReplayEnvelopeParser::parse(&make_replay_frame(envelope, b"a"), "app-v")
+                .map_err(|e| e.message)?;
+        assert_eq!(parsed.frames[0].envelope.schema_version, read);
+    }
+
+    // An empty blob key is no key, as in Node: the inline payload is read.
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let storage = SessionReplayChunkStorage::new(blob, Arc::new(MemoryIngestBuffer::new()), false);
+    let record = StoredChunkRecord {
+        project_id: "p".to_string(),
+        session_id: "s".to_string(),
+        tab_id: "t".to_string(),
+        chunk_index: 0,
+        payload_encoding: "identity".to_string(),
+        blob_key: Some(String::new()),
+        legacy_payload_base64: Some(BASE64_STD.encode(b"inline")),
+        payload_bytes: 6,
+    };
+    assert_eq!(storage.read_chunk_payload(&record).await?, b"inline");
+
+    // validate says whether replay is enabled for the application.
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::browser("k-v", "proj-v", "replay-v"));
+    let state = SessionReplayState::new(keys, storage);
+    let mut off = SessionReplayAppPolicy::enabled("proj-v", "Off-App");
+    off.enabled = false;
+    state.upsert_policy(off);
+    let app = session_replay::router(state);
+    for (app_id, enabled) in [("off-app", false), ("other-app", true)] {
+        let req = Request::builder()
+            .uri("/session-replay/v1/validate")
+            .header("x-oneuptime-token", "replay-v")
+            .header("x-oneuptime-app-identifier", app_id)
+            .body(Body::empty())?;
+        let (status, _, body) = send(&app, req).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body)?,
+            json!({"valid": true, "projectId": "proj-v", "appIdentifier": app_id, "enabled": enabled})
+        );
+    }
+    Ok(())
+}
+
+fn source_map_upload(fields: &[(&str, &str)], files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!("--sm\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    }
+    for (file_name, content) in files {
+        body.extend_from_slice(
+            format!(
+                "--sm\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{file_name}\"\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--sm--\r\n");
+    body
+}
+
+async fn upload(
+    app: &axum::Router,
+    body: Vec<u8>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/source-maps/v1/upload")
+        .header("x-oneuptime-token", "sm-key")
+        .header("content-type", "multipart/form-data; boundary=sm")
+        .body(Body::from(body))?;
+    let (status, _, answer) = send(app, req).await?;
+    Ok((status, serde_json::from_slice(&answer)?))
+}
+
+#[tokio::test]
+async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResult {
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-sm", "proj-sm", "sm-key"));
+    let mut state = SourceMapState::new(
+        keys.clone(),
+        BlobStore::from_config(&BlobBackendConfig::Memory)?,
+    );
+    state.max_file_size_bytes = 2048;
+    state.max_maps_per_release = 2;
+    state.max_files_per_request = 5;
+    let app = source_maps::router(state.clone());
+    let map: &[u8] = br#"{"version":3.0,"sources":["a.js"],"names":[],"mappings":"AAAA"}"#;
+    let service = [("serviceName", "web"), ("serviceVersion", "1")];
+    let big = vec![b' '; 2049];
+    let not_utf8 = vec![0xFF_u8; 1000];
+
+    // Node's SourceMapIngestService refusals, in its words.
+    let refusals: Vec<(Vec<u8>, String)> = vec![
+        (
+            source_map_upload(&[("serviceVersion", "1")], &[("a.js.map", map)]),
+            "serviceName is required. Send the same value as the service.name OpenTelemetry resource attribute.".to_string(),
+        ),
+        (
+            source_map_upload(&[("serviceName", "web")], &[("a.js.map", map)]),
+            "serviceVersion is required. Send the same value as the service.version OpenTelemetry resource attribute.".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[]),
+            "No source map files were uploaded. Attach at least one .map file as a multipart file part.".to_string(),
+        ),
+        (
+            source_map_upload(
+                &[("serviceName", "web"), ("serviceVersion", "1"), ("bundlePath", "x.js")],
+                &[("a.js.map", map), ("b.js.map", map)],
+            ),
+            "bundlePath can only be used when uploading a single file. For multiple files, name each file after its bundle (for example main.a8f1b2.js.map).".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[(".MAP", map)]),
+            "Could not determine the bundle path for an uploaded file. Name the file after its bundle (for example main.a8f1b2.js.map) or pass a bundlePath field.".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[("a.js.map", &big)]),
+            "Source map for bundle a.js is too large. The maximum size is 0.001953125 MB.".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[("a.js.map", &not_utf8)]),
+            "Source map for bundle a.js is too large after decoding. The maximum size is 0.001953125 MB.".to_string(),
+        ),
+        (
+            // Every file is checked before a repeated bundle is.
+            source_map_upload(&service, &[("a.js.map", map), ("a.js.map", map), ("b.js.map", b"{}")]),
+            "File for bundle b.js is not a valid source map: Source map must be version 3 (the version field must be the number 3).".to_string(),
+        ),
+        (
+            source_map_upload(&service, &[("a.js.map", map), ("a.js.map", map)]),
+            "Bundle a.js appears more than once in this request.".to_string(),
+        ),
+    ];
+    for (body, said) in refusals {
+        let (status, answer) = upload(&app, body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert_eq!(answer["message"], said);
+    }
+
+    // Stored: the ".map" ending goes in any case, version 3.0 is 3, and the
+    // answer is Node's.
+    let (status, answer) =
+        upload(&app, source_map_upload(&service, &[("APP.JS.MAP", map)])).await?;
+    assert_eq!(status, StatusCode::OK);
+    let service_id = answer["serviceId"].as_str().ok_or("serviceId")?.to_string();
+    assert_eq!(
+        answer,
+        json!({
+            "serviceId": service_id, "serviceName": "web", "serviceVersion": "1",
+            "sourceMaps": [{"_id": "", "bundlePath": "APP.JS", "serviceVersion": "1", "sizeInBytes": map.len()}]
+        })
+    );
+    // Uploading a bundle again replaces it.
+    let (status, _) = upload(&app, source_map_upload(&service, &[("APP.JS.map", map)])).await?;
+    assert_eq!(status, StatusCode::OK);
+    let bundles = state
+        .load_release_bundles("proj-sm", &service_id, "1")
+        .await?;
+    assert_eq!(bundles.len(), 1);
+    // Past the per-release limit.
+    let (status, answer) = upload(
+        &app,
+        source_map_upload(&service, &[("b.js.map", map), ("c.js.map", map)]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer["message"],
+        "This release already has 1 source maps and this upload would take it past the limit of 2 per release. Delete unused maps, use a new serviceVersion, or raise SOURCE_MAP_MAX_MAPS_PER_RELEASE."
+    );
+
+    // A blob store that fails: uploads are answered 503, and loading a
+    // release's maps fails rather than skipping them.
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("maps");
+    let failing = SourceMapState::new(
+        keys,
+        BlobStore::from_config(&BlobBackendConfig::LocalFs {
+            root_dir: root.clone(),
+        })?,
+    );
+    let failing_app = source_maps::router(failing.clone());
+    let (status, answer) = upload(
+        &failing_app,
+        source_map_upload(&service, &[("a.js.map", map)]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let failing_id = answer["serviceId"].as_str().ok_or("serviceId")?.to_string();
+    std::fs::remove_dir_all(&root)?;
+    std::fs::write(&root, b"not a directory")?;
+    assert!(failing
+        .load_release_bundles("proj-sm", &failing_id, "1")
+        .await
+        .is_err());
+    let (status, answer) = upload(
+        &failing_app,
+        source_map_upload(&service, &[("b.js.map", map)]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer["message"]
+        .as_str()
+        .is_some_and(|m| m.starts_with("Failed to persist source map to blob store")));
+    Ok(())
+}
+
+#[test]
+fn source_paths_are_normalized_and_cleaned_as_node_does() {
+    // (path, SourceMapResolver.normalizePath, SourceMapResolver.cleanSourcePath),
+    // as Node's own functions answer them.
+    let cases: [(&str, &str, &str); 25] = [
+        (
+            "  https://cdn.example.com/assets/app.js?v=1#x ",
+            "assets/app.js",
+            "  https://cdn.example.com/assets/app.js?v=1#x ",
+        ),
+        ("C:\\build\\app.js", "C:/build/app.js", "C:\\build\\app.js"),
+        ("1http://x/a.js", "1http://x/a.js", "1http://x/a.js"),
+        ("/path://x/a.js", "path://x/a.js", "/path://x/a.js"),
+        ("a b://x/y.js", "a b://x/y.js", "a b://x/y.js"),
+        ("webpack://app/./src/a.ts", "./src/a.ts", "src/a.ts"),
+        ("webpack://", "", "webpack://"),
+        ("webpack://noslash", "", "webpack://noslash"),
+        ("rollup://x/../../lib/b.js", "../../lib/b.js", "lib/b.js"),
+        ("./../c.js", "./../c.js", "c.js"),
+        ("../", "../", "../"),
+        ("./", "./", "./"),
+        ("", "", ""),
+        ("file:///home/u/a.js", "home/u/a.js", "home/u/a.js"),
+        ("///a.js", "a.js", "///a.js"),
+        ("http://host", "", "http://host"),
+        ("app:///main.js", "main.js", "main.js"),
+        ("-x://h/a.js", "-x://h/a.js", "-x://h/a.js"),
+        ("a+b.c-d://h/p/q.js", "p/q.js", "p/q.js"),
+        ("x:/y", "x:/y", "x:/y"),
+        ("./a/./b.js", "./a/./b.js", "a/./b.js"),
+        ("webpack:///src/x.js", "src/x.js", "src/x.js"),
+        ("?q", "", "?q"),
+        ("#h", "", "#h"),
+        ("/a/b?x#y", "a/b", "/a/b?x#y"),
+    ];
+    for (path, normalized, cleaned) in cases {
+        assert_eq!(normalize_path(path), normalized, "{path}");
+        assert_eq!(clean_source_path(path), cleaned, "{path}");
+    }
+}
+
+#[test]
+fn frames_resolve_through_sections_and_empty_sources_as_node_resolves_them() -> TestResult {
+    // (map, column, what Node's SourceMapResolver.resolveFrames answers:
+    // resolved, file, line, column, function), for a frame on line 1.
+    let two_sections = json!({"version": 3, "sections": [
+        {"offset": {"line": 0, "column": 0}, "map": {"version": 3, "sources": ["a.js"], "names": ["fa"], "mappings": "AAAAA"}},
+        {"offset": {"line": 0, "column": 10}, "map": {"version": 3, "sources": ["b.js"], "names": ["fb"], "mappings": "AACAA"}}
+    ]});
+    let cases = [
+        (two_sections, 12, Some(("b.js", 2, 1, Some("fb")))),
+        (
+            json!({"version": 3, "sources": [null], "names": [], "mappings": "AAAA"}),
+            1,
+            None,
+        ),
+        (
+            json!({"version": 3, "sources": [""], "names": [], "mappings": "AAAA"}),
+            1,
+            None,
+        ),
+        (
+            json!({"version": 3, "sourceRoot": "https://x/src/", "sources": [null], "names": [], "mappings": "AAAA"}),
+            1,
+            Some(("src/", 1, 1, None)),
+        ),
+        // Node's trace-mapping reads these leniently; Rust refuses the map
+        // (SourceMapIndex::parse says so), and the frame stays unresolved.
+        (
+            json!({"version": 3, "sources": ["a.js"], "names": [1], "mappings": "AAAAA"}),
+            1,
+            None,
+        ),
+        (
+            json!({"version": 3, "sources": ["a.js"], "names": [], "mappings": "A!AA"}),
+            1,
+            None,
+        ),
+    ];
+    for (map, column, expected) in cases {
+        let frame = MinifiedStackFrame {
+            function_name: "f".to_string(),
+            file_name: "https://h/app.js".to_string(),
+            line_number: 1,
+            column_number: Some(column),
+            in_app: true,
+        };
+        let bundle = SourceMapBundle {
+            bundle_path: "app.js".to_string(),
+            content: map.to_string(),
+        };
+        let resolved = resolve_frames(&[frame], &[bundle]);
+        let read = resolved.first().ok_or("no frame")?;
+        let got = read.resolved.then(|| {
+            (
+                read.original_file_name.clone().unwrap_or_default(),
+                read.original_line_number.unwrap_or_default(),
+                read.original_column_number.unwrap_or_default(),
+                read.original_function_name.clone(),
+            )
+        });
+        let expected = expected.map(|(f, l, c, n)| (f.to_string(), l, c, n.map(str::to_string)));
+        assert_eq!(got, expected, "{map}");
+    }
+    Ok(())
+}
+
+#[test]
+fn stack_lines_without_a_readable_location_are_passed_over() {
+    // parse_stack_trace is its own reader, not Node's StackTraceParser (its
+    // doc says how they differ); these pin what it does with lines whose
+    // location it cannot read.
+    let frames = parse_stack_trace(
+        "Error: x\n    at fn (nowhere)\n    at fn (a.js:1:2\n    at :1:2\n    at g (b.js:3)\n",
+    );
+    let read: Vec<(&str, &str, u32, Option<u32>)> = frames
+        .iter()
+        .map(|f| {
+            (
+                f.function_name.as_str(),
+                f.file_name.as_str(),
+                f.line_number,
+                f.column_number,
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("", "fn (a.js", 1, Some(2)),
+            ("", ":1", 2, None),
+            ("g", "b.js", 3, None),
+        ]
+    );
 }

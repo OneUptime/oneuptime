@@ -189,7 +189,8 @@ pub fn validate_source_map_content(content: &str) -> Result<(), String> {
     let Some(obj) = val.as_object() else {
         return Err("Source map must be a JSON object.".to_string());
     };
-    if obj.get("version").and_then(Value::as_u64) != Some(3) {
+    // Node compares with `!== 3`, so 3.0 is version 3 too.
+    if obj.get("version").and_then(Value::as_f64) != Some(3.0) {
         return Err(
             "Source map must be version 3 (the version field must be the number 3).".to_string(),
         );
@@ -205,6 +206,11 @@ pub fn validate_source_map_content(content: &str) -> Result<(), String> {
 impl SourceMapIndex {
     /// Parses a plain or indexed (`sections`) Source Map v3 JSON string into a
     /// binary-searchable `SourceMapIndex`.
+    ///
+    /// Stricter than trace-mapping, which Node uses: a map whose `sources`
+    /// or `names` hold something other than strings (or null sources), or
+    /// whose mappings hold a character that is not Base64, is refused
+    /// whole, where trace-mapping reads on and resolves what it can.
     pub fn parse(content: &str) -> Result<Self, String> {
         validate_source_map_content(content)?;
         let raw: RawSourceMapV3 = serde_json::from_str(content)
@@ -229,7 +235,7 @@ impl SourceMapIndex {
         line_offset: u32,
         col_offset: u32,
     ) -> Result<(), String> {
-        if raw.version.as_u64() != Some(3) {
+        if raw.version.as_f64() != Some(3.0) {
             return Err("source map version must be 3".to_string());
         }
 
@@ -254,10 +260,10 @@ impl SourceMapIndex {
 
         for (i, src) in raw.sources.iter().enumerate() {
             self.sources.push(src.clone());
-            let resolved = match src {
-                Some(s) => join_source_root(source_root, s),
-                None => String::new(),
-            };
+            // trace-mapping resolves a null source as an empty one, against
+            // the source root; with no root it stays empty, and a frame that
+            // maps to it is not resolved.
+            let resolved = join_source_root(source_root, src.as_deref().unwrap_or(""));
             self.resolved_sources.push(resolved);
             let sc = raw.sources_content.get(i).cloned().unwrap_or(None);
             self.sources_content.push(sc);
@@ -293,14 +299,13 @@ impl SourceMapIndex {
             };
 
             for seg_str in line_str.split(',') {
-                if seg_str.is_empty() {
-                    continue;
-                }
+                // An empty segment decodes to no fields and is skipped; any
+                // other decodes to at least one.
                 let fields = decode_vlq_segment(seg_str)?;
-                if fields.is_empty() {
+                let Some(&generated_delta) = fields.first() else {
                     continue;
-                }
-                prev_gen_col = prev_gen_col.saturating_add(fields[0]);
+                };
+                prev_gen_col = prev_gen_col.saturating_add(generated_delta);
                 let generated_col = u32::try_from(prev_gen_col).unwrap_or(0);
 
                 if fields.len() >= 4 {
@@ -369,8 +374,7 @@ impl SourceMapIndex {
             .resolved_sources
             .get(src_idx)
             .filter(|s| !s.is_empty())
-            .cloned()
-            .or_else(|| self.sources.get(src_idx).and_then(|s| s.clone()))?;
+            .cloned()?;
         let orig_line = seg.original_line.saturating_add(1);
         let name = seg
             .name_idx
@@ -475,25 +479,26 @@ fn base64_vlq_digit(b: u8) -> Option<u8> {
     }
 }
 
+/// The length of a leading `scheme://`, as Node's
+/// `/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//` matches it.
+fn scheme_prefix_len(path: &str) -> Option<usize> {
+    let scheme_end = path.find("://")?;
+    let scheme = &path.as_bytes()[..scheme_end];
+    let valid = scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(b));
+    valid.then_some(scheme_end + 3)
+}
+
 /// Normalizes a bundle path or frame URL for matching (matches `SourceMapResolver.normalizePath`).
 pub fn normalize_path(path: &str) -> String {
     let mut normalized = path.trim().replace('\\', "/");
-    if let Some(scheme_pos) = normalized.find("://") {
-        let scheme = &normalized[..scheme_pos];
-        let valid_scheme = scheme
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic())
-            && scheme
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'));
-        if valid_scheme {
-            let after_scheme = &normalized[scheme_pos + 3..];
-            normalized = match after_scheme.find('/') {
-                Some(idx) => after_scheme[idx..].to_string(),
-                None => String::new(),
-            };
-        }
+    if let Some(start) = scheme_prefix_len(&normalized) {
+        let after_scheme = &normalized[start..];
+        normalized = after_scheme
+            .find('/')
+            .map_or_else(String::new, |idx| after_scheme[idx..].to_string());
     }
     if let Some(q) = normalized.find('?') {
         normalized.truncate(q);
@@ -526,19 +531,11 @@ pub fn match_score(frame_file_name: &str, bundle_path: &str) -> usize {
 /// Strips bundler schemes (`webpack://app/`, `rollup://...`) and leading `./` / `../`.
 pub fn clean_source_path(source_path: &str) -> String {
     let mut cleaned = source_path.to_string();
-    if let Some(scheme_pos) = cleaned.find("://") {
-        let scheme = &cleaned[..scheme_pos];
-        if scheme
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphabetic())
-        {
-            let after_scheme = &cleaned[scheme_pos + 3..];
-            cleaned = match after_scheme.find('/') {
-                Some(idx) => after_scheme[idx + 1..].to_string(),
-                None => String::new(),
-            };
-        }
+    if let Some(start) = scheme_prefix_len(&cleaned) {
+        let after_scheme = &cleaned[start..];
+        cleaned = after_scheme
+            .find('/')
+            .map_or_else(String::new, |idx| after_scheme[idx + 1..].to_string());
     }
     loop {
         if let Some(rest) = cleaned.strip_prefix("./") {
@@ -557,6 +554,11 @@ pub fn clean_source_path(source_path: &str) -> String {
 }
 
 /// Parses Chrome/V8, Firefox, and Safari multi-line JS stack traces into frames.
+///
+/// This is not a port of Node's StackTraceParser, which also reads V8
+/// `eval at` frames, names a frame without a function `<anonymous>`,
+/// decides `inApp` per file and reads more browser forms. No route uses it:
+/// the ingest endpoints take frames the recorder has already parsed.
 pub fn parse_stack_trace(stack_trace: &str) -> Vec<MinifiedStackFrame> {
     let mut frames = Vec::new();
     for raw_line in stack_trace.lines() {
@@ -909,18 +911,25 @@ async fn upload_source_maps(
         .trim()
         .to_string();
     if service_name.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "serviceName is required.");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "serviceName is required. Send the same value as the service.name OpenTelemetry resource attribute.",
+        );
     }
     if service_version.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "serviceVersion is required.");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "serviceVersion is required. Send the same value as the service.version OpenTelemetry resource attribute.",
+        );
     }
-    if service_name.chars().count() > MAX_SHORT_TEXT_LEN {
+    // Lengths count UTF-16 units, as Node's `.length` does.
+    if service_name.encode_utf16().count() > MAX_SHORT_TEXT_LEN {
         return json_error(
             StatusCode::BAD_REQUEST,
             format!("serviceName must be at most {MAX_SHORT_TEXT_LEN} characters."),
         );
     }
-    if service_version.chars().count() > MAX_SHORT_TEXT_LEN {
+    if service_version.encode_utf16().count() > MAX_SHORT_TEXT_LEN {
         return json_error(
             StatusCode::BAD_REQUEST,
             format!("serviceVersion must be at most {MAX_SHORT_TEXT_LEN} characters."),
@@ -930,7 +939,7 @@ async fn upload_source_maps(
     if parsed.files.is_empty() {
         return json_error(
             StatusCode::BAD_REQUEST,
-            "No source map files were uploaded. Attach at least one .map file.",
+            "No source map files were uploaded. Attach at least one .map file as a multipart file part.",
         );
     }
 
@@ -938,13 +947,13 @@ async fn upload_source_maps(
     if !explicit_bundle.is_empty() && parsed.files.len() > 1 {
         return json_error(
             StatusCode::BAD_REQUEST,
-            "bundlePath can only be used when uploading a single file.",
+            "bundlePath can only be used when uploading a single file. For multiple files, name each file after its bundle (for example main.a8f1b2.js.map).",
         );
     }
 
     // Validate every file before storing any (atomic release guarantee)
     let mut validated: Vec<(String, String)> = Vec::with_capacity(parsed.files.len());
-    let mut seen_paths = HashSet::new();
+    let max_megabytes = js_megabytes(state.max_file_size_bytes);
 
     for file in &parsed.files {
         let bundle_path = if !explicit_bundle.is_empty() {
@@ -955,10 +964,10 @@ async fn upload_source_maps(
         if bundle_path.is_empty() {
             return json_error(
                 StatusCode::BAD_REQUEST,
-                "Could not determine bundlePath for uploaded file.",
+                "Could not determine the bundle path for an uploaded file. Name the file after its bundle (for example main.a8f1b2.js.map) or pass a bundlePath field.",
             );
         }
-        if bundle_path.chars().count() > MAX_BUNDLE_PATH_LEN {
+        if bundle_path.encode_utf16().count() > MAX_BUNDLE_PATH_LEN {
             return json_error(
                 StatusCode::BAD_REQUEST,
                 format!("Bundle path must be at most {MAX_BUNDLE_PATH_LEN} characters."),
@@ -973,14 +982,18 @@ async fn upload_source_maps(
         if file.bytes.len() > state.max_file_size_bytes {
             return json_error(
                 StatusCode::BAD_REQUEST,
-                format!("Source map for bundle {bundle_path} exceeds maximum file size."),
+                format!(
+                    "Source map for bundle {bundle_path} is too large. The maximum size is {max_megabytes} MB."
+                ),
             );
         }
         let content = String::from_utf8_lossy(&file.bytes).into_owned();
         if content.len() > state.max_file_size_bytes {
             return json_error(
                 StatusCode::BAD_REQUEST,
-                format!("Decoded source map for bundle {bundle_path} exceeds maximum file size."),
+                format!(
+                    "Source map for bundle {bundle_path} is too large after decoding. The maximum size is {max_megabytes} MB."
+                ),
             );
         }
         if let Err(msg) = validate_source_map_content(&content) {
@@ -989,13 +1002,15 @@ async fn upload_source_maps(
                 format!("File for bundle {bundle_path} is not a valid source map: {msg}"),
             );
         }
-        if !seen_paths.insert(bundle_path.clone()) {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                format!("Bundle {bundle_path} appears more than once in this request."),
-            );
-        }
         validated.push((bundle_path, content));
+    }
+    // Node checks for a repeated bundle once every file is valid.
+    let mut seen_paths = HashSet::new();
+    if let Some((bundle_path, _)) = validated.iter().find(|(p, _)| !seen_paths.insert(p)) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            format!("Bundle {bundle_path} appears more than once in this request."),
+        );
     }
 
     let service_id = state.resolve_or_create_service(&policy.project_id, &service_name);
@@ -1012,7 +1027,7 @@ async fn upload_source_maps(
             .get(&release_key)
             .map(|list| list.iter().map(|m| m.bundle_path.clone()).collect())
             .unwrap_or_default();
-        let mut combined = existing;
+        let mut combined = existing.clone();
         for (bp, _) in &validated {
             combined.insert(bp.clone());
         }
@@ -1020,7 +1035,8 @@ async fn upload_source_maps(
             return json_error(
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "Upload would exceed the per-release limit of {} source maps.",
+                    "This release already has {} source maps and this upload would take it past the limit of {} per release. Delete unused maps, use a new serviceVersion, or raise SOURCE_MAP_MAX_MAPS_PER_RELEASE.",
+                    existing.len(),
                     state.max_maps_per_release
                 ),
             );
@@ -1036,6 +1052,9 @@ async fn upload_source_maps(
             &bundle_path,
         );
         let size_bytes = content.len();
+        // Node keeps the map in Postgres, and a failure there reaches its
+        // error handler; here it goes to the blob store, and a failure is
+        // answered 503 so the uploader sends it again.
         if let Err(err) = state
             .blob_store
             .put(&blob_key, Bytes::from(content.into_bytes()))
@@ -1067,13 +1086,16 @@ async fn upload_source_maps(
         }
     }
 
+    // Node's answer names each map's row; no row is kept here, so `_id` is
+    // empty, as Node's is for a row without an id.
     let summary: Vec<Value> = saved_metas
         .iter()
         .map(|m| {
             json!({
+                "_id": "",
                 "bundlePath": m.bundle_path,
-                "blobKey": m.blob_key,
-                "sizeBytes": m.size_bytes,
+                "serviceVersion": m.service_version,
+                "sizeInBytes": m.size_bytes,
             })
         })
         .collect();
@@ -1090,11 +1112,24 @@ async fn upload_source_maps(
         .into_response()
 }
 
+/// Node's bundlePathFromFileName: the trimmed name without a `.map` ending
+/// in any case.
 fn bundle_path_from_filename(filename: &str) -> String {
     let trimmed = filename.trim();
-    if let Some(stripped) = trimmed.strip_suffix(".map") {
-        stripped.to_string()
+    let stem_len = trimmed.len().saturating_sub(4);
+    let has_map_ending = trimmed
+        .get(stem_len..)
+        .is_some_and(|ending| ending.eq_ignore_ascii_case(".map"));
+    let stem = if has_map_ending {
+        &trimmed[..stem_len]
     } else {
-        trimmed.to_string()
-    }
+        trimmed
+    };
+    stem.to_string()
+}
+
+/// Bytes as megabytes, written as JavaScript writes the number (`50`,
+/// `0.001953125`).
+fn js_megabytes(bytes: usize) -> String {
+    (bytes as f64 / 1_048_576.0).to_string()
 }

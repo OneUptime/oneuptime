@@ -170,20 +170,23 @@ fn linear_time_filter_evaluator_and_drop_filters_with_openstack_preservation() {
     assert!(!evaluate_filter(&log, &compile_filter("", false)));
     assert!(evaluate_filter(&log, &compile_filter("", true)));
 
-    // Boolean expressions: AND, OR, NOT, parens, !=, >, >=, <, <=, IN, LIKE, CONTAINS
+    // Boolean expressions: AND, OR, NOT, parens, =, !=, IN, LIKE
     let f = compile_filter(
-        "(severityText = 'Information' AND attributes.latency_ms >= 200) AND NOT (attributes.env = 'dev')",
+        "(severityText = 'Information' AND attributes.latency_ms = '250') AND NOT (attributes.env = 'dev')",
         false,
     );
     assert!(evaluate_filter(&log, &f));
 
     let f_in = compile_filter(
-        "attributes.env IN ('prod', 'staging') AND body LIKE '%Healthcheck%200' AND body CONTAINS 'OK'",
+        "attributes.env IN ('prod', 'staging') AND body LIKE '%Healthcheck%200' AND body LIKE 'OK'",
         false,
     );
     assert!(evaluate_filter(&log, &f_in));
 
-    let f_not_in = compile_filter("attributes.env NOT IN ('dev', 'qa') AND attributes.latency_ms < 500 AND attributes.latency_ms > 100 AND attributes.latency_ms <= 250 AND attributes.env != 'local'", false);
+    let f_not_in = compile_filter(
+        "NOT attributes.env IN ('dev', 'qa') AND attributes.env != 'local'",
+        false,
+    );
     assert!(evaluate_filter(&log, &f_not_in));
 
     // Sampling helpers (fail-safe: None / <=0 / >=100 keeps all -> returns false)
@@ -600,7 +603,7 @@ fn log_and_trace_pipelines_all_five_processors_each() -> TestResult {
                 target_key: "log.category".into(),
                 categories: vec![CategoryRule {
                     name: "server_error".into(),
-                    filter_query: "attributes.http_status >= 500".into(),
+                    filter_query: "attributes.http_status LIKE '5%'".into(),
                 }],
             }],
         },
@@ -811,9 +814,9 @@ fn metric_pipeline_rules_all_8_types_service_precedence_and_reserved_prefix_guar
                 condition_type: MetricFilterConditionType::Contains,
                 value: Some("tok".into()),
             }],
-            rename_from_key: Some("secret".into()),
+            rename_from_key: None,
             rename_to_key: None,
-            add_attribute_key: None,
+            add_attribute_key: Some("secret".into()),
             add_attribute_value: None,
             redact_replacement: Some("[MASKED]".into()),
             sample_percentage: None,
@@ -825,9 +828,9 @@ fn metric_pipeline_rules_all_8_types_service_precedence_and_reserved_prefix_guar
             rule_type: MetricPipelineRuleType::RemoveAttribute,
             filter_condition: MetricFilterCombinator::All,
             filters: vec![],
-            rename_from_key: Some("drop_me".into()),
+            rename_from_key: None,
             rename_to_key: None,
-            add_attribute_key: None,
+            add_attribute_key: Some("drop_me".into()),
             add_attribute_value: None,
             redact_replacement: None,
             sample_percentage: None,
@@ -997,8 +1000,9 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
         "gpt-4o", 1_000_000, 500_000, 200_000, 100_000, &custom,
     )
     .ok_or("expected computed cost")?;
-    // uncached = 700_000 * 1.0 + 200_000 * 0.5 + 100_000 * 1.5 + 500_000 * 2.0 = 1.95
-    assert!((cost - 1.95).abs() < 1e-6);
+    // An override's cached tokens cost its input price (Node keeps no cache
+    // prices of an override): 1_000_000 * 1.0 + 500_000 * 2.0 = 2.0
+    assert!((cost - 2.0).abs() < 1e-6);
 
     // Full 17-column GenAI enrichment & exclusion of downstream customer user keys
     let mut span = make_span(
@@ -1141,7 +1145,7 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
     // Malformed filter query safely compiles to AlwaysFalse
     assert!(!evaluate_filter(&log, &compile_filter("= = =", false)));
     // Escaped quote inside string literal
-    let f_esc = compile_filter(r"body CONTAINS '\'bob\''", false);
+    let f_esc = compile_filter(r"body LIKE '\'bob\''", false);
     assert!(evaluate_filter(&log, &f_esc));
 
     let span = make_span(
@@ -1192,14 +1196,14 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
         || 0.0
     ));
 
-    // 3. Scrubbing edge cases: empty/invalid/empty-matching custom regex skipped, empty NamedKeys skipped,
+    // 3. Scrubbing edge cases: empty/invalid custom regex skipped, empty NamedKeys skipped,
     //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email
     let edge_scrub = compile_scrub_rules(vec![
         ScrubRule {
             id: "empty-custom".into(),
             name: "empty".into(),
             pattern_type: ScrubPatternType::Custom,
-            custom_regex: Some("   ".into()),
+            custom_regex: Some(String::new()),
             scrub_action: ScrubActionType::Redact,
             fields_to_scrub: ScrubFieldsTarget::Both,
             service_id: None,
@@ -1207,10 +1211,10 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
             sort_order: 1,
         },
         ScrubRule {
-            id: "empty-match-custom".into(),
-            name: "matches empty".into(),
+            id: "invalid-custom".into(),
+            name: "does not compile".into(),
             pattern_type: ScrubPatternType::Custom,
-            custom_regex: Some("a*".into()),
+            custom_regex: Some("(".into()),
             scrub_action: ScrubActionType::Redact,
             fields_to_scrub: ScrubFieldsTarget::Both,
             service_id: None,
@@ -2306,4 +2310,523 @@ fn pipelines_final_98_percent_polish() -> TestResult {
     assert!(compile_grok_pattern("%{IP} [literal] (paren)").is_some());
 
     Ok(())
+}
+
+#[test]
+fn filter_queries_that_crashed_the_tokenizer_compile_safely() {
+    // A backslash before a multi-byte character escapes the whole character
+    // (it used to split it and panic on the next slice); Node's tokenizer
+    // takes the next character as it is.
+    let log = make_log("é", "INFO", 9, &[]);
+    assert!(evaluate_filter(
+        &log,
+        &compile_filter(r"body = '\é'", false)
+    ));
+
+    // A `!` not followed by `=` cannot be parsed (Node's tokenizer stops
+    // advancing on it and never returns; the old Rust one looped pushing
+    // empty identifiers until memory ran out): the query never matches,
+    // not even where an empty query would.
+    assert!(!evaluate_filter(
+        &log,
+        &compile_filter("body = 'é' AND !", false)
+    ));
+    assert!(!evaluate_filter(&log, &compile_filter("!", true)));
+}
+
+#[test]
+fn filters_read_queries_as_nodes_log_filter_evaluator_does() {
+    // Each query's answer is what Node's compileFilter and
+    // evaluateCompiledFilter (LogFilterEvaluator.ts) give for this record.
+    let log = make_log(
+        "user_id 5 failed\nsecond line",
+        "WARN",
+        13,
+        &[("env", "prod"), ("k", "10")],
+    );
+    for (query, node) in [
+        // LIKE without `%` is a substring, its `_` literal; with `%`, an
+        // anchored pattern whose `%` and `_` do not cross a line break.
+        ("body LIKE 'user_id'", true),
+        ("severityText LIKE 'w_rn'", false),
+        ("severityText LIKE 'w_rn%'", true),
+        ("body LIKE '%failed%'", false),
+        ("body LIKE 'user%'", false),
+        // Only `=`, `!=`, LIKE and IN are operators: anything else fails to
+        // parse, and an unparsable filter never matches.
+        ("k > 5", false),
+        ("body CONTAINS 'user'", false),
+        ("env NOT IN ('dev')", false),
+        ("NOT env = 'dev'", true),
+        // A comma is part of a word, so a list item written straight after
+        // a comma is passed over, as is an unquoted item after `(`.
+        ("env IN ('dev','prod')", false),
+        ("env IN ('dev', 'prod')", true),
+        ("env IN (prod)", false),
+        // An IN list without parentheses takes every later value.
+        ("env IN 'prod' AND k = '99'", true),
+        // A field is a word, never a quoted string; a value may be either.
+        ("'env' = 'prod'", false),
+        ("env = prod", true),
+        ("env='prod' OR k='99'", true),
+        ("env = 'prod' AND", false),
+        ("(env = 'prod'", true),
+        // JavaScript's white space, a no-break space among it, separates.
+        ("env\u{a0}= 'prod'", true),
+    ] {
+        assert_eq!(
+            evaluate_filter(&log, &compile_filter(query, false)),
+            node,
+            "{query}"
+        );
+    }
+
+    // Keywords are whole words in any case; `ORDER` and `INDEX` are fields.
+    let cased = make_log("x", "INFO", 9, &[("ORDER", "1"), ("INDEX", "2")]);
+    assert!(evaluate_filter(
+        &cased,
+        &compile_filter("ORDER = '1' and INDEX in ('2')", false)
+    ));
+    // A backslash ending the query is kept.
+    let slash = make_log("a\\", "INFO", 9, &[]);
+    assert!(evaluate_filter(
+        &slash,
+        &compile_filter("body = 'a\\", false)
+    ));
+    // `_` is no carriage return either, as JavaScript's `.` is none.
+    let cr = make_log("a\rb", "INFO", 9, &[]);
+    assert!(!evaluate_filter(
+        &cr,
+        &compile_filter("body LIKE 'a_b%'", false)
+    ));
+    // A query of white space alone, JavaScript's included, is empty.
+    assert!(evaluate_filter(&slash, &compile_filter("\u{feff}", true)));
+}
+
+fn metric_rule(rule_type: MetricPipelineRuleType, sort_order: i32) -> MetricPipelineRule {
+    MetricPipelineRule {
+        id: format!("rule-{sort_order}"),
+        service_id: None,
+        rule_type,
+        filter_condition: MetricFilterCombinator::All,
+        filters: vec![],
+        rename_from_key: None,
+        rename_to_key: None,
+        add_attribute_key: None,
+        add_attribute_value: None,
+        redact_replacement: None,
+        sample_percentage: None,
+        sort_order,
+    }
+}
+
+#[test]
+fn remove_and_redact_attribute_rules_name_their_key_as_node_reads_it() -> TestResult {
+    // MetricPipelineEngine.ts reads the key of both from addAttributeKey
+    // alone ("For AddAttribute / RemoveAttribute / RedactAttribute: the
+    // attribute key to act on"); a rule naming it only in renameFromKey
+    // changes nothing.
+    let mut remove = metric_rule(MetricPipelineRuleType::RemoveAttribute, 1);
+    remove.rename_from_key = Some("a".into());
+    let mut redact = metric_rule(MetricPipelineRuleType::RedactAttribute, 2);
+    redact.rename_from_key = Some("b".into());
+    let row = make_metric("m", "svc-1", &[("a", "1"), ("b", "2")]);
+    let out =
+        MetricPipelineRuleService::apply_rules(row, &[remove, redact], || 0.0).ok_or("dropped")?;
+    assert_eq!(out.attributes.get("a").map(String::as_str), Some("1"));
+    assert_eq!(out.attributes.get("b").map(String::as_str), Some("2"));
+    Ok(())
+}
+
+#[test]
+fn metrics_renamed_into_oneuptime_names_are_dropped_as_node_drops_them() -> TestResult {
+    // OtelMetricsIngestService.ts checks the name the pipeline ends with
+    // against each OneUptime prefix, only when it differs from the name
+    // the metric came with.
+    let renamed = |from: &str, to: &[&str]| {
+        let rules: Vec<MetricPipelineRule> = to
+            .iter()
+            .zip(1..)
+            .map(|(name, order)| {
+                let mut rule = metric_rule(MetricPipelineRuleType::RenameMetric, order);
+                rule.rename_to_key = Some((*name).to_string());
+                rule
+            })
+            .collect();
+        MetricPipelineRuleService::apply_rules(make_metric(from, "svc-1", &[]), &rules, || 0.0)
+            .map(|row| row.name)
+    };
+    for reserved in [
+        "oneuptime.rum.session.replay.bytes",
+        "oneuptime.rum.product.clicks",
+        "oneuptime.kubernetes.cost.cpu",
+        "oneuptime.vmware.swap.rate",
+        "oneuptime.telemetry.budget.bytes",
+        "oneuptime.telemetry.usage.rows",
+        // trimmed and lowercased as JavaScript does, U+FEFF and the
+        // Kelvin sign included
+        "\u{feff} OneUptime.\u{212A}ubernetes.Cost.cpu",
+    ] {
+        assert_eq!(renamed("app.m", &[reserved]), None, "{reserved:?}");
+    }
+    // Node's session-replay check alone does not trim the name.
+    assert_eq!(
+        renamed("app.m", &[" oneuptime.rum.session.replay.bytes"]).as_deref(),
+        Some(" oneuptime.rum.session.replay.bytes")
+    );
+    // A reserved name passed through on the way is no reason to drop...
+    assert_eq!(
+        renamed("app.m", &["oneuptime.rum.product.x", "app.n"]).as_deref(),
+        Some("app.n")
+    );
+    // ...nor one the metric already had.
+    assert_eq!(
+        renamed(
+            "oneuptime.kubernetes.cost.cpu",
+            &["oneuptime.kubernetes.cost.cpu"]
+        )
+        .as_deref(),
+        Some("oneuptime.kubernetes.cost.cpu")
+    );
+    assert!(is_reserved_metric_name("oneuptime.vmware.swap.rate"));
+    Ok(())
+}
+
+#[test]
+fn llm_prices_are_looked_up_as_nodes_llm_cost_catalog_looks_them_up() {
+    // Expected costs are Node's LlmCostCatalogUtil.computeCostInUSD for the
+    // same model, tokens and project overrides.
+    let price = |prefix: &str, input: f64, output: f64, cache: Option<(f64, f64)>| LlmModelPrice {
+        model_prefix: prefix.to_string(),
+        input_price_per_million: input,
+        output_price_per_million: output,
+        cache_read_price_per_million: cache.map(|(read, _)| read),
+        cache_write_price_per_million: cache.map(|(_, write)| write),
+    };
+    let overrides = vec![
+        price("jamba", 2.0, 8.0, None),
+        price("my-model", 1.0, 2.0, Some((0.1, 5.0))),
+        price(" MODÈLE ", 3.0, 3.0, None),
+    ];
+    // "ai21." is a routing prefix, as "anthropic." is.
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("ai21.jamba-1-5-large", 1000, 100, 0, 0, &overrides),
+        Some(0.0028)
+    );
+    // A project override is priced by input and output alone: its cached
+    // tokens cost the input price, whatever cache prices it carries.
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("my-model-v1", 1000, 100, 500, 200, &overrides),
+        Some(0.0012)
+    );
+    // On equal length an override beats a built-in entry, even one found
+    // for an earlier candidate ("gpt-4o" matches the first, the override
+    // "gpt-4x" the last segment).
+    let tie = vec![price("gpt-4x", 7.0, 7.0, None)];
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("gpt-4o/gpt-4x", 1000, 0, 0, 0, &tie),
+        Some(0.007)
+    );
+    // Routing prefixes and the last path segment are candidates; an empty
+    // remainder or segment is not.
+    assert_eq!(
+        LlmModelPriceService::normalized_candidates(" US.Anthropic.model-x.1/ "),
+        vec![
+            "us.anthropic.model-x.1/",
+            "anthropic.model-x.1/",
+            "model-x.1/"
+        ]
+    );
+    assert_eq!(
+        LlmModelPriceService::normalized_candidates("us."),
+        vec!["us."]
+    );
+    // Prefix and model are lowercased in full, not in ASCII alone.
+    assert_eq!(
+        LlmModelPriceService::compute_cost_usd("modèle-x", 1000, 0, 0, 0, &overrides),
+        Some(0.003)
+    );
+}
+
+type PairRules = std::collections::HashMap<(i32, i32), String>;
+
+/// Every call goes through this one loader type, so all of them exercise
+/// the same compiled copy of `get_or_load`.
+async fn load_pairs(
+    cache: &PipelineRuleCache<PairRules>,
+    fresh: Result<PairRules, String>,
+) -> Result<PairRules, String> {
+    cache
+        .get_or_load("proj-pairs", || async move { fresh })
+        .await
+}
+
+/// A pub/sub whose one subscription the test can close, as a broker
+/// connection that goes away closes it.
+#[derive(Default)]
+struct ClosablePubSub(parking_lot::Mutex<Option<tokio::sync::mpsc::Sender<String>>>);
+
+#[async_trait::async_trait]
+impl ou_cache::PubSubBackend for ClosablePubSub {
+    async fn publish(&self, _channel: &str, payload: String) -> Result<(), ou_cache::CacheError> {
+        let subscriber = self.0.lock().clone();
+        if let Some(tx) = subscriber {
+            let _ = tx.send(payload).await;
+        }
+        Ok(())
+    }
+
+    async fn subscribe(
+        &self,
+        _channel: &str,
+    ) -> Result<tokio::sync::mpsc::Receiver<String>, ou_cache::CacheError> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        *self.0.lock() = Some(tx);
+        Ok(rx)
+    }
+}
+
+#[tokio::test]
+async fn rule_cache_skips_what_it_cannot_store_or_read_and_its_listener_ends_with_its_channel(
+) -> TestResult {
+    use ou_cache::CacheBackend;
+
+    let backend = Arc::new(LocalCacheBackend::new(100));
+    let pubsub = Arc::new(ClosablePubSub::default());
+    let cache = PipelineRuleCache::<PairRules>::new(
+        "pairs",
+        Duration::from_secs(60),
+        Arc::clone(&backend) as _,
+        Arc::clone(&pubsub) as _,
+    );
+    let listener = cache.spawn_invalidation_listener().await?;
+    let some_pairs: PairRules = [((1, 2), "x".to_string())].into_iter().collect();
+
+    // Rules JSON cannot hold (tuple keys) are returned but not cached...
+    assert_eq!(
+        load_pairs(&cache, Ok(some_pairs.clone())).await?,
+        some_pairs
+    );
+    assert_eq!(backend.get("telemetry:rules:pairs:proj-pairs").await?, None);
+    // ...while rules it can hold are cached and then served from the cache.
+    assert_eq!(
+        load_pairs(&cache, Ok(PairRules::new())).await?,
+        PairRules::new()
+    );
+    assert_eq!(
+        load_pairs(&cache, Ok(some_pairs.clone())).await?,
+        PairRules::new()
+    );
+
+    // A cached value that no longer reads as the rules is loaded afresh,
+    // and the loader's error is the caller's.
+    backend
+        .set(
+            "telemetry:rules:pairs:proj-pairs",
+            "[1]".into(),
+            Duration::from_secs(60),
+        )
+        .await?;
+    assert_eq!(
+        load_pairs(&cache, Err("store down".into())).await,
+        Err("store down".into())
+    );
+
+    // An invalidation evicts the cached rules; once the channel closes, the
+    // listener ends on its own.
+    assert_eq!(
+        load_pairs(&cache, Ok(PairRules::new())).await?,
+        PairRules::new()
+    );
+    cache.invalidate_and_broadcast("proj-pairs").await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(backend.get("telemetry:rules:pairs:proj-pairs").await?, None);
+    pubsub.0.lock().take();
+    tokio::time::timeout(Duration::from_secs(5), listener).await??;
+    Ok(())
+}
+
+#[test]
+fn filters_scrubs_processors_and_metric_rules_take_their_less_trodden_paths() -> TestResult {
+    // LIKE with `%` escapes the pattern's own regex characters.
+    let dotted = make_log("xa.by", "INFO", 9, &[]);
+    assert!(evaluate_filter(
+        &dotted,
+        &compile_filter("body LIKE '%a.b%'", false)
+    ));
+    let undotted = make_log("xaZby", "INFO", 9, &[]);
+    assert!(!evaluate_filter(
+        &undotted,
+        &compile_filter("body LIKE '%a.b%'", false)
+    ));
+    // A field the record does not have reads as empty text.
+    assert!(evaluate_filter(
+        &dotted,
+        &compile_filter("missing = ''", false)
+    ));
+    // A span's `attributes.` field falls back to its resource attribute.
+    let span = make_span("GET /", "SPAN_KIND_SERVER", &[("resource.env", "prod")]);
+    assert!(evaluate_filter(
+        &span,
+        &compile_filter("attributes.env = 'prod'", false)
+    ));
+
+    // Drop filters are kept in sort order.
+    let rule = |id: &str, sort_order: i32| DropFilterRule {
+        id: id.into(),
+        name: id.into(),
+        filter_query: "body = 'x'".into(),
+        action: DropFilterAction::Drop,
+        sample_percentage: None,
+        sort_order,
+    };
+    let compiled = LogDropFilterService::compile(vec![rule("late", 2), rule("early", 1)], false);
+    let order: Vec<&str> = compiled.iter().map(|f| f.rule.id.as_str()).collect();
+    assert_eq!(order, ["early", "late"]);
+
+    // Grok: a multi-byte literal, an unclosed `%{` (no macro, so the pattern
+    // is no regex either), and an optional group that took no part.
+    assert!(compile_grok_pattern("%{WORD").is_none());
+    let mut log = make_log("éabc", "INFO", 9, &[("keep", "1")]);
+    let pipelines = vec![LogPipeline {
+        id: "p".into(),
+        name: "p".into(),
+        filter_query: String::new(),
+        sort_order: 1,
+        processors: vec![
+            LogPipelineProcessor::GrokParser {
+                source: "body".into(),
+                pattern: "é%{WORD:w}(?: %{NUMBER:n})?".into(),
+                target_prefix: None,
+            },
+            LogPipelineProcessor::AttributeRemapper {
+                source_key: "keep".into(),
+                target_key: "kept".into(),
+                preserve_source: true,
+                override_on_conflict: true,
+            },
+        ],
+    }];
+    LogPipelineService::process_log(&mut log, &pipelines);
+    assert_eq!(log.attributes.get("w").map(String::as_str), Some("abc"));
+    assert!(!log.attributes.contains_key("n"));
+    assert_eq!(log.attributes.get("keep").map(String::as_str), Some("1"));
+    assert_eq!(log.attributes.get("kept").map(String::as_str), Some("1"));
+
+    // Metric rules: two service rules run in sort order; renaming or
+    // removing an attribute the row lacks changes nothing.
+    let mut first = metric_rule(MetricPipelineRuleType::AddAttribute, 2);
+    first.service_id = Some("svc-1".into());
+    first.add_attribute_key = Some("stage".into());
+    first.add_attribute_value = Some("second".into());
+    let mut second = metric_rule(MetricPipelineRuleType::AddAttribute, 1);
+    second.service_id = Some("svc-1".into());
+    second.add_attribute_key = Some("stage".into());
+    second.add_attribute_value = Some("first".into());
+    let mut rename = metric_rule(MetricPipelineRuleType::RenameAttribute, 3);
+    rename.rename_from_key = Some("absent".into());
+    rename.rename_to_key = Some("other".into());
+    let mut remove = metric_rule(MetricPipelineRuleType::RemoveAttribute, 4);
+    remove.add_attribute_key = Some("absent".into());
+    // Rules missing the key they act on change nothing either.
+    let mut rename_to_nothing = metric_rule(MetricPipelineRuleType::RenameAttribute, 5);
+    rename_to_nothing.rename_from_key = Some("stage".into());
+    let add_nothing = metric_rule(MetricPipelineRuleType::AddAttribute, 6);
+    let out = MetricPipelineRuleService::apply_rules(
+        make_metric("m", "svc-1", &[]),
+        &[
+            first,
+            second,
+            rename,
+            remove,
+            rename_to_nothing,
+            add_nothing,
+        ],
+        || 0.0,
+    )
+    .ok_or("dropped")?;
+    assert_eq!(
+        out.attributes.get("stage").map(String::as_str),
+        Some("second")
+    );
+    assert_eq!(out.attributes.len(), 1);
+    assert!(!out.attributes.contains_key("other"));
+
+    // Built-in prefixes: a size suffix or a tag is no later version.
+    assert!(LlmModelPriceService::builtin_prefix_matches(
+        "gpt-4",
+        "gpt-4-32k"
+    ));
+    assert!(LlmModelPriceService::builtin_prefix_matches(
+        "gpt-4", "gpt-4:0"
+    ));
+
+    // LLM attributes: the first key holding text, or a finite number, wins.
+    let mut llm = make_span(
+        "chat",
+        "SPAN_KIND_CLIENT",
+        &[
+            ("gen_ai.system", "openai"),
+            ("gen_ai.request.model", "   "),
+            ("llm.model_name", "gpt-4o"),
+            ("gen_ai.usage.input_tokens", "inf"),
+            ("gen_ai.usage.prompt_tokens", "lots"),
+            ("llm.token_count.prompt", "120"),
+            ("gen_ai.usage.cost", "NaN"),
+            ("gen_ai.usage.cost_usd", "free"),
+            ("gen_ai.usage.total_cost", "0.5"),
+        ],
+    );
+    LlmModelPriceService::enrich_span(&mut llm, &[]);
+    assert_eq!(llm.llm_request_model.as_deref(), Some("gpt-4o"));
+    assert_eq!(llm.llm_input_tokens, 120);
+    assert!((llm.llm_cost - 0.5).abs() < 1e-9);
+    Ok(())
+}
+
+fn custom_scrub(pattern: &str, body: &str) -> Option<String> {
+    let rules = compile_scrub_rules(vec![ScrubRule {
+        id: "custom".into(),
+        name: "custom".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(pattern.into()),
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Body,
+        service_id: None,
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    let mut log = make_log(body, "INFO", 9, &[]);
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    log.body
+}
+
+#[test]
+fn custom_scrub_patterns_are_compiled_as_written() {
+    // Node's compileScrubRuleCustomRegex compiles the pattern as it is
+    // stored: its leading space is part of what it matches.
+    assert_eq!(
+        custom_scrub(" x", "a x xb").as_deref(),
+        Some("a[REDACTED][REDACTED]b")
+    );
+}
+
+#[test]
+fn custom_scrub_patterns_that_match_empty_text_scrub_as_nodes_do() {
+    // Node keeps such a pattern (saved before the API refused it) and, as a
+    // global JavaScript pattern, replaces every empty match too - even one
+    // right after a match. Outputs from Node's LogScrubEngine.scrubLog.
+    assert_eq!(
+        custom_scrub("x*", "axxb").as_deref(),
+        Some("[REDACTED]a[REDACTED][REDACTED]b[REDACTED]")
+    );
+    assert_eq!(
+        custom_scrub(r"\b", "ab cd").as_deref(),
+        Some("[REDACTED]ab[REDACTED] [REDACTED]cd[REDACTED]")
+    );
+    assert_eq!(
+        custom_scrub("x*", "é").as_deref(),
+        Some("[REDACTED]é[REDACTED]")
+    );
 }

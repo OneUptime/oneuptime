@@ -6,13 +6,13 @@ use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
 use http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_ch::{bare_identifier, parse_datetime_value, ClickHouseError, ParamOptions, Statement};
+use ou_db_ch::{parse_datetime_value, ParamOptions, Statement};
 use ou_schema_ir::ChTableDescriptor;
 use ou_wire::{ExceptionCode, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_TENANT_ID};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,6 +60,8 @@ pub struct OwnedThroughSpec {
     pub table_name: &'static str,
     /// Foreign-key column holding the owning resource ID.
     pub fk_column: &'static str,
+    /// The foreign-key column's title on the Node model, which messages name it by.
+    pub fk_title: &'static str,
     /// Owning parent model class name (`Service`, `Monitor`, `CloudAccount`, ...).
     pub parent_model: &'static str,
     /// Whether project-wide / unattributed rows (`fk_column = projectId`) are included.
@@ -76,6 +78,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "LogItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -84,6 +87,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "SpanItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -92,6 +96,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "MetricItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -100,6 +105,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "ExceptionItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -108,6 +114,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "ProfileItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -116,6 +123,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "ProfileSampleItemV3",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -124,6 +132,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "SecurityEventItemV1",
         fk_column: "primaryEntityId",
+        fk_title: "Source ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -132,6 +141,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "ChangeEventV1",
         fk_column: "primaryEntityId",
+        fk_title: "Service ID",
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
@@ -140,6 +150,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumSessionV1",
         fk_column: "primaryEntityId",
+        fk_title: "Primary Entity ID",
         parent_model: "RumApplication",
         include_project_scope: true,
         only_parent_models: false,
@@ -148,6 +159,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumSessionChunkV1",
         fk_column: "primaryEntityId",
+        fk_title: "Primary Entity ID",
         parent_model: "RumApplication",
         include_project_scope: true,
         only_parent_models: false,
@@ -156,6 +168,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "MonitorLogV4",
         fk_column: "monitorId",
+        fk_title: "Monitor ID",
         parent_model: "Monitor",
         include_project_scope: false,
         only_parent_models: true,
@@ -164,6 +177,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "SloHistory",
         fk_column: "sloId",
+        fk_title: "SLO ID",
         parent_model: "ServiceLevelObjective",
         include_project_scope: false,
         only_parent_models: true,
@@ -172,6 +186,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "CloudCostV1",
         fk_column: "cloudAccountId",
+        fk_title: "Cloud Account ID",
         parent_model: "CloudAccount",
         include_project_scope: false,
         only_parent_models: true,
@@ -180,6 +195,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "KubernetesCostAllocationV1",
         fk_column: "kubernetesClusterId",
+        fk_title: "Kubernetes Cluster ID",
         parent_model: "KubernetesCluster",
         include_project_scope: false,
         only_parent_models: true,
@@ -188,6 +204,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "NetworkFlowV1",
         fk_column: "networkDeviceId",
+        fk_title: "Network Device ID",
         parent_model: "NetworkDevice",
         include_project_scope: false,
         only_parent_models: true,
@@ -196,6 +213,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "NetworkTrafficUsageV1",
         fk_column: "networkDeviceId",
+        fk_title: "Network Device ID",
         parent_model: "NetworkDevice",
         include_project_scope: false,
         only_parent_models: true,
@@ -204,6 +222,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumProductAnalyticsEventV1",
         fk_column: "rumApplicationId",
+        fk_title: "RUM Application ID",
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
@@ -212,6 +231,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumProductAnalyticsSessionV1",
         fk_column: "rumApplicationId",
+        fk_title: "RUM Application ID",
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
@@ -220,6 +240,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
         table_name: "RumProductAnalyticsUserV1",
         fk_column: "rumApplicationId",
+        fk_title: "RUM Application ID",
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
@@ -265,7 +286,7 @@ impl ScopeError {
 pub struct CallerContext {
     /// Active single-tenant project ID (`tenantid` header or resolved from API key).
     pub tenant_id: Option<String>,
-    /// Project API key (`apikey`, `Authorization: Bearer`, or Basic auth password).
+    /// Project API key (`apikey`, or a key sent as a bearer token or basic-auth password or user name).
     pub api_key: Option<String>,
     /// Multi-tenant query flag (`is-multi-tenant-query: true`).
     pub is_multi_tenant_query: bool,
@@ -338,8 +359,8 @@ impl CallerContext {
     }
 }
 
-/// Extracts an API key from `apikey` header, `Authorization: Bearer <key>`, or
-/// `Authorization: Basic base64(user:<key>)` (`CompatibleQueryAuthorization`).
+/// Extracts an API key from the `apikey` header or, when that is not sent, from
+/// the `Authorization` header (`apiKeyFromAuthorizationHeader`).
 pub fn extract_api_key_from_headers(headers: &HeaderMap) -> Option<String> {
     if let Some(val) = headers
         .get(HEADER_API_KEY)
@@ -350,32 +371,74 @@ pub fn extract_api_key_from_headers(headers: &HeaderMap) -> Option<String> {
         return Some(val.to_string());
     }
     let auth = headers.get("authorization").and_then(|v| v.to_str().ok())?;
-    let trimmed = auth.trim();
-    if let Some(bearer) = trimmed
-        .strip_prefix("Bearer ")
-        .or_else(|| trimmed.strip_prefix("bearer "))
-    {
-        let token = bearer.trim();
-        if !token.is_empty() {
-            return Some(token.to_string());
-        }
-    }
-    if let Some(basic_b64) = trimmed
-        .strip_prefix("Basic ")
-        .or_else(|| trimmed.strip_prefix("basic "))
-    {
-        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(basic_b64.trim()) {
-            if let Ok(pair) = String::from_utf8(decoded) {
-                if let Some((_, password)) = pair.split_once(':') {
-                    let pw = password.trim();
-                    if !pw.is_empty() {
-                        return Some(pw.to_string());
-                    }
-                }
+    read_api_key_from_authorization(auth)
+}
+
+/// Length of a project API key: a UUID written out (`CompatibleQueryAuthorization.UUID_LENGTH`).
+const API_KEY_LENGTH: usize = 36;
+
+/// Whether `value` is a project API key: 36 characters that
+/// `ObjectID.isValidUUID` takes (8-4-4-4-12 hex digits, either case).
+fn is_api_key(value: &str) -> bool {
+    value.len() == API_KEY_LENGTH
+        && value.bytes().enumerate().all(|(idx, byte)| match idx {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+/// The project API key a client sent in an `Authorization` header: a bearer
+/// token, or a basic-auth password (or user name, for a client that fills only
+/// that one). The scheme is read in any case. A credential that is no key, such
+/// as a signed-in session's token, yields nothing
+/// (`CompatibleQueryAuthorization.readApiKeyFromAuthorization`).
+pub fn read_api_key_from_authorization(authorization: &str) -> Option<String> {
+    let mut words = authorization.split_whitespace();
+    let scheme = words.next()?.to_ascii_lowercase();
+    let credential = words.collect::<Vec<_>>().join(" ");
+    match scheme.as_str() {
+        "bearer" => is_api_key(&credential).then_some(credential),
+        "basic" => {
+            let decoded = decode_base64_as_node(&credential);
+            let text = String::from_utf8_lossy(&decoded);
+            let (user, password) = text.split_once(':').unwrap_or((text.as_ref(), ""));
+            if is_api_key(password) {
+                Some(password.to_string())
+            } else {
+                is_api_key(user).then_some(user.to_string())
             }
         }
+        _ => None,
     }
-    None
+}
+
+/// Base64 read as Node's `Buffer.from(text, "base64")` reads it: either
+/// alphabet (`+/` or `-_`), padding optional, decoding stopping at the first
+/// `=`, and any other character skipped. A last lone symbol holds less than a
+/// byte and is dropped.
+fn decode_base64_as_node(text: &str) -> Vec<u8> {
+    const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone),
+    );
+    let mut symbols: Vec<u8> = Vec::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'=' => break,
+            b'-' => symbols.push(b'+'),
+            b'_' => symbols.push(b'/'),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => symbols.push(byte),
+            _ => {}
+        }
+    }
+    if symbols.len() % 4 == 1 {
+        symbols.pop();
+    }
+    // Every symbol is in the alphabet and no group is short of a byte, so this
+    // decodes; an empty result stands for nothing decoded either way.
+    LENIENT.decode(&symbols).unwrap_or_default()
 }
 
 /// Parses caller headers (`tenantid`, `apikey`, `is-multi-tenant-query`, optional
@@ -486,6 +549,10 @@ fn parse_csv_header(headers: &HeaderMap, name: &str) -> Option<Vec<String>> {
 // ============================================================================
 
 /// Resolved resource-level read/write scope (`TelemetryReadScope.ts`).
+///
+/// A blank id names no resource, so it is dropped wherever ids are read or
+/// blocked. Node keeps one, but every id Node reads comes from the database
+/// and is never blank, while ids here also come from headers and callers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelemetryReadScope {
     /// `None` = every resource in the project; `Some(vec)` = exact allowed IDs
@@ -757,29 +824,34 @@ impl TelemetryReadScope {
 
 impl TelemetryServiceFilter {
     /// Appends `AND <column> IN (...)` and `AND <column> NOT IN (...)` to `stmt`.
-    pub fn append_to_statement(
-        &self,
-        stmt: &mut Statement,
-        column: &str,
-    ) -> Result<(), ClickHouseError> {
-        let col = bare_identifier(column)?;
+    pub fn append_to_statement(&self, stmt: &mut Statement, column: &str) {
+        // The column is bound as an Identifier parameter: any name is safe,
+        // so appending cannot fail.
         if let Some(ref ids) = self.service_ids {
             if !ids.is_empty() {
-                stmt.push_sql(&format!(" AND {col} IN "));
+                stmt.push_sql(" AND ");
+                stmt.push_identifier(column);
+                stmt.push_sql(" IN ");
                 stmt.push_text_array_param(ids, ParamOptions::plain());
             }
         }
         if let Some(ref excluded) = self.excluded_service_ids {
             if !excluded.is_empty() {
-                stmt.push_sql(&format!(" AND {col} NOT IN "));
+                stmt.push_sql(" AND ");
+                stmt.push_identifier(column);
+                stmt.push_sql(" NOT IN ");
                 stmt.push_text_array_param(excluded, ParamOptions::plain());
             }
         }
-        Ok(())
     }
 }
 
-fn extract_requested_ids(val: &Value) -> Option<Vec<String>> {
+/// The resources a filter names outright: one id, a non-empty list of ids, or
+/// a non-empty `Includes` of ids; `None` for any other filter
+/// (`TelemetryReadScopeUtil.getRequestedIds`). Node also reads numbers in an
+/// `Includes`; a number is no resource id, so such a filter names none here and
+/// is kept beside the scope, which reads the same rows.
+pub fn extract_requested_ids(val: &Value) -> Option<Vec<String>> {
     if let Some(s) = val.as_str() {
         return Some(vec![s.to_string()]);
     }
@@ -841,18 +913,17 @@ pub fn required_table_permissions(table: &ChTableDescriptor, op: OperationKind) 
         format!("{prefix}{}", table.class_name),
         format!("{prefix}Project{}", table.class_name),
     ];
-    if op == OperationKind::Read {
-        perms.push("ProjectMember".to_string());
-        if table.is_operational_resource {
-            perms.push("ReadAllOperationalResources".to_string());
+    match op {
+        OperationKind::Read => {
+            perms.push("ProjectMember".to_string());
+            if table.is_operational_resource {
+                perms.push("ReadAllOperationalResources".to_string());
+            }
+            perms.push("ReadAllProjectResources".to_string());
         }
-        perms.push("ReadAllProjectResources".to_string());
-    } else if op == OperationKind::Create {
-        perms.push("CreateAllProjectResources".to_string());
-    } else if op == OperationKind::Update {
-        perms.push("EditAllProjectResources".to_string());
-    } else if op == OperationKind::Delete {
-        perms.push("DeleteAllProjectResources".to_string());
+        OperationKind::Create => perms.push("CreateAllProjectResources".to_string()),
+        OperationKind::Update => perms.push("EditAllProjectResources".to_string()),
+        OperationKind::Delete => perms.push("DeleteAllProjectResources".to_string()),
     }
     perms
 }
@@ -880,18 +951,20 @@ pub fn authorize_and_scope_query(
         )));
     }
 
+    // Every analytics table is tenant-scoped on `projectId`
+    // (`addTenantScopeToQuery` reads the model's tenant column).
     if caller.is_root || caller.is_master_admin {
         if let Some(ref tenant) = caller.tenant_id {
-            if table.find_column("projectId").is_some() {
-                query.insert("projectId".to_string(), Value::String(tenant.clone()));
-            }
+            query.insert("projectId".to_string(), Value::String(tenant.clone()));
         }
         return Ok(TelemetryReadScope::unrestricted());
     }
 
+    // Node's one refusal of the anonymous, guards and CRUD alike
+    // (`DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
     if caller.is_anonymous() {
         return Err(ScopeError::NotAuthenticated(
-            "Authentication is required to access this resource.".to_string(),
+            "Authentication required. Please sign in to access this resource.".to_string(),
         ));
     }
 
@@ -915,9 +988,7 @@ pub fn authorize_and_scope_query(
                     .to_string(),
             ));
         };
-        if table.find_column("projectId").is_some() {
-            query.insert("projectId".to_string(), Value::String(tenant.clone()));
-        }
+        query.insert("projectId".to_string(), Value::String(tenant.clone()));
     }
 
     // Table-level RBAC check
@@ -983,6 +1054,11 @@ pub fn authorize_and_scope_query(
 }
 
 /// Checks `@OwnedThrough` scope on a row being created (`ModelPermission.checkCreateScope`).
+///
+/// A row that names no resource is refused under any scope limited to some
+/// resources. Node also lets Owned grants create such a row where the model's
+/// unattributed rows belong to the project (`reachesRowsOfNoResource`); the
+/// caller context carries no Owned grants, so that is not ported.
 pub fn check_create_row_scope(
     caller: &CallerContext,
     table: &ChTableDescriptor,
@@ -1017,19 +1093,23 @@ pub fn check_create_row_scope(
         })
         .map(str::trim)
         .unwrap_or("");
+    let reach = format!(
+        "Your access lets you create {plural} only for the resources whose {plural} you may both create and read",
+        plural = table.plural_name
+    );
     if owner_id.is_empty() {
         if scope.readable_ids.is_some() {
             return Err(ScopeError::NotAuthorized(format!(
-                "Cannot create {} without {} under a restricted resource scope.",
-                table.singular_name, owned.fk_column
+                "{reach}, and not for one that names no {}: that belongs to the whole project.",
+                owned.fk_title
             )));
         }
         return Ok(());
     }
     if !scope.is_readable(owner_id) {
         return Err(ScopeError::NotAuthorized(format!(
-            "Your access does not permit creating {} for {} \"{owner_id}\".",
-            table.plural_name, owned.fk_column
+            "{reach}, and not for {} \"{owner_id}\".",
+            owned.fk_title
         )));
     }
     Ok(())
@@ -1137,35 +1217,38 @@ impl SnappedWindowCache {
     }
 
     /// Canonicalizes a JSON payload by sorting keys deterministically and snapping
-    /// ISO timestamps to `bucket`.
+    /// `DateTime` values (`{"_type": "DateTime", "value": ...}`) to `bucket`
+    /// (`SnappedWindowCache.canonicalize`). As Node snaps only `Date` instances,
+    /// a string is kept whole even when it reads as a time: it is a value the
+    /// query compares, and two of them in one bucket ask different questions.
     pub fn canonicalize_value(value: &Value, bucket: SnappedWindowBucket) -> Value {
         match value {
-            Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
-            Value::String(s) => {
-                if let Ok(dt) = parse_datetime_value(value) {
-                    Value::String(bucket.snap_datetime_iso(dt))
-                } else {
-                    Value::String(s.clone())
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => value.clone(),
+            Value::Object(map) if map.get("_type").and_then(Value::as_str) == Some("DateTime") => {
+                match parse_datetime_value(value) {
+                    Ok(dt) => Value::String(bucket.snap_datetime_iso(dt)),
+                    // Not a time: kept as the object it is.
+                    Err(_) => Self::canonicalize_object(map, bucket),
                 }
             }
+            Value::Object(map) => Self::canonicalize_object(map, bucket),
             Value::Array(items) => Value::Array(
                 items
                     .iter()
                     .map(|el| Self::canonicalize_value(el, bucket))
                     .collect(),
             ),
-            Value::Object(map) => {
-                let mut sorted_keys: Vec<&String> = map.keys().collect();
-                sorted_keys.sort();
-                let mut out = Map::new();
-                for k in sorted_keys {
-                    if let Some(v) = map.get(k) {
-                        out.insert(k.clone(), Self::canonicalize_value(v, bucket));
-                    }
-                }
-                Value::Object(out)
-            }
         }
+    }
+
+    /// An object with its keys sorted and each value canonicalized.
+    fn canonicalize_object(map: &Map<String, Value>, bucket: SnappedWindowBucket) -> Value {
+        let sorted: BTreeMap<&String, &Value> = map.iter().collect();
+        let mut out = Map::new();
+        for (key, field) in sorted {
+            out.insert(key.clone(), Self::canonicalize_value(field, bucket));
+        }
+        Value::Object(out)
     }
 
     /// Builds a hashed cache key `<namespace>:<tenant_id>:<sha256>`.
@@ -1176,7 +1259,7 @@ impl SnappedWindowCache {
         bucket: SnappedWindowBucket,
     ) -> String {
         let canonical = Self::canonicalize_value(payload, bucket);
-        let serialized = serde_json::to_string(&canonical).unwrap_or_default();
+        let serialized = canonical.to_string();
         let hash = hex::encode(Sha256::digest(serialized.as_bytes()));
         format!("{namespace}:{tenant_id}:{hash}")
     }
@@ -1189,11 +1272,9 @@ impl SnappedWindowCache {
 
     /// Stores a JSON object with `bucket.effective_ttl()`, gracefully ignoring backend errors.
     pub async fn set_json(&self, key: &str, value: &Value, bucket: SnappedWindowBucket) {
-        if let Ok(serialized) = serde_json::to_string(value) {
-            let _ = self
-                .backend
-                .set(key, serialized, bucket.effective_ttl())
-                .await;
-        }
+        let _ = self
+            .backend
+            .set(key, value.to_string(), bucket.effective_ttl())
+            .await;
     }
 }

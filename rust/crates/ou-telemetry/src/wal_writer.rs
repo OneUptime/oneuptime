@@ -12,6 +12,7 @@ use ou_db_ch::{
 };
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -232,29 +233,25 @@ impl WalBatchWriter {
                 });
             }
 
-            let should_flush = {
-                let batch = guard
-                    .tables
-                    .entry(table.to_string())
-                    .or_insert_with(TableBatch::new);
-                batch.ndjson.extend_from_slice(ndjson_lines);
-                batch.rows = batch.rows.saturating_add(row_count);
-                batch.rows >= self.config.max_batch_rows
-                    || batch.ndjson.len() >= self.config.max_batch_bytes
+            let state = &mut *guard;
+            state.in_memory_bytes = state.in_memory_bytes.saturating_add(ndjson_lines.len());
+            let mut entry = match state.tables.entry(table.to_string()) {
+                Entry::Occupied(entry) => entry,
+                Entry::Vacant(entry) => entry.insert_entry(TableBatch::new()),
             };
-            guard.in_memory_bytes = guard.in_memory_bytes.saturating_add(ndjson_lines.len());
+            let batch = entry.get_mut();
+            batch.ndjson.extend_from_slice(ndjson_lines);
+            batch.rows = batch.rows.saturating_add(row_count);
+            let should_flush = batch.rows >= self.config.max_batch_rows
+                || batch.ndjson.len() >= self.config.max_batch_bytes;
 
             if should_flush {
-                let taken = guard.tables.remove(table);
-                if let Some(b) = taken {
-                    guard.in_memory_bytes = guard.in_memory_bytes.saturating_sub(b.ndjson.len());
-                    Some(WalRecord {
-                        table: table.to_string(),
-                        payload: b.ndjson,
-                    })
-                } else {
-                    None
-                }
+                let b = entry.remove();
+                state.in_memory_bytes = state.in_memory_bytes.saturating_sub(b.ndjson.len());
+                Some(WalRecord {
+                    table: table.to_string(),
+                    payload: b.ndjson,
+                })
             } else {
                 None
             }
@@ -287,21 +284,15 @@ impl WalBatchWriter {
         let interval = self.config.flush_interval;
         let to_flush: Vec<(String, TableBatch)> = {
             let mut guard = self.state.lock();
-            let expired_keys: Vec<String> = guard
+            let state = &mut *guard;
+            let out: Vec<(String, TableBatch)> = state
                 .tables
-                .iter()
-                .filter(|(_, b)| {
+                .extract_if(|_, b| {
                     !b.ndjson.is_empty() && now.duration_since(b.created_at) >= interval
                 })
-                .map(|(k, _)| k.clone())
                 .collect();
-            let mut out = Vec::with_capacity(expired_keys.len());
-            for key in expired_keys {
-                if let Some(batch) = guard.tables.remove(&key) {
-                    guard.in_memory_bytes =
-                        guard.in_memory_bytes.saturating_sub(batch.ndjson.len());
-                    out.push((key, batch));
-                }
+            for (_, batch) in &out {
+                state.in_memory_bytes = state.in_memory_bytes.saturating_sub(batch.ndjson.len());
             }
             out
         };

@@ -1468,3 +1468,421 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
 
     Ok(())
 }
+
+/// Whether `result` is the refusal `words`, a `BadQuery` as Node's are
+/// `BadDataException`s.
+fn refused_with<T: std::fmt::Debug>(
+    result: Result<T, ClickHouseError>,
+    words: &str,
+) -> Result<(), String> {
+    match result {
+        Err(ClickHouseError::BadQuery(said)) if said == words => Ok(()),
+        other => Err(format!("expected the refusal {words:?}, got {other:?}")),
+    }
+}
+
+fn logs(database: &str) -> Result<StatementGenerator<'static>, String> {
+    Ok(StatementGenerator::new(
+        find_ch_table("LogItemV3").ok_or("no logs")?,
+        database,
+    ))
+}
+
+/// `value` inside `depth` lists.
+fn nested_in_lists(value: Value, depth: usize) -> Value {
+    (0..depth).fold(value, |inner, _| json!([inner]))
+}
+
+/// `value` inside `depth` maps, each holding the next under "a".
+fn nested_in_maps(value: Value, depth: usize) -> Value {
+    (0..depth).fold(value, |inner, _| json!({ "a": inner }))
+}
+
+#[test]
+fn a_typeorm_operator_is_found_as_deep_as_node_looks() {
+    // Node's holdsPostgresQueryOperator, run on real TypeORM operators, finds
+    // one inside 8 lists or maps, and none inside 9: it looks at a value
+    // before it gives up on its depth.
+    let operator = json!({"@instanceof": "FindOperator", "_type": "moreThan", "_value": 1});
+    assert!(holds_postgres_query_operator(
+        &nested_in_lists(operator.clone(), 8),
+        0
+    ));
+    assert!(!holds_postgres_query_operator(
+        &nested_in_lists(operator.clone(), 9),
+        0
+    ));
+    assert!(holds_postgres_query_operator(
+        &nested_in_maps(operator.clone(), 8),
+        0
+    ));
+    assert!(!holds_postgres_query_operator(
+        &nested_in_maps(operator, 9),
+        0
+    ));
+}
+
+#[test]
+fn a_typeorm_operator_is_refused_in_node_s_words() -> Result<(), Box<dyn std::error::Error>> {
+    let query = json!({"severityText": {"_type": "in", "_value": ["ERROR"]}});
+    let query: Map<String, Value> = query.as_object().cloned().ok_or("no map")?;
+    refused_with(
+        logs("db")?.to_where_statement(&query, None),
+        "The filter on severityText uses a Postgres (TypeORM) query operator, which ClickHouse cannot read. Use ClickHouse's: Includes, InBetween and the others in Types/BaseDatabase, or Server/Types/AnalyticsDatabase/QueryHelper.",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_sort_by_a_column_the_table_has_not_is_refused_in_node_s_words(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let logs = logs("db")?;
+    let find = |column: &str| {
+        logs.to_find_statement(&FindRequest {
+            query: Map::new(),
+            select: vec!["_id".to_string()],
+            sort: vec![(column.to_string(), SortOrder::Desc)],
+            group_by: Vec::new(),
+            limit: 10,
+            skip: 0,
+        })
+    };
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 0, 0, 0)
+        .single()
+        .ok_or("start")?;
+    let aggregate = |column: &str| {
+        logs.to_aggregate_statement(&AggregateRequest {
+            query: Map::new(),
+            start_timestamp: start,
+            end_timestamp: start + Duration::days(1),
+            aggregation_type: AggregationType::Count,
+            aggregate_column_name: "severityNumber".to_string(),
+            aggregation_timestamp_column_name: "time".to_string(),
+            aggregation_interval: Some(AggregationInterval::Hour),
+            timezone: None,
+            group_by: Vec::new(),
+            group_by_attribute_keys: Vec::new(),
+            include_sample_attributes: false,
+            top_k: None,
+            sort: vec![(column.to_string(), SortOrder::Asc)],
+            limit: 100,
+            skip: 0,
+        })
+    };
+    let nope = r#"Logs have no column "nope" to sort by. Sort by one of their columns, as in { "time": "DESC" }."#;
+    refused_with(find("nope"), nope)?;
+    refused_with(aggregate("nope"), nope)?;
+    // A long name is cut after 60 characters, as SortValidator.quote cuts it,
+    // and a quote in it is escaped as JSON escapes it.
+    let long = format!(
+        r#"Logs have no column "{}..." to sort by. Sort by one of their columns, as in {{ "time": "DESC" }}."#,
+        "x".repeat(60)
+    );
+    refused_with(find(&"x".repeat(70)), &long)?;
+    refused_with(aggregate(&"x".repeat(70)), &long)?;
+    refused_with(
+        find(&"y".repeat(60)),
+        &format!(
+            r#"Logs have no column "{}" to sort by. Sort by one of their columns, as in {{ "time": "DESC" }}."#,
+            "y".repeat(60)
+        ),
+    )?;
+    refused_with(
+        find("a\"b"),
+        r#"Logs have no column "a\"b" to sort by. Sort by one of their columns, as in { "time": "DESC" }."#,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_time_zone_that_names_none_is_refused_in_node_s_words() -> Result<(), Box<dyn std::error::Error>>
+{
+    // Node refuses each of these with INVALID_TIMEZONE_MESSAGE (AggregateBy.ts):
+    // a blank, a name too long to be one, one with no area, an area there is
+    // none of, and locations of the wrong shape.
+    let too_long = "America/".repeat(9);
+    for zone in [
+        "",
+        "  ",
+        too_long.as_str(),
+        "Mars",
+        "Mars/Olympus",
+        "America/New;York",
+        "America//Chicago",
+        "America/Indiana/Knox/Starke",
+    ] {
+        refused_with(
+            validate_and_canonicalize_timezone(zone),
+            "timezone must be a time zone name from the list OneUptime supports, such as America/New_York.",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn intervals_wire_values_ranges_and_clusters_at_their_edges(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A day, a week, a month or a year follows the reader's zone; an hour
+    // does not, and the whole window is its first moment.
+    assert!(AggregationInterval::Week.is_calendar());
+    assert!(!AggregationInterval::Hour.is_calendar());
+    assert_eq!(
+        AggregationInterval::Total.build_utc_bucket_expr("time"),
+        "min(time)"
+    );
+    // A tag with no value, or one no scalar travels under, is the value itself.
+    let bare = json!({"_type": "ObjectID"});
+    assert_eq!(unwrap_wire_scalar(&bare), &bare);
+    let other = json!({"_type": "Other", "value": 1});
+    assert_eq!(unwrap_wire_scalar(&other), &other);
+    // White space or a flag is no number.
+    assert!(wire_value_to_f64(&json!("  "), "x").is_err());
+    assert!(wire_value_to_f64(&json!(true), "x").is_err());
+
+    let logs = logs("db")?;
+    // A range without one of its ends is refused.
+    for (range, missing) in [
+        (json!({"_type": "InBetween", "endValue": 10}), "startValue"),
+        (json!({"_type": "InBetween", "startValue": 10}), "endValue"),
+    ] {
+        refused_with(
+            logs.to_where_statement(&as_map(json!({ "severityNumber": range }))?, None),
+            &format!("InBetween on severityNumber missing {missing}"),
+        )?;
+    }
+    // A deletion names the cluster it runs on; a blank name is no cluster.
+    let table = find_ch_table("LogItemV3").ok_or("no logs")?;
+    let clustered = StatementGenerator::new(table, "db")
+        .with_cluster("oneuptime")
+        .to_delete_statements(&Map::new())?;
+    assert!(clustered.mutation.sql.contains(" ON CLUSTER 'oneuptime'"));
+    let unclustered = StatementGenerator::new(table, "db")
+        .with_cluster("  ")
+        .to_delete_statements(&Map::new())?;
+    assert!(!unclustered.lightweight.sql.contains("ON CLUSTER"));
+    Ok(())
+}
+
+#[test]
+fn groups_and_map_operators_at_their_edges() -> Result<(), Box<dyn std::error::Error>> {
+    let logs = logs("db")?;
+    let filter = |query: Value| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(logs.to_where_statement(&as_map(query)?, None)?.sql)
+    };
+    // Includes of no list, and IncludesNoneOrNull of no value on a map key,
+    // are no filter.
+    assert_eq!(
+        filter(json!({"severityText": {"_type": "Includes", "value": "ERROR"}}))?,
+        ""
+    );
+    assert_eq!(
+        filter(json!({"attributes": {"k8s.pod": {"_type": "IncludesNoneOrNull", "value": []}}}))?,
+        ""
+    );
+    // An operator Node has no branch for on a map key is refused.
+    refused_with(
+        logs.to_where_statement(
+            &as_map(
+                json!({"attributes": {"k8s.pod": {"_type": "IncludesAll", "value": ["api-1"]}}}),
+            )?,
+            None,
+        ),
+        "Unsupported query operator IncludesAll on map key: k8s.pod",
+    )?;
+    // Rows found by two columns are grouped by both.
+    let found = logs.to_find_statement(&FindRequest {
+        query: Map::new(),
+        select: vec!["severityText".to_string(), "primaryEntityId".to_string()],
+        sort: vec![],
+        group_by: vec!["severityText".to_string(), "primaryEntityId".to_string()],
+        limit: 10,
+        skip: 0,
+    })?;
+    assert!(
+        found.statement.sql.contains(" GROUP BY "),
+        "{}",
+        found.statement.sql
+    );
+    // An aggregate grouped by a column the table has not, or by attribute
+    // keys on a table without attributes, is refused in Node's words.
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 0, 0, 0)
+        .single()
+        .ok_or("start")?;
+    let aggregate = |table: &str, group_by: Vec<String>, keys: Vec<String>| {
+        let generator = StatementGenerator::new(find_ch_table(table).ok_or("no table")?, "db");
+        generator
+            .to_aggregate_statement(&AggregateRequest {
+                query: Map::new(),
+                start_timestamp: start,
+                end_timestamp: start + Duration::days(1),
+                aggregation_type: AggregationType::Count,
+                aggregate_column_name: "_id".to_string(),
+                aggregation_timestamp_column_name: "time".to_string(),
+                aggregation_interval: Some(AggregationInterval::Day),
+                timezone: None,
+                group_by,
+                group_by_attribute_keys: keys,
+                include_sample_attributes: false,
+                top_k: None,
+                sort: vec![],
+                limit: 100,
+                skip: 0,
+            })
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(
+        aggregate("LogItemV3", vec!["nope".to_string()], vec![]),
+        Err("ClickHouse bad query: Unknown column: nope".to_string())
+    );
+    assert_eq!(
+        aggregate("MonitorLogV4", vec![], vec!["k".to_string()]),
+        Err(
+            "ClickHouse bad query: groupByAttributeKeys is not supported for MonitorLogV4."
+                .to_string()
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn tags_watchlists_json_scopes_and_top_series_at_their_edges(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A map with no tag, or a tag that is no text, is no tagged value.
+    let untagged = json!({"value": 1});
+    assert_eq!(unwrap_wire_scalar(&untagged), &untagged);
+    let numbered = json!({"_type": 5, "value": 1});
+    assert_eq!(unwrap_wire_scalar(&numbered), &numbered);
+
+    let logs = logs("db")?;
+    let filter =
+        |query: Value| -> Result<Result<String, ClickHouseError>, Box<dyn std::error::Error>> {
+            Ok(logs
+                .to_where_statement(&as_map(query)?, None)
+                .map(|s| s.sql))
+        };
+    // A watchlist is matched only where security events are searched, as in
+    // Node (WATCHLIST_NOT_READ_MESSAGE).
+    refused_with(
+        filter(json!({"severityText": {"_type": "NotOnWatchlist", "value": "w1"}}))?,
+        "A watchlist is matched only in a search of security events.",
+    )?;
+    // A list that must not hold a word kept out of the plan.
+    let sql =
+        filter(json!({"attributeKeys": {"_type": "NotEqualOrNull", "value": "failed password"}}))??;
+    assert!(sql.starts_with(" AND NOT has("), "{sql}");
+    // A list or a map where an attribute's one value belongs is refused (see
+    // wire_value_to_string).
+    refused_with(
+        filter(json!({"attributes": {"k8s.pod": ["api-1"]}}))?,
+        "expected primitive value, got [\"api-1\"]",
+    )?;
+    refused_with(
+        filter(json!({"attributes": {"k8s.pod": {"name": "api-1"}}}))?,
+        "expected primitive value, got {\"name\":\"api-1\"}",
+    )?;
+    // An attribute's wildcard of more patterns than Node reads, in Node's words.
+    let globs: Vec<String> = (0..=MAX_WILDCARD_PATTERNS)
+        .map(|i| format!("api-{i}*"))
+        .collect();
+    refused_with(
+        filter(json!({"attributes": {"k8s.pod": {"_type": "Wildcard", "value": globs}}}))?,
+        &format!("A wildcard filter cannot carry more than {MAX_WILDCARD_PATTERNS} patterns"),
+    )?;
+    // A JSON column given text is equal to it, bound as JSON as Node binds it.
+    let monitor_logs = StatementGenerator::new(
+        find_ch_table("MonitorLogV4").ok_or("no monitor logs")?,
+        "db",
+    );
+    let body = monitor_logs.to_where_statement(&as_map(json!({"logBody": "up"}))?, None)?;
+    assert_eq!(body.sql, " AND {p0:Identifier} = {p1:JSON}");
+    assert_eq!(
+        (body.params.get("p0"), body.params.get("p1")),
+        (Some(&"logBody".to_string()), Some(&"up".to_string()))
+    );
+    // An exception scope whose time names no instant reads its last 7 days.
+    for time in [
+        json!({"_type": "EqualTo", "value": "2026-05-01 10:00:00"}),
+        Value::Null,
+    ] {
+        let found = logs.to_find_statement(&FindRequest {
+            query: as_map(json!({
+                "projectId": "p1",
+                "time": time,
+                "exceptionScope": {"fingerprint": "fp-1"}
+            }))?,
+            select: vec!["_id".to_string()],
+            sort: vec![],
+            group_by: vec![],
+            limit: 10,
+            skip: 0,
+        })?;
+        assert!(
+            found.statement.sql.contains("ExceptionItemV3"),
+            "{}",
+            found.statement.sql
+        );
+    }
+
+    // The top series of a group in hourly buckets, sorted by two columns, and
+    // a read grouped by an attribute alone over the whole window.
+    let metrics = StatementGenerator::new(find_ch_table("MetricItemV3").ok_or("no metrics")?, "db");
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 0, 0, 0)
+        .single()
+        .ok_or("start")?;
+    let request = |interval: AggregationInterval,
+                   group_by: &[&str],
+                   keys: &[&str],
+                   top_k: Option<TopKConfig>,
+                   sort: Vec<(String, SortOrder)>| AggregateRequest {
+        query: Map::new(),
+        start_timestamp: start,
+        end_timestamp: start + Duration::days(1),
+        aggregation_type: AggregationType::Avg,
+        aggregate_column_name: "value".to_string(),
+        aggregation_timestamp_column_name: "time".to_string(),
+        aggregation_interval: Some(interval),
+        timezone: None,
+        group_by: group_by.iter().map(ToString::to_string).collect(),
+        group_by_attribute_keys: keys.iter().map(ToString::to_string).collect(),
+        include_sample_attributes: false,
+        top_k,
+        sort,
+        limit: 100,
+        skip: 0,
+    };
+    let top = metrics
+        .to_aggregate_statement(&request(
+            AggregationInterval::Hour,
+            &["name"],
+            &[],
+            Some(TopKConfig {
+                count: 3,
+                rank_by: TopKRankBy::Max,
+            }),
+            vec![
+                ("time".to_string(), SortOrder::Desc),
+                ("name".to_string(), SortOrder::Asc),
+            ],
+        ))?
+        .statement
+        .sql;
+    let order = top.rsplit(") ORDER BY ").next().unwrap_or_default();
+    assert!(top.contains("dense_rank()"), "{top}");
+    assert!(order.contains(" DESC, {p"), "{top}");
+    let by_key = metrics
+        .to_aggregate_statement(&request(
+            AggregationInterval::Total,
+            &[],
+            &["http.method"],
+            None,
+            vec![],
+        ))?
+        .statement
+        .sql;
+    assert!(by_key.contains(" GROUP BY attributes["), "{by_key}");
+    Ok(())
+}

@@ -2979,3 +2979,631 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
 
     Ok(())
 }
+
+#[test]
+fn syslog_priorities_are_read_as_node_reads_them() {
+    // Node's PRIORITY is /^<(\d{1,3})>/: one to three digits, so values up
+    // to 999, and no sign; without it the whole line is the message.
+    let header = "1 2003-10-11T22:14:15.003Z host app 12 ID47 - text";
+    for (pri, read) in [
+        ("<999>", Some((999, 124, 7))),
+        ("<191>", Some((191, 23, 7))),
+        ("<01>", Some((1, 0, 1))),
+        ("<0>", Some((0, 0, 0))),
+        ("<+1>", None),
+        ("<1234>", None),
+        ("<abc>", None),
+        ("<>", None),
+        ("<12", None),
+        ("", None),
+    ] {
+        let line = format!("{pri}{header}");
+        let parsed = parse_syslog_message(&line);
+        let fields = parsed
+            .as_ref()
+            .map(|p| (p.priority, p.facility, p.severity, p.message.as_str()));
+        let expected = match read {
+            Some((p, f, s)) => (Some(p), Some(f), Some(s), "text"),
+            // No priority: the version token does not read, nor does an
+            // RFC 3164 header, so the line is the message.
+            None if pri.is_empty() => (None, None, None, "text"),
+            None => (None, None, None, line.as_str()),
+        };
+        assert_eq!(fields, Some(expected), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn syslog_structured_data_lines_and_streams_are_read_as_pinned() -> TestResult {
+    // Structured data and its message. Well-formed elements as Node's strict
+    // reader reads them; the last two are malformed, which Node reads
+    // differently (see parse_rfc5424_sd_and_msg): it drops an element that is
+    // never closed, and one whose only parameter has no value.
+    let header = "<165>1 2003-10-11T22:14:15.003Z host app 12 ID47 ";
+    let cases = [
+        (
+            r#"[id a="x\ny" ="v" =w flag][] [b c="1"] msg"#,
+            json!({"id": {"a": "x\\ny"}, "b": {"c": "1"}}),
+            "msg",
+        ),
+        ("[id ] after", json!({"id": {}}), "after"),
+        (
+            "[id a=\"caf\u{e9} \u{2603}\" b=plain] tail",
+            json!({"id": {"a": "caf\u{e9} \u{2603}", "b": "plain"}}),
+            "tail",
+        ),
+        (
+            r#"[id a="q\"uote\\ \]"] m"#,
+            json!({"id": {"a": "q\"uote\\ ]"}}),
+            "m",
+        ),
+        ("- plain message", json!({}), "plain message"),
+        (
+            r#"[id a="unterminated"#,
+            json!({"id": {"a": "unterminated"}}),
+            "",
+        ),
+        ("[a x] m", json!({"a": {}}), "m"),
+    ];
+    for (rest, structured_data, message) in cases {
+        let line = format!("{header}{rest}");
+        let parsed = parse_syslog_message(&line).ok_or("expected a message")?;
+        assert_eq!(
+            serde_json::to_value(&parsed.structured_data)?,
+            structured_data,
+            "{line}"
+        );
+        assert_eq!(parsed.message, message, "{line}");
+    }
+    // A nil timestamp is no time, and an RFC 3164 time that is not HH:MM:SS
+    // leaves the header in the message, as Node reads them.
+    let nil = parse_syslog_message("<165>1 - host app 12 ID47 - nil time").ok_or("nil")?;
+    assert_eq!(
+        (nil.timestamp, nil.hostname.as_deref(), nil.message.as_str()),
+        (None, Some("host"), "nil time")
+    );
+    let bsd = parse_syslog_message("<13>Oct 11 22-14-15 host msg").ok_or("bsd")?;
+    assert_eq!(
+        (bsd.priority, bsd.hostname.as_deref(), bsd.message.as_str()),
+        (Some(13), None, "Oct 11 22-14-15 host msg")
+    );
+
+    // Over HTTP, UDP and TCP a blank line or item is no message.
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k-sl", "proj-sl", "srv-sl"));
+    let app = secondary::router(state);
+    for body in [r#"["", "<13>one"]"#, "\n<13>one\n\n"] {
+        let (status, _, answer) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/syslog/v1/logs")
+                .header("x-oneuptime-token", "srv-sl")
+                .body(Body::from(body))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?,
+            json!({"ingested": 1})
+        );
+    }
+    let listener = SyslogListener::new("proj-sl", buffer.clone());
+    assert_eq!(listener.handle_udp_datagram(b"\n<13>one\n\n").await?, 1);
+
+    // RFC 6587: an octet-counted frame, one that reads as nothing, then
+    // lines; a count past 1 MiB, a count that is not a number and digits
+    // with no space after them are read as lines.
+    let before = buffer.rows_for_table("LogItemV3").len();
+    assert_eq!(
+        listener
+            .handle_tcp_stream(ScriptedStream::of(b"7 <13>hi!1  \n<13>next\n"))
+            .await?,
+        2
+    );
+    for (stream, line) in [
+        (&b"2000000 x\n"[..], "2000000 x"),
+        (&b"12ab x\n"[..], "12ab x"),
+        (&b"42\n"[..], "42"),
+    ] {
+        assert_eq!(
+            listener
+                .handle_tcp_stream(ScriptedStream::of(stream))
+                .await?,
+            1
+        );
+        let rows = buffer.rows_for_table("LogItemV3");
+        assert_eq!(rows.last().and_then(|r| r["body"].as_str()), Some(line));
+    }
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), before + 5);
+    // A stream that breaks, is cut short inside a frame, or sends a line
+    // that is not UTF-8 is refused, and nothing it sent is written.
+    let broken = ScriptedStream(
+        [
+            Ok(b"<13>ok\n".to_vec()),
+            Err(std::io::Error::other("connection reset")),
+        ]
+        .into(),
+    );
+    for stream in [
+        broken,
+        ScriptedStream::of(b"10 abc"),
+        ScriptedStream::of(b"<13>ok\n1\xff x\n"),
+    ] {
+        assert!(listener.handle_tcp_stream(stream).await.is_err());
+    }
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), before + 5);
+    Ok(())
+}
+
+/// A stream that reads its chunks in turn and then ends; an `Err` chunk
+/// breaks it there.
+struct ScriptedStream(std::collections::VecDeque<std::io::Result<Vec<u8>>>);
+
+impl ScriptedStream {
+    fn of(bytes: &[u8]) -> Self {
+        Self([Ok(bytes.to_vec())].into())
+    }
+}
+
+impl tokio::io::AsyncRead for ScriptedStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(match self.0.pop_front() {
+            Some(Ok(bytes)) => {
+                buf.put_slice(&bytes);
+                Ok(())
+            }
+            Some(Err(err)) => Err(err),
+            None => Ok(()),
+        })
+    }
+}
+
+/// Opens an MQTT session over an in-memory stream and sends CONNECT;
+/// answers the client end, the session and the CONNACK return code.
+async fn mqtt_connect(
+    broker: &Arc<MqttBroker>,
+    username: Option<&str>,
+    password: &str,
+) -> Result<
+    (
+        tokio::io::DuplexStream,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+        u8,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let (mut client, server) = tokio::io::duplex(1 << 20);
+    let session = tokio::spawn({
+        let broker = Arc::clone(broker);
+        async move { broker.handle_stream(server).await }
+    });
+    let connect = MqttPacket::Connect {
+        client_id: "edge".to_string(),
+        username: username.map(ToString::to_string),
+        password: Some(password.as_bytes().to_vec()),
+        will: None,
+        keep_alive: 30,
+    };
+    client.write_all(&connect.encode()).await?;
+    let mut ack = [0u8; 4];
+    client.read_exact(&mut ack).await?;
+    Ok((client, session, ack[3]))
+}
+
+fn mqtt_publish(topic: &str, packet_id: u16, payload: &[u8]) -> Vec<u8> {
+    MqttPacket::Publish {
+        topic: topic.to_string(),
+        qos: 1,
+        packet_id: Some(packet_id),
+        payload: payload.to_vec(),
+    }
+    .encode()
+}
+
+#[tokio::test]
+async fn mqtt_sessions_end_and_publish_as_pinned() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    let key_id = "aaaaaaaa-1111-4111-8111-111111111111";
+    let key_secret = "aaaaaaaa-2222-4222-8222-222222222222";
+    let dev_id = "aaaaaaaa-3333-4333-8333-333333333333";
+    let dev_secret = "aaaaaaaa-4444-4444-8444-444444444444";
+    store.upsert_key(TelemetryKeyPolicy::server(key_id, "proj-m", key_secret));
+    store.upsert_iot_device(IoTDeviceCredential::new(
+        dev_id, "proj-m", "fleet", "dev", dev_secret,
+    ));
+    let broker = Arc::new(MqttBroker::new(store.clone(), buffer.clone(), 8));
+
+    // A username that is a UUID but no device's falls back to the key in
+    // the password. A status that is not online or offline, and a value
+    // that is not a finite number, write nothing.
+    let (mut client, session, rc) = mqtt_connect(
+        &broker,
+        Some("aaaaaaaa-9999-4999-8999-999999999999"),
+        key_secret,
+    )
+    .await?;
+    assert_eq!(rc, MQTT_CONNACK_ACCEPTED);
+    let metrics_before = buffer.rows_for_table("MetricItemV3").len();
+    for (id, topic, payload) in [
+        (1, "oneuptime/fleet/dev/status", &b"maybe"[..]),
+        (2, "oneuptime/fleet/dev/temp", &b"NaN"[..]),
+    ] {
+        client.write_all(&mqtt_publish(topic, id, payload)).await?;
+        let mut ack = [0u8; 4];
+        client.read_exact(&mut ack).await?;
+        assert_eq!(
+            MqttPacket::decode(&ack)?.0,
+            MqttPacket::PubAck { packet_id: id }
+        );
+    }
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), metrics_before);
+    client.write_all(&MqttPacket::Disconnect.encode()).await?;
+    session.await??;
+
+    // A device or key deleted after CONNECT ends the session at its next
+    // PUBLISH, with no PUBACK.
+    for (username, password) in [(Some(dev_id), dev_secret), (None, key_secret)] {
+        let (mut client, session, rc) = mqtt_connect(&broker, username, password).await?;
+        assert_eq!(rc, MQTT_CONNACK_ACCEPTED);
+        if username.is_some() {
+            store.remove_iot_device(dev_id);
+        } else {
+            store.remove_key(key_id);
+        }
+        client
+            .write_all(&mqtt_publish("oneuptime/fleet/dev/temp", 3, b"21"))
+            .await?;
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await?;
+        assert!(rest.is_empty(), "{username:?}");
+        session.await??;
+    }
+
+    // A CONNECT whose client id is not UTF-8 ends the session unanswered.
+    let mut connect = MqttPacket::Connect {
+        client_id: "zz".to_string(),
+        username: None,
+        password: Some(b"x".to_vec()),
+        will: None,
+        keep_alive: 30,
+    }
+    .encode();
+    let at = connect
+        .windows(2)
+        .position(|w| w == b"zz")
+        .ok_or("client id")?;
+    connect[at..at + 2].copy_from_slice(&[0xff, 0xfe]);
+    let (mut client, server) = tokio::io::duplex(1 << 20);
+    let session = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.handle_stream(server).await }
+    });
+    client.write_all(&connect).await?;
+    let mut rest = Vec::new();
+    client.read_to_end(&mut rest).await?;
+    assert!(rest.is_empty());
+    session.await??;
+
+    // A packet still unread past the size limit ends the session too: one
+    // byte past it here, a PUBLISH that says it holds the limit.
+    let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp_addr = tcp_listener.local_addr()?;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let tcp_task = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.serve_tcp(tcp_listener, stop_rx).await }
+    });
+    let mut oversized = vec![0x30, 0x80, 0xc0, 0x10];
+    oversized.resize(secondary::MQTT_MAX_PACKET_BYTES + 1, 0);
+    let mut tcp = TcpStream::connect(tcp_addr).await?;
+    tcp.write_all(&oversized).await?;
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut rest)).await??;
+    assert!(rest.is_empty());
+    let _ = stop_tx.send(());
+    tcp_task.await??;
+
+    // Over WebSocket, a message past the size limit ends the session, with
+    // no will to publish.
+    let ws_app = secondary::router_with_mqtt(state, Arc::clone(&broker));
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ws_addr = ws_listener.local_addr()?;
+    let ws_task = tokio::spawn(async move { axum::serve(ws_listener, ws_app).await });
+    let mut ws = TcpStream::connect(ws_addr).await?;
+    ws.write_all(
+        format!(
+            "GET /mqtt HTTP/1.1\r\nHost: {ws_addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await?;
+    let mut upgrade = [0u8; 512];
+    let n = ws.read(&mut upgrade).await?;
+    assert!(std::str::from_utf8(&upgrade[..n])?.contains("101 Switching Protocols"));
+    let payload = vec![0u8; secondary::MQTT_MAX_PACKET_BYTES + 1];
+    let mut frame = vec![0x82, 0x80 | 127];
+    frame.extend_from_slice(&u64::try_from(payload.len())?.to_be_bytes());
+    frame.extend_from_slice(&[0, 0, 0, 0]);
+    frame.extend_from_slice(&payload);
+    ws.write_all(&frame).await?;
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), ws.read_to_end(&mut rest)).await??;
+    ws_task.abort();
+    Ok(())
+}
+
+#[derive(Debug)]
+struct DownQueue;
+
+#[async_trait::async_trait]
+impl ou_ingest::auth::JobEnqueuer for DownQueue {
+    async fn enqueue(
+        &self,
+        _job: &ou_jobs::EnqueueJob,
+    ) -> Result<Option<i64>, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+    async fn backlog_size(&self) -> Result<u64, ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+}
+
+fn post(uri: &str) -> axum::http::request::Builder {
+    Request::builder().method(Method::POST).uri(uri)
+}
+
+#[tokio::test]
+async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned() -> TestResult {
+    let (mut state, store, buffer, _, oidc) = TelemetryState::in_memory();
+    let key_id = "bbbbbbbb-1111-4111-8111-111111111111";
+    store.upsert_key(TelemetryKeyPolicy::server(key_id, "proj-c", "srv-c"));
+    store.upsert_key(TelemetryKeyPolicy::browser("k-br-c", "proj-c", "br-c"));
+    let app = secondary::router(state.clone());
+
+    // A Pub/Sub connection that names no service account takes any sender
+    // of a token for its audience.
+    let mut any_sender = CloudStreamConnection::gcp(
+        "ps-any",
+        "proj-c",
+        "https://ou.test/pubsub-any",
+        "sa@proj.iam.gserviceaccount.com",
+    );
+    any_sender.expected_service_account = None;
+    store.upsert_cloud_stream(any_sender);
+    oidc.register_token(
+        "tok-any",
+        OidcClaims {
+            audience: "https://ou.test/pubsub-any".to_string(),
+            email: "anyone@other.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    let message = json!({"message": {"messageId": "m-any", "data": BASE64_STD.encode("hello")}});
+    let (status, _, _) = send(
+        &app,
+        post("/gcp-pubsub/v1/logs")
+            .header("authorization", "Bearer tok-any")
+            .body(Body::from(message.to_string()))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // On a Firehose metrics stream a line that is not JSON is skipped.
+    store.upsert_cloud_stream(CloudStreamConnection::aws("fh-c", "proj-c", "fh-key-c"));
+    let metrics_before = buffer.rows_for_table("MetricItemV3").len();
+    let record = BASE64_STD.encode("not json\n{\"name\":\"m\",\"value\":1}");
+    let (status, _, _) = send(
+        &app,
+        post("/aws-firehose/v1/metrics")
+            .header("x-amz-firehose-access-key", "fh-key-c")
+            .body(Body::from(
+                json!({"requestId": "r-1", "records": [{"data": record}]}).to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        buffer.rows_for_table("MetricItemV3").len(),
+        metrics_before + 1
+    );
+
+    // Product analytics: an app with allowed origins takes a batch that
+    // names no origin, an app with none or with no policy takes any batch,
+    // and a batch with no batchId is not deduplicated.
+    state.analytics_apps.write().insert(
+        "pa-open".to_string(),
+        ProductAnalyticsAppPolicy {
+            project_id: "proj-c".to_string(),
+            app_identifier: "pa-open".to_string(),
+            enabled: true,
+            require_consent: false,
+            allowed_origins: vec!["https://ok.app".to_string()],
+        },
+    );
+    state.analytics_apps.write().insert(
+        "pa-any".to_string(),
+        ProductAnalyticsAppPolicy {
+            project_id: "proj-c".to_string(),
+            app_identifier: "pa-any".to_string(),
+            enabled: true,
+            require_consent: false,
+            allowed_origins: Vec::new(),
+        },
+    );
+    for app_id in ["pa-open", "pa-open", "pa-any", "pa-unknown"] {
+        let (status, _, answer) = send(
+            &app,
+            post("/session-replay/v1/events")
+                .header("x-oneuptime-token", "br-c")
+                .header("x-oneuptime-app-identifier", app_id)
+                .body(Body::from(r#"{"events":[{"name":"click"}]}"#))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{app_id}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?,
+            json!({"reason": "accepted"})
+        );
+    }
+
+    // Fivetran and Airbyte record a body that is not JSON as {}.
+    let body = b"not json";
+    let signature = hmac_sha256_hex(b"srv-c", body);
+    for request in [
+        post(&format!("/fivetran/v1/webhook/{key_id}"))
+            .header("x-fivetran-signature-256", &signature)
+            .body(Body::from(body.as_slice()))?,
+        post("/airbyte/v1/webhook/srv-c").body(Body::from(body.as_slice()))?,
+    ] {
+        let (status, _, answer) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&answer)?,
+            json!({"accepted": 1})
+        );
+    }
+    let recorded: Vec<(String, Value)> = state
+        .side_effects
+        .lock()
+        .iter()
+        .map(|r| (r.kind.clone(), r.payload.clone()))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            ("fivetran".to_string(), json!({})),
+            ("airbyte".to_string(), json!({}))
+        ]
+    );
+
+    // Pyroscope: Basic credentials that are both blank are no token; a
+    // folded line whose count is not a number is skipped; a gzip profile
+    // that does not inflate is refused.
+    let (status, _, _) = send(
+        &app,
+        post("/pyroscope/ingest?name=svc")
+            .header("authorization", "Basic Og==")
+            .body(Body::from("a;b 1"))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, answer) = send(
+        &app,
+        post("/pyroscope/ingest?name=svc&format=folded")
+            .header("x-oneuptime-token", "srv-c")
+            .body(Body::from("a;b x\nc;d 2"))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?,
+        json!({"samples": 1})
+    );
+    let (status, _, _) = send(
+        &app,
+        post("/pyroscope/ingest?name=svc")
+            .header("x-oneuptime-token", "srv-c")
+            .body(Body::from(vec![0x1f, 0x8b, 0, 0, 0]))?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Push over Connect JSON: only a string service_name names the
+    // service; samples that are not base64, have no rawProfile or hold an
+    // empty profile are skipped, as are series without labels or samples.
+    let profiles_before = buffer.rows_for_table("ProfileItemV3").len();
+    let push = json!({"series": [
+        {
+            "labels": [
+                {"name": "service_name", "value": "svc-json"},
+                {"name": "env", "value": "prod"},
+                {"name": "service_name", "value": 5}
+            ],
+            "samples": [
+                {"rawProfile": BASE64_STD.encode("fn1 5")},
+                {"rawProfile": "!!"},
+                {"other": 1},
+                {"rawProfile": ""}
+            ]
+        },
+        {"samples": []},
+        {"labels": []}
+    ]});
+    for body in [push.to_string(), "{}".to_string()] {
+        let (status, _, answer) = send(
+            &app,
+            post("/pyroscope/push.v1.PusherService/Push")
+                .header("x-oneuptime-token", "srv-c")
+                .header("content-type", "application/json")
+                .body(Body::from(body))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&answer)?, json!({}));
+    }
+    let profiles = buffer.rows_for_table("ProfileItemV3");
+    assert_eq!(profiles.len(), profiles_before + 1);
+    assert_eq!(
+        profiles.last().map(|p| p["serviceName"].clone()),
+        Some(json!("svc-json"))
+    );
+
+    // Push over protobuf: a label other than service_name or app_name
+    // names nothing, and bytes that are not a PushRequest are refused.
+    let mut label = ProtoWriter::new();
+    label.write_string_field(1, "env");
+    label.write_string_field(2, "prod");
+    let mut sample = ProtoWriter::new();
+    sample.write_bytes_field(1, b"fn1 5");
+    let mut series = ProtoWriter::new();
+    series.write_bytes_field(1, &label.into_bytes());
+    series.write_bytes_field(2, &sample.into_bytes());
+    let mut request = ProtoWriter::new();
+    request.write_bytes_field(1, &series.into_bytes());
+    for (body, expected) in [
+        (request.into_bytes(), StatusCode::OK),
+        (vec![0xff], StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _, _) = send(
+            &app,
+            post("/pyroscope/push.v1.PusherService/Push")
+                .header("x-oneuptime-token", "srv-c")
+                .header("content-type", "application/proto")
+                .body(Body::from(body))?,
+        )
+        .await?;
+        assert_eq!(status, expected);
+    }
+    assert_eq!(
+        buffer
+            .rows_for_table("ProfileItemV3")
+            .last()
+            .map(|p| p["serviceName"].clone()),
+        Some(json!("unknown-service"))
+    );
+
+    // The queue size is 503 when the queue cannot be read.
+    state.job_enqueuer = Arc::new(DownQueue);
+    let app = secondary::router(state);
+    let (status, _, answer) = send(
+        &app,
+        Request::builder()
+            .uri("/metrics/queue-size")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?["message"],
+        ou_ingest::auth::JobEnqueueError::Unavailable("down".to_string()).to_string()
+    );
+    Ok(())
+}
