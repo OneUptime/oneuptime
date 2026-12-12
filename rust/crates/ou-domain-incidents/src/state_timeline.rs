@@ -531,6 +531,11 @@ pub struct AllocatedNumber {
 // ============================================================================
 
 /// Side effects requested alongside a state transition (permission-checked BEFORE locking).
+///
+/// Only an incident's root cause is written here. The notes are checked and not posted -
+/// Node posts them as the state changes (`StateChangeNote`, `StateChangePublicNote`) - and an
+/// alert's root cause, which Node writes too (`StateChangeRootCause`), is not written, as the
+/// alert record here has no field for it. Both are left to be ported.
 #[derive(Debug, Clone, Default)]
 pub struct StateTransitionSideEffects {
     /// Optional internal/private note markdown to attach.
