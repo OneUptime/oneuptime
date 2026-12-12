@@ -2071,6 +2071,16 @@ impl DocsEngine {
         None
     }
 
+    /// Whether DocsNav lists the page `"category/page"`, in any case, as Node's page
+    /// handler matches it: `link.url.toLocaleLowerCase() === "/docs/" + fullPath`.
+    fn nav_lists_page(&self, page_key: &str) -> bool {
+        let page_url = format!("/docs/{}", page_key.to_lowercase());
+        self.nav
+            .iter()
+            .flat_map(|g| g.links.iter())
+            .any(|l| l.url.to_lowercase() == page_url)
+    }
+
     fn all_nav_page_keys(&self) -> HashSet<String> {
         self.nav
             .iter()
@@ -2214,6 +2224,12 @@ impl DocsEngine {
             return Some(cached);
         }
 
+        // Node draws only a page DocsNav lists (Index.ts: a page with no
+        // currentCategory or currentNavLink is the docs' 404), though its
+        // Markdown is there: a draft, or a page taken out of the nav.
+        if !self.nav_lists_page(page_key) {
+            return None;
+        }
         let (raw_md, content_lang) = self.content.read_page(lang, page_key)?;
         let content_dir = docs_language_direction(content_lang);
         let dir = docs_language_direction(lang);
