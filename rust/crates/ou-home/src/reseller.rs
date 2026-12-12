@@ -2,10 +2,10 @@
 //! bucketing), same-origin & JSON checks, honeypot trap, and email dispatch
 //! (`packages/Home/Utils/ResellerInquiry.ts`, `FixedWindowRateLimiter.ts`, `API/ResellerInquiryAPI.ts`, `#13773`).
 
+use crate::templates::encode_uri_component;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -567,9 +567,9 @@ pub fn truncate_text(text: &str, limit: usize) -> String {
 /// Builds the email payload sent to `POST /api/notification/email/send`.
 pub fn build_reseller_inquiry_email_payload(inquiry: &ResellerInquiry, inbox: &str) -> Value {
     let at = inquiry.email.rfind('@').unwrap_or(0);
-    let local_enc = utf8_percent_encode(&inquiry.email[..at], NON_ALPHANUMERIC).to_string();
-    let dom_enc = utf8_percent_encode(&inquiry.email[at + 1..], NON_ALPHANUMERIC).to_string();
-    let subj_enc = utf8_percent_encode(REPLY_SUBJECT, NON_ALPHANUMERIC).to_string();
+    let local_enc = encode_uri_component(&inquiry.email[..at]);
+    let dom_enc = encode_uri_component(&inquiry.email[at + 1..]);
+    let subj_enc = encode_uri_component(REPLY_SUBJECT);
     let reply_url = format!("mailto:{local_enc}@{dom_enc}?subject={subj_enc}");
 
     json!({
@@ -911,6 +911,24 @@ mod tests {
         CAPTURED.set(Some(Vec::new()));
         let output = work.await;
         (output, CAPTURED.take().unwrap_or_default())
+    }
+
+    #[test]
+    fn the_reply_link_encodes_each_part_as_encode_uri_component_does() {
+        let inquiry = ResellerInquiry {
+            name: "Jane O'Neil".into(),
+            email: "jane.o'neil+test@acme.co.kr".into(),
+            company: "Acme Korea".into(),
+            website: "acme.kr".into(),
+            regions: "South Korea".into(),
+            message: "Hello".into(),
+        };
+        let mail = build_reseller_inquiry_email_payload(&inquiry, "sales@oneuptime.com");
+        // Utils/ResellerInquiry.ts getReplyMailtoUrl, as Node writes it for this address.
+        assert_eq!(
+            mail["vars"]["replyUrl"],
+            "mailto:jane.o'neil%2Btest@acme.co.kr?subject=Your%20reseller%20inquiry"
+        );
     }
 
     #[test]

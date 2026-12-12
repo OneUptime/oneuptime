@@ -4,10 +4,10 @@
 
 use crate::assets::{notify_indexnow_of_changed_posts, IndexNowSender};
 use crate::catalog::RecentBlogLink;
+use crate::templates::encode_uri_component;
 use chrono::{DateTime, NaiveDate};
 use flate2::read::GzDecoder;
 use parking_lot::RwLock;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use pulldown_cmark::{html as cmark_html, Options as CmarkOptions, Parser as CmarkParser};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,18 +75,9 @@ pub fn blog_tag_slug(tag: &str) -> String {
     slug
 }
 
-fn encode_uri_segment(s: &str) -> String {
-    utf8_percent_encode(s, NON_ALPHANUMERIC)
-        .to_string()
-        .replace("%2D", "-")
-        .replace("%5F", "_")
-        .replace("%2E", ".")
-        .replace("%7E", "~")
-}
-
 /// Canonical page path `/blog/tag/<slug>` for a pre-normalized tag slug.
 pub fn blog_tag_page_path(slug: &str) -> String {
-    format!("/blog/tag/{}", encode_uri_segment(slug))
+    format!("/blog/tag/{}", encode_uri_component(slug))
 }
 
 /// Canonical RSS feed path `/blog/tag/<slug>/rss.xml`.

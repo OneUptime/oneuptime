@@ -1317,12 +1317,7 @@ async fn handle_robots_txt(State(st): State<Arc<HomeState>>) -> Response {
 // ============================================================================
 
 async fn handle_blog_post_redirect(AxumPath(file): AxumPath<String>, uri: Uri) -> Response {
-    let encoded = percent_encoding::utf8_percent_encode(&file, percent_encoding::NON_ALPHANUMERIC)
-        .to_string()
-        .replace("%2D", "-")
-        .replace("%5F", "_")
-        .replace("%2E", ".")
-        .replace("%7E", "~");
+    let encoded = crate::templates::encode_uri_component(&file);
     redirect_preserving_query(
         &uri,
         &format!("/blog/post/{encoded}/view"),
@@ -1958,6 +1953,11 @@ mod tests {
                 "/blog/post/2026-10-01-otel-rust",
                 StatusCode::MOVED_PERMANENTLY,
                 "/blog/post/2026-10-01-otel-rust/view",
+            ),
+            (
+                "/blog/post/what's-new-(beta)!",
+                StatusCode::MOVED_PERMANENTLY,
+                "/blog/post/what's-new-(beta)!/view",
             ),
             (
                 "/blog/tag/ci/cd",

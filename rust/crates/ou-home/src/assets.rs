@@ -2,7 +2,7 @@
 //! content-versioned static assets, `.well-known/*` documents (Nostr NIP-05,
 //! Microsoft Entra publisher association), IndexNow batch notifier, and `robots.txt`.
 
-use crate::templates::TemplateEngine;
+use crate::templates::{encode_uri_component, TemplateEngine};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -783,16 +783,10 @@ pub fn get_post_page_urls(host: &str, posts: &[String]) -> Vec<String> {
     posts
         .iter()
         .map(|post| {
-            let encoded =
-                percent_encoding::utf8_percent_encode(post, percent_encoding::NON_ALPHANUMERIC);
-            // Keep unreserved URL characters (`-`, `_`, `.`, `~`) clean like JS encodeURIComponent.
-            let encoded_str = encoded
-                .to_string()
-                .replace("%2D", "-")
-                .replace("%5F", "_")
-                .replace("%2E", ".")
-                .replace("%7E", "~");
-            format!("https://{host}/blog/post/{encoded_str}/view")
+            format!(
+                "https://{host}/blog/post/{}/view",
+                encode_uri_component(post)
+            )
         })
         .collect()
 }
@@ -949,6 +943,18 @@ pub fn apply_public_cors_headers(headers: &mut HeaderMap, max_age_secs: u64) {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn post_page_urls_encode_post_names_as_encode_uri_component_does() {
+        // Utils/IndexNow.ts: `/blog/post/${encodeURIComponent(post)}/view`.
+        assert_eq!(
+            get_post_page_urls(
+                "oneuptime.com",
+                &["2026-01-03-what's-new-(beta)!".to_string()]
+            ),
+            ["https://oneuptime.com/blog/post/2026-01-03-what's-new-(beta)!/view"]
+        );
+    }
 
     #[test]
     fn icon_sprite_compiles_all_embedded_icons_and_strips_comments(

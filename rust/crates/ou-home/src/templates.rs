@@ -4,7 +4,7 @@
 use chrono::{Datelike, Utc};
 use minijinja::value::ValueKind;
 use minijinja::{AutoEscape, Environment, Error as JinjaError, ErrorKind, Output, State, Value};
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
 use regex_automata::util::syntax;
@@ -487,8 +487,7 @@ fn register_helpers(
     });
 
     env.add_function("encode_uri_component", |s: Value| -> String {
-        let raw = value_to_js_string(&s);
-        utf8_percent_encode(&raw, NON_ALPHANUMERIC).to_string()
+        encode_uri_component(&value_to_js_string(&s))
     });
 
     // --- Pure Home template helpers ---
@@ -756,6 +755,23 @@ fn push_substitution(out: &mut String, template: &str, text: &str, found: Span, 
         rest = &after[used..];
     }
     out.push_str(rest);
+}
+
+/// What JavaScript's `encodeURIComponent` writes as it is: letters, digits and `-_.!~*'()`.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+/// JavaScript's `encodeURIComponent`: every other character as `%XX` escapes of its UTF-8.
+pub fn encode_uri_component(text: &str) -> String {
+    utf8_percent_encode(text, URI_COMPONENT).to_string()
 }
 
 /// A value as JavaScript's `String(value)` writes it, with null and undefined as nothing
@@ -1055,6 +1071,24 @@ pub(crate) mod tests {
                 &serde_json::json!({})
             )?,
             "A|MT|C"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn encode_uri_component_leaves_what_javascript_leaves() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Node: encodeURIComponent("a b.c-d_e!f~g*h'i(j)k/l?m&n=o#é").
+        assert_eq!(
+            encode_uri_component("a b.c-d_e!f~g*h'i(j)k/l?m&n=o#é"),
+            "a%20b.c-d_e!f~g*h'i(j)k%2Fl%3Fm%26n%3Do%23%C3%A9"
+        );
+        assert_eq!(
+            render_source(
+                "{{ encode_uri_component('https://oneuptime.com/blog/post/2026-10-01-otel-rust/view') }}",
+                &serde_json::json!({})
+            )?,
+            "https%3A%2F%2Foneuptime.com%2Fblog%2Fpost%2F2026-10-01-otel-rust%2Fview"
         );
         Ok(())
     }
