@@ -486,7 +486,9 @@ async fn get_image_by_token(
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     };
 
-    if file.is_public || file.is_icon {
+    // Public only while marked public, as Node reads `isPublic: true` alone:
+    // an icon is made public when the record showing it is saved.
+    if file.is_public {
         return Ok(build_file_response(&file, false, true));
     }
 
@@ -528,8 +530,10 @@ async fn get_public_image_by_id(
     let Some(file) = state.store.get_file_by_id(&uuid.to_string()).await? else {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     };
-    // STRICTLY public files/icons only: private files are NEVER served by ID!
-    if !(file.is_public || file.is_icon) {
+    // Public files only, never a private one by its id (an id is no secret);
+    // public only while marked public, an icon included (Node's
+    // `FileViewerAccess.findPublicFile`).
+    if !file.is_public {
         return Err(DomainError::NotFound(FILE_NOT_FOUND_MESSAGE.to_string()));
     }
     Ok(build_file_response(&file, false, true))

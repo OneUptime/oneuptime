@@ -365,3 +365,29 @@ async fn a_files_name_is_sent_safely_and_whole() -> TestResult {
     }
     Ok(())
 }
+
+const FILE_NOT_FOUND: &str = "File not found";
+
+/// A file is public only while it is marked public: Node's image routes read
+/// `isPublic: true` alone (`FileViewerAccess.findPublicFile` and
+/// `findReadableFile`), and an icon is made public when the record that
+/// shows it is saved (`FileService.makeRecordFilesPublic`). Being an icon
+/// opens a file to nobody.
+#[tokio::test]
+async fn an_icon_that_is_not_public_is_served_by_neither_image_route() -> TestResult {
+    let fx = Fixture::new()?;
+    let mut icon = public_file(FILE, "probe.png", "image/png");
+    icon.is_public = false;
+    icon.is_icon = true;
+    fx.store.insert_file(icon);
+    for uri in [
+        format!("/api/file/image/{FILE}"),
+        format!("/api/file/image/access-token/token-{FILE}"),
+    ] {
+        fx.get(&uri)
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+    Ok(())
+}
