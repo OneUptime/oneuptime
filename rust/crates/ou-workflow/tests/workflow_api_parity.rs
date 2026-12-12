@@ -1732,3 +1732,183 @@ async fn incoming_email_is_delivered_as_node_delivers_it() -> TestResult {
     assert!(f.queue.queued_jobs().is_empty());
     Ok(())
 }
+
+fn queued_ids(queue: &InMemoryWorkflowQueue) -> Vec<String> {
+    let mut ids = Vec::new();
+    while let Some(job) = queue.pop_front() {
+        ids.push(job.request.workflow_id);
+    }
+    ids.sort();
+    ids
+}
+
+// Common/Server/Types/Workflow/Components/BaseModel/OnTriggerBaseModel.ts init,
+// initTrigger and isUpdateWatched, and Common/Types/Workflow/WatchedFields.ts.
+#[tokio::test]
+async fn record_events_start_workflows_as_node_does() -> TestResult {
+    let f = fixture();
+    let listening = [
+        ("a-none", None),
+        ("b-false", Some(serde_json::json!({ "title": false }))),
+        ("c-other", Some(serde_json::json!({ "description": true }))),
+        ("d-text", Some(Value::from(r#"{"title":true}"#))),
+        ("e-not-json", Some(Value::from("not json"))),
+        (
+            "f-relation",
+            Some(serde_json::json!({ "currentIncidentState": true })),
+        ),
+        (
+            "g-custom",
+            Some(serde_json::json!({ "customFields.Region": true })),
+        ),
+        (
+            "h-unnamed",
+            Some(serde_json::json!({ "customFields.": true })),
+        ),
+        (
+            "i-custom-other",
+            Some(serde_json::json!({ "customFields.Other": true })),
+        ),
+        ("j-number", Some(serde_json::json!(5))),
+    ];
+    for (id, listen_on) in &listening {
+        let mut wf = make_wf(id, "incident-on-update");
+        if let Some(listen_on) = listen_on {
+            wf.trigger_arguments
+                .insert("listen-on".to_string(), listen_on.clone());
+        }
+        f.store.upsert_workflow(wf);
+    }
+    let key = cluster_key()?;
+    let event = |uri: &str, body: Value| -> Result<Request<Body>, axum::http::Error> {
+        post(uri)
+            .header(CLUSTER_KEY_HEADER, key.as_str())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+    };
+    let update = "/workflow/model/proj-1/incident/on-update";
+    let ids = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    let heard = vec![
+        (
+            serde_json::json!({ "data": { "miscData": {
+                "updatedFields": { "title": 1, "currentIncidentStateId": 1, "customFields": 1 },
+                "updatedCustomFields": ["Region"]
+            } } }),
+            ids(&[
+                "a-none",
+                "b-false",
+                "d-text",
+                "f-relation",
+                "g-custom",
+                "j-number",
+            ]),
+        ),
+        // Heard only where watched, with no changes named: nothing hears it.
+        (
+            serde_json::json!({ "data": { "miscData": { "heardOnlyWhereWatched": true, "updatedFields": {} } } }),
+            ids(&[]),
+        ),
+        // No changes named at all: every workflow hears it, its listen-on unread.
+        (
+            serde_json::json!({ "data": {} }),
+            ids(&[
+                "a-none",
+                "b-false",
+                "c-other",
+                "d-text",
+                "e-not-json",
+                "f-relation",
+                "g-custom",
+                "h-unnamed",
+                "i-custom-other",
+                "j-number",
+            ]),
+        ),
+        // Custom fields changed, without saying which.
+        (
+            serde_json::json!({ "data": { "miscData": { "updatedFields": { "customFields": 1 }, "updatedCustomFields": "Region" } } }),
+            ids(&["a-none", "g-custom", "i-custom-other", "j-number"]),
+        ),
+    ];
+    for (body, expected) in heard {
+        let answer = send(&f.app, event(update, body.clone())?).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{body}");
+        assert_eq!(answer.json()?, serde_json::json!({ "status": "Triggered" }));
+        assert_eq!(queued_ids(&f.queue), expected, "{body}");
+    }
+
+    // Create-or-update: started with what happened, and not by an update made while
+    // creating; the data is handed on as it came.
+    f.store
+        .upsert_workflow(make_wf("k-either", "incident-on-create-or-update"));
+    f.store
+        .upsert_workflow(make_wf("l-create", "incident-on-create"));
+    let create = send(
+        &f.app,
+        event(
+            "/workflow/model/proj-1/incident/on-create",
+            serde_json::json!({ "data": [1] }),
+        )?,
+    )
+    .await?;
+    assert_eq!(create.json()?, serde_json::json!({ "status": "Triggered" }));
+    let mut jobs = f.queue.queued_jobs();
+    jobs.sort_by(|a, b| a.request.workflow_id.cmp(&b.request.workflow_id));
+    let data: Vec<Value> = jobs.iter().map(|job| job.request.data.clone()).collect();
+    assert_eq!(
+        data,
+        vec![
+            serde_json::json!({ "data": [1], "what-happened": "created" }),
+            serde_json::json!({ "data": [1] })
+        ]
+    );
+    let _ = queued_ids(&f.queue);
+    send(
+        &f.app,
+        event(update, serde_json::json!({ "isPartOfCreate": true }))?,
+    )
+    .await?;
+    assert!(!queued_ids(&f.queue).contains(&"k-either".to_string()));
+    send(
+        &f.app,
+        event(update, serde_json::json!({ "isPartOfCreate": "true" }))?,
+    )
+    .await?;
+    let either: Vec<Value> = f
+        .queue
+        .queued_jobs()
+        .into_iter()
+        .filter(|job| job.request.workflow_id == "k-either")
+        .map(|job| job.request.data)
+        .collect();
+    assert_eq!(
+        either,
+        vec![serde_json::json!({ "what-happened": "updated" })]
+    );
+    let _ = queued_ids(&f.queue);
+
+    // Node has a route only for a table's own triggers, and answers any other before
+    // the cluster key is asked for.
+    for uri in [
+        "/workflow/model/proj-1/email-log/on-update",
+        "/workflow/model/proj-1/incident/on-create-or-update",
+        "/workflow/model/proj-1/no-such-model/on-create",
+    ] {
+        let answer = send(&f.app, post(uri).body(Body::empty())?).await?;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(answer.message()?, format!("Page not found - {uri}"));
+    }
+    let no_key = send(
+        &f.app,
+        post("/workflow/model/proj-1/email-log/on-create").body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(no_key.status, StatusCode::BAD_REQUEST);
+    Ok(())
+}

@@ -717,7 +717,12 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
         )
         .await?;
     assert_eq!(pub_create.status(), StatusCode::OK);
-    assert_eq!(read_json(pub_create).await?["triggeredCount"], json!(2));
+    // Node answers Triggered before it starts the runs, so it says nothing of them.
+    assert_eq!(
+        read_json(pub_create).await?,
+        json!({ "status": "Triggered" })
+    );
+    assert_eq!(queue.queued_jobs().len(), 2);
     let j1 = queue.pop_front().ok_or("j1")?;
     let j2 = queue.pop_front().ok_or("j2")?;
     let cou_job = if j1.request.workflow_id == "wf-inc-cou" {
@@ -741,7 +746,11 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
                 ))?,
         )
         .await?;
-    assert_eq!(read_json(unwatched_upd).await?["triggeredCount"], json!(0));
+    assert_eq!(
+        read_json(unwatched_upd).await?["status"],
+        json!("Triggered")
+    );
+    assert!(queue.queued_jobs().is_empty());
 
     let watched_cf_upd = app
         .clone()
@@ -756,7 +765,11 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
                 ))?,
         )
         .await?;
-    assert_eq!(read_json(watched_cf_upd).await?["triggeredCount"], json!(1));
+    assert_eq!(
+        read_json(watched_cf_upd).await?["status"],
+        json!("Triggered")
+    );
+    assert_eq!(queue.queued_jobs().len(), 1);
     let cf_job = queue.pop_front().ok_or("cf_job")?;
     assert_eq!(cf_job.request.data["what-happened"], json!("updated"));
 

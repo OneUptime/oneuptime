@@ -16,7 +16,7 @@ use crate::redaction::WORKFLOW_LOG_REDACTED_VALUE;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, RawQuery, State},
+    extract::{DefaultBodyLimit, OriginalUri, Path, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -27,7 +27,7 @@ use hmac::{Hmac, Mac};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2117,52 +2117,77 @@ async fn deliver_email(
 // 7. POST /workflow/model/{projectId}/{modelId}/{type} [cluster-key]
 // ============================================================================
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ModelTriggerPayload {
-    #[serde(default)]
-    data: Map<String, Value>,
-    #[serde(default)]
-    is_part_of_create: bool,
+/// A record event as its route names it: `/workflow/model/<projectId>/<model>/<event>`.
+struct RecordEvent {
+    project_id: String,
+    model_id: String,
+    event: String,
 }
 
 async fn handle_model_trigger(
     State(state): State<Arc<WorkflowState>>,
-    Path((project_id, model_id, event_type)): Path<(String, String, String)>,
+    Path((project_id, model_id, event)): Path<(String, String, String)>,
+    OriginalUri(uri): OriginalUri,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
-    Json(payload): Json<ModelTriggerPayload>,
+    raw_body: Bytes,
 ) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers, raw_query.as_deref()) {
-        return resp;
-    }
-
-    if !matches!(event_type.as_str(), "on-create" | "on-update" | "on-delete") {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            &format!("Unsupported model event type '{event_type}'."),
-        );
-    }
-
-    let Some(table) = pg_tables()
-        .iter()
-        .find(|t| pascal_case_to_dashes(t.table_name) == model_id)
-    else {
-        return json_err(
-            StatusCode::NOT_FOUND,
-            &format!("Unknown model '{model_id}'."),
-        );
+    let record_event = RecordEvent {
+        project_id,
+        model_id,
+        event,
     };
+    let uri = uri.to_string();
+    let triggered = model_trigger(
+        &state,
+        &record_event,
+        &uri,
+        raw_query.as_deref(),
+        &headers,
+        &raw_body,
+    );
+    answer(triggered.await)
+}
 
-    // CRITICAL SECURITY INVARIANT (#8914): Refuse private incidents, alerts, episodes,
-    // and anything belonging to one BEFORE fanning out to project-admin workflows!
-    let record_is_private_flag = payload
-        .data
-        .get("isPrivate")
+/// `OnTriggerBaseModel.init` and `initTrigger`. Node has a route for each table and event
+/// whose `enableWorkflowOn` gives it the trigger, and none for anything else, which its
+/// default route answers before any cluster key is asked for. It answers `Triggered`
+/// before it starts the runs, so a run that could not be started is only logged.
+///
+/// Unlike Node, a private incident, alert or episode - or a record of one - is refused
+/// here with a 403 before any workflow is asked about (#8914): Node leaves that to the
+/// service that reports the event and to the trigger step itself.
+async fn model_trigger(
+    state: &WorkflowState,
+    record_event: &RecordEvent,
+    uri: &str,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let body = parse_request_body(headers, raw_body, false)?;
+    let event = record_event.event.as_str();
+    let table = match event {
+        "on-create" | "on-update" | "on-delete" => find_model_table(&record_event.model_id, event),
+        _ => None,
+    };
+    let Some(table) = table else {
+        return Err(json_err(
+            StatusCode::NOT_FOUND,
+            &format!("Page not found - {uri}"),
+        ));
+    };
+    verify_cluster_key(state, headers, raw_query)?;
+
+    let data = body.get("data");
+    let record_is_private_flag = data
+        .and_then(|data| data.get("isPrivate"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let record_id = payload.data.get("_id").and_then(Value::as_str);
-    let record_is_private_in_store = match record_id {
+    let record_is_private_in_store = match data
+        .and_then(|data| data.get("_id"))
+        .and_then(Value::as_str)
+    {
         Some(id) => {
             state
                 .model_store
@@ -2174,148 +2199,179 @@ async fn handle_model_trigger(
     if (record_is_private_flag && PRIVATE_RECORD_TABLES.contains(&table.table_name))
         || record_is_private_in_store
     {
-        return json_err(
+        return Err(json_err(
             StatusCode::FORBIDDEN,
             &workflow_private_record_refusal(table.singular_name),
-        );
+        ));
     }
 
-    // Fan out to both the specific trigger AND `{modelId}-on-create-or-update` on create/update.
-    let primary_trigger = format!("{model_id}-{event_type}");
-    let create_or_update_trigger = format!("{model_id}-on-create-or-update");
-    let mut trigger_ids = vec![primary_trigger];
-    let supports_cou = table.workflow_create
-        && table.workflow_update
-        && matches!(event_type.as_str(), "on-create" | "on-update");
-    if supports_cou {
-        trigger_ids.push(create_or_update_trigger.clone());
-    }
-
-    let workflows = match state
-        .store
-        .find_workflows_by_triggers(&project_id, &trigger_ids)
-        .await
-    {
-        Ok(w) => w,
-        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    let delivery = RecordDelivery {
+        create_or_update_trigger: (event != "on-delete"
+            && has_workflow_trigger(table, "on-create-or-update"))
+        .then(|| format!("{}-on-create-or-update", record_event.model_id)),
+        data,
+        is_part_of_create: body.get("isPartOfCreate") == Some(&Value::Bool(true)),
+        table,
     };
-
-    let mut triggered_count = 0usize;
-    for wf in workflows {
-        let is_cou =
-            supports_cou && wf.trigger_id.as_deref() == Some(create_or_update_trigger.as_str());
-        // Skip internal create-side updates for `on-create-or-update`.
-        if is_cou && event_type == "on-update" && payload.is_part_of_create {
-            continue;
-        }
-        // Filter `on-update` by watched `listen-on` columns & custom fields.
-        if event_type == "on-update" && !is_update_watched(&wf, &payload.data) {
-            continue;
-        }
-
-        let mut rv = Map::new();
-        rv.insert("data".to_string(), Value::Object(payload.data.clone()));
-        if is_cou {
-            rv.insert(
-                "what-happened".to_string(),
-                Value::String(if event_type == "on-create" {
-                    "created".to_string()
-                } else {
-                    "updated".to_string()
-                }),
-            );
-        }
-
-        if let Err(e) = state
-            .queue
-            .enqueue(QueuedWorkflowJob {
-                request: ExecuteWorkflowRequest {
-                    workflow_id: wf.id,
-                    workflow_log_id: None,
-                    data: Value::Object(rv),
-                    is_test_run: false,
-                    is_dry_run: false,
-                    call_chain: Vec::new(),
-                    run_only_component_id: None,
-                    pinned_step_outputs: BTreeMap::new(),
-                    resume_state: None,
-                    started_by_user_id: None,
-                    caller_run_as: None,
-                    timeout_ms: None,
-                },
-                delay_ms: 0,
-                idempotency_key: None,
-            })
-            .await
-        {
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
-        }
-        triggered_count += 1;
-    }
-
-    (
-        StatusCode::OK,
-        Json(json!({
-            "status": "Triggered",
-            "triggeredCount": triggered_count
-        })),
-    )
-        .into_response()
+    start_record_runs(state, record_event, &delivery).await;
+    Ok((StatusCode::OK, Json(json!({ "status": "Triggered" }))).into_response())
 }
 
-fn is_update_watched(wf: &WorkflowDefinition, request_data: &Map<String, Value>) -> bool {
-    let misc = request_data.get("miscData").and_then(Value::as_object);
-    let heard_unwatched = misc
-        .and_then(|m| m.get("heardOnlyWhereWatched"))
-        .and_then(Value::as_bool)
-        != Some(true);
+/// What a record event hands the workflows it starts.
+struct RecordDelivery<'a> {
+    /// The table's `on-create-or-update` trigger, when it has one and the event is a
+    /// create or an update.
+    create_or_update_trigger: Option<String>,
+    /// `req.body.data`, as it came.
+    data: Option<&'a Value>,
+    /// `req.body.isPartOfCreate === true`: an update made while creating the record.
+    is_part_of_create: bool,
+    table: &'static PgTableDescriptor,
+}
 
-    let Some(listen_on_val) = wf.trigger_arguments.get("listen-on") else {
+/// The rest of `initTrigger`: every enabled workflow of the project on the event's trigger
+/// (or the table's create-or-update one) is started with `{ data }` - and `what-happened`
+/// for create-or-update - except a create-or-update workflow on an update made while
+/// creating, and an update its `listen-on` does not watch. Each run is queued even when
+/// another fails, as `Promise.all` starts them all; failures are logged.
+async fn start_record_runs(
+    state: &WorkflowState,
+    record_event: &RecordEvent,
+    delivery: &RecordDelivery<'_>,
+) {
+    let event = record_event.event.as_str();
+    let mut trigger_ids = vec![format!("{}-{event}", record_event.model_id)];
+    trigger_ids.extend(delivery.create_or_update_trigger.clone());
+    let workflows = match state
+        .store
+        .find_workflows_by_triggers(&record_event.project_id, &trigger_ids)
+        .await
+    {
+        Ok(workflows) => workflows,
+        Err(error) => {
+            tracing::error!(project_id = %record_event.project_id, %error, "Could not find the workflows a record event starts");
+            return;
+        }
+    };
+    for wf in workflows {
+        let is_create_or_update = delivery.create_or_update_trigger.is_some()
+            && wf.trigger_id == delivery.create_or_update_trigger;
+        if is_create_or_update && event == "on-update" && delivery.is_part_of_create {
+            continue;
+        }
+        if event == "on-update" && !is_update_watched(&wf, delivery.data, delivery.table) {
+            continue;
+        }
+        let mut values = Map::new();
+        if let Some(data) = delivery.data {
+            values.insert("data".to_string(), data.clone());
+        }
+        if is_create_or_update {
+            let what_happened = if event == "on-create" {
+                "created"
+            } else {
+                "updated"
+            };
+            values.insert("what-happened".to_string(), Value::from(what_happened));
+        }
+        let workflow_id = wf.id.clone();
+        if let Err(refusal) = enqueue_run(state, run_request(wf.id, Value::Object(values))).await {
+            tracing::error!(%workflow_id, status = %refusal.status(), "Could not start a workflow on a record event");
+        }
+    }
+}
+
+/// `OnTriggerBaseModel.isUpdateWatched`: whether an update is one the workflow listens for.
+/// An update is heard unless the service reported it as heard only where watched
+/// (`heardOnlyWhereWatched`), when the trigger names no columns or the update names no
+/// changes; otherwise it is heard when a column the trigger watches changed.
+fn is_update_watched(
+    wf: &WorkflowDefinition,
+    data: Option<&Value>,
+    table: &PgTableDescriptor,
+) -> bool {
+    // `requestData?.miscData || {}`
+    let misc = data
+        .and_then(|data| data.get("miscData"))
+        .filter(|misc| crate::js::is_truthy(misc))
+        .cloned()
+        .unwrap_or(json!({}));
+    let heard_unwatched = misc.get("heardOnlyWhereWatched") != Some(&Value::Bool(true));
+    let listen_on = wf.trigger_arguments.get("listen-on");
+    let Some(listen_on) = listen_on.filter(|listen_on| crate::js::is_truthy(listen_on)) else {
         return heard_unwatched;
     };
-    let listen_on_map = match listen_on_val {
-        Value::Object(m) => m.clone(),
-        Value::String(s) => match serde_json::from_str::<Map<String, Value>>(s) {
-            Ok(m) => m,
+    if js_object_keys(listen_on).is_empty() || js_object_keys(&misc).is_empty() {
+        return heard_unwatched;
+    }
+    let listen_on = match listen_on {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(parsed) => parsed,
             Err(_) => return false,
         },
-        _ => return heard_unwatched,
+        other => other.clone(),
     };
-
-    let watched_keys: Vec<&str> = listen_on_map
-        .iter()
-        .filter(|(_, v)| v == &&Value::Bool(true) || v.as_str() == Some("true"))
-        .map(|(k, _)| k.as_str())
-        .collect();
-    if watched_keys.is_empty() {
+    let updated: Vec<String> = misc
+        .get("updatedFields")
+        .filter(|fields| crate::js::is_truthy(fields))
+        .map(js_object_keys)
+        .unwrap_or_default();
+    if updated.is_empty() {
         return heard_unwatched;
     }
+    watched_columns(&listen_on, table).iter().any(|column| {
+        updated.contains(column) || is_watched_custom_field_updated(column, &updated, &misc)
+    })
+}
 
-    let Some(updated_fields) = misc
-        .and_then(|m| m.get("updatedFields"))
-        .and_then(Value::as_object)
-    else {
-        return heard_unwatched;
-    };
-    if updated_fields.is_empty() {
-        return heard_unwatched;
-    }
-
-    for key in watched_keys {
-        if updated_fields.contains_key(key) {
-            return true;
-        }
-        // Custom fields watched as `customFields.<name>`
-        if let Some(cf_name) = key.strip_prefix("customFields.") {
-            if updated_fields.contains_key("customFields") {
-                let changed_cf = misc
-                    .and_then(|m| m.get("updatedCustomFields"))
-                    .and_then(Value::as_array);
-                if changed_cf.is_none_or(|arr| arr.iter().any(|v| v.as_str() == Some(cf_name))) {
-                    return true;
-                }
+/// `getWatchedColumns` (Common/Types/Workflow/WatchedFields.ts): every key `listen-on`
+/// names - whatever its value - and, for a relation, the column holding its id, each once.
+fn watched_columns(listen_on: &Value, table: &PgTableDescriptor) -> Vec<String> {
+    let mut watched: Vec<String> = Vec::new();
+    for key in js_object_keys(listen_on) {
+        let id_column = table
+            .relations()
+            .iter()
+            .find(|relation| {
+                relation.property_name == key && relation.relation_type == "many-to-one"
+            })
+            .and_then(|relation| relation.join_column);
+        for column in std::iter::once(key.as_str()).chain(id_column) {
+            if !watched.iter().any(|seen| seen == column) {
+                watched.push(column.to_string());
             }
         }
     }
-    false
+    watched
+}
+
+/// `isWatchedCustomFieldUpdated`: a watched `customFields.<name>` changed when the custom
+/// fields did and the update names it among `updatedCustomFields` - or names no such list.
+fn is_watched_custom_field_updated(column: &str, updated: &[String], misc: &Value) -> bool {
+    let Some(name) = column
+        .strip_prefix("customFields.")
+        .filter(|name| !name.is_empty())
+    else {
+        return false;
+    };
+    if !updated.iter().any(|field| field == "customFields") {
+        return false;
+    }
+    match misc.get("updatedCustomFields") {
+        Some(Value::Array(changed)) => changed.iter().any(|field| field.as_str() == Some(name)),
+        _ => true,
+    }
+}
+
+/// `Object.keys(value)`: an object's keys, the indices of a list or of a string's UTF-16
+/// units, and none for anything else.
+fn js_object_keys(value: &Value) -> Vec<String> {
+    match value {
+        Value::Object(map) => map.keys().cloned().collect(),
+        Value::Array(items) => (0..items.len()).map(|at| at.to_string()).collect(),
+        Value::String(text) => (0..crate::js::utf16_len(text))
+            .map(|at| at.to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
