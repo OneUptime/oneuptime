@@ -159,6 +159,21 @@ fn the_step_past_a_stray_value_takes_half_of_a_character_beyond_u_ffff() {
 }
 
 #[test]
+fn a_stray_value_whose_quote_runs_past_the_tag_ends_its_reading() {
+    // A vertical tab is white space where the tag's end is looked for, but not where its
+    // attributes are read: there the quote after the stray "=" opens a value no quote closes
+    // before the tag's end, and nothing is left to step past.
+    assert_eq!(
+        plain("<p>hi<a href=\"https://example.com/\" b=\u{b}\"x =\" >t</a> after</p>"),
+        "hit (https://example.com/) after"
+    );
+    assert_eq!(
+        plain("<p>hi<a b=\u{b}\"x =\" href=https://example.com/ >t</a> after</p>"),
+        "hit after"
+    );
+}
+
+#[test]
 fn a_greater_than_in_a_quoted_value_does_not_end_the_tag() {
     assert_eq!(plain(r#"<p title="a>b">x</p>"#), "x");
     assert_eq!(plain(r#"<p data-x = "1>2">x</p>"#), "x");
