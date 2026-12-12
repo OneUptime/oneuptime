@@ -662,7 +662,11 @@ async fn push_relay_send_answers_422_with_expos_refusal() -> TestResult {
 
 #[tokio::test]
 async fn push_relay_send_passes_on_a_refusal_naming_no_code_as_it_is() -> TestResult {
-    let expo = FakeProvider::start(StatusCode::UNPROCESSABLE_ENTITY, "push refused").await?;
+    let expo = FakeProvider::start(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        r#"{"message":"push refused","details":{}}"#,
+    )
+    .await?;
     let app = router(relay_state(&expo));
 
     let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
@@ -672,6 +676,21 @@ async fn push_relay_send_passes_on_a_refusal_naming_no_code_as_it_is() -> TestRe
         reply.json()?,
         json!({ "message": "push refused", "details": {} })
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn push_relay_send_answers_502_to_a_422_that_is_no_refusal() -> TestResult {
+    // Node reads a 422 as Expo's refusal only in the relay's shape
+    // (PushNotificationService.getRelayExpoRefusal): a 422 from anything else in the
+    // way says nothing about the push, so it is a failure like any other.
+    let expo = FakeProvider::start(StatusCode::UNPROCESSABLE_ENTITY, "push refused").await?;
+    let app = router(relay_state(&expo));
+
+    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert!(reply.error()?.starts_with("ExpoPush returned HTTP 422"));
     Ok(())
 }
 
