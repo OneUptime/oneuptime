@@ -2227,20 +2227,26 @@ struct Edit {
     insert: String,
 }
 
-/// Neutralizes externally authored / untrusted Markdown in strictly linear time:
-/// - Neutralizes Slack chat control sequences (`<!here>`, `<@U123>`, `<#C123>`).
+/// Neutralizes externally authored / untrusted Markdown, as Node's
+/// `neutralizeUntrustedMarkdown` (`UntrustedMarkdown.ts`) does: images and
+/// diagrams first ([`neutralize_markdown_images_and_diagrams`]), then Slack
+/// chat control sequences (`<!here>`, `<@U123>`, `<#C123>`).
+pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
+    neutralize_chat_control_sequences(&neutralize_markdown_images_and_diagrams(markdown))
+}
+
+/// Node's `neutralizeMarkdownImagesAndDiagrams` (`UntrustedMarkdown.ts`), as
+/// it reads text too long for its lexer:
 /// - Demotes `![alt](url)` and reference images to plain links (inserting a
 ///   visible URL label when alt text is empty; using [`WORD_JOINER`] inside
 ///   inline code spans / indented code lines; leaving trusted fenced code intact).
 /// - Demotes `mermaid` fences (including numeric character references like
 ///   `&#109;ermaid`) to `text` (or inserts [`WORD_JOINER`] before `mermaid`).
-pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
-    if markdown.is_empty() {
-        return String::new();
-    }
-
-    let normalized = replace_line_breaks(markdown, "\n");
-    let source = neutralize_chat_control_sequences(&normalized);
+///
+/// Text with neither comes back unchanged; otherwise its line endings come
+/// back as `\n`.
+fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
+    let source = replace_line_breaks(markdown, "\n");
     let lines = split_line_bounds(&source);
     let trusted_code = find_trusted_code(&source, &lines);
     let has_ref_def = has_possible_reference_definition(&source, &lines, &trusted_code);
@@ -2324,7 +2330,7 @@ pub fn neutralize_untrusted_markdown(markdown: &str) -> String {
     }
 
     if edits.is_empty() {
-        return source;
+        return markdown.to_owned();
     }
 
     edits.sort_by_key(|e| e.position);

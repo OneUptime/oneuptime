@@ -1,0 +1,46 @@
+//! `neutralize_untrusted_markdown`, checked against what Node's
+//! `neutralizeUntrustedMarkdown` (`Common/Utils/Markdown/UntrustedMarkdown.ts`)
+//! returns for the same text.
+//!
+//! Node reads a text of up to `LEXED_TEXT_MAX_LENGTH` (1000) characters with
+//! marked's lexer and a longer one without it (`findWithoutLexing`); the Rust
+//! port reads every text the second way. So each case here follows a
+//! paragraph that makes the text longer than that, and the expectation is
+//! what Node returns for the whole text, less that paragraph.
+
+use ou_markdown::{neutralize_untrusted_markdown, WORD_JOINER_STR as WJ};
+
+/// What Node returns for `markdown` read without its lexer.
+fn neutralized(markdown: &str) -> String {
+    let paragraph = format!("{}\n\n", "p".repeat(1100));
+    let out = neutralize_untrusted_markdown(&format!("{paragraph}{markdown}"));
+    match out.strip_prefix(&paragraph) {
+        Some(rest) => rest.to_owned(),
+        None => out,
+    }
+}
+
+#[test]
+fn a_text_with_nothing_to_neutralize_keeps_its_line_endings() {
+    // neutralizeMarkdownImagesAndDiagrams returns the original text when it
+    // finds no candidate; only its chat control sequences are broken.
+    assert_eq!(neutralized("a\r\nb"), "a\r\nb");
+    assert_eq!(neutralized("a\rb<!here>"), format!("a\rb<{WJ}!here>"));
+    assert_eq!(neutralize_untrusted_markdown("x\r\ny"), "x\r\ny");
+}
+
+#[test]
+fn an_image_is_read_before_chat_control_sequences_are_broken() {
+    // The label of an image without alt text is its address as written.
+    assert_eq!(neutralized("![](<@U1>)"), format!("\\![@U1](<{WJ}@U1>)"));
+}
+
+#[test]
+fn raw_html_that_starts_like_a_chat_sequence_still_ends_trusted_code() {
+    // "<!" starts an HTML block blank lines do not end, so the fence after it
+    // is not trusted and the image in it is neutralized.
+    assert_eq!(
+        neutralized("<!here>\n\n```\n![a](b)\n```"),
+        format!("<{WJ}!here>\n\n```\n\\![a](b)\n```")
+    );
+}
