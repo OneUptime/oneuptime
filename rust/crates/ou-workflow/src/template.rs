@@ -190,40 +190,61 @@ pub fn serialize_value_for_json_string(value: &str) -> String {
     out
 }
 
+/// `writeValueAsText`, and `writeValueAsTextOrNothing` with
+/// `empty_as_blank`: a value as plain text, as JavaScript writes it into a
+/// template (`${value}`), an object or a list as indented JSON, and null as
+/// nothing with `empty_as_blank`.
 fn write_value_as_text(value: &Value, empty_as_blank: bool) -> String {
     match value {
-        Value::Null => {
-            if empty_as_blank {
-                String::new()
-            } else {
-                "null".to_string()
-            }
-        }
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
-        Value::Array(_) | Value::Object(_) => {
-            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-        }
+        Value::Null if empty_as_blank => String::new(),
+        Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
+        other => js::value_to_string(other),
     }
 }
 
+/// `writeValueAsJSON`: a value where JSON expects a value. Text that is
+/// JSON in itself goes in as that JSON (`"5"` as 5); other text as a string.
+///
+/// `JSON.parse` also reads text `serde_json` does not: a number past the
+/// range of a double (Infinity), a lone surrogate escape, nesting deeper
+/// than 128. Such text goes in as a string here.
 fn write_value_as_bare_json(value: &Value) -> String {
     match value {
-        Value::Null => "null".to_string(),
-        Value::String(s) => {
-            // Text that is valid JSON in itself drops in raw (e.g., "5" -> 5, "{\"a\":1}" -> {"a":1}).
-            if serde_json::from_str::<Value>(s).is_ok() {
-                s.clone()
-            } else {
-                serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
-            }
-        }
-        Value::Array(_) | Value::Object(_) => {
-            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-        }
-        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+        Value::String(text) if serde_json::from_str::<Value>(text).is_ok() => text.clone(),
+        Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
+        other => js::json_stringify(other),
     }
+}
+
+/// `JSON.stringify(value, null, 2)`, numbers as JavaScript writes them.
+fn json_stringify_pretty(value: &Value) -> String {
+    let mut out = String::new();
+    write_pretty_json(value, 0, &mut out);
+    out
+}
+
+fn write_pretty_json(value: &Value, depth: usize, out: &mut String) {
+    let (open, close, entries): (char, char, Vec<(Option<&String>, &Value)>) = match value {
+        Value::Array(items) => ('[', ']', items.iter().map(|item| (None, item)).collect()),
+        Value::Object(map) => ('{', '}', map.iter().map(|(k, v)| (Some(k), v)).collect()),
+        other => return out.push_str(&js::json_stringify(other)),
+    };
+    out.push(open);
+    if !entries.is_empty() {
+        let indent = "  ".repeat(depth + 1);
+        for (index, (key, item)) in entries.into_iter().enumerate() {
+            out.push_str(if index == 0 { "\n" } else { ",\n" });
+            out.push_str(&indent);
+            if let Some(key) = key {
+                out.push_str(&js::json_stringify(&Value::String(key.clone())));
+                out.push_str(": ");
+            }
+            write_pretty_json(item, depth + 1, out);
+        }
+        out.push('\n');
+        out.push_str(&"  ".repeat(depth));
+    }
+    out.push(close);
 }
 
 #[derive(Debug, Clone)]
@@ -1214,6 +1235,41 @@ mod tests {
             .map(|(template, text)| (*template, (*text).to_string()))
             .collect();
         assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn values_are_written_as_javascript_writes_them() {
+        let data = json!({
+            "n": {
+                "num": 5.0, "big": 1e21, "small": 1e-7, "neg": -2.5, "int": 7,
+                "o": { "a": 5.0, "b": [1.5, 2.0, { "c": 3.0 }], "d": {}, "e": [] },
+            }
+        });
+        let data = data.as_object().cloned().unwrap_or_default();
+        let pretty = "{\n  \"a\": 5,\n  \"b\": [\n    1.5,\n    2,\n    {\n      \"c\": 3\n    }\n  ],\n  \"d\": {},\n  \"e\": []\n}";
+        let rendered = [
+            TemplateEngine::render_string(
+                &data,
+                "{{n.num}} {{n.big}} {{n.small}} {{n.neg}} {{n.int}}",
+                false,
+                None,
+            ),
+            TemplateEngine::render_string(&data, "x {{n.o}}", false, None),
+            TemplateEngine::render_string(
+                &data,
+                "{\"n\": {{n.num}}, \"s\": \"{{n.num}}\", \"o\": {{n.o}}}",
+                true,
+                None,
+            ),
+        ];
+        assert_eq!(
+            rendered,
+            [
+                "5 1e+21 1e-7 -2.5 7".to_string(),
+                format!("x {pretty}"),
+                format!("{{\"n\": 5, \"s\": \"5\", \"o\": {pretty}}}"),
+            ]
+        );
     }
 
     #[test]
