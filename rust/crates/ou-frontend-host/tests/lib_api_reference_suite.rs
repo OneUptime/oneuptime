@@ -17,6 +17,7 @@ use ou_frontend_host::api_reference::{
 };
 use ou_frontend_host::build_ingress_router;
 use ou_frontend_host::ingress::EdgeRateLimiter;
+use ou_frontend_host::ingress::{redact_referer, resolve_forwarded_proto};
 use ou_frontend_host::{FrontendHostServer, FrontendHostState, IngressConfig};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -865,5 +866,319 @@ async fn answers_do_not_say_x_forwarded_proto() -> TestResult {
             "{headers:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_state_says_what_it_serves() -> TestResult {
+    let state = FrontendHostState::new(config_of(&[
+        ("HOST", "oneuptime.test"),
+        ("BILLING_ENABLED", "true"),
+    ]))?;
+    assert_eq!(
+        format!("{state:?}"),
+        "FrontendHostState { primary_host: \"oneuptime.test\", billing_enabled: true }"
+    );
+    let server = FrontendHostServer::new(Arc::new(state));
+    assert_eq!(
+        server.state().config.public_origin(),
+        "http://oneuptime.test"
+    );
+    Ok(())
+}
+
+/// The ingress's own routes: liveness always, readiness once the certificates are in (or the
+/// start-up grace is over), and the two sitemaps the sitemap index lists at the site's root.
+#[tokio::test]
+async fn the_core_routes_answer_for_the_ingress_itself() -> TestResult {
+    let (state, app) = ingress(&[("HOST", "oneuptime.test")])?;
+    let live = answer(&app, get("/healthz/live", &[])?).await?;
+    assert_eq!(live.status(), StatusCode::OK);
+    assert_eq!(text_of(live).await?, "ok");
+    let syncing = answer(&app, get("/healthz/ready", &[])?).await?;
+    assert_eq!(syncing.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(text_of(syncing).await?, "syncing certificates");
+    state.sni_resolver.readiness().mark_synced();
+    let ready = answer(&app, get("/healthz/ready", &[])?).await?;
+    assert_eq!(ready.status(), StatusCode::OK);
+    assert_eq!(text_of(ready).await?, "ready");
+
+    for (uri, xml) in [
+        ("/sitemap-docs.xml", state.docs.generate_sitemap_xml()),
+        (
+            "/sitemap-reference.xml",
+            state.api_reference.generate_sitemap_xml(),
+        ),
+    ] {
+        let response = answer(&app, get(uri, &[])?).await?;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            header_of(&response, "content-type"),
+            Some("application/xml; charset=utf-8")
+        );
+        assert_eq!(
+            header_of(&response, "cache-control"),
+            Some("public, max-age=600")
+        );
+        assert_eq!(text_of(response).await?, xml, "{uri}");
+    }
+    Ok(())
+}
+
+/// A custom domain over HTTP on the billing build is sent to HTTPS, as nginx's
+/// `return 301 https://$host$request_uri`; a client past the edge rate limit is refused.
+/// Each answer carries the request's id.
+#[tokio::test]
+async fn the_fallback_redirects_and_limits_before_it_serves() -> TestResult {
+    let (_, cloud) = ingress(&[("HOST", "oneuptime.test"), ("BILLING_ENABLED", "true")])?;
+    let redirect = answer(
+        &cloud,
+        get_from(
+            "192.0.2.1:50000".parse()?,
+            "/incidents?page=2",
+            &[
+                ("host", "Status.Customer.TEST"),
+                ("x-request-id", "abcdef01-redirect"),
+            ],
+        )?,
+    )
+    .await?;
+    assert_eq!(redirect.status(), StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(
+        header_of(&redirect, "location"),
+        Some("https://status.customer.test/incidents?page=2")
+    );
+    assert_eq!(
+        header_of(&redirect, "x-request-id"),
+        Some("abcdef01-redirect")
+    );
+
+    let state = Arc::new(FrontendHostState {
+        rate_limiter: Arc::new(EdgeRateLimiter::new(0.1, 1.0)),
+        ..FrontendHostState::new(config_of(&[("NGINX_EDGE_RATE_LIMIT", "true")]))?
+    });
+    let app = build_ingress_router(state, false);
+    let client: SocketAddr = "192.0.2.1:50000".parse()?;
+    let request = || {
+        get_from(
+            client,
+            "/public-dashboard-api/overview",
+            &[("host", "localhost"), ("x-request-id", "abcdef01-limited")],
+        )
+    };
+    let first = answer(&app, request()?).await?;
+    assert_ne!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+    let refused = answer(&app, request()?).await?;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(header_of(&refused, "retry-after"), Some("1"));
+    assert_eq!(
+        header_of(&refused, "x-request-id"),
+        Some("abcdef01-limited")
+    );
+    assert_eq!(
+        text_of(refused).await?,
+        r#"{"error":"Too many requests. Please slow down and try again."}"#
+    );
+    Ok(())
+}
+
+/// An event's fields, by name, in the order it gives them.
+type Fields = Vec<(String, String)>;
+
+/// The events of the `ou_frontend_host::access` target.
+#[derive(Debug, Clone, Default)]
+struct AccessLog(Arc<parking_lot::Mutex<Vec<Fields>>>);
+
+struct FieldsOf<'a>(&'a mut Fields);
+
+impl tracing::field::Visit for FieldsOf<'_> {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push((field.name().to_string(), value.to_string()));
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0
+            .push((field.name().to_string(), format!("{value:?}")));
+    }
+}
+
+impl tracing::Subscriber for AccessLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "ou_frontend_host::access"
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = vec![("level".to_string(), event.metadata().level().to_string())];
+        event.record(&mut FieldsOf(&mut fields));
+        self.0.lock().push(fields);
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// Every request the fallback serves is logged with its id, the scheme the visitor used, the
+/// address it came from with any token redacted, and its path; a request whose address is a
+/// credential is not logged at all.
+#[tokio::test]
+async fn the_fallback_logs_what_it_serves() -> TestResult {
+    let log = AccessLog::default();
+    let _logging = tracing::subscriber::set_default(log.clone());
+    let (_, app) = ingress(&[])?;
+    let referer = "https://status.example.test/page?token=secret-1&x=2";
+    let served = answer(
+        &app,
+        get_from(
+            "127.0.0.1:50000".parse()?,
+            "/dashboard?tab=1",
+            &[
+                ("host", "localhost"),
+                ("x-request-id", "abcdef01-logged"),
+                ("x-forwarded-proto", "https"),
+                ("referer", referer),
+            ],
+        )?,
+    )
+    .await?;
+    assert_eq!(header_of(&served, "x-request-id"), Some("abcdef01-logged"));
+    let credential = answer(
+        &app,
+        get_from(
+            "127.0.0.1:50000".parse()?,
+            "/api/blocklist-feed/token-1",
+            &[("host", "localhost")],
+        )?,
+    )
+    .await?;
+    assert!(header_of(&credential, "x-request-id").is_some());
+    let unreferred = answer(
+        &app,
+        get_from(
+            "127.0.0.1:50000".parse()?,
+            "/accounts",
+            &[("host", "localhost")],
+        )?,
+    )
+    .await?;
+    let unreferred_id = header_of(&unreferred, "x-request-id")
+        .ok_or("no request id")?
+        .to_string();
+
+    let field = |name: &str, value: &str| (name.to_string(), value.to_string());
+    assert_eq!(
+        *log.0.lock(),
+        vec![
+            vec![
+                field("level", "DEBUG"),
+                field("message", "ingress request"),
+                field("request_id", "abcdef01-logged"),
+                field("proto", resolve_forwarded_proto(Some("https"), false)),
+                field("referer", &redact_referer(referer)),
+                field("path", "/dashboard"),
+            ],
+            vec![
+                field("level", "DEBUG"),
+                field("message", "ingress request"),
+                field("request_id", &unreferred_id),
+                field("proto", "http"),
+                field("referer", "-"),
+                field("path", "/accounts"),
+            ],
+        ]
+    );
+    assert_ne!(redact_referer(referer), referer);
+    Ok(())
+}
+
+/// A connection that is no TLS client gets no answer and leaves no handshake behind, and the
+/// listener goes on; so it does past a failed accept. The HTTP listener hands each request
+/// its address too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_listeners_go_on_past_what_they_cannot_take() -> TestResult {
+    let (state, _) = ingress(&[])?;
+    let host = FrontendHostServer::new(Arc::clone(&state));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (stop, stopped) = oneshot::channel();
+    let https = host.clone();
+    let serving = tokio::spawn(async move { https.serve_https_on(listener, stopped).await });
+    let mut plain = tokio::net::TcpStream::connect(address).await?;
+    plain
+        .write_all(b"GET /healthz/live HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await?;
+    let mut nothing = Vec::new();
+    let _ = plain.read_to_end(&mut nothing).await;
+    assert!(!String::from_utf8_lossy(&nothing).contains("HTTP/1.1"));
+    let request = "GET /healthz/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let live = https_exchange(address, [127, 0, 0, 1], request).await?;
+    assert!(live.starts_with("HTTP/1.1 200 OK\r\n"), "{live}");
+    let _ = stop.send(());
+    assert_eq!(serving.await??.len(), 1);
+    assert_eq!(
+        state
+            .metrics
+            .accepts
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+    assert_eq!(
+        state
+            .metrics
+            .active_connections
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+
+    // A socket accept() refuses (a datagram socket, which is readable once a datagram is in):
+    // each accept fails, and the listener goes on until it is told to stop.
+    let datagrams = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let datagram_address = datagrams.local_addr()?;
+    let refusing = std::net::TcpListener::from(std::os::fd::OwnedFd::from(datagrams));
+    refusing.set_nonblocking(true)?;
+    let refusing = TcpListener::from_std(refusing)?;
+    std::net::UdpSocket::bind("127.0.0.1:0")?.send_to(b"not a connection", datagram_address)?;
+    let (stop, stopped) = oneshot::channel();
+    let https = host.clone();
+    let serving = tokio::spawn(async move { https.serve_https_on(refusing, stopped).await });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let _ = stop.send(());
+    assert!(serving.await??.is_empty());
+    assert_eq!(
+        state
+            .metrics
+            .accepts
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (stop, stopped) = oneshot::channel();
+    let http = host.clone();
+    let serving = tokio::spawn(async move { http.serve_http_on(listener, stopped).await });
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client
+        .write_all(b"GET /nginx_status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await?;
+    let mut status = Vec::new();
+    client.read_to_end(&mut status).await?;
+    let status = String::from_utf8(status)?;
+    assert!(status.starts_with("HTTP/1.1 200 OK\r\n"), "{status}");
+    assert!(
+        status.ends_with("Reading: 0 Writing: 0 Waiting: 0 \n"),
+        "{status}"
+    );
+    let _ = stop.send(());
+    serving.await??;
     Ok(())
 }
