@@ -757,8 +757,8 @@ pub(super) fn truncate_utf16(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::dsym::fixtures::{
-        universal, MachO, SymbolSpec, APP_UUID, CPU_TYPE_ARM64, CPU_TYPE_X86_64, FRAMEWORK_UUID,
-        TEXT_BASE,
+        universal, MachO, SectionSpec, SymbolSpec, APP_UUID, CPU_TYPE_ARM64, CPU_TYPE_X86_64,
+        FRAMEWORK_UUID, PURE_INSTRUCTIONS, TEXT_BASE,
     };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -975,6 +975,27 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn the_code_ends_where_its_last_section_of_instructions_ends() -> TestResult {
+        let code = |address: u64, size: u64| SectionSpec {
+            address,
+            size,
+            flags: PURE_INSTRUCTIONS,
+        };
+        let mut app = MachO::app();
+        // One that ends sooner, and one whose end no double holds exactly: neither moves it.
+        app.segments[0].sections.push(code(TEXT_BASE + 0x10, 0x20));
+        app.segments[0]
+            .sections
+            .push(code(TEXT_BASE + 0x5000, u64::MAX - 7));
+        assert_eq!(read(&app.build())?[0].text_end_offset, 0x4100);
+        app.segments[0]
+            .sections
+            .push(code(TEXT_BASE + 0x6000, 0x80));
+        assert_eq!(read(&app.build())?[0].text_end_offset, 0x6080);
+        Ok(())
     }
 
     #[test]
