@@ -9,10 +9,10 @@ use crate::incidents_api::{
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, holds_any_permission, DomainClock,
-    DomainError, FeedItemRecord, FileRecord, IncidentsStore, NoteKind, NoteRecord,
-    PublicNoteApprovalPolicy, PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord,
-    PublicNoteApprovalStatus, PublicNoteApprovalStepRecord, WriteSource,
+    assert_authenticated_user, assert_credential_can_write, DomainClock, DomainError,
+    FeedItemRecord, FileRecord, IncidentsStore, NoteKind, NoteRecord, PublicNoteApprovalPolicy,
+    PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
+    PublicNoteApprovalStepRecord, WriteSource,
 };
 use crate::state_timeline::can_access_related_record;
 use chrono::{DateTime, Duration, Utc};
@@ -841,6 +841,12 @@ impl PublicNoteApprovalEngine {
         caller_team_ids: &[String],
     ) -> Result<Vec<PublicNoteApprovalNoteSummary>, DomainError> {
         let project_id = assert_authenticated_project_principal(props)?;
+        let access = public_note_access(note_kind)?;
+        if note_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The notes are read with the caller's props: only those they may read.
+        access.read.assert_held(props, &project_id, "read")?;
         let steps = self.steps_of(&project_id, note_kind).await?;
         // Node's `canApprove`: whether `decide` would take this caller's approval now.
         let decider = assert_authenticated_user(props, PUBLIC_NOTE_DECIDER_NOT_A_PERSON).ok();
@@ -848,10 +854,8 @@ impl PublicNoteApprovalEngine {
         let mut out = Vec::with_capacity(note_ids.len());
         for nid in note_ids {
             let Some(note) = self
-                .store
-                .get_note(note_kind, nid)
+                .readable_note(note_kind, nid, props, &project_id, caller_team_ids)
                 .await?
-                .filter(|n| n.project_id.eq_ignore_ascii_case(&project_id))
             else {
                 continue;
             };
@@ -881,33 +885,12 @@ impl PublicNoteApprovalEngine {
         props: &InteractionProps,
     ) -> Result<PublicNoteApprovalPolicy, DomainError> {
         let project_id = assert_authenticated_project_principal(props)?;
-        let read_perms: &[&str] = match note_kind {
-            NoteKind::IncidentPublicNote => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "ReadIncidentPublicNote",
-                "ReadProjectIncident",
-            ],
-            NoteKind::IncidentEpisodePublicNote => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "ReadIncidentEpisodePublicNote",
-                "ReadIncidentEpisode",
-            ],
-            NoteKind::ScheduledMaintenancePublicNote => &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "ProjectMember",
-                "ReadScheduledMaintenancePublicNote",
-                "ReadProjectScheduledMaintenance",
-            ],
-            NoteKind::IncidentInternalNote | NoteKind::AlertInternalNote => {
-                &["ProjectOwner", "ProjectAdmin"]
-            }
-        };
-        if !holds_any_permission(props, &project_id, read_perms) {
+        // Who approves is told to those who read the notes they approve
+        // (`CommonAPI.assertPermittedInProject` with the model's read permissions).
+        if !public_note_access(note_kind)?
+            .read
+            .is_held(props, &project_id)
+        {
             return Err(DomainError::NotAuthorized(
                 "Reading who approves public notes takes a role that can read them.".to_string(),
             ));

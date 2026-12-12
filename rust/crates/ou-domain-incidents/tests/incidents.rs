@@ -2682,3 +2682,113 @@ async fn sending_again_and_withdrawing_follow_where_the_note_stands() -> TestRes
     );
     Ok(())
 }
+
+/// The two reads take a reader of the notes: who approves (`approval/policy`,
+/// `CommonAPI.assertPermittedInProject` with the model's read permissions), and where each
+/// note stands (`approval/notes`, `describeNotes` reading the notes with the caller's props:
+/// none asked about is no read, and only notes they may read are told).
+#[tokio::test]
+async fn approval_reads_take_the_permission_to_read_the_notes() -> TestResult {
+    let w = World::new().await?;
+    let kind = NoteKind::IncidentPublicNote;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    w.store.upsert_note(note(NOTE_1, kind, INC_1)).await?;
+    w.store.upsert_note(note(NOTE_2, kind, INC_2)).await?;
+    let mut elsewhere = note(NOTE_3, kind, INC_1);
+    elsewhere.project_id = OTHER_PROJ.to_string();
+    w.store.upsert_note(elsewhere).await?;
+    let cannot_read = "Reading who approves public notes takes a role that can read them.";
+
+    let incident_viewer = w.sign_in(MEMBER, &["IncidentViewer"])?;
+    let incident_reader = w.sign_in(LIMITED, &["ReadProjectIncident"])?;
+    for base in ["/incident-public-note", "/incident-episode-public-note"] {
+        let (status, body) = w
+            .post(
+                &format!("{base}/approval/policy"),
+                &incident_viewer,
+                json!({}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({ "projectId": PROJ, "isEnabled": false, "steps": [] })
+        );
+        let answer = w
+            .post(
+                &format!("{base}/approval/policy"),
+                &incident_reader,
+                json!({}),
+            )
+            .await?;
+        assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, cannot_read);
+    }
+    let answer = w
+        .post(
+            "/scheduled-maintenance-public-note/approval/policy",
+            &incident_viewer,
+            json!({}),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, cannot_read);
+    let maintenance_viewer = w.sign_in(MEMBER, &["ScheduledMaintenanceViewer"])?;
+    let answer = w
+        .post(
+            "/scheduled-maintenance-public-note/approval/policy",
+            &maintenance_viewer,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(answer.0, StatusCode::OK);
+
+    let asked = json!({ "noteIds": [NOTE_1, NOTE_2, NOTE_3] });
+    let answer = w
+        .post(
+            "/incident-public-note/approval/notes",
+            &incident_reader,
+            asked.clone(),
+        )
+        .await?;
+    assert_refused(&answer, StatusCode::UNPROCESSABLE_ENTITY, &refusal("read", "incident public notes", "Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident Status Page Note"));
+    let answer = w
+        .post(
+            "/incident-public-note/approval/notes",
+            &incident_reader,
+            json!({ "noteIds": [] }),
+        )
+        .await?;
+    assert_eq!(answer, (StatusCode::OK, json!({ "notes": [] })));
+    let incident_viewer = w.sign_in(MEMBER, &["IncidentViewer"])?;
+    let (status, body) = w
+        .post(
+            "/incident-public-note/approval/notes",
+            &incident_viewer,
+            asked.clone(),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "notes": [{ "noteId": NOTE_1, "status": null, "currentStepOrder": null, "isPublished": true, "hasPendingEdit": false, "canCallerDecide": false }] })
+    );
+    let (_, body) = w
+        .post("/incident-public-note/approval/notes", &w.owner()?, asked)
+        .await?;
+    assert_eq!(ids_of_notes(&body), vec![NOTE_1, NOTE_2]);
+    Ok(())
+}
+
+fn ids_of_notes(body: &Value) -> Vec<String> {
+    body["notes"]
+        .as_array()
+        .map(|notes| {
+            notes
+                .iter()
+                .filter_map(|n| n["noteId"].as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
