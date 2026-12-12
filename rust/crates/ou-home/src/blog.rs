@@ -1172,8 +1172,11 @@ impl BlogStore {
     }
 }
 
+/// One entry per tag slug, named the way most of its posts write it; on a tie, the way the
+/// newest of them does (`posts` is newest first), as `BlogPost.buildTagIndex` does.
 fn build_tag_index(posts: &[BlogPostHeader]) -> HashMap<String, BlogTagSummary> {
-    let mut counts: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    // Each slug's spellings in the order they are first met, with how many posts use them.
+    let mut spellings: HashMap<String, Vec<(String, usize)>> = HashMap::new();
     for post in posts {
         for raw_tag in &post.tags {
             let trimmed = raw_tag.trim();
@@ -1181,28 +1184,27 @@ fn build_tag_index(posts: &[BlogPostHeader]) -> HashMap<String, BlogTagSummary> 
             if slug.is_empty() {
                 continue;
             }
-            *counts
-                .entry(slug)
-                .or_default()
-                .entry(trimmed.to_string())
-                .or_insert(0) += 1;
+            let counts = spellings.entry(slug).or_default();
+            match counts.iter_mut().find(|(spelling, _)| spelling == trimmed) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((trimmed.to_string(), 1)),
+            }
         }
     }
-    let mut index = HashMap::with_capacity(counts.len());
-    for (slug, name_counts) in counts {
-        let best_name = name_counts
-            .into_iter()
-            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
-            .map_or_else(|| slug.clone(), |(n, _)| n);
-        index.insert(
-            slug.clone(),
-            BlogTagSummary {
-                slug,
-                name: best_name,
-            },
-        );
-    }
-    index
+    spellings
+        .into_iter()
+        .map(|(slug, counts)| {
+            let mut name = String::new();
+            let mut name_count = 0;
+            for (spelling, count) in counts {
+                if count > name_count {
+                    name = spelling;
+                    name_count = count;
+                }
+            }
+            (slug.clone(), BlogTagSummary { slug, name })
+        })
+        .collect()
 }
 
 fn is_safe_segment(seg: &str) -> bool {
@@ -1933,5 +1935,34 @@ mod tests {
         assert!(git_diff_names(no_hist_dir.path(), "HEAD", "HEAD").is_empty());
         assert!(git_log_range(no_hist_dir.path(), "HEAD", "HEAD").is_none());
         Ok(())
+    }
+
+    fn header(name: &str, tags: &[&str]) -> BlogPostHeader {
+        BlogPostHeader {
+            title: name.into(),
+            description: String::new(),
+            file_name: name.into(),
+            tags: tags.iter().map(ToString::to_string).collect(),
+            post_date: "2026-10-01".into(),
+            formatted_post_date: "Oct 1, 2026".into(),
+            blog_url: format!("/blog/post/{name}/view"),
+            author_git_hub_username: String::new(),
+            contributors: vec![],
+        }
+    }
+
+    #[test]
+    fn tag_name_is_the_most_used_spelling_and_the_newest_on_a_tie() {
+        // Newest first, as `ensure_posts_loaded` lists them.
+        let posts = [
+            header("p1", &["kubernetes", "OTel"]),
+            header("p2", &["Kubernetes", "otel"]),
+            header("p3", &["otel"]),
+        ];
+        let index = build_tag_index(&posts);
+        let name_of = |slug: &str| index.get(slug).map(|t| t.name.clone());
+        assert_eq!(name_of("kubernetes").as_deref(), Some("kubernetes"));
+        assert_eq!(name_of("otel").as_deref(), Some("otel"));
+        assert_eq!(index.len(), 2);
     }
 }
