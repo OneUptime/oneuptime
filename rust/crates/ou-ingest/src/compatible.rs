@@ -287,7 +287,7 @@ async fn prometheus_remote_write(
         decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, true)?
     };
 
-    let rows =
+    let write =
         decode_prometheus_write_request(&policy.project_id, &proto_bytes).map_err(|msg| {
             (
                 StatusCode::BAD_REQUEST,
@@ -297,7 +297,8 @@ async fn prometheus_remote_write(
                 .into_response()
         })?;
 
-    if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &rows).await {
+    if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &write.rows).await
+    {
         let mut resp = (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -309,30 +310,113 @@ async fn prometheus_remote_write(
         return Ok(resp);
     }
 
+    // A partial write: the rest is stored, and the 400's text, which
+    // senders log, says what was refused; they do not send it again.
+    if let Some(refused) = write.refusal_text() {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            refused,
+        )
+            .into_response());
+    }
+
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// Decodes `prometheus.WriteRequest` (`timeseries = 1`, `metadata = 3`) into `MetricItemV3` rows.
+/// Why Node's remote write refuses samples (`PrometheusRefusalReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrometheusRefusal {
+    MissingName,
+    InvalidLabels,
+    InvalidTimestamp,
+}
+
+impl PrometheusRefusal {
+    /// How the partial write's answer says it, after "Refused 2 samples".
+    fn words(self) -> &'static str {
+        match self {
+            Self::MissingName => "of series with no metric name (__name__)",
+            Self::InvalidLabels => {
+                "of series with a label that has no name, or a label reference outside the symbols"
+            }
+            Self::InvalidTimestamp => "with a negative timestamp",
+        }
+    }
+}
+
+/// A remote write request as `MetricItemV3` rows, and what of it is refused.
+#[derive(Debug, Default)]
+pub struct PrometheusWrite {
+    /// The rows of the samples kept.
+    pub rows: Vec<Value>,
+    /// Samples accepted, staleness markers (NaN) among them, stored or not.
+    samples_written: usize,
+    /// Samples refused, by reason, in the order each reason was first met.
+    refused: Vec<(PrometheusRefusal, usize)>,
+}
+
+impl PrometheusWrite {
+    fn refuse(&mut self, reason: PrometheusRefusal, samples: usize) {
+        if samples == 0 {
+            return;
+        }
+        match self.refused.iter_mut().find(|(seen, _)| *seen == reason) {
+            Some((_, count)) => *count += samples,
+            None => self.refused.push((reason, samples)),
+        }
+    }
+
+    /// The text of the partial write's 400, as Node's `describeRefusals`
+    /// writes it, or `None` when nothing was refused. Native histograms
+    /// are not read here, so none is ever written.
+    pub fn refusal_text(&self) -> Option<String> {
+        if self.refused.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = self
+            .refused
+            .iter()
+            .map(|(reason, count)| {
+                let noun = if *count == 1 { "sample" } else { "samples" };
+                format!("{count} {noun} {}", reason.words())
+            })
+            .collect();
+        Some(format!(
+            "Refused {}. The rest of the request ({} samples and 0 native histograms) was accepted.",
+            parts.join("; "),
+            self.samples_written
+        ))
+    }
+}
+
+/// Decodes `prometheus.WriteRequest` (`timeseries = 1`, `metadata = 3`) into
+/// `MetricItemV3` rows, refusing what Node refuses: a series with a label
+/// that has no name (but a value), a series with no `__name__`, and a sample
+/// with a negative timestamp. A NaN sample (a staleness marker) is accepted
+/// and not stored, and a label with no value is no attribute, as in Node.
 pub fn decode_prometheus_write_request(
     project_id: &str,
     proto_bytes: &[u8],
-) -> Result<Vec<Value>, String> {
+) -> Result<PrometheusWrite, String> {
     decode_prometheus_write_request_wire(project_id, proto_bytes).map_err(|e| e.to_string())
 }
 
 fn decode_prometheus_write_request_wire(
     project_id: &str,
     proto_bytes: &[u8],
-) -> Result<Vec<Value>, WireCodecError> {
+) -> Result<PrometheusWrite, WireCodecError> {
     let mut reader = ProtoReader::new(proto_bytes);
-    let mut rows = Vec::new();
+    let mut write = PrometheusWrite::default();
 
     while reader.has_remaining() {
         let (field, wt) = reader.read_tag()?;
         if field == 1 && wt == 2 {
             let mut ts_reader = reader.read_submessage()?;
-            let mut metric_name = String::new();
+            // The first `__name__` label names the series, as in Node.
+            let mut metric_name: Option<String> = None;
             let mut labels = Map::new();
+            let mut unnamed_label = false;
             let mut samples: Vec<(f64, i64)> = Vec::new();
 
             while ts_reader.has_remaining() {
@@ -351,8 +435,10 @@ fn decode_prometheus_write_request_wire(
                             }
                         }
                         if k == "__name__" {
-                            metric_name = v;
-                        } else if !k.is_empty() {
+                            metric_name.get_or_insert(v);
+                        } else if k.is_empty() {
+                            unnamed_label |= !v.is_empty();
+                        } else if !v.is_empty() {
                             labels.insert(k, json!(v));
                         }
                     }
@@ -368,22 +454,34 @@ fn decode_prometheus_write_request_wire(
                                 _ => samp.skip_field(swt)?,
                             }
                         }
-                        if val.is_finite() {
-                            samples.push((val, ts_ms));
-                        }
+                        samples.push((val, ts_ms));
                     }
                     _ => ts_reader.skip_field(twt)?,
                 }
             }
 
-            if metric_name.is_empty() {
-                metric_name = "prometheus_metric".to_string();
+            if unnamed_label {
+                write.refuse(PrometheusRefusal::InvalidLabels, samples.len());
+                continue;
             }
+            let Some(metric_name) = metric_name.filter(|name| !name.is_empty()) else {
+                write.refuse(PrometheusRefusal::MissingName, samples.len());
+                continue;
+            };
+            let mut invalid = 0;
             for (val, ts_ms) in samples {
+                if ts_ms < 0 {
+                    invalid += 1;
+                    continue;
+                }
+                write.samples_written += 1;
+                if !val.is_finite() {
+                    continue;
+                }
                 let time = DateTime::from_timestamp_millis(ts_ms)
                     .unwrap_or_else(Utc::now)
                     .to_rfc3339();
-                rows.push(json!({
+                write.rows.push(json!({
                     "projectId": project_id,
                     "time": time,
                     "name": metric_name,
@@ -392,12 +490,13 @@ fn decode_prometheus_write_request_wire(
                     "source": "prometheus",
                 }));
             }
+            write.refuse(PrometheusRefusal::InvalidTimestamp, invalid);
         } else {
             reader.skip_field(wt)?;
         }
     }
 
-    Ok(rows)
+    Ok(write)
 }
 
 // ============================================================================

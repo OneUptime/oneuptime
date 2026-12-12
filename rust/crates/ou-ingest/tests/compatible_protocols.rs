@@ -592,7 +592,11 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
     ));
     let app = compatible::router(state.clone());
 
-    // 1. Prometheus: unknown fields skipped & missing __name__ defaults to "prometheus_metric"
+    // 1. Prometheus: unknown fields are skipped (a series with no __name__
+    //    is refused: remote_write_refuses_what_node_refuses_and_keeps_the_rest)
+    let mut name = ProtoWriter::new();
+    name.write_string_field(1, "__name__");
+    name.write_string_field(2, "edge_metric");
     let mut lbl = ProtoWriter::new();
     lbl.write_string_field(1, "env");
     lbl.write_string_field(2, "staging");
@@ -602,6 +606,7 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
     samp.write_varint_field(2, 1_700_000_000_000);
     samp.write_varint_field(9, 1);
     let mut ts = ProtoWriter::new();
+    ts.write_bytes_field(1, &name.into_bytes());
     ts.write_bytes_field(1, &lbl.into_bytes());
     ts.write_bytes_field(2, &samp.into_bytes());
     ts.write_varint_field(9, 1);
@@ -621,10 +626,7 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
         .0,
         StatusCode::NO_CONTENT
     );
-    assert_eq!(
-        buf.rows_for_table("MetricItemV3")[0]["name"],
-        "prometheus_metric"
-    );
+    assert_eq!(buf.rows_for_table("MetricItemV3")[0]["name"], "edge_metric");
 
     // 2. Loki: missing streams array -> 400, severity label, proto unknown fields
     assert_eq!(
@@ -1231,5 +1233,98 @@ async fn compatible_endpoints_read_the_ingestion_key_where_node_does() -> TestRe
         .await?;
         assert_eq!(status, StatusCode::OK, "{authorization}");
     }
+    Ok(())
+}
+
+/// A remote write 1.0 `TimeSeries` with these labels and (value, ms) samples.
+fn prom_series(labels: &[(&str, &str)], samples: &[(f64, i64)]) -> Vec<u8> {
+    let mut ts = ProtoWriter::new();
+    for (name, value) in labels {
+        let mut label = ProtoWriter::new();
+        label.write_string_field(1, name);
+        label.write_string_field(2, value);
+        ts.write_bytes_field(1, &label.into_bytes());
+    }
+    for (value, ms) in samples {
+        let mut sample = ProtoWriter::new();
+        sample.write_f64_field(1, *value);
+        sample.write_varint_field(2, *ms as u64);
+        ts.write_bytes_field(2, &sample.into_bytes());
+    }
+    ts.into_bytes()
+}
+
+fn prom_request(series: &[Vec<u8>]) -> Vec<u8> {
+    let mut wr = ProtoWriter::new();
+    for ts in series {
+        wr.write_bytes_field(1, ts);
+    }
+    wr.into_bytes()
+}
+
+#[tokio::test]
+async fn remote_write_refuses_what_node_refuses_and_keeps_the_rest() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "prom-key"));
+    let app = compatible::router(state);
+    let t = 1_700_000_000_000;
+    let body = prom_request(&[
+        // Kept: a value, and a NaN staleness marker (accepted, not stored);
+        // the negative timestamp is refused; a label with no value is no
+        // attribute.
+        prom_series(
+            &[("__name__", "up"), ("job", "api"), ("empty", "")],
+            &[(1.0, t), (f64::NAN, t + 1000), (2.0, -1)],
+        ),
+        // A label with a value and no name: the whole series is refused.
+        prom_series(&[("", "x"), ("__name__", "b")], &[(1.0, t), (2.0, t)]),
+        // The first __name__ names the series: here, nothing.
+        prom_series(
+            &[("", ""), ("__name__", ""), ("__name__", "c")],
+            &[(1.0, t)],
+        ),
+        prom_series(&[("job", "api")], &[(1.0, t), (2.0, t), (3.0, t)]),
+        prom_series(&[("__name__", "e"), ("", "")], &[(5.0, -7)]),
+    ]);
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", "Bearer prom-key")
+        .body(Body::from(body))?;
+    let (status, headers, text) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(
+        String::from_utf8(text)?,
+        "Refused 2 samples with a negative timestamp; 2 samples of series with a label \
+         that has no name, or a label reference outside the symbols; 4 samples of series \
+         with no metric name (__name__). The rest of the request (2 samples and 0 native \
+         histograms) was accepted."
+    );
+    let rows = buffer.rows_for_table("MetricItemV3");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "up");
+    assert_eq!(rows[0]["value"], 1.0);
+    assert_eq!(rows[0]["attributes"], json!({"job": "api"}));
+
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/prometheus/api/v1/write")
+        .header("authorization", "Bearer prom-key")
+        .body(Body::from(prom_request(&[prom_series(
+            &[("__name__", "late")],
+            &[(1.0, -1000)],
+        )])))?;
+    let (status, _, text) = send(&app, req).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(text)?,
+        "Refused 1 sample with a negative timestamp. The rest of the request (0 samples \
+         and 0 native histograms) was accepted."
+    );
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 1);
     Ok(())
 }
