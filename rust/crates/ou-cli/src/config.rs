@@ -5,6 +5,7 @@ use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Saved CLI connection context.
@@ -100,21 +101,26 @@ impl ConfigManager {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config directory: {e}"))?;
         }
-        let mut serialized = serde_json::to_string_pretty(config)
-            .map_err(|e| format!("Failed to serialize CLI config: {e}"))?;
-        serialized.push('\n');
-        fs::write(&self.config_path, serialized)
-            .map_err(|e| format!("Failed to write CLI config: {e}"))?;
+        self.write_owner_only(config)
+            .map_err(|e| format!("Failed to write CLI config: {e}"))
+    }
 
+    /// Writes `config` as pretty JSON into a file only its owner can read: a new file is
+    /// created `0600` and an existing one is narrowed to `0600` before the API keys go in
+    /// (as `packages/CLI` writes it with `mode: 0o600`), so they are never readable by others.
+    fn write_owner_only(&self, config: &CliConfig) -> std::io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&self.config_path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let perms = fs::Permissions::from_mode(0o600);
-            fs::set_permissions(&self.config_path, perms)
-                .map_err(|e| format!("Failed to set 0600 permissions on config: {e}"))?;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-
-        Ok(())
+        serde_json::to_writer_pretty(&mut file, config)?;
+        file.write_all(b"\n")
     }
 
     /// Adds or replaces a named context. Sets `current_context` only if it was empty.
@@ -324,6 +330,131 @@ fn non_empty_opt(raw: Option<&str>) -> Option<String> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn context(name: &str) -> CliContext {
+        CliContext {
+            name: name.into(),
+            api_url: format!("https://{name}.example"),
+            api_key: format!("{name}-key-1234567890"),
+        }
+    }
+
+    #[test]
+    fn from_env_falls_back_to_userprofile_without_home() {
+        let env = EnvSource::from_pairs([("USERPROFILE", "/users/alice")]);
+        assert_eq!(
+            ConfigManager::from_env(&env).path(),
+            Path::new("/users/alice/.oneuptime/config.json")
+        );
+    }
+
+    #[test]
+    fn from_env_falls_back_to_the_working_directory() {
+        assert_eq!(
+            ConfigManager::from_env(&EnvSource::new()).path(),
+            Path::new("./.oneuptime/config.json")
+        );
+    }
+
+    #[test]
+    fn save_reports_a_config_directory_that_cannot_be_created() -> TestResult {
+        let dir = tempdir()?;
+        let blocker = dir.path().join("not-a-dir");
+        fs::write(&blocker, "a file where the config folder should be")?;
+        let err = ConfigManager::new(blocker.join("config.json"))
+            .save(&CliConfig::default())
+            .err()
+            .ok_or("a file cannot hold a config folder")?;
+        assert!(
+            err.starts_with("Failed to create config directory: "),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn save_reports_a_config_file_that_cannot_be_written() -> TestResult {
+        let dir = tempdir()?;
+        let err = ConfigManager::new(dir.path().to_path_buf())
+            .save(&CliConfig::default())
+            .err()
+            .ok_or("a folder cannot be written as a file")?;
+        assert!(err.starts_with("Failed to write CLI config: "), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn save_to_a_path_without_parent_fails_cleanly() -> TestResult {
+        let err = ConfigManager::new(PathBuf::new())
+            .save(&CliConfig::default())
+            .err()
+            .ok_or("an empty path cannot be written")?;
+        assert!(err.starts_with("Failed to write CLI config: "), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn save_writes_pretty_json_with_a_trailing_newline() -> TestResult {
+        let dir = tempdir()?;
+        let mgr = ConfigManager::from_home(dir.path());
+        let config = mgr.add_context(context("prod"))?;
+        assert_eq!(
+            fs::read_to_string(mgr.path())?,
+            format!("{}\n", serde_json::to_string_pretty(&config)?)
+        );
+        assert_eq!(mgr.load(), config);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_narrows_an_existing_world_readable_config_to_owner_only() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir()?;
+        let mgr = ConfigManager::from_home(dir.path());
+        fs::create_dir_all(mgr.path().parent().ok_or("no parent")?)?;
+        fs::write(mgr.path(), "{}")?;
+        fs::set_permissions(mgr.path(), fs::Permissions::from_mode(0o644))?;
+        mgr.add_context(context("prod"))?;
+        assert_eq!(
+            fs::metadata(mgr.path())?.permissions().mode() & 0o777,
+            0o600
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn removing_an_inactive_context_keeps_the_current_one() -> TestResult {
+        let dir = tempdir()?;
+        let mgr = ConfigManager::from_home(dir.path());
+        mgr.add_context(context("default"))?;
+        mgr.add_context(context("staging"))?;
+        let cfg = mgr.remove_context("staging")?;
+        assert_eq!(cfg.current_context, "default");
+        assert_eq!(cfg.contexts.keys().collect::<Vec<_>>(), vec!["default"]);
+        Ok(())
+    }
+
+    #[test]
+    fn instance_url_for_an_unknown_context_is_an_error() -> TestResult {
+        let dir = tempdir()?;
+        let mgr = ConfigManager::from_home(dir.path());
+        mgr.add_context(context("default"))?;
+        let err = mgr
+            .resolve_instance_url(
+                &CredentialFlags {
+                    context: Some("nope".into()),
+                    ..Default::default()
+                },
+                &EnvSource::new(),
+            )
+            .err()
+            .ok_or("unknown context must fail")?;
+        assert_eq!(err, "Context \"nope\" does not exist.");
+        Ok(())
+    }
 
     #[test]
     fn config_crud_permissions_and_corrupt_fallback() -> Result<(), Box<dyn std::error::Error>> {
