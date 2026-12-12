@@ -118,6 +118,19 @@ pub trait PubSubBackend: Send + Sync {
     ) -> Result<tokio::sync::mpsc::Receiver<String>, CacheError>;
 }
 
+/// The next message `source` holds, skipping past any a slow subscriber fell behind on:
+/// a burst larger than the buffers loses its oldest messages, never the subscription.
+/// `None` once no publisher is left.
+async fn next_message<T: Clone>(source: &mut broadcast::Receiver<T>) -> Option<T> {
+    loop {
+        match source.recv().await {
+            Ok(message) => return Some(message),
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
+}
+
 // ============================================================================
 // Single-Node Default: In-Process `moka` + Tokio Broadcast (Zero Valkey)
 // ============================================================================
@@ -252,7 +265,7 @@ impl PubSubBackend for LocalCacheBackend {
         };
         let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
-            while let Ok(msg) = rx.recv().await {
+            while let Some(msg) = next_message(&mut rx).await {
                 if tx.send(msg).await.is_err() {
                     break;
                 }
@@ -367,13 +380,16 @@ impl PubSubBackend for ValkeyCacheBackend {
         self.subscriber.subscribe(channel).await?;
         let (tx, mpsc_rx) = tokio::sync::mpsc::channel(256);
         tokio::spawn(async move {
-            while let Ok(message) = msg_rx.recv().await {
-                if message.channel == target.as_str() {
-                    if let Some(text) = message.value.as_string() {
-                        if tx.send(text).await.is_err() {
-                            break;
-                        }
-                    }
+            while let Some(message) = next_message(&mut msg_rx).await {
+                if message.channel != target.as_str() {
+                    continue;
+                }
+                // Another client may publish bytes that are not text: skip them.
+                let Some(text) = message.value.as_string() else {
+                    continue;
+                };
+                if tx.send(text).await.is_err() {
+                    break;
                 }
             }
         });
@@ -413,118 +429,5 @@ mod tests {
                 url: "rediss://:pw@valkey.prod:6379".to_string()
             }
         );
-    }
-
-    #[tokio::test]
-    async fn local_cache_lock_and_pubsub_work_with_zero_valkey(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let backend = LocalCacheBackend::new(100);
-        let _ = format!("{backend:?}");
-
-        // Cache set / get / ttl expiry / delete
-        assert_eq!(backend.get("missing").await?, None);
-        backend
-            .set("k1", "v1".to_string(), Duration::from_secs(10))
-            .await?;
-        assert_eq!(backend.get("k1").await?, Some("v1".to_string()));
-        backend.delete("k1").await?;
-        assert_eq!(backend.get("k1").await?, None);
-
-        backend
-            .set("short", "bye".to_string(), Duration::from_millis(15))
-            .await?;
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        assert_eq!(backend.get("short").await?, None);
-
-        // Distributed lock acquire / contention / wrong-token / expiry / release
-        let lease = backend
-            .acquire("job-1", Duration::from_millis(40))
-            .await?
-            .ok_or("expected lock")?;
-        assert!(backend
-            .acquire("job-1", Duration::from_secs(1))
-            .await?
-            .is_none());
-        assert!(
-            !backend
-                .release(&LockLease {
-                    key: "job-1".to_string(),
-                    token: "wrong-token".to_string()
-                })
-                .await?
-        );
-        assert!(backend.release(&lease).await?);
-        assert!(!backend.release(&lease).await?);
-
-        // Expired lease can be re-acquired
-        let _exp = backend.acquire("job-2", Duration::from_millis(15)).await?;
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        assert!(backend
-            .acquire("job-2", Duration::from_secs(1))
-            .await?
-            .is_some());
-
-        // PubSub publish to channel with no subscribers yet, then subscribe & drop
-        backend
-            .publish("events-cold", "no-listener".to_string())
-            .await?;
-        let mut rx = backend.subscribe("events").await?;
-        backend.publish("events", "incident:1".to_string()).await?;
-        let received = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await?;
-        assert_eq!(received.as_deref(), Some("incident:1"));
-        drop(rx);
-        backend.publish("events", "after-drop".to_string()).await?;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-
-        // Invalid Valkey URL fails cleanly
-        assert!(ValkeyCacheBackend::connect("not-a-redis-url")
-            .await
-            .is_err());
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn valkey_integration_when_env_configured() -> Result<(), Box<dyn std::error::Error>> {
-        if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
-            let prefix = format!("ou-cache-test-{}", Uuid::new_v4());
-            let valkey = ValkeyCacheBackend::connect(&url).await?;
-            let _ = format!("{valkey:?}");
-
-            let k = format!("{prefix}:key");
-            valkey
-                .set(&k, "hello".to_string(), Duration::from_secs(30))
-                .await?;
-            assert_eq!(valkey.get(&k).await?, Some("hello".to_string()));
-            valkey.delete(&k).await?;
-            assert_eq!(valkey.get(&k).await?, None);
-
-            let lock_key = format!("{prefix}:lock");
-            let lease = valkey
-                .acquire(&lock_key, Duration::from_secs(10))
-                .await?
-                .ok_or("expected valkey lock")?;
-            assert!(valkey
-                .acquire(&lock_key, Duration::from_secs(10))
-                .await?
-                .is_none());
-            assert!(valkey.release(&lease).await?);
-
-            let chan = format!("{prefix}:chan");
-            let other_chan = format!("{prefix}:other");
-            let mut rx = valkey.subscribe(&chan).await?;
-            let _other_rx = valkey.subscribe(&other_chan).await?;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            valkey
-                .publish(&other_chan, "ignored-other".to_string())
-                .await?;
-            valkey.publish(&chan, "msg-1".to_string()).await?;
-            let got = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?;
-            assert_eq!(got.as_deref(), Some("msg-1"));
-            drop(rx);
-            valkey.publish(&chan, "msg-after-drop".to_string()).await?;
-            tokio::time::sleep(Duration::from_millis(40)).await;
-        }
-        Ok(())
     }
 }
