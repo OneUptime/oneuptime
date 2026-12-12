@@ -8,6 +8,7 @@ use crate::license::{
     GRACE_PERIOD_DAYS, LICENSE_SNAPSHOT_REUSE_MS,
 };
 use async_trait::async_trait;
+use aws_lc_rs::hmac;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -15,12 +16,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
-use hmac::{Hmac, Mac};
 use ou_cache::DistributedLock;
 use ou_config::EnvSource;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -191,31 +190,33 @@ pub fn constant_time_secret_eq(presented: &str, expected: &str) -> bool {
     a.len() == b.len() && bool::from(a.ct_eq(b))
 }
 
-/// Verifies a Vercel raw-body HMAC-SHA1/SHA256 `x-vercel-signature` header in constant time.
+/// Verifies Vercel's `x-vercel-signature` header, the HMAC-SHA1 of the raw body in hex
+/// (either case, surrounding whitespace ignored) keyed with the integration's client
+/// secret, in constant time (`VercelSignature.isValid`).
 pub fn verify_vercel_webhook_signature(raw_body: &[u8], presented_hex: &str, secret: &str) -> bool {
-    if secret.is_empty() || presented_hex.is_empty() {
+    if secret.is_empty() {
         return false;
     }
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
-    mac.update(raw_body);
-    let expected = mac.finalize().into_bytes();
     let Ok(decoded) = hex::decode(presented_hex.trim()) else {
         return false;
     };
-    decoded.len() == expected.len() && bool::from(decoded.ct_eq(expected.as_slice()))
+    let expected = vercel_signature(raw_body, secret);
+    decoded.len() == expected.as_ref().len() && bool::from(decoded.ct_eq(expected.as_ref()))
 }
 
-/// Computes a Vercel HMAC-SHA256 webhook signature hex string.
+/// Computes Vercel's webhook signature of `raw_body`: HMAC-SHA1, lowercase hex
+/// (`VercelSignature.sign`). Never fails.
 pub fn sign_vercel_webhook_payload(
     raw_body: &[u8],
     secret: &str,
 ) -> Result<String, MarketplaceError> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
-        .map_err(|e| MarketplaceError::Configuration(e.to_string()))?;
-    mac.update(raw_body);
-    Ok(hex::encode(mac.finalize().into_bytes()))
+    Ok(hex::encode(vercel_signature(raw_body, secret)))
+}
+
+/// HMAC-SHA1 is what Vercel signs with; it is not a choice made here.
+fn vercel_signature(raw_body: &[u8], secret: &str) -> hmac::Tag {
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret.as_bytes());
+    hmac::sign(&key, raw_body)
 }
 
 // ============================================================================

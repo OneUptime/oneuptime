@@ -5,7 +5,10 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use ou_ee::marketplace::{build_cloud_marketplace_api_router, CloudMarketplaceState};
+use ou_ee::marketplace::{
+    build_cloud_marketplace_api_router, sign_vercel_webhook_payload,
+    verify_vercel_webhook_signature, CloudMarketplaceState,
+};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -112,5 +115,61 @@ async fn marketplace_usage_is_read_by_owners_admins_and_billing_roles() -> TestR
         .await?;
         assert_eq!(status, StatusCode::FORBIDDEN, "{permission}");
     }
+    Ok(())
+}
+
+// RFC 2202 test case 2, HMAC-SHA1("Jefe", "what do ya want for nothing?").
+const RFC2202_DATA: &[u8] = b"what do ya want for nothing?";
+const RFC2202_HMAC_SHA1: &str = "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79";
+// RFC 4231 test case 2: the same key and data under HMAC-SHA256.
+const RFC4231_HMAC_SHA256: &str =
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+
+#[test]
+fn vercel_signatures_are_hmac_sha1_of_the_raw_body() -> TestResult {
+    // VercelSignature.ts: x-vercel-signature is the HMAC-SHA1 of the raw
+    // body, in hex, keyed with the integration's client secret.
+    assert_eq!(
+        sign_vercel_webhook_payload(RFC2202_DATA, "Jefe")?,
+        RFC2202_HMAC_SHA1
+    );
+    assert!(verify_vercel_webhook_signature(
+        RFC2202_DATA,
+        RFC2202_HMAC_SHA1,
+        "Jefe"
+    ));
+    // Node trims the header and reads its hex in either case.
+    assert!(verify_vercel_webhook_signature(
+        RFC2202_DATA,
+        &format!(" {} ", RFC2202_HMAC_SHA1.to_uppercase()),
+        "Jefe"
+    ));
+    // A SHA-256 digest is not Vercel's signature.
+    assert!(!verify_vercel_webhook_signature(
+        RFC2202_DATA,
+        RFC4231_HMAC_SHA256,
+        "Jefe"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_webhook_vercel_signed_is_received() -> TestResult {
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, true));
+    let body = r#"{"id":"evt_1","type":"marketplace.invoice.paid","payload":{}}"#;
+    let signature = sign_vercel_webhook_payload(body.as_bytes(), "vercel-client-secret")?;
+    assert_eq!(signature.len(), 40);
+    let (status, reply) = send(
+        &app,
+        request(
+            Method::POST,
+            "/marketplace/vercel/webhook",
+            &[("x-vercel-signature", &signature)],
+            body,
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply, json!({"received": true}));
     Ok(())
 }
