@@ -139,10 +139,7 @@ fn all_13_queues_metadata_policies_and_audit_log_retention() {
 
 #[test]
 fn worker_queues_grammar_roles_exclusions_and_unknown_tokens() {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .try_init();
+    ou_testkit::trace_everything();
 
     assert!(is_critical_worker_role(Some("critical-worker")));
     assert!(is_critical_worker_role(Some("  CRITICAL-WORKER  ")));

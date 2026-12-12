@@ -168,10 +168,7 @@ fn complete_catalog_inventory_invariants_351_core_plus_enterprise() -> Result<()
 #[tokio::test]
 async fn owner_notifications_single_sql_probe_dispatch_dedup_product_gate_and_chunking(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .try_init();
+    ou_testkit::trace_everything();
 
     let all_owner_jobs = all_owner_notification_jobs();
     assert_eq!(
@@ -346,10 +343,7 @@ async fn owner_notifications_single_sql_probe_dispatch_dedup_product_gate_and_ch
 #[tokio::test]
 async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgrade(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .try_init();
+    ou_testkit::trace_everything();
 
     // 1. Setup runtime with in-memory backends (Community Edition first)
     let env = EnvSource::from_pairs([

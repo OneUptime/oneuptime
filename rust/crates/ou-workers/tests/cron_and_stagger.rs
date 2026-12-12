@@ -410,10 +410,7 @@ fn job_dictionary_always_registers_metadata_even_when_disabled_or_excluded() {
 #[tokio::test]
 async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .try_init();
+    ou_testkit::trace_everything();
 
     let registry = BasicCronRegistry::new();
     let runs = Arc::new(AtomicU32::new(0));

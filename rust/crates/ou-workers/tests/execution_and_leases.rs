@@ -131,10 +131,7 @@ async fn job_deadline_propagation_and_cron_run_report_aggregation() {
 #[tokio::test]
 async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .try_init();
+    ou_testkit::trace_everything();
 
     let store = Arc::new(InMemoryCronLeaseStore::new());
     let recorder = Arc::new(InMemoryRunRecorder::new());
@@ -406,10 +403,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
 #[tokio::test]
 async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(std::io::sink)
-        .try_init();
+    ou_testkit::trace_everything();
 
     // 1. runOnStartup rollout dedup window clamping & multi-replica dedup
     assert_eq!(
