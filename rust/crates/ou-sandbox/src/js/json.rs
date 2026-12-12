@@ -1,12 +1,21 @@
-//! JSON text made from script values as `JSON.stringify` makes it, held to a
-//! byte limit while it is written: a value can print far larger than it is
-//! held (indentation grows with depth), so the text is never built in full
-//! before it is checked.
+//! JSON as `JSON.stringify` writes it and `JSON.parse` reads it, held to
+//! the memory the run has left while it is made: a value can print far
+//! larger than it is held (indentation grows with depth), and a text can
+//! read into far more than it takes (each `0,` of an array is two bytes of
+//! text and a slot of dozens), so neither is built in full before it is
+//! checked.
 
+use crate::error::SandboxError;
+use crate::host::MemoryTracker;
 use crate::js::date;
-use crate::js::value::{number_to_js_string, JsValue, NativeHandle};
+use crate::js::heap::OBJECT_ENTRY_BYTES;
+use crate::js::value::{
+    nesting_too_deep, number_to_js_string, JsValue, NativeHandle, MAX_VALUE_DEPTH,
+};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use std::collections::BTreeMap;
+use std::mem::size_of;
 
 /// The text was cut at its byte limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +193,483 @@ impl Writer<'_> {
         self.push(&text[plain_from..])?;
         self.push("\"")
     }
+}
+
+/// Why [`parse`] read no value.
+#[derive(Debug)]
+pub enum ParseError {
+    /// The text is not JSON: V8's message for what is wrong with it.
+    Syntax(String),
+    /// The value would take the run past its memory, or nest deeper than a
+    /// value may.
+    Limit(SandboxError),
+}
+
+impl ParseError {
+    /// The error `JSON.parse` fails with.
+    pub fn into_sandbox_error(self) -> SandboxError {
+        match self {
+            Self::Syntax(message) => SandboxError::RuntimeError(format!("SyntaxError: {message}")),
+            Self::Limit(error) => error,
+        }
+    }
+}
+
+/// `JSON.parse(text)`: the value `text` writes, or V8's SyntaxError for it.
+///
+/// The value is held to `memory` while it is read: each string, array and
+/// object is charged as it is completed, and the arrays and objects still
+/// open are counted against what is left before they grow. Nesting is held
+/// to [`MAX_VALUE_DEPTH`], as a variable's is; V8 reads deeper texts.
+/// A lone surrogate written as an escape (`"\ud800"`), which a Rust string
+/// cannot hold, reads as U+FFFD.
+pub fn parse(text: &str, memory: &MemoryTracker) -> Result<JsValue, ParseError> {
+    Reader {
+        text,
+        at: 0,
+        memory,
+        open_bytes: 0,
+    }
+    .read()
+}
+
+/// The characters of context V8 quotes around an unexpected token.
+const CONTEXT: usize = 10;
+
+/// An array or object [`Reader`] has started and not yet closed, with the
+/// bytes it holds, which are charged when it closes.
+enum Open {
+    Array {
+        items: Vec<JsValue>,
+        bytes: usize,
+    },
+    Object {
+        entries: BTreeMap<String, JsValue>,
+        /// The name of the property whose value is being read.
+        key: String,
+        bytes: usize,
+    },
+}
+
+/// Reads JSON as V8's `JsonParser` does, with its messages for what it
+/// cannot read.
+struct Reader<'a> {
+    text: &'a str,
+    /// Byte offset of the next character.
+    at: usize,
+    memory: &'a MemoryTracker,
+    /// Bytes the arrays and objects still open hold.
+    open_bytes: usize,
+}
+
+impl Reader<'_> {
+    fn read(mut self) -> Result<JsValue, ParseError> {
+        let mut open: Vec<Open> = Vec::new();
+        'value: loop {
+            self.skip_whitespace();
+            let mut value = match self.peek() {
+                Some(b'"') => {
+                    self.at += 1;
+                    JsValue::string(self.string()?)
+                }
+                Some(b'-' | b'0'..=b'9') => JsValue::Number(self.number()?),
+                Some(bracket @ (b'[' | b'{')) => {
+                    if open.len() >= MAX_VALUE_DEPTH {
+                        return Err(ParseError::Limit(nesting_too_deep()));
+                    }
+                    self.at += 1;
+                    if bracket == b'[' {
+                        if self.check(b']') {
+                            JsValue::array(Vec::new())
+                        } else {
+                            open.push(Open::Array {
+                                items: Vec::new(),
+                                bytes: 0,
+                            });
+                            continue 'value;
+                        }
+                    } else if self.check(b'}') {
+                        JsValue::object(BTreeMap::new())
+                    } else {
+                        let key = self.property_name("Expected property name or '}' in JSON")?;
+                        open.push(Open::Object {
+                            entries: BTreeMap::new(),
+                            key,
+                            bytes: 0,
+                        });
+                        continue 'value;
+                    }
+                }
+                Some(b't') => self.literal("true", JsValue::Bool(true))?,
+                Some(b'f') => self.literal("false", JsValue::Bool(false))?,
+                Some(b'n') => self.literal("null", JsValue::Null)?,
+                _ => return Err(self.unexpected_character()),
+            };
+            // Put the value where it belongs, closing what it completes.
+            loop {
+                self.memory
+                    .ensure_room(self.open_bytes)
+                    .map_err(ParseError::Limit)?;
+                match open.pop() {
+                    None => {
+                        self.skip_whitespace();
+                        if self.peek().is_some() {
+                            return Err(
+                                self.at_position("Unexpected non-whitespace character after JSON")
+                            );
+                        }
+                        return Ok(value);
+                    }
+                    Some(Open::Array {
+                        mut items,
+                        mut bytes,
+                    }) => {
+                        if items.len() == items.capacity() {
+                            // Grown only when the room for it is there.
+                            let before = items.capacity();
+                            let more = before.max(4);
+                            self.memory
+                                .ensure_room(
+                                    self.open_bytes
+                                        .saturating_add(more.saturating_mul(size_of::<JsValue>())),
+                                )
+                                .map_err(ParseError::Limit)?;
+                            items.reserve_exact(more);
+                            let grown = (items.capacity() - before) * size_of::<JsValue>();
+                            bytes += grown;
+                            self.open_bytes += grown;
+                        }
+                        items.push(value);
+                        if self.check(b',') {
+                            open.push(Open::Array { items, bytes });
+                            continue 'value;
+                        }
+                        self.expect(b']', "Expected ',' or ']' after array element in JSON")?;
+                        self.open_bytes -= bytes;
+                        value = JsValue::array(items);
+                    }
+                    Some(Open::Object {
+                        mut entries,
+                        key,
+                        mut bytes,
+                    }) => {
+                        let entry = OBJECT_ENTRY_BYTES.saturating_add(key.capacity());
+                        // A repeated name keeps its first key, with the last value.
+                        if entries.insert(key, value).is_none() {
+                            bytes += entry;
+                            self.open_bytes += entry;
+                        }
+                        if self.check(b',') {
+                            let key =
+                                self.property_name("Expected double-quoted property name in JSON")?;
+                            open.push(Open::Object {
+                                entries,
+                                key,
+                                bytes,
+                            });
+                            continue 'value;
+                        }
+                        self.expect(b'}', "Expected ',' or '}' after property value in JSON")?;
+                        self.open_bytes -= bytes;
+                        value = JsValue::object(entries);
+                    }
+                }
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.at).copied()
+    }
+
+    /// JSON's whitespace: space, tab, line feed and carriage return.
+    fn skip_whitespace(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    /// Steps past `byte` if it comes next, after any whitespace.
+    fn check(&mut self, byte: u8) -> bool {
+        self.skip_whitespace();
+        let found = self.peek() == Some(byte);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    /// Steps past `byte`, which must come next; `what` is V8's message if
+    /// it does not.
+    fn expect(&mut self, byte: u8, what: &str) -> Result<(), ParseError> {
+        if self.peek() != Some(byte) {
+            return Err(self.at_position(what));
+        }
+        self.at += 1;
+        Ok(())
+    }
+
+    /// A property's name and the colon after it; `what` is V8's message if
+    /// no name comes next.
+    fn property_name(&mut self, what: &str) -> Result<String, ParseError> {
+        self.skip_whitespace();
+        if self.peek() != Some(b'"') {
+            return Err(self.at_position(what));
+        }
+        self.at += 1;
+        let key = self.string()?;
+        self.skip_whitespace();
+        self.expect(b':', "Expected ':' after property name in JSON")?;
+        Ok(key)
+    }
+
+    /// The rest of the literal `word`, whose first letter is next.
+    fn literal(&mut self, word: &str, value: JsValue) -> Result<JsValue, ParseError> {
+        for letter in word.bytes().skip(1) {
+            self.at += 1;
+            if self.peek() != Some(letter) {
+                return Err(self.unexpected_character());
+            }
+        }
+        self.at += 1;
+        Ok(value)
+    }
+
+    fn skip_digits(&mut self) {
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.at += 1;
+        }
+    }
+
+    /// The number that starts next.
+    fn number(&mut self) -> Result<f64, ParseError> {
+        let start = self.at;
+        if self.peek() == Some(b'-') {
+            self.at += 1;
+        }
+        match self.peek() {
+            Some(b'0') => {
+                self.at += 1;
+                // A leading zero stands alone.
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err(self.at_position("Unexpected number in JSON"));
+                }
+            }
+            Some(b'1'..=b'9') => self.skip_digits(),
+            _ => return Err(self.at_position("No number after minus sign in JSON")),
+        }
+        if self.peek() == Some(b'.') {
+            self.at += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(self.at_position("Unterminated fractional number in JSON"));
+            }
+            self.skip_digits();
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.at += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(self.at_position("Exponent part is missing a number in JSON"));
+            }
+            self.skip_digits();
+        }
+        // JSON's number grammar is a subset of what Rust reads, with the
+        // same rounding; past the largest double it is Infinity, as in V8.
+        Ok(self
+            .text
+            .get(start..self.at)
+            .and_then(|digits| digits.parse().ok())
+            .unwrap_or(f64::NAN))
+    }
+
+    /// The rest of a string whose opening quote is behind, up to and past
+    /// its closing quote.
+    fn string(&mut self) -> Result<String, ParseError> {
+        let mut out = String::new();
+        let mut plain_from = self.at;
+        loop {
+            match self.peek() {
+                None => return Err(self.at_position("Unterminated string in JSON")),
+                Some(b'"') => {
+                    out.push_str(self.text.get(plain_from..self.at).unwrap_or_default());
+                    self.at += 1;
+                    return Ok(out);
+                }
+                Some(b'\\') => {
+                    out.push_str(self.text.get(plain_from..self.at).unwrap_or_default());
+                    self.at += 1;
+                    self.escape(&mut out)?;
+                    plain_from = self.at;
+                }
+                Some(0..=0x1f) => {
+                    return Err(self.at_position("Bad control character in string literal in JSON"));
+                }
+                Some(_) => self.at += 1,
+            }
+        }
+    }
+
+    /// The escape whose backslash is behind, into `out`.
+    fn escape(&mut self, out: &mut String) -> Result<(), ParseError> {
+        let Some(letter) = self
+            .text
+            .get(self.at..)
+            .and_then(|rest| rest.chars().next())
+        else {
+            return Err(end_of_input());
+        };
+        let character = match letter {
+            '"' | '\\' | '/' => letter,
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'u' => {
+                let unit = self.hex_unit()?;
+                let low = (0xd800..0xdc00)
+                    .contains(&unit)
+                    .then(|| self.low_surrogate_next())
+                    .flatten();
+                let code = match low {
+                    Some(low) => {
+                        self.at += 6;
+                        0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+                    }
+                    None => unit,
+                };
+                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                return Ok(());
+            }
+            _ if u32::from(letter) <= 0xff => {
+                return Err(self.at_position("Bad escaped character in JSON"));
+            }
+            _ => return Err(self.unexpected_token()),
+        };
+        out.push(character);
+        self.at += 1;
+        Ok(())
+    }
+
+    /// The four hex digits after the `u` of `\u` next, stepping past them.
+    fn hex_unit(&mut self) -> Result<u32, ParseError> {
+        let mut unit = 0;
+        for _ in 0..4 {
+            self.at += 1;
+            let Some(digit) = self.peek().and_then(|byte| char::from(byte).to_digit(16)) else {
+                return Err(self.at_position("Bad Unicode escape in JSON"));
+            };
+            unit = unit * 16 + digit;
+        }
+        self.at += 1;
+        Ok(unit)
+    }
+
+    /// The low surrogate a `\uDC00`-`\uDFFF` escape next writes, if one does.
+    fn low_surrogate_next(&self) -> Option<u32> {
+        let escape = self.text.as_bytes().get(self.at..self.at + 6)?;
+        let digits = escape.strip_prefix(b"\\u")?;
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        let unit = u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+        (0xdc00..0xe000).contains(&unit).then_some(unit)
+    }
+
+    /// V8's error where no token may start with the character next: the
+    /// end of the text, a string, a number, or any other character.
+    fn unexpected_character(&self) -> ParseError {
+        match self.peek() {
+            None => end_of_input(),
+            Some(b'"') => self.at_position("Unexpected string in JSON"),
+            Some(b'-' | b'0'..=b'9') => self.at_position("Unexpected number in JSON"),
+            Some(_) => self.unexpected_token(),
+        }
+    }
+
+    /// V8's error for the character next, quoting the text around it.
+    fn unexpected_token(&self) -> ParseError {
+        let source = self.text;
+        if matches!(source, "[object Object]" | "undefined" | "Infinity" | "NaN") {
+            return ParseError::Syntax(format!("\"{source}\" is not valid JSON"));
+        }
+        // V8 quotes one UTF-16 code unit: half of a character outside the
+        // Basic Multilingual Plane, which prints as U+FFFD.
+        let token = source
+            .get(self.at..)
+            .and_then(|rest| rest.chars().next())
+            .filter(|character| character.len_utf16() == 1)
+            .unwrap_or('\u{fffd}');
+        let (position, _, _) = location(source, self.at);
+        let length = utf16_window(source, 0, usize::MAX).1;
+        let message = if length <= 2 * CONTEXT + 1 {
+            format!("Unexpected token '{token}', \"{source}\" is not valid JSON")
+        } else if position < CONTEXT {
+            let (context, _) = utf16_window(source, 0, position + CONTEXT);
+            format!("Unexpected token '{token}', \"{context}\"... is not valid JSON")
+        } else if position < length - CONTEXT {
+            let (context, _) = utf16_window(source, position - CONTEXT, position + CONTEXT);
+            format!("Unexpected token '{token}', ...\"{context}\"... is not valid JSON")
+        } else {
+            let (context, _) = utf16_window(source, position - CONTEXT, length);
+            format!("Unexpected token '{token}', ...\"{context}\" is not valid JSON")
+        };
+        ParseError::Syntax(message)
+    }
+
+    /// V8's error `what`, at the position of the character next.
+    fn at_position(&self, what: &str) -> ParseError {
+        let (position, line, column) = location(self.text, self.at);
+        ParseError::Syntax(format!(
+            "{what} at position {position} (line {line} column {column})"
+        ))
+    }
+}
+
+fn end_of_input() -> ParseError {
+    ParseError::Syntax("Unexpected end of JSON input".to_string())
+}
+
+/// Where byte `at` of `text` is, as V8 reports it: its offset, line and
+/// column in UTF-16 code units, lines ending at `\n`, `\r` or `\r\n`.
+fn location(text: &str, at: usize) -> (usize, usize, usize) {
+    let mut position = 0;
+    let mut line = 1;
+    let mut line_start = 0;
+    let mut characters = text
+        .char_indices()
+        .take_while(|(index, _)| *index < at)
+        .peekable();
+    while let Some((_, character)) = characters.next() {
+        position += character.len_utf16();
+        if character == '\r' && matches!(characters.peek(), Some((_, '\n'))) {
+            continue;
+        }
+        if matches!(character, '\r' | '\n') {
+            line += 1;
+            line_start = position;
+        }
+    }
+    (position, line, 1 + position - line_start)
+}
+
+/// The UTF-16 code units `start..end` of `text`, a character split by either
+/// end as U+FFFD, and the length of `text` in code units.
+fn utf16_window(text: &str, start: usize, end: usize) -> (String, usize) {
+    let mut window = String::new();
+    let mut unit = 0;
+    for character in text.chars() {
+        let next = unit + character.len_utf16();
+        if unit >= start && next <= end {
+            window.push(character);
+        } else if next > start && unit < end {
+            window.push('\u{fffd}');
+        }
+        unit = next;
+    }
+    (window, unit)
 }
 
 #[cfg(test)]

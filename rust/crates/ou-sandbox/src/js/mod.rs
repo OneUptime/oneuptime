@@ -1,6 +1,7 @@
 //! Bounded zero-unsafe ECMAScript interpreter module.
 
 pub mod ast;
+pub mod axios;
 pub mod date;
 pub mod eval;
 pub mod heap;

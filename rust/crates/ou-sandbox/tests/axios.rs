@@ -1,8 +1,10 @@
 //! The sandbox's axios answers as VMRunner's does. VMHttpBridge's axios keeps
 //! the default `validateStatus` (a function cannot cross into the host), so a
 //! status outside 2xx rejects with the AxiosError VMRunner's shim rebuilds,
-//! unless the script gives a falsy `validateStatus`; and every response
-//! carries the config the request ran under and an opaque request.
+//! unless the script gives a falsy `validateStatus`; every response carries
+//! the config the request ran under and an opaque request; its headers are
+//! merged as Node's http module merges them, and its body decoded as the
+//! shim decodes it. Every expectation here is what VMRunner answered.
 
 use async_trait::async_trait;
 use ou_sandbox::{
@@ -11,24 +13,45 @@ use ou_sandbox::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::sync::Arc;
+use url::Url;
 
-/// Answers every request with one status and body, and keeps what it was asked.
+/// Answers every request with one status, header lines and body, and keeps
+/// what it was asked.
 #[derive(Debug)]
 struct Answering {
     status: u16,
     status_text: &'static str,
-    data: Value,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
     asked: Mutex<Vec<HttpBridgeRequest>>,
 }
 
 impl Answering {
+    /// A JSON response of `data`.
     fn new(status: u16, status_text: &'static str, data: Value) -> Arc<Self> {
+        Self::raw(
+            status,
+            status_text,
+            &[("content-type", "application/json")],
+            data.to_string().into_bytes(),
+        )
+    }
+
+    fn raw(
+        status: u16,
+        status_text: &'static str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             status,
             status_text,
-            data,
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            body,
             asked: Mutex::new(Vec::new()),
         })
     }
@@ -44,15 +67,51 @@ impl HttpBridge for Answering {
         Ok(HttpBridgeResponse {
             status: self.status,
             status_text: self.status_text.to_string(),
-            headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
-            data: self.data.clone(),
-            raw_bytes: self.data.to_string().len(),
+            headers: self.headers.clone(),
+            body: self.body.clone(),
         })
     }
 }
 
+/// Answers each request with the status and body bytes its URL names
+/// (`?status=503&hex=68656c6c6f`), as the server VMRunner was run against.
+#[derive(Debug)]
+struct Echoing;
+
+#[async_trait]
+impl HttpBridge for Echoing {
+    async fn execute(
+        &self,
+        request: HttpBridgeRequest,
+    ) -> Result<HttpBridgeResponse, SandboxError> {
+        let url = Url::parse(&request.url).map_err(|e| SandboxError::HttpError(e.to_string()))?;
+        let param = |name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        };
+        let status = param("status").map_or(Ok(200), |status| status.parse());
+        let body = hex::decode(param("hex").unwrap_or_default());
+        match (status, body) {
+            (Ok(status), Ok(body)) => Ok(HttpBridgeResponse {
+                status,
+                status_text: String::new(),
+                headers: vec![(
+                    "content-type".to_string(),
+                    "application/octet-stream".to_string(),
+                )],
+                body,
+            }),
+            _ => Err(SandboxError::HttpError(format!("bad URL {url}"))),
+        }
+    }
+}
+
 async fn run(code: &str, bridge: &Arc<Answering>) -> SandboxResult {
-    let bridge: Arc<dyn HttpBridge> = Arc::clone(bridge) as Arc<dyn HttpBridge>;
+    run_with(code, Arc::clone(bridge) as Arc<dyn HttpBridge>).await
+}
+
+async fn run_with(code: &str, bridge: Arc<dyn HttpBridge>) -> SandboxResult {
     SandboxRunner::new()
         .run_code(
             code,
@@ -316,4 +375,224 @@ async fn is_axios_error_recognises_what_vmrunners_shim_does() {
         result.return_value,
         json!([true, false, false, false, false])
     );
+}
+
+#[tokio::test]
+async fn response_headers_are_merged_as_nodes_http_module_merges_them() {
+    let bridge = Answering::raw(
+        200,
+        "OK",
+        &[
+            ("set-cookie", "a=1; Path=/"),
+            ("x-multi", "one"),
+            ("content-type", "text/plain"),
+            ("set-cookie", "b=2; Path=/"),
+            ("x-multi", "two"),
+            ("content-type", "application/json"),
+            ("cookie", "c=1"),
+            ("cookie", "d=2"),
+            ("etag", "\"e1\""),
+            ("etag", "\"e2\""),
+            ("vary", "accept"),
+            ("vary", "origin"),
+        ],
+        b"ok".to_vec(),
+    );
+    let result = run(
+        "const h = (await axios.get('https://api.example.com/')).headers;
+         return { sc: h['set-cookie'], xm: h['x-multi'], ct: h['content-type'],
+                  ck: h['cookie'], et: h['etag'], va: h['vary'] };",
+        &bridge,
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    assert_eq!(
+        result.return_value,
+        json!({
+            "sc": ["a=1; Path=/", "b=2; Path=/"],
+            "xm": "one, two",
+            "ct": "text/plain",
+            "ck": "c=1; d=2",
+            "et": "\"e1\"",
+            "va": "accept, origin",
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_body_reads_as_its_response_type_and_encoding_ask() {
+    let result = run_with(
+        "const get = async (hex, config) => {
+             try {
+                 const r = await axios.get('https://api.example.com/bytes?hex=' + hex, config);
+                 return [typeof r.data, r.data];
+             } catch (e) {
+                 return ['error', e.name, e.message, e.code, e.isAxiosError, e.status,
+                         e.response && Object.keys(e.response), e.response && e.response.data];
+             }
+         };
+         return [
+             await get('efbbbf7b2261223a317d'),
+             await get('efbbbf7b2261223a317d', { responseEncoding: 'utf8' }),
+             await get('efbbbf7b2261223a317d', { responseEncoding: 'UTF8' }),
+             await get('61e282412cc3'),
+             await get('e9ff41', { responseEncoding: 'latin1' }),
+             await get('e9ff41', { responseEncoding: 'ascii' }),
+             await get('6100e9003dd800de41', { responseEncoding: 'utf16le' }),
+             await get('68656c6c6f', { responseEncoding: 'base64' }),
+             await get('fbff', { responseEncoding: 'base64url' }),
+             await get('fbff', { responseEncoding: 'hex' }),
+             await get('fbff', { responseEncoding: 'klingon' }),
+             await get('7b2261223a317d', { responseType: 'text' }),
+             await get('7b2261223a317d', { responseType: 'json' }),
+             await get('68656c6c6f', { responseType: 'json' }),
+             await get('68656c6c6f', { responseType: 'json', transitional: { silentJSONParsing: false } }),
+             await get('7b2261223a317d', { transitional: { forcedJSONParsing: false } }),
+             await get('7b2261223a317d', { responseType: 'blob' }),
+             await get('7b2261223a317d', { responseType: '' }),
+             await get('', {}),
+             await get('5b315d', { responseEncoding: '' }),
+         ];",
+        Arc::new(Echoing),
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    let keys = json!(["config", "headers", "request", "status", "statusText"]);
+    assert_eq!(
+        result.return_value,
+        json!([
+            ["object", { "a": 1 }],
+            ["object", { "a": 1 }],
+            // Only an encoding of exactly 'utf8' (or none) drops the mark.
+            ["string", "\u{feff}{\"a\":1}"],
+            // Each byte of what is not UTF-8 is a U+FFFD of its own.
+            ["string", "a\u{fffd}\u{fffd}A,\u{fffd}"],
+            ["string", "éÿA"],
+            ["string", "i\u{7f}A"],
+            ["string", "aé😀"],
+            ["string", "aGVsbG8="],
+            ["string", "-_8"],
+            ["string", "fbff"],
+            ["error", "TypeError", "Unknown encoding: klingon", null, true, 200, keys, null],
+            ["string", "{\"a\":1}"],
+            ["object", { "a": 1 }],
+            ["string", "hello"],
+            [
+                "error",
+                "SyntaxError",
+                "Unexpected token 'h', \"hello\" is not valid JSON",
+                "ERR_BAD_RESPONSE",
+                true,
+                200,
+                ["config", "data", "headers", "request", "status", "statusText"],
+                "hello"
+            ],
+            ["string", "{\"a\":1}"],
+            ["string", "{\"a\":1}"],
+            ["object", { "a": 1 }],
+            ["string", ""],
+            ["object", [1]],
+        ])
+    );
+}
+
+#[tokio::test]
+async fn an_arraybuffer_response_is_its_bytes() {
+    let result = run_with(
+        "const r = await axios.get('https://api.example.com/bytes?hex=00ff41', { responseType: 'arraybuffer' });
+         return [typeof r.data, r.data.length, r.data[0], r.data[1], r.data[2], r.config.responseType];",
+        Arc::new(Echoing),
+    )
+    .await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    assert_eq!(
+        result.return_value,
+        json!(["object", 3, 0, 255, 65, "arraybuffer"])
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_cannot_be_read_rejects_before_its_status_is_judged() {
+    let caught = |config: &str| {
+        format!(
+            "try {{
+                 await axios.get('https://api.example.com/bytes?status=503&hex=' + {config});
+             }} catch (e) {{
+                 return [e.name, e.message, e.code, e.status, e.response.data];
+             }}"
+        )
+    };
+    let cases = [
+        (
+            "'7b2261223a317d', { responseEncoding: 'klingon' }",
+            json!(["TypeError", "Unknown encoding: klingon", null, 503, null]),
+        ),
+        (
+            "'68656c6c6f', { responseType: 'json', transitional: { silentJSONParsing: false } }",
+            json!([
+                "SyntaxError",
+                "Unexpected token 'h', \"hello\" is not valid JSON",
+                "ERR_BAD_RESPONSE",
+                503,
+                "hello"
+            ]),
+        ),
+        (
+            "'7b2261223a317d'",
+            json!([
+                "AxiosError",
+                "Request failed with status code 503",
+                "ERR_BAD_RESPONSE",
+                503,
+                { "a": 1 }
+            ]),
+        ),
+    ];
+    for (config, expected) in cases {
+        let result = run_with(&caught(config), Arc::new(Echoing)).await;
+        assert_eq!(result.script_error, None, "{config}: {result:?}");
+        assert_eq!(result.return_value, expected, "{config}");
+    }
+
+    let uncaught = run_with(
+        "await axios.get('https://api.example.com/bytes?hex=fbff', { responseEncoding: 'Klingon' });",
+        Arc::new(Echoing),
+    )
+    .await;
+    assert_eq!(
+        uncaught.script_error.as_deref(),
+        Some("Unknown encoding: Klingon")
+    );
+}
+
+#[tokio::test]
+async fn a_json_body_is_read_within_the_memory_the_run_has_left() {
+    // Under a megabyte of `0,` reads into tens of megabytes of values.
+    let mut body = b"[".to_vec();
+    body.extend(b"0,".repeat(400_000));
+    body.extend(b"0]");
+    let bridge: Arc<dyn HttpBridge> = Answering::raw(200, "OK", &[], body);
+    let code = "return (await axios.get('https://api.example.com/')).data.length;";
+    let result = SandboxRunner::new()
+        .run_code(
+            code,
+            SandboxOptions {
+                http_bridge: Some(Arc::clone(&bridge)),
+                memory_limit_bytes: 4 * 1024 * 1024,
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert!(
+        result
+            .script_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("Script memory limit exceeded")),
+        "{result:?}"
+    );
+    assert!(result.peak_memory_bytes <= 4 * 1024 * 1024, "{result:?}");
+
+    let result = run_with(code, bridge).await;
+    assert_eq!(result.script_error, None, "{result:?}");
+    assert_eq!(result.return_value, json!(400_001));
 }

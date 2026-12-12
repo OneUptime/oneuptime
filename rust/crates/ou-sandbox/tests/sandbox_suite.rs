@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use axum::{
     extract::Query,
-    http::{header, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
@@ -21,7 +21,7 @@ use ou_sandbox::{
     MAX_SCRIPT_ERROR_MESSAGE_LEN, MIN_MEMORY_LIMIT_BYTES,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -49,19 +49,20 @@ impl HttpBridge for MockHttpBridge {
         if let Some(ref msg) = self.fail_with {
             return Err(SandboxError::HttpError(msg.clone()));
         }
-        let body_str = "X".repeat(self.response_bytes);
+        // A JSON echo of the request, padded to the response's size.
+        let body = json!({
+            "url": req.url,
+            "len": self.response_bytes,
+            "rejectUnauthorized": req.reject_unauthorized,
+            "headers": req.headers,
+            "bodyLen": req.body.as_ref().map_or(0, Vec::len),
+            "pad": "X".repeat(self.response_bytes),
+        });
         Ok(HttpBridgeResponse {
             status: self.status,
             status_text: "OK".to_string(),
-            headers: BTreeMap::from([("x-echo-method".to_string(), req.method)]),
-            data: json!({
-                "url": req.url,
-                "len": body_str.len(),
-                "rejectUnauthorized": req.reject_unauthorized,
-                "headers": req.headers,
-                "bodyLen": req.body.as_ref().map_or(0, Vec::len),
-            }),
-            raw_bytes: self.response_bytes,
+            headers: vec![("x-echo-method".to_string(), req.method)],
+            body: body.to_string().into_bytes(),
         })
     }
 }
@@ -666,6 +667,19 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
                 )
                     .into_response()
             }),
+        )
+        .route(
+            "/cookies",
+            get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.append(header::SET_COOKIE, HeaderValue::from_static("a=1; Path=/"));
+                headers.append(header::SET_COOKIE, HeaderValue::from_static("b=2; Path=/"));
+                // A byte past ASCII, which Node's http module reads as Latin-1.
+                if let Ok(latin1) = HeaderValue::from_bytes(b"caf\xe9") {
+                    headers.insert("x-latin", latin1);
+                }
+                (headers, "ok")
+            }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -696,7 +710,11 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
                 const r2 = await axios.get("http://sandbox.pinned.test:{port}/redirect", {{
                     validateStatus: null
                 }});
-                return {{ s1: r1.status, echo: r1.data.echo, tag: r1.data.query.tag, s2: r2.status }};
+                const r3 = await axios.get("http://sandbox.pinned.test:{port}/cookies");
+                return {{
+                    s1: r1.status, echo: r1.data.echo, tag: r1.data.query.tag, s2: r2.status,
+                    cookies: r3.headers["set-cookie"], latin1: r3.headers["x-latin"], text: r3.data,
+                }};
                 "#
             ),
             SandboxOptions {
@@ -712,6 +730,13 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
     // Redirects are NEVER followed: the 302 itself is the response, which
     // only resolves because `validateStatus: null` accepts every status.
     assert_eq!(ok_res.return_value["s2"], json!(302));
+    // Every cookie line, and header bytes as Latin-1, as Node's http module reads them.
+    assert_eq!(
+        ok_res.return_value["cookies"],
+        json!(["a=1; Path=/", "b=2; Path=/"])
+    );
+    assert_eq!(ok_res.return_value["latin1"], json!("café"));
+    assert_eq!(ok_res.return_value["text"], json!("ok"));
 
     // 2. Strict SSRF policy blocks loopback, metadata IMDS, private RFC1918, and file://
     let strict_bridge: Arc<dyn HttpBridge> = Arc::new(PinnedHttpBridge::with_dns(

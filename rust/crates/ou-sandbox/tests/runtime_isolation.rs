@@ -8,7 +8,6 @@ use ou_sandbox::{
     TotpProvider,
 };
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -95,9 +94,8 @@ impl HttpBridge for SlowBridge {
         Ok(HttpBridgeResponse {
             status: 200,
             status_text: "OK".to_string(),
-            headers: BTreeMap::new(),
-            data: json!(null),
-            raw_bytes: 0,
+            headers: Vec::new(),
+            body: Vec::new(),
         })
     }
 }

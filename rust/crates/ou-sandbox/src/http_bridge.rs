@@ -66,7 +66,8 @@ pub struct HttpBridgeRequest {
     pub reject_unauthorized: bool,
 }
 
-/// Bounded HTTP response returned to sandboxed code.
+/// Bounded HTTP response returned to sandboxed code, as it came: the script's
+/// axios merges its headers and decodes its body as the request asks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpBridgeResponse {
@@ -74,12 +75,12 @@ pub struct HttpBridgeResponse {
     pub status: u16,
     /// HTTP status reason phrase.
     pub status_text: String,
-    /// Lowercase response headers.
-    pub headers: BTreeMap<String, String>,
-    /// Parsed JSON or UTF-8 string body.
-    pub data: Value,
-    /// Raw byte length counted against the execution's cumulative response budget.
-    pub raw_bytes: usize,
+    /// The header lines, a repeated header once per line: lowercase names,
+    /// and values read as Latin-1, as Node's http module reads them.
+    pub headers: Vec<(String, String)>,
+    /// The body's bytes, counted against the execution's cumulative
+    /// response budget.
+    pub body: Vec<u8>,
 }
 
 /// Host-side HTTP transport trait backing `axios` inside `ou-sandbox`.
@@ -185,23 +186,20 @@ impl HttpBridge for PinnedHttpBridge {
         .await
         .map_err(|e| SandboxError::HttpError(e.to_string()))?;
 
-        let raw_bytes = resp.body.len();
-        let mut resp_headers = BTreeMap::new();
-        for (name, value) in &resp.headers {
-            if let Ok(text) = value.to_str() {
-                resp_headers.insert(name.as_str().to_ascii_lowercase(), text.to_string());
-            }
-        }
-
-        let data = serde_json::from_slice::<Value>(&resp.body)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&resp.body).into_owned()));
+        let headers = resp
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                let latin1 = value.as_bytes().iter().map(|&byte| char::from(byte));
+                (name.as_str().to_string(), latin1.collect())
+            })
+            .collect();
 
         Ok(HttpBridgeResponse {
             status: resp.status.as_u16(),
             status_text: resp.status.canonical_reason().unwrap_or("").to_string(),
-            headers: resp_headers,
-            data,
-            raw_bytes,
+            headers,
+            body: Vec::from(resp.body),
         })
     }
 }
@@ -304,6 +302,10 @@ pub fn validate_and_strip_config(
         accepts_every_status: false,
         max_content_length: MAX_HTTP_RESPONSE_BYTES,
         max_body_length: MAX_HTTP_REQUEST_BYTES,
+        response_type: None,
+        response_encoding: None,
+        forced_json_parsing: true,
+        silent_json_parsing: true,
         clean_config: Map::new(),
     };
     let Some(map) = raw else {
@@ -332,6 +334,14 @@ pub fn validate_and_strip_config(
         effective_byte_limit(map.get("maxContentLength"), MAX_HTTP_RESPONSE_BYTES);
     sanitized.max_body_length =
         effective_byte_limit(map.get("maxBodyLength"), MAX_HTTP_REQUEST_BYTES);
+    let text_of = |key: &str| map.get(key).and_then(Value::as_str).map(str::to_string);
+    sanitized.response_type = text_of("responseType");
+    sanitized.response_encoding = text_of("responseEncoding");
+    if let Some(transitional) = map.get("transitional").and_then(Value::as_object) {
+        let flag = |key: &str| transitional.get(key).and_then(Value::as_bool);
+        sanitized.forced_json_parsing = flag("forcedJSONParsing").unwrap_or(true);
+        sanitized.silent_json_parsing = flag("silentJSONParsing").unwrap_or(true);
+    }
 
     if let Some(hdrs) = map.get("headers").and_then(Value::as_object) {
         for (k, v) in hdrs {
@@ -418,6 +428,17 @@ pub struct SanitizedAxiosConfig {
     /// The request body bytes the script allows (`maxBodyLength`), at most
     /// [`MAX_HTTP_REQUEST_BYTES`].
     pub max_body_length: usize,
+    /// `responseType`, when a string: 'arraybuffer' keeps the body's bytes,
+    /// 'json' or none reads its text as JSON, any other keeps the text.
+    pub response_type: Option<String>,
+    /// `responseEncoding`, when a string: how the body's bytes read as text.
+    pub response_encoding: Option<String>,
+    /// `transitional.forcedJSONParsing` (default true): with no
+    /// `responseType`, read the text as JSON when it is JSON.
+    pub forced_json_parsing: bool,
+    /// `transitional.silentJSONParsing` (default true): with `responseType`
+    /// 'json', keep text that is not JSON instead of rejecting.
+    pub silent_json_parsing: bool,
     /// Cleaned config map (stripped of forbidden keys).
     pub clean_config: Map<String, Value>,
 }

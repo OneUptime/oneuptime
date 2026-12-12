@@ -147,11 +147,16 @@ fn check_nesting(value: &JsValue) -> Result<(), SandboxError> {
 /// would take it past [`MAX_VALUE_DEPTH`].
 pub fn check_nesting_at(value: &JsValue, depth: usize) -> Result<(), SandboxError> {
     if value.nesting_exceeds(MAX_VALUE_DEPTH.saturating_sub(depth)) {
-        return Err(SandboxError::RuntimeError(format!(
-            "RangeError: Value nesting exceeds the maximum depth ({MAX_VALUE_DEPTH})"
-        )));
+        return Err(nesting_too_deep());
     }
     Ok(())
+}
+
+/// The RangeError for a value nested deeper than [`MAX_VALUE_DEPTH`].
+pub fn nesting_too_deep() -> SandboxError {
+    SandboxError::RuntimeError(format!(
+        "RangeError: Value nesting exceeds the maximum depth ({MAX_VALUE_DEPTH})"
+    ))
 }
 
 /// JavaScript's `Number(text)`: decimal, `0x`/`0o`/`0b` integers,
