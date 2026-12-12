@@ -144,4 +144,32 @@ describe("CSV Converter", () => {
 
     expect(dataRows[0]).toBe(`"1","test1","{}"`);
   });
+
+  it("neutralizes spreadsheet formula prefixes in string cells without altering numbers", () => {
+    const json: JSONArray = [
+      {
+        id: "1",
+        eq: "=SUM(A1:A2)",
+        plus: "+1+1",
+        minus: "-2+3",
+        at: "@SUM(1,2)",
+        tab: "\t=1+1",
+        cr: "\r=1+1",
+        numeric: -42,
+        plain: "normal-text",
+      },
+    ];
+
+    const csv: string = csvConverter.ToCsv(json);
+    const dataRow: string = csv.split("\n")[1]!;
+
+    expect(dataRow).toContain(`"'=SUM(A1:A2)"`);
+    expect(dataRow).toContain(`"'+1+1"`);
+    expect(dataRow).toContain(`"'-2+3"`);
+    expect(dataRow).toContain(`"'@SUM(1,2)"`);
+    expect(dataRow).toContain(`"'\t=1+1"`);
+    expect(dataRow).toContain(`"'\r=1+1"`);
+    expect(dataRow).toContain("-42");
+    expect(dataRow).toContain(`"normal-text"`);
+  });
 });

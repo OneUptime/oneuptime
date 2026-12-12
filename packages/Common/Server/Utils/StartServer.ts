@@ -214,8 +214,13 @@ export const setDefaultHeaders: RequestHandler = (
     typeof res.getHeader === "function" &&
     Boolean(res.getHeader("Access-Control-Allow-Origin"));
 
-  res.header("Access-Control-Allow-Credentials", "true");
-
+  /*
+   * Never emit Access-Control-Allow-Credentials: true globally alongside a
+   * wildcard Access-Control-Allow-Origin: *. Browsers reject that pair per the
+   * Fetch spec, and setting Allow-Credentials unconditionally turns any future
+   * or proxy-level Origin reflection into immediate credentialed cross-origin
+   * read access across cookie-authenticated APIs.
+   */
   if (!corsHandled) {
     res.header("Access-Control-Allow-Origin", "*");
     res.header("Access-Control-Expose-Headers", CORS_EXPOSED_HEADERS_HEADER);
