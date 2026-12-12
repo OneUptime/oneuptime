@@ -9,6 +9,7 @@ pub mod engine;
 mod for_each;
 mod js;
 pub mod redaction;
+mod sleep;
 pub mod template;
 pub mod types;
 

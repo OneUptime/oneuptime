@@ -107,6 +107,46 @@ fn is_unsigned_decimal(text: &str) -> bool {
     }
 }
 
+/// `parseFloat(text)`: the longest leading decimal literal, or NaN.
+pub(crate) fn parse_float(text: &str) -> f64 {
+    let text = text.trim_start_matches(is_js_whitespace);
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let sign_len = text.len() - unsigned.len();
+    if unsigned.starts_with("Infinity") {
+        return if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let bytes = unsigned.as_bytes();
+    let count_digits = |from: usize| {
+        bytes[from..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count()
+    };
+    let whole = count_digits(0);
+    let mut end = whole;
+    if bytes.get(end) == Some(&b'.') {
+        let fraction = count_digits(end + 1);
+        if whole + fraction > 0 {
+            end += 1 + fraction;
+        }
+    }
+    if end == 0 || unsigned[..end] == *"." {
+        return f64::NAN;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let signed = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        let digits = count_digits(end + 1 + signed);
+        if digits > 0 {
+            end += 1 + signed + digits;
+        }
+    }
+    text[..sign_len + end].parse::<f64>().unwrap_or(f64::NAN)
+}
+
 /// `String(number)`: ECMAScript Number::toString in base 10.
 pub(crate) fn number_to_string(number: f64) -> String {
     if number.is_nan() {
@@ -292,6 +332,30 @@ mod tests {
         // Past 128 bits the digits are added up as floating point.
         let huge = format!("0x{}", "f".repeat(40));
         assert!((string_to_number(&huge) - 16f64.powi(40)).abs() / 16f64.powi(40) < 1e-12);
+    }
+
+    #[test]
+    fn parse_float_reads_the_longest_number_in_front() {
+        let cases: &[(&str, f64)] = &[
+            ("5min", 5.0),
+            ("  7.5 hours", 7.5),
+            ("1e3x", 1000.0),
+            ("1e", 1.0),
+            ("1e+", 1.0),
+            ("2E-1", 0.2),
+            ("-.5", -0.5),
+            ("5.", 5.0),
+            ("1.5.3", 1.5),
+            ("0x10", 0.0),
+            ("Infinityx", f64::INFINITY),
+            ("-Infinity", f64::NEG_INFINITY),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(parse_float(text), *expected, "{text:?}");
+        }
+        for text in ["", "abc", ".", "-", ".e1", "+.", "e5"] {
+            assert!(parse_float(text).is_nan(), "{text:?}");
+        }
     }
 
     #[test]

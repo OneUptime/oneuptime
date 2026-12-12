@@ -767,7 +767,7 @@ impl ComponentRegistry {
             "if-else" => crate::condition::run_if_else(args, ctx.logs),
             "switch" => crate::condition::run_switch(args, ctx.logs),
             "for-each" => Ok(crate::for_each::run_for_each(args, ctx.logs)),
-            "sleep" => execute_sleep(args, ctx),
+            "sleep" => Ok(crate::sleep::run_sleep(args, ctx.logs)),
             "request-approval" => execute_request_approval(args, ctx).await,
             "workflow-run" => execute_workflow_run(args, ctx).await,
             "runbook-run" => execute_integration_step(component_id, args, ctx, "success").await,
@@ -1515,59 +1515,6 @@ fn is_empty_condition_value(val: Option<&Value>) -> bool {
 // ============================================================================
 // Sleep (<= 30 days) & RequestApproval (SoD, fingerprint, re-enter on resume)
 // ============================================================================
-
-fn parse_non_neg_f64(val: Option<&Value>) -> f64 {
-    let parsed = match val {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
-        _ => 0.0,
-    };
-    if parsed.is_finite() && parsed > 0.0 {
-        parsed
-    } else {
-        0.0
-    }
-}
-
-fn execute_sleep(
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    let days = parse_non_neg_f64(args.get("days"));
-    let hours = parse_non_neg_f64(args.get("hours"));
-    let minutes = parse_non_neg_f64(args.get("minutes"));
-    let seconds = parse_non_neg_f64(args.get("seconds"));
-    let total_ms = (days * 86_400_000.0
-        + hours * 3_600_000.0
-        + minutes * 60_000.0
-        + seconds * 1_000.0)
-        .round() as u64;
-
-    let clamped = if total_ms > MAX_SLEEP_IN_MS {
-        ctx.logs.push(format!(
-            "Requested sleep of {total_ms}ms exceeds maximum of {MAX_SLEEP_IN_MS}ms; clamping."
-        ));
-        MAX_SLEEP_IN_MS
-    } else {
-        total_ms
-    };
-
-    if clamped == 0 {
-        ctx.logs
-            .push("Sleep duration is zero; continuing immediately.".to_string());
-        return Ok(ComponentRunOutcome::ok("out", json!({})));
-    }
-
-    ctx.logs
-        .push(format!("Workflow suspending for {clamped}ms."));
-    Ok(ComponentRunOutcome {
-        return_values: json!({}),
-        execute_port: "out".to_string(),
-        execute_port_reason: None,
-        suspend_for_ms: Some(clamped),
-        reenter_current_component_on_resume: false,
-    })
-}
 
 async fn execute_request_approval(
     args: &Map<String, Value>,
