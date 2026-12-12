@@ -912,18 +912,27 @@ pub fn to_carried_logo(bytes: &[u8], base_name: &str) -> Option<CarriedLogo> {
     })
 }
 
+/// Whether `text` starts with "http://" or "https://", in any ASCII case.
+fn is_web_address(text: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        text.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
+/// An image's src as the address of a logo it could show - its character references
+/// decoded and trimmed, as Node's `toWebAddress` reads it (EmailCarriedLogos.ts) - or None
+/// when it is not a web address, or longer than [`MAX_LOGO_ADDRESS_LENGTH`] UTF-16 code
+/// units (never fewer than its UTF-8 bytes, so only a src longer in bytes is counted).
 fn to_web_logo_address(source: &str) -> Option<String> {
-    if source.len() > MAX_LOGO_ADDRESS_LENGTH {
+    if source.len() > MAX_LOGO_ADDRESS_LENGTH
+        && source.encode_utf16().nth(MAX_LOGO_ADDRESS_LENGTH).is_some()
+    {
         return None;
     }
     let decoded = decode_character_references(source);
-    let trimmed = decoded.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        Some(trimmed.to_owned())
-    } else {
-        None
-    }
+    let address = js_trim(&decoded);
+    is_web_address(address).then(|| address.to_owned())
 }
 
 /// Embeds operator-uploaded logos (status page / product branding) into email HTML.
