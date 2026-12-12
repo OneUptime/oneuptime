@@ -12,9 +12,9 @@ use http_body_util::BodyExt;
 use ou_ee::billing::{
     build_billing_router, sign_stripe_webhook_payload, verify_stripe_webhook_signature,
     BillingApiState, BillingError, BillingProvider, BillingSubscription, InvoicePaymentResult,
-    StripeBillingProvider, StripeWebhookEvent, SubscriptionItemSpec, MAX_TRIAL_LENGTH_IN_DAYS,
-    PINNED_STRIPE_VERSION, RETIRED_LICENSED_METERED_PRICE_IDS, STRIPE_MAX_NETWORK_RETRIES,
-    STRIPE_READ_429_MAX_RETRIES, STRIPE_WEBHOOK_TOLERANCE_SECS,
+    StripeBillingProvider, StripeWebhookEvent, SubscriptionItemSpec, DEFAULT_STRIPE_INVOICE_FOOTER,
+    MAX_TRIAL_LENGTH_IN_DAYS, PINNED_STRIPE_VERSION, RETIRED_LICENSED_METERED_PRICE_IDS,
+    STRIPE_MAX_NETWORK_RETRIES, STRIPE_READ_429_MAX_RETRIES, STRIPE_WEBHOOK_TOLERANCE_SECS,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
@@ -389,7 +389,21 @@ async fn every_stripe_call_is_authenticated_and_pinned_to_the_api_version() -> T
     let form = calls[0].form();
     assert_eq!(form_value(&form, "email"), Some("ops@acme.com"));
     assert_eq!(form_value(&form, "name"), Some("Acme"));
-    assert!(form_value(&form, "invoice_settings[footer]").is_some());
+    // Every invoice says how telemetry is billed, in Node's words
+    // (DEFAULT_STRIPE_INVOICE_FOOTER in ee/Server/Billing/StripeBillingProvider.ts).
+    assert_eq!(
+        form_value(&form, "invoice_settings[footer]"),
+        Some(
+            "Telemetry ingest is billed in $0.01 units based on GB ingested and retention days \
+             (pro-rated from $0.10/GB for 15-day retention, 7-day minimum). View daily usage by \
+             service or host and set daily ingestion caps in Project Settings > Telemetry & APM \
+             > Usage."
+        )
+    );
+    assert_eq!(
+        form_value(&form, "invoice_settings[footer]"),
+        Some(DEFAULT_STRIPE_INVOICE_FOOTER)
+    );
     Ok(())
 }
 

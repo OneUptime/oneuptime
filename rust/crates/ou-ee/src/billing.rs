@@ -44,9 +44,9 @@ pub const MAX_TRIAL_LENGTH_IN_DAYS: u32 = 730;
 /// Stripe webhook timestamp replay tolerance (`300` seconds = 5 minutes).
 pub const STRIPE_WEBHOOK_TOLERANCE_SECS: i64 = 300;
 
-/// Default footer placed on Stripe customer invoices.
-pub const DEFAULT_STRIPE_INVOICE_FOOTER: &str =
-    "Thank you for using OneUptime. For billing questions, contact billing@oneuptime.com.";
+/// Footer printed on every customer's Stripe PDF invoices, so metered telemetry line
+/// items read clearly (`StripeBillingProvider.ts`).
+pub const DEFAULT_STRIPE_INVOICE_FOOTER: &str = "Telemetry ingest is billed in $0.01 units based on GB ingested and retention days (pro-rated from $0.10/GB for 15-day retention, 7-day minimum). View daily usage by service or host and set daily ingestion caps in Project Settings > Telemetry & APM > Usage.";
 
 /// Retired flat-rate (licensed) Profiles Ingest prices, from before Profiles moved to
 /// metered prices; stripped without proration (`StripeBillingProvider.ts`).
