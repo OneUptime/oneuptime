@@ -1483,3 +1483,25 @@ async fn the_sign_in_page_learns_only_the_enabled_providers_names() -> TestResul
     }
     Ok(())
 }
+
+/// A project that does not exist has no providers: the listing says so
+/// rather than telling an anonymous caller which project ids are taken.
+#[tokio::test]
+async fn a_project_that_does_not_exist_lists_no_providers() -> TestResult {
+    let fx = Fixture::new()?;
+    edit_project(&fx, OTHER_PROJECT, "Other Co", |p| {
+        p.is_deleted = true;
+        p.oidc_providers = vec![json!({ "_id": "x", "name": "Okta", "isEnabled": true })];
+    });
+    for project in [UNKNOWN_PROJECT, OTHER_PROJECT] {
+        for uri in [
+            format!("/api/project-sso/{project}/sso-list"),
+            format!("/api/project-oidc/{project}/oidc-list"),
+        ] {
+            let reply = fx.post(&uri).send().await?;
+            reply.assert_ok();
+            assert_eq!(reply.json, json!({ "data": [], "count": 0 }), "{uri}");
+        }
+    }
+    Ok(())
+}
