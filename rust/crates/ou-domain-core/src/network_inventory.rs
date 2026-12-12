@@ -789,7 +789,7 @@ async fn network_site_delete_empty_sites(
         .collect();
     let mut deleted = 0usize;
     for sid in site_ids {
-        if !occupied.contains(&sid) && state.store.delete_network_site(&sid).await? {
+        if !occupied.contains(&sid) && state.store.delete_network_site(&project_id, &sid).await? {
             deleted += 1;
         }
     }

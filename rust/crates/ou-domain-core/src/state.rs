@@ -1925,8 +1925,13 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
         &self,
         project_id: &str,
     ) -> Result<Vec<NetworkSiteRecord>, DomainError>;
-    /// Deletes a network site by ID.
-    async fn delete_network_site(&self, site_id: &str) -> Result<bool, DomainError>;
+    /// Deletes a network site of a project by ID: `false` when the project
+    /// has no such site (another project's site is never deleted).
+    async fn delete_network_site(
+        &self,
+        project_id: &str,
+        site_id: &str,
+    ) -> Result<bool, DomainError>;
     /// Lists discovered devices in a project.
     async fn list_discovered_devices(
         &self,
@@ -3062,13 +3067,18 @@ impl CoreStore for InMemoryCoreStore {
             .collect())
     }
 
-    async fn delete_network_site(&self, site_id: &str) -> Result<bool, DomainError> {
-        Ok(self
-            .inner
-            .write()
+    async fn delete_network_site(
+        &self,
+        project_id: &str,
+        site_id: &str,
+    ) -> Result<bool, DomainError> {
+        let mut guard = self.inner.write();
+        let key = site_id.to_ascii_lowercase();
+        let is_in_project = guard
             .network_sites
-            .remove(&site_id.to_ascii_lowercase())
-            .is_some())
+            .get(&key)
+            .is_some_and(|s| s.project_id.eq_ignore_ascii_case(project_id));
+        Ok(is_in_project && guard.network_sites.remove(&key).is_some())
     }
 
     async fn list_discovered_devices(

@@ -26,6 +26,7 @@ const SITE_HQ: &str = "0c000000-0000-4000-8000-000000000001";
 const SITE_BRANCH: &str = "0c000000-0000-4000-8000-000000000002";
 const SITE_CLOSET: &str = "0c000000-0000-4000-8000-000000000003";
 const SITE_ELSEWHERE: &str = "0c000000-0000-4000-8000-000000000009";
+const OTHER_CLOSET: &str = "0c000000-0000-4000-8000-00000000000a";
 const MONITOR_CORE: &str = "0f000000-0000-4000-8000-000000000001";
 const MONITOR_UNTIED: &str = "0f000000-0000-4000-8000-000000000002";
 const MONITOR_EDGE: &str = "0f000000-0000-4000-8000-000000000003";
@@ -1306,15 +1307,7 @@ async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
         .await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "deletedCount": 1 }));
-    let mut left: Vec<String> = fx
-        .store
-        .list_network_sites(PROJECT)
-        .await?
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
-    left.sort();
-    assert_eq!(left, [SITE_HQ, SITE_BRANCH]);
+    assert_eq!(site_ids(&fx, PROJECT).await?, [SITE_HQ, SITE_BRANCH]);
 
     for body in [json!({}), json!({ "siteIds": SITE_HQ })] {
         fx.post("/api/network-site/delete-empty-sites")
@@ -1324,6 +1317,44 @@ async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
             .await?
             .assert_error(StatusCode::BAD_REQUEST, "siteIds array is required.");
     }
+    Ok(())
+}
+
+async fn site_ids(fx: &Fixture, project: &str) -> Res<Vec<String>> {
+    let mut ids: Vec<String> = fx
+        .store
+        .list_network_sites(project)
+        .await?
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+/// A delete reaches the caller's own project only, as Node's
+/// (`EmptyNetworkSites.delete` deletes by project and id): another
+/// project's site, named by its id, is kept - whether or not anything is
+/// in it there.
+#[tokio::test]
+async fn deleting_empty_sites_never_reaches_another_projects_site() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_network(&fx);
+    fx.store
+        .insert_network_site(site(OTHER_CLOSET, OTHER_PROJECT, "Other closet"));
+    let reply = fx
+        .post("/api/network-site/delete-empty-sites")
+        .as_owner()
+        .json(json!({ "siteIds": [SITE_ELSEWHERE, OTHER_CLOSET, SITE_CLOSET] }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "deletedCount": 1 }));
+    assert_eq!(
+        site_ids(&fx, OTHER_PROJECT).await?,
+        [SITE_ELSEWHERE, OTHER_CLOSET]
+    );
+    assert_eq!(site_ids(&fx, PROJECT).await?, [SITE_HQ, SITE_BRANCH]);
     Ok(())
 }
 
