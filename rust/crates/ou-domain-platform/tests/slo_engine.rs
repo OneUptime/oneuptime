@@ -880,7 +880,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
         Method::POST,
         "/api/service-level-objective-burn-rate-rule/recommended-rules/bulk",
         &auth,
-        &json!({}),
+        &json!({ "serviceLevelObjectiveIds": [req_slo_id, mon_slo_id] }),
     )
     .await?;
     assert_eq!(bulk_preview.status, StatusCode::OK);
@@ -894,7 +894,14 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
     )
     .await?;
     assert_eq!(bulk_add.status, StatusCode::OK);
-    assert_eq!(bulk_add.json()?["totalAdded"], 3); // only mon_slo_id still needed its 3 rules
+    // Only mon_slo_id still needed its 3 rules.
+    let bulk_add = bulk_add.json()?;
+    assert_eq!(bulk_add["results"][0]["status"], "NothingMissing");
+    assert_eq!(bulk_add["results"][1]["status"], "Added");
+    assert_eq!(
+        bulk_add["results"][1]["rules"].as_array().map(Vec::len),
+        Some(3)
+    );
 
     // 8. Recommended policy tiers (single + bulk + read-only credential blocked)
     let preview_pol = send_json(
@@ -927,7 +934,7 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
         Method::POST,
         "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk",
         &auth,
-        &json!({}),
+        &json!({ "serviceLevelObjectiveIds": [req_slo_id, mon_slo_id] }),
     )
     .await?;
     assert_eq!(bulk_pol.status, StatusCode::OK);
@@ -937,11 +944,17 @@ async fn slo_http_release_check_412_monthly_report_and_bulk_recommended_endpoint
         Method::POST,
         "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk/add",
         &auth,
-        &json!({}),
+        &json!({ "serviceLevelObjectiveIds": [req_slo_id, mon_slo_id] }),
     )
     .await?;
     assert_eq!(bulk_pol_add.status, StatusCode::OK);
-    assert_eq!(bulk_pol_add.json()?["totalAdded"], 3);
+    let bulk_pol_add = bulk_pol_add.json()?;
+    assert_eq!(bulk_pol_add["results"][0]["status"], "NothingMissing");
+    assert_eq!(bulk_pol_add["results"][1]["status"], "Added");
+    assert_eq!(
+        bulk_pol_add["results"][1]["tiers"].as_array().map(Vec::len),
+        Some(3)
+    );
 
     let mut ro_headers = auth.clone();
     ro_headers.push(("x-read-only", "true"));
@@ -1767,5 +1780,90 @@ fn intervals_windows_release_reasons_and_metric_terms_at_their_edges() -> TestRe
     assert!(matches_metric_filter(&attributes, "@http.route:/checkout"));
     assert!(!matches_metric_filter(&attributes, "checkout"));
     assert!(!matches_metric_filter(&attributes, "@http.route"));
+    Ok(())
+}
+
+/// A bulk recommendation reads the SLOs it names as
+/// readServiceLevelObjectiveIds does - one to 100 IDs, each once, in any
+/// case - and answers each in `results`: Missing or Added, NothingMissing,
+/// or Refused with "Service Level Objective not found." for one it cannot
+/// find.
+#[tokio::test]
+async fn bulk_recommendations_read_their_slos_and_answer_each_as_node_does() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let slo = report_slo(&project_id, None);
+    let slo_id = slo.id.clone();
+    state.store.upsert_slo(slo).await;
+    let router = build_router(Arc::clone(&state));
+    let auth = user_headers("slo-admin", &project_id);
+    let rules = "/api/service-level-objective-burn-rate-rule/recommended-rules/bulk";
+    let policy = "/api/service-level-objective-error-budget-policy-tier/recommended-policy/bulk";
+    let no_ids = "serviceLevelObjectiveIds must be a list of Service Level Objective IDs.";
+    let too_many: Vec<String> = (0..101).map(|_| Uuid::new_v4().to_string()).collect();
+
+    for path in [
+        rules.to_string(),
+        format!("{rules}/add"),
+        policy.to_string(),
+        format!("{policy}/add"),
+    ] {
+        for (body, message) in [
+            (json!({}), no_ids.to_string()),
+            (json!({ "serviceLevelObjectiveIds": [] }), no_ids.to_string()),
+            (json!({ "serviceLevelObjectiveIds": "x" }), no_ids.to_string()),
+            (json!({ "serviceLevelObjectiveIds": [slo_id, 7] }), no_ids.to_string()),
+            (json!({ "serviceLevelObjectiveIds": ["not-an-id"] }), no_ids.to_string()),
+            (
+                json!({ "serviceLevelObjectiveIds": too_many }),
+                "serviceLevelObjectiveIds can name at most 100 SLOs. Send the rest in another request.".to_string(),
+            ),
+        ] {
+            let refused = send_json(&router, Method::POST, &path, &auth, &body).await?;
+            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{path} {body}");
+            assert_eq!(refused.json()?["message"], message.as_str(), "{path} {body}");
+        }
+    }
+
+    let unknown = Uuid::new_v4().to_string();
+    let named = json!({
+        "serviceLevelObjectiveIds": [slo_id, format!(" {} ", slo_id.to_uppercase()), unknown]
+    });
+    let refused = json!({
+        "serviceLevelObjectiveId": unknown,
+        "status": "Refused",
+        "message": "Service Level Objective not found.",
+    });
+    for (path, key, first, again) in [
+        (rules, "rules", "Missing", "Added"),
+        (policy, "tiers", "Missing", "Added"),
+    ] {
+        let mut refused = refused.clone();
+        refused[key] = json!([]);
+        let preview = send_json(&router, Method::POST, path, &auth, &named)
+            .await?
+            .json()?;
+        assert_eq!(
+            preview["results"].as_array().map(Vec::len),
+            Some(2),
+            "{path}"
+        );
+        assert_eq!(
+            preview["results"][0]["serviceLevelObjectiveId"],
+            slo_id.as_str()
+        );
+        assert_eq!(preview["results"][0]["status"], first, "{path}");
+        assert_eq!(preview["results"][1], refused, "{path}");
+        let added = send_json(&router, Method::POST, &format!("{path}/add"), &auth, &named)
+            .await?
+            .json()?;
+        assert_eq!(added["results"][0]["status"], again, "{path}");
+        assert_eq!(added["results"][1], refused, "{path}");
+        let nothing = send_json(&router, Method::POST, &format!("{path}/add"), &auth, &named)
+            .await?
+            .json()?;
+        assert_eq!(nothing["results"][0]["status"], "NothingMissing", "{path}");
+        assert_eq!(nothing["results"][0][key], json!([]), "{path}");
+    }
     Ok(())
 }

@@ -1927,20 +1927,29 @@ async fn bulk_recommended_rules_handler(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let slo_ids = read_bulk_slo_ids(&state, &project_id, &body).await;
-    let mut results = Vec::new();
+    let slo_ids = read_bulk_slo_ids(&body)?;
+    let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        if let Some(slo) = state.store.get_slo(&project_id, &slo_id).await {
-            let existing = state.store.list_burn_rate_rules(&slo.id).await;
-            let missing =
-                missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-            results.push(json!({
-                "serviceLevelObjectiveId": slo.id,
-                "missing": missing,
-            }));
-        }
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+            results.push(refused_bulk_result(&slo_id, "rules"));
+            continue;
+        };
+        let existing = state.store.list_burn_rate_rules(&slo.id).await;
+        let missing =
+            missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
+        let status = if missing.is_empty() {
+            "NothingMissing"
+        } else {
+            "Missing"
+        };
+        results.push(json!({
+            "serviceLevelObjectiveId": slo_id,
+            "status": status,
+            "rules": missing,
+            "message": null,
+        }));
     }
-    Ok(Json(json!({ "items": results })))
+    Ok(Json(json!({ "results": results })))
 }
 
 async fn bulk_add_recommended_rules_handler(
@@ -1950,16 +1959,16 @@ async fn bulk_add_recommended_rules_handler(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     assert_can_write(&principal)?;
-    let slo_ids = read_bulk_slo_ids(&state, &project_id, &body).await;
-    let mut total_added = 0usize;
-    let mut updated_slos = Vec::new();
-
+    let slo_ids = read_bulk_slo_ids(&body)?;
+    let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        if let Some(slo) = state.store.get_slo(&project_id, &slo_id).await {
-            let existing = state.store.list_burn_rate_rules(&slo.id).await;
-            let missing =
-                missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing);
-            let created: Vec<SloBurnRateRuleRecord> = missing
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+            results.push(refused_bulk_result(&slo_id, "rules"));
+            continue;
+        };
+        let existing = state.store.list_burn_rate_rules(&slo.id).await;
+        let created: Vec<SloBurnRateRuleRecord> =
+            missing_recommended_burn_rate_rules(slo.window_type, slo.window_days, &existing)
                 .into_iter()
                 .map(|r| SloBurnRateRuleRecord {
                     id: Uuid::new_v4().to_string(),
@@ -1975,22 +1984,20 @@ async fn bulk_add_recommended_rules_handler(
                     is_enabled: true,
                 })
                 .collect();
-            let count = created.len();
-            if count > 0 {
-                state.store.add_burn_rate_rules(created).await;
-                total_added += count;
-            }
-            updated_slos.push(json!({
-                "serviceLevelObjectiveId": slo.id,
-                "addedCount": count,
-            }));
-        }
+        let status = if created.is_empty() {
+            "NothingMissing"
+        } else {
+            "Added"
+        };
+        results.push(json!({
+            "serviceLevelObjectiveId": slo_id,
+            "status": status,
+            "rules": created,
+            "message": null,
+        }));
+        state.store.add_burn_rate_rules(created).await;
     }
-
-    Ok(Json(json!({
-        "totalAdded": total_added,
-        "items": updated_slos,
-    })))
+    Ok(Json(json!({ "results": results })))
 }
 
 async fn recommended_policy_handler(
@@ -2061,19 +2068,28 @@ async fn bulk_recommended_policy_handler(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let slo_ids = read_bulk_slo_ids(&state, &project_id, &body).await;
-    let mut items = Vec::new();
+    let slo_ids = read_bulk_slo_ids(&body)?;
+    let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        if let Some(slo) = state.store.get_slo(&project_id, &slo_id).await {
-            let existing = state.store.list_policy_tiers(&slo.id).await;
-            let missing = missing_recommended_policy_tiers(&existing);
-            items.push(json!({
-                "serviceLevelObjectiveId": slo.id,
-                "missing": missing,
-            }));
-        }
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+            results.push(refused_bulk_result(&slo_id, "tiers"));
+            continue;
+        };
+        let existing = state.store.list_policy_tiers(&slo.id).await;
+        let missing = missing_recommended_policy_tiers(&existing);
+        let status = if missing.is_empty() {
+            "NothingMissing"
+        } else {
+            "Missing"
+        };
+        results.push(json!({
+            "serviceLevelObjectiveId": slo_id,
+            "status": status,
+            "tiers": missing,
+            "message": null,
+        }));
     }
-    Ok(Json(json!({ "items": items })))
+    Ok(Json(json!({ "results": results })))
 }
 
 async fn bulk_add_recommended_policy_handler(
@@ -2083,14 +2099,16 @@ async fn bulk_add_recommended_policy_handler(
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     assert_can_write(&principal)?;
-    let slo_ids = read_bulk_slo_ids(&state, &project_id, &body).await;
-    let mut total_added = 0usize;
-    let mut items = Vec::new();
+    let slo_ids = read_bulk_slo_ids(&body)?;
+    let mut results = Vec::with_capacity(slo_ids.len());
     for slo_id in slo_ids {
-        if let Some(slo) = state.store.get_slo(&project_id, &slo_id).await {
-            let existing = state.store.list_policy_tiers(&slo.id).await;
-            let missing = missing_recommended_policy_tiers(&existing);
-            let created: Vec<SloErrorBudgetPolicyTierRecord> = missing
+        let Some(slo) = state.store.get_slo(&project_id, &slo_id).await else {
+            results.push(refused_bulk_result(&slo_id, "tiers"));
+            continue;
+        };
+        let existing = state.store.list_policy_tiers(&slo.id).await;
+        let created: Vec<SloErrorBudgetPolicyTierRecord> =
+            missing_recommended_policy_tiers(&existing)
                 .into_iter()
                 .map(|t| SloErrorBudgetPolicyTierRecord {
                     id: Uuid::new_v4().to_string(),
@@ -2102,21 +2120,20 @@ async fn bulk_add_recommended_policy_handler(
                     freezes_deployments: t.freezes_deployments,
                 })
                 .collect();
-            let count = created.len();
-            if count > 0 {
-                state.store.add_policy_tiers(created).await;
-                total_added += count;
-            }
-            items.push(json!({
-                "serviceLevelObjectiveId": slo.id,
-                "addedCount": count,
-            }));
-        }
+        let status = if created.is_empty() {
+            "NothingMissing"
+        } else {
+            "Added"
+        };
+        results.push(json!({
+            "serviceLevelObjectiveId": slo_id,
+            "status": status,
+            "tiers": created,
+            "message": null,
+        }));
+        state.store.add_policy_tiers(created).await;
     }
-    Ok(Json(json!({
-        "totalAdded": total_added,
-        "items": items,
-    })))
+    Ok(Json(json!({ "results": results })))
 }
 
 fn required_body_string(body: &Value, key: &str) -> Result<String, PlatformError> {
@@ -2128,26 +2145,50 @@ fn required_body_string(body: &Value, key: &str) -> Result<String, PlatformError
         .ok_or_else(|| PlatformError::BadData(format!("{key} is required.")))
 }
 
-async fn read_bulk_slo_ids(
-    state: &PlatformDomainState,
-    project_id: &str,
-    body: &Value,
-) -> Vec<String> {
-    if let Some(arr) = body
+/// The most SLOs one bulk request names, as
+/// SLO_RECOMMENDED_BURN_RATE_RULES_BULK_MAX_SLOS.
+const SLO_BULK_MAX_SLOS: usize = 100;
+const SLO_BULK_NO_IDS_MESSAGE: &str =
+    "serviceLevelObjectiveIds must be a list of Service Level Objective IDs.";
+
+/// The SLOs a bulk request names, as `readServiceLevelObjectiveIds` reads
+/// them: a list of one to 100 SLO IDs, counted as sent, each named once -
+/// trimmed, and in any case - in the order first named. Anything else is a
+/// 400.
+fn read_bulk_slo_ids(body: &Value) -> Result<Vec<String>, PlatformError> {
+    let no_ids = || PlatformError::BadData(SLO_BULK_NO_IDS_MESSAGE.to_string());
+    let entries = body
         .get("serviceLevelObjectiveIds")
         .and_then(Value::as_array)
-    {
-        return arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(ToString::to_string)
-            .collect();
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(no_ids)?;
+    if entries.len() > SLO_BULK_MAX_SLOS {
+        return Err(PlatformError::BadData(format!(
+            "serviceLevelObjectiveIds can name at most {SLO_BULK_MAX_SLOS} SLOs. Send the rest in another request."
+        )));
     }
-    state
-        .store
-        .list_slos(project_id)
-        .await
-        .into_iter()
-        .map(|s| s.id)
-        .collect()
+    let mut ids: Vec<String> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry
+            .as_str()
+            .map(str::trim)
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .ok_or_else(no_ids)?;
+        if !ids.iter().any(|seen| seen.eq_ignore_ascii_case(id)) {
+            ids.push(id.to_string());
+        }
+    }
+    Ok(ids)
+}
+
+/// A bulk result for an SLO the caller cannot find - another project's
+/// included, which says nothing about it: Refused, nothing to add.
+fn refused_bulk_result(slo_id: &str, items_key: &str) -> Value {
+    let mut result = json!({
+        "serviceLevelObjectiveId": slo_id,
+        "status": "Refused",
+        "message": "Service Level Objective not found.",
+    });
+    result[items_key] = json!([]);
+    result
 }
