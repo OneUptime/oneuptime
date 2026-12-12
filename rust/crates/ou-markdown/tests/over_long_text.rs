@@ -201,3 +201,127 @@ fn image_across_the_end_cut_keeps_its_brackets() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Lengths are UTF-16 code units, as JavaScript counts a string's length.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_line_of_wide_characters_is_as_long_as_javascript_counts_it() {
+    // 90,031 bytes, but 30,031 code units: no longer than a line can be.
+    let text = format!("{}[{}", "a".repeat(30), "中".repeat(30_000));
+    let (out, held) = hold_back(&text);
+    assert_eq!(out, text);
+    assert!(held.is_empty());
+}
+
+#[test]
+fn an_over_long_line_keeps_its_first_and_last_code_units() {
+    let (out, held) = hold_back(&"中".repeat(70_000));
+    assert_eq!(out, format!("{c}<H0>{c}", c = "中".repeat(1024)));
+    assert_eq!(held, vec!["中".repeat(67_952)]);
+
+    // Each emoji is two code units.
+    let (out, held) = hold_back(&"😀".repeat(40_000));
+    assert_eq!(out, format!("{e}<H0>{e}", e = "😀".repeat(512)));
+    assert_eq!(held, vec!["😀".repeat(38_976)]);
+}
+
+#[test]
+fn a_cut_that_would_part_a_surrogate_pair_comes_before_it() {
+    // The 1,024th code unit is the first half of an emoji.
+    let (out, held) = hold_back(&format!("a{}", "😀".repeat(40_000)));
+    assert_eq!(
+        out,
+        format!("a{}<H0>{}", "😀".repeat(511), "😀".repeat(512))
+    );
+    assert_eq!(held, vec!["😀".repeat(38_977)]);
+}
+
+#[test]
+fn the_space_a_cut_moves_back_to_is_looked_for_in_code_units() {
+    // 23 code units before the cut, but 69 bytes.
+    let (out, held) = hold_back(&format!("{} {}", "中".repeat(1000), "中".repeat(70_000)));
+    assert_eq!(
+        out,
+        format!("{} <H0>{}", "中".repeat(1000), "中".repeat(1024))
+    );
+    assert_eq!(held, vec!["中".repeat(68_976)]);
+}
+
+#[test]
+fn a_label_of_wide_characters_across_the_start_cut_stays_whole() {
+    // Its "]" is 1,000 code units after its "[": it is as long as a label can be.
+    let kept = format!("{}[{}]", "a".repeat(30), "中".repeat(999));
+    let (out, held) = hold_back(&format!("{kept} {}", "中".repeat(70_000)));
+    assert_eq!(out, format!("{kept}<H0>{}", "中".repeat(1024)));
+    assert_eq!(held, vec![format!(" {}", "中".repeat(68_976))]);
+}
+
+#[test]
+fn a_label_of_wide_characters_with_no_end_in_reach_is_cut_where_it_falls() {
+    let text = format!("{}[{}", "a".repeat(30), "中".repeat(70_000));
+    let (out, held) = hold_back(&text);
+    assert_eq!(
+        out,
+        format!(
+            "{}[{}<H0>{}",
+            "a".repeat(30),
+            "中".repeat(993),
+            "中".repeat(1024)
+        )
+    );
+    assert_eq!(held, vec!["中".repeat(67_983)]);
+}
+
+#[test]
+fn a_link_of_wide_characters_across_the_end_cut_keeps_its_brackets() {
+    for opening in ["[chart](", "![chart]("] {
+        let text = format!(
+            "{}{opening}{}){}",
+            "é".repeat(70_000),
+            "é".repeat(900),
+            "z".repeat(200)
+        );
+        let (out, held) = hold_back(&text);
+        assert!(
+            out.starts_with(&format!("{}<H0>{opening}", "é".repeat(1024))),
+            "{opening}"
+        );
+        assert!(
+            out.ends_with(&format!("{}){}", "é".repeat(823), "z".repeat(200))),
+            "{opening}"
+        );
+        assert_eq!(held[0], "é".repeat(68_976), "{opening}");
+    }
+}
+
+#[test]
+fn a_parenthesis_after_two_byte_characters_at_the_end_holds_back_the_middle() {
+    let (out, held) = hold_back(&format!("{})", "é".repeat(70_000)));
+    assert_eq!(
+        out,
+        format!("{}<H0>{})", "é".repeat(1024), "é".repeat(1023))
+    );
+    assert_eq!(held, vec!["é".repeat(67_953)]);
+}
+
+#[test]
+fn a_run_of_wide_characters_is_as_long_as_javascript_counts_it() {
+    // 159,999 bytes, but 63,999 code units: no longer than a run can be.
+    let text = "中文字\n".repeat(16_000);
+    let (out, held) = hold_back(&text);
+    assert_eq!(out, text);
+    assert!(held.is_empty());
+}
+
+#[test]
+fn a_group_of_wide_characters_shorter_than_a_group_held_back_stays() {
+    // 799 code units, but 1,999 bytes.
+    let short = "中文字\n".repeat(200);
+    let long = "long line of text here\n".repeat(3000);
+    let text = format!("intro paragraph\n\n{short}- item\n{long}");
+    let (out, held) = hold_back(&text);
+    assert_eq!(out, format!("intro paragraph\n\n{short}- item\n<H0>\n"));
+    assert_eq!(held, vec![long.trim_end()]);
+}

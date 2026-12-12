@@ -73,6 +73,27 @@ fn markdown_cut_at_its_longest_never_shows_part_of_a_token() {
     );
 }
 
+#[test]
+fn a_bracket_before_a_line_of_wide_characters_renders_as_text() {
+    // 90,031 bytes, but 30,031 UTF-16 code units: nothing is held back, as in Node. Its "["
+    // once had the end of a label looked for inside a character, which killed the process.
+    let markdown = format!("{}[{}", "a".repeat(30), "中".repeat(30000));
+    assert_eq!(
+        render_email_markdown(&markdown),
+        format!("<p>{markdown}</p>\n")
+    );
+}
+
+#[test]
+fn an_over_long_line_of_wide_characters_renders_as_written() {
+    // Its middle is held back from the parser and put back, as in Node.
+    let markdown = format!("{}[{}", "a".repeat(30), "中".repeat(70_000));
+    assert_eq!(
+        render_email_markdown(&markdown),
+        format!("<p>{markdown}</p>\n")
+    );
+}
+
 // ---------------------------------------------------------------------------
 // What the parser reads, as HTML.
 // ---------------------------------------------------------------------------

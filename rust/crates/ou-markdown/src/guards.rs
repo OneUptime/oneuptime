@@ -3,6 +3,7 @@
 //! `ChatInlineImages`, `MarkdownImageSize`, and `MarkdownVideo`.
 
 use crate::escape::escape_markdown_inline;
+use crate::fit::utf16_len;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -277,9 +278,13 @@ fn hold_back_base64_data_with(text: &str, hold: &mut dyn FnMut(&str) -> String) 
 // 2. OverLongText
 // ============================================================================
 
+// Every length below is in UTF-16 code units, as JavaScript counts a string's
+// length and Node's OverLongText.ts measures: a line of CJK text is held back
+// at the same length there and here.
+
 /// Lines longer than this have their middle held back before parsing.
 pub const OVER_LONG_LINE_LENGTH: usize = 65_536;
-/// Number of bytes/characters kept at the start and end of an over-long line.
+/// Number of characters kept at the start and end of an over-long line.
 pub const OVER_LONG_LINE_KEPT_LENGTH: usize = 1_024;
 /// Non-blank line runs longer than this have continuation line groups held back.
 pub const OVER_LONG_RUN_LENGTH: usize = 65_536;
@@ -296,7 +301,8 @@ const _: () = assert!(OVER_LONG_LINE_KEPT_LENGTH <= MAX_OPEN_LABELS);
 
 const CUT_SEARCH_LENGTH: usize = 64;
 
-/// Quick `O(1)` length check for whether `text` could have anything held back.
+/// Quick `O(1)` length check for whether `text` could have anything held back:
+/// a text holds at least as many bytes as UTF-16 code units.
 #[inline]
 pub const fn may_hold_back(text: &str) -> bool {
     text.len() > OVER_LONG_LINE_LENGTH
@@ -400,29 +406,67 @@ pub fn is_continuation_line(line: &str) -> bool {
     true
 }
 
-fn find_word_cut(text: &str, target: usize) -> usize {
-    let pos = floor_char_boundary(text, target);
-    let bytes = text.as_bytes();
-    let search_start = pos.saturating_sub(CUT_SEARCH_LENGTH);
-    let mut i = pos;
-    while i > search_start {
-        i -= 1;
-        if bytes[i] == b' ' || bytes[i] == b'\t' {
-            return i + 1;
-        }
-    }
-    pos
+/// Where JavaScript's index `units` UTF-16 code units after the byte offset
+/// `from` falls in `text`: the byte offset of the character boundary there, or
+/// of the surrogate pair (a character past U+FFFF) that index would part, and
+/// the code units between that boundary and the index (0, or 1 inside a pair).
+/// The end of `text` when it holds fewer units.
+fn utf16_boundary_after(text: &str, from: usize, units: usize) -> (usize, usize) {
+    let mut taken = 0usize;
+    let found = text[from..].char_indices().find(|&(_, ch)| {
+        taken += ch.len_utf16();
+        taken > units
+    });
+    found.map_or((text.len(), 0), |(at, ch)| {
+        (from + at, units + ch.len_utf16() - taken)
+    })
 }
 
-/// Holds back the middle of an over-long line (`len > OVER_LONG_LINE_LENGTH`),
-/// preserving its first/last `OVER_LONG_LINE_KEPT_LENGTH` bytes and splitting
+/// Where JavaScript's index `units` (at least one) UTF-16 code units before
+/// the byte offset `to` falls in `text`, as [`utf16_boundary_after`] reads it.
+/// The start of `text` when it holds fewer units.
+fn utf16_boundary_before(text: &str, to: usize, units: usize) -> (usize, usize) {
+    let mut taken = 0usize;
+    let found = text[..to].char_indices().rev().find(|&(_, ch)| {
+        taken += ch.len_utf16();
+        taken >= units
+    });
+    found.map_or((0, 0), |(at, _)| (at, taken - units))
+}
+
+/// Node's `getCut`: where to cut `line` near a UTF-16 code unit index - right
+/// after the last space or tab in the `CUT_SEARCH_LENGTH` code units before it,
+/// else at it, or before the surrogate pair it would part. `(at, short)` is
+/// where the index falls ([`utf16_boundary_after`]).
+fn word_cut(line: &str, (at, short): (usize, usize)) -> usize {
+    let mut back = short;
+    for (start, ch) in line[..at].char_indices().rev() {
+        back += ch.len_utf16();
+        if back > CUT_SEARCH_LENGTH {
+            break;
+        }
+        if ch == ' ' || ch == '\t' {
+            return start + 1;
+        }
+    }
+    at
+}
+
+/// Holds back the middle of an over-long line (longer than `OVER_LONG_LINE_LENGTH`),
+/// preserving its first/last `OVER_LONG_LINE_KEPT_LENGTH` code units and splitting
 /// cleanly around inline links `[text](url "title")` and autolinks `<url>`
 /// crossing the start/end cut boundaries (bounded by `MAX_OPEN_LABELS` and
 /// `MAX_LABEL_LENGTH`). As in Node's `holdBackOverLongLines`, the line runs up
 /// to its `\n`: a `\r` before it is part of the line and of its kept end.
 fn hold_back_over_long_line(body: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
-    let mut start_cut = find_word_cut(body, OVER_LONG_LINE_KEPT_LENGTH);
-    let mut end_cut = find_word_cut(body, body.len().saturating_sub(OVER_LONG_LINE_KEPT_LENGTH));
+    let mut start_cut = word_cut(
+        body,
+        utf16_boundary_after(body, 0, OVER_LONG_LINE_KEPT_LENGTH),
+    );
+    let mut end_cut = word_cut(
+        body,
+        utf16_boundary_before(body, body.len(), OVER_LONG_LINE_KEPT_LENGTH),
+    );
 
     // Preserve a link `[text](url)` or reference `[label]` crossing start_cut if label <= MAX_LABEL_LENGTH.
     let bytes = body.as_bytes();
@@ -439,8 +483,8 @@ fn hold_back_over_long_line(body: &str, hold: &mut dyn FnMut(&str) -> String) ->
         }
         if !in_destination {
             if b == b'[' {
-                // At most OVER_LONG_LINE_KEPT_LENGTH bytes are read before the
-                // start cut, so no more than MAX_OPEN_LABELS labels are open.
+                // At most OVER_LONG_LINE_KEPT_LENGTH code units are read before
+                // the start cut, so no more than MAX_OPEN_LABELS labels are open.
                 open_labels.push(i);
             } else if b == b']' {
                 open_labels.pop();
@@ -506,12 +550,13 @@ fn hold_back_over_long_line(body: &str, hold: &mut dyn FnMut(&str) -> String) ->
     }
 
     // If a short shortcut/collapsed reference label (`<= MAX_LABEL_LENGTH`) spans start_cut,
-    // adjust start_cut backward to before its `[` so the label stays intact.
+    // move start_cut forward past its `]` so the label stays intact.
     if let Some(&last_open) = open_labels.last() {
-        if start_cut - last_open <= MAX_LABEL_LENGTH {
-            if let Some(close_rel) =
-                body[start_cut..body.len().min(last_open + MAX_LABEL_LENGTH + 2)].find(']')
-            {
+        if utf16_len(&body[last_open..start_cut]) <= MAX_LABEL_LENGTH {
+            // Its `]` is at most MAX_LABEL_LENGTH + 1 code units after its `[`
+            // (Node's `readLabelClose`), so label_end is past start_cut.
+            let (label_end, _) = utf16_boundary_after(body, last_open + 1, MAX_LABEL_LENGTH + 1);
+            if let Some(close_rel) = body[start_cut..label_end].find(']') {
                 // Far before end_cut: the line is longer than OVER_LONG_LINE_LENGTH.
                 start_cut = start_cut + close_rel + 1;
             }
@@ -519,14 +564,14 @@ fn hold_back_over_long_line(body: &str, hold: &mut dyn FnMut(&str) -> String) ->
     }
 
     // If end_cut lands inside an inline link `](url)` that started in the middle,
-    // look backward up to MAX_LABEL_LENGTH for its `[` so the link keeps its
-    // brackets. Its `[` is still far past start_cut, which is near the start of
+    // look backward up to MAX_LABEL_LENGTH code units for its `[` so the link keeps
+    // its brackets. Its `[` is still far past start_cut, which is near the start of
     // a line longer than OVER_LONG_LINE_LENGTH.
     if body[end_cut..].contains(')') {
-        let search_back_start = end_cut - MAX_LABEL_LENGTH;
+        let (search_back_start, _) = utf16_boundary_before(body, end_cut, MAX_LABEL_LENGTH);
         if let Some(rel_mid) = body[search_back_start..end_cut].rfind("](") {
             let link_mid = search_back_start + rel_mid;
-            let label_search_start = link_mid - MAX_LABEL_LENGTH;
+            let (label_search_start, _) = utf16_boundary_before(body, link_mid, MAX_LABEL_LENGTH);
             if let Some(rel_open) = body[label_search_start..link_mid].rfind('[') {
                 let open_pos = label_search_start + rel_open;
                 end_cut = if bytes[open_pos - 1] == b'!' {
@@ -544,8 +589,8 @@ fn hold_back_over_long_line(body: &str, hold: &mut dyn FnMut(&str) -> String) ->
     out
 }
 
-/// Holds back over-long lines (`> 65_536` bytes) and long continuation-line
-/// groups inside over-long non-blank runs (`> 65_536` bytes), strictly in `O(n)` time.
+/// Holds back over-long lines (`> 65_536` UTF-16 code units) and long continuation-line
+/// groups inside over-long non-blank runs (`> 65_536` code units), strictly in `O(n)` time.
 pub fn hold_back_over_long_text<F>(text: &str, mut hold: F) -> String
 where
     F: FnMut(&str) -> String,
@@ -569,7 +614,7 @@ fn hold_back_over_long_text_with(text: &str, hold: &mut dyn FnMut(&str) -> Strin
             .find('\n')
             .map_or(bytes.len(), |rel| cursor + rel);
         let line = &text[cursor..line_end];
-        if line.len() > OVER_LONG_LINE_LENGTH {
+        if line.len() > OVER_LONG_LINE_LENGTH && utf16_len(line) > OVER_LONG_LINE_LENGTH {
             if !line_held {
                 pass1.reserve(text.len().min(128 * 1024));
                 pass1.push_str(&text[..cursor]);
@@ -629,7 +674,7 @@ fn hold_back_over_long_text_with(text: &str, hold: &mut dyn FnMut(&str) -> Strin
         let run_end_idx = i;
         let run_byte_start = lines[run_start_idx].0;
         let run_byte_end = lines[run_end_idx - 1].1;
-        if run_byte_end - run_byte_start <= OVER_LONG_RUN_LENGTH {
+        if utf16_len(&source[run_byte_start..run_byte_end]) <= OVER_LONG_RUN_LENGTH {
             continue;
         }
 
@@ -647,7 +692,7 @@ fn hold_back_over_long_text_with(text: &str, hold: &mut dyn FnMut(&str) -> Strin
             let group_end = g;
             let byte_start = lines[group_start].0;
             let byte_end = lines[group_end - 1].1;
-            if byte_end - byte_start < OVER_LONG_GROUP_MIN_LENGTH {
+            if utf16_len(&source[byte_start..byte_end]) < OVER_LONG_GROUP_MIN_LENGTH {
                 continue;
             }
 
