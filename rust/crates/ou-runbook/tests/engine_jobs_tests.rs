@@ -377,3 +377,41 @@ async fn an_agent_cannot_report_for_another_agents_job() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_ai_command_queued_before_ai_was_turned_off_is_failed_at_claim() -> TestResult {
+    // AiCommandKillSwitch.getClaimRefusal, read as the job leaves
+    // OneUptime: failed (RunnerJobService.submitResult), never served.
+    let j = jobs();
+    let runner = Uuid::new_v4();
+    let agent = Uuid::new_v4();
+    let for_runner = j.ai_command(RunbookStepType::Bash, Some(runner), None, j.now)?;
+    let for_agent = j.ai_command(RunbookStepType::Kubectl, None, Some(agent), j.now)?;
+    j.engine
+        .kill_switch
+        .set_project_ai_enabled(j.project_id, false);
+
+    let origins = [RunnerJobOrigin::AiRemediation];
+    assert_eq!(
+        j.claim(runner, false, &origins, &[RunbookStepType::Bash], None),
+        None
+    );
+    assert_eq!(
+        j.engine
+            .claim_next_dedicated_ai_agent_job(agent, true, "prod", j.now)
+            .map(|job| job.job_id),
+        None
+    );
+    for job_id in [for_runner, for_agent] {
+        let job = j.engine.get_job(job_id).ok_or("job gone")?;
+        assert_eq!(job.status, RunnerJobStatus::Failed);
+        let result = job.result.ok_or("no result")?;
+        assert!(!result.success);
+        assert_eq!(result.output, "");
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.")
+        );
+    }
+    Ok(())
+}

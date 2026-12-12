@@ -48,6 +48,11 @@ pub const SCHEDULED_LOST_WINDOW_MS: i64 = 300_000;
 /// Logical queue name on `ou-jobs` for Runbook execution & delayed check-backs.
 pub const RUNBOOK_QUEUE_NAME: &str = "Runbook";
 
+/// Why an AI command is failed at claim: OneUptime AI was turned off for
+/// its project after it was queued (Node's `AI_COMMANDS_OFF_CLAIM_MESSAGE`,
+/// AiCommandKillSwitch.ts).
+const AI_COMMANDS_OFF_CLAIM_MESSAGE: &str = "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
+
 /// Clamps a configured claim timeout into `1s..=1h`.
 pub fn clamp_claim_timeout_ms(raw_ms: Option<u64>) -> u64 {
     raw_ms
@@ -1671,17 +1676,7 @@ impl RunbookExecutionEngine {
         candidates.sort_by_key(|j| (j.created_at, j.job_id));
 
         for job in candidates {
-            // Enforce AI command kill switch at claim time.
-            if let Err(GovernanceError::KillSwitchActive(msg)) =
-                self.kill_switch.check_allowed(job.project_id, job.origin)
-            {
-                job.status = RunnerJobStatus::Cancelled;
-                job.result = Some(RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(msg),
-                });
+            if self.refuse_claim_if_ai_off(job) {
                 continue;
             }
 
@@ -1727,16 +1722,7 @@ impl RunbookExecutionEngine {
         candidates.sort_by_key(|j| (j.created_at, j.job_id));
 
         for job in candidates {
-            if let Err(GovernanceError::KillSwitchActive(msg)) =
-                self.kill_switch.check_allowed(job.project_id, job.origin)
-            {
-                job.status = RunnerJobStatus::Cancelled;
-                job.result = Some(RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(msg),
-                });
+            if self.refuse_claim_if_ai_off(job) {
                 continue;
             }
             job.status = RunnerJobStatus::Claimed;
@@ -1747,6 +1733,26 @@ impl RunbookExecutionEngine {
             return Some(job.clone());
         }
         None
+    }
+
+    /// The AI command kill switch, read as a job leaves OneUptime (Node's
+    /// `AiCommandKillSwitch.getClaimRefusal`): an AI command whose project
+    /// turned OneUptime AI off since it was queued is failed with why -
+    /// never left pending to be claimed again, never served - and the claim
+    /// looks at the next job. Returns whether the job was refused.
+    fn refuse_claim_if_ai_off(&self, job: &mut RunnerJob) -> bool {
+        if self
+            .kill_switch
+            .check_allowed(job.project_id, job.origin)
+            .is_ok()
+        {
+            return false;
+        }
+        job.status = RunnerJobStatus::Failed;
+        job.result = Some(failed_step_result(
+            AI_COMMANDS_OFF_CLAIM_MESSAGE.to_string(),
+        ));
+        true
     }
 
     /// Resolves ephemeral runbook secrets ONLY at claim time.
