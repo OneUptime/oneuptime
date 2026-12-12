@@ -1,12 +1,15 @@
 //! The signed-in person's own account (sign-in management, two-factor state,
-//! reauthentication, profile), the master administrator's account tools, and
-//! the second factors: TOTP, backup codes and passkeys.
+//! profile), the master administrator's account tools, and the second
+//! factors: TOTP, backup codes and passkeys. Confirm it's you is in
+//! `reauthentication`.
 
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret};
 use ou_crypto::{generate_password_salt, hash_password, verify_password};
-use ou_domain_core::{CoreDomainConfig, CoreStore, UserRecord, UserWebAuthnCredential};
+use ou_domain_core::{
+    CoreDomainConfig, CoreStore, UserRecord, UserTotpAuthenticator, UserWebAuthnCredential,
+};
 use serde_json::json;
 
 const PASSWORD: &str = "correct horse battery";
@@ -30,15 +33,30 @@ fn owner_with_credentials(fx: &Fixture) -> Res<String> {
         &fx.state.config.encryption_secret,
     )?);
     owner.password_salt = Some(salt);
-    owner.totp_secret = Some(secret.clone());
-    owner.totp_verified = true;
+    owner.totp_authenticators = vec![authenticator(&secret, true)];
     owner.webauthn_credentials = vec![UserWebAuthnCredential {
         id: "passkey-1".to_string(),
         name: "Laptop".to_string(),
         created_at_ms: 1,
+        credential_id: "cGFzc2tleS0x".to_string(),
+        public_key: String::new(),
+        counter: 0,
+        is_passkey: true,
+        transports: Vec::new(),
+        is_verified: true,
     }];
     fx.store.insert_user(owner);
     Ok(secret)
+}
+
+/// An authenticator app showing codes of `secret`.
+fn authenticator(secret: &str, is_verified: bool) -> UserTotpAuthenticator {
+    UserTotpAuthenticator {
+        id: "0f000000-0000-4000-8000-000000000001".to_string(),
+        name: "Phone".to_string(),
+        secret: secret.to_string(),
+        is_verified,
+    }
 }
 
 fn totp_now(fx: &Fixture, secret: &str) -> Res<String> {
@@ -54,15 +72,6 @@ async fn required(fx: &Fixture, token: String) -> Res<serde_json::Value> {
         .await?;
     reply.assert_ok();
     Ok(reply.json["isTwoFactorAuthRequired"].clone())
-}
-
-async fn fresh(fx: &Fixture) -> Res<serde_json::Value> {
-    Ok(fx
-        .get("/api/user/reauthentication")
-        .by_owner()
-        .send()
-        .await?
-        .json)
 }
 
 #[tokio::test]
@@ -120,7 +129,7 @@ async fn two_factor_status_says_when_a_second_factor_is_required() -> TestResult
 
     let mut enabled = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
     enabled.enable_two_factor_auth = true;
-    enabled.totp_verified = true;
+    enabled.totp_authenticators = vec![authenticator("JBSWY3DPEHPK3PXP", true)];
     enabled.backup_code_hashes = vec!["h1".to_string(), "h2".to_string()];
     fx.store.insert_user(enabled);
     let reply = fx
@@ -149,121 +158,6 @@ async fn two_factor_status_says_when_a_second_factor_is_required() -> TestResult
     )?;
     assert_eq!(required(&strict, strict.master.clone()).await?, json!(true));
     assert_eq!(required(&strict, strict.owner.clone()).await?, json!(false));
-    Ok(())
-}
-
-#[tokio::test]
-async fn reauthentication_accepts_a_password_a_totp_code_or_a_known_passkey() -> TestResult {
-    let fx = Fixture::new()?;
-    let secret = owner_with_credentials(&fx)?;
-    let reauth = |body: serde_json::Value| {
-        fx.post("/api/user/reauthentication")
-            .by_owner()
-            .json(body)
-            .send()
-    };
-    let failed = "Reauthentication failed. Verify your credentials and try again.";
-
-    for refused in [
-        json!({ "password": "wrong password" }),
-        json!({ "totpCode": "000000" }),
-        json!({ "webauthnCredentialId": "somebody-elses-key" }),
-        json!({}),
-    ] {
-        reauth(refused)
-            .await?
-            .assert_error(StatusCode::UNAUTHORIZED, failed);
-    }
-    assert_eq!(user(&fx, OWNER).await?.last_reauth_at_ms, None);
-
-    for accepted in [
-        json!({ "password": PASSWORD }),
-        json!({ "totpCode": totp_now(&fx, &secret)? }),
-        json!({ "webauthnCredentialId": "passkey-1" }),
-    ] {
-        let reply = reauth(accepted).await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "reauthenticated": true, "reauthenticatedAtMs": fx.now_ms() })
-        );
-    }
-    assert_eq!(user(&fx, OWNER).await?.last_reauth_at_ms, Some(fx.now_ms()));
-
-    // Somebody with no password and no authenticator cannot use either.
-    for refused in [
-        json!({ "password": PASSWORD }),
-        json!({ "totpCode": "123456" }),
-    ] {
-        fx.post("/api/user/reauthentication")
-            .by_member()
-            .json(refused)
-            .send()
-            .await?
-            .assert_error(StatusCode::UNAUTHORIZED, failed);
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_reauthentication_stays_fresh_for_fifteen_minutes() -> TestResult {
-    let fx = Fixture::new()?;
-    owner_with_credentials(&fx)?;
-    let before = fresh(&fx).await?;
-    assert_eq!(
-        before,
-        json!({
-            "reauthenticated": false,
-            "lastReauthAtMs": null,
-            "methods": { "password": true, "totp": true, "webauthn": true },
-        })
-    );
-
-    fx.post("/api/user/reauthentication")
-        .by_owner()
-        .json(json!({ "password": PASSWORD }))
-        .send()
-        .await?
-        .assert_ok();
-    let at = fx.now_ms();
-    fx.advance_ms(15 * 60_000);
-    assert_eq!(fresh(&fx).await?["reauthenticated"], json!(true));
-    fx.advance_ms(1);
-    let stale = fresh(&fx).await?;
-    assert_eq!(stale["reauthenticated"], json!(false));
-    assert_eq!(stale["lastReauthAtMs"], json!(at));
-
-    let methods = fx
-        .get("/api/user/reauthentication")
-        .by_member()
-        .send()
-        .await?
-        .json["methods"]
-        .clone();
-    assert_eq!(
-        methods,
-        json!({ "password": false, "totp": false, "webauthn": false })
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn webauthn_reauthentication_options_allow_only_the_callers_passkeys() -> TestResult {
-    let fx = Fixture::new()?;
-    owner_with_credentials(&fx)?;
-    let reply = fx
-        .post("/api/user/reauthentication/webauthn-options")
-        .by_owner()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json["allowCredentials"],
-        json!([{ "id": "passkey-1", "type": "public-key" }])
-    );
-    assert_eq!(reply.json["userVerification"], "required");
-    let challenge = reply.json["challenge"].as_str().unwrap_or_default();
-    assert!(uuid::Uuid::parse_str(challenge).is_ok(), "{challenge}");
     Ok(())
 }
 
@@ -665,8 +559,7 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
         json!({ "userId": OWNER, "twoFactorReset": true })
     );
     let reset = user(&fx, OWNER).await?;
-    assert!(!reset.enable_two_factor_auth && !reset.totp_verified);
-    assert_eq!(reset.totp_secret, None);
+    assert!(!reset.enable_two_factor_auth && reset.totp_authenticators.is_empty());
     assert!(reset.backup_code_hashes.is_empty() && reset.webauthn_credentials.is_empty());
     assert_eq!(reset.backup_codes_generated_at_ms, None);
     assert!(
@@ -683,15 +576,8 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
     assert_eq!(reply.json, json!({ "userId": OWNER, "cleared": true }));
     let cleared = user(&fx, OWNER).await?;
     assert!(!cleared.has_local_sign_in && !cleared.enable_two_factor_auth);
-    assert_eq!(
-        (
-            cleared.password_hash,
-            cleared.password_salt,
-            cleared.totp_secret
-        ),
-        (None, None, None)
-    );
-    assert!(cleared.webauthn_credentials.is_empty());
+    assert_eq!((cleared.password_hash, cleared.password_salt), (None, None));
+    assert!(cleared.totp_authenticators.is_empty() && cleared.webauthn_credentials.is_empty());
 
     for uri in [
         format!("/api/user/{NOBODY}/set-two-factor-auth-required"),
@@ -729,7 +615,7 @@ async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
         );
 
     let mut broken = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
-    broken.totp_secret = Some("not base32!".to_string());
+    broken.totp_authenticators = vec![authenticator("not base32!", false)];
     fx.store.insert_user(broken);
     let reply = fx
         .post(uri)
@@ -742,7 +628,7 @@ async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
 
     let secret = generate_totp_secret();
     let mut enrolling = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
-    enrolling.totp_secret = Some(secret.clone());
+    enrolling.totp_authenticators = vec![authenticator(&secret, false)];
     fx.store.insert_user(enrolling);
     fx.post(uri)
         .by_member()
@@ -761,7 +647,7 @@ async fn a_valid_totp_code_turns_two_factor_authentication_on() -> TestResult {
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "verified": true }));
     let enrolled = user(&fx, MEMBER).await?;
-    assert!(enrolled.totp_verified && enrolled.enable_two_factor_auth);
+    assert!(enrolled.totp_authenticators[0].is_verified && enrolled.enable_two_factor_auth);
     Ok(())
 }
 
@@ -877,6 +763,12 @@ async fn a_passkey_registers_only_against_the_challenge_issued_for_it() -> TestR
             id: "key-1".to_string(),
             name: "Security Key".to_string(),
             created_at_ms: fx.now_ms(),
+            credential_id: "key-1".to_string(),
+            public_key: String::new(),
+            counter: 0,
+            is_passkey: false,
+            transports: Vec::new(),
+            is_verified: false,
         }]
     );
     assert!(saved.enable_two_factor_auth);

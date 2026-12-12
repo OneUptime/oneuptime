@@ -1,11 +1,17 @@
 //! Storage traits, external provider traits, domain models, and complete
 //! in-memory reference implementations for `ou-domain-core`.
 
+use crate::reauthentication::{InMemoryReauthenticationStore, ReauthenticationStore};
 use crate::DomainError;
 use async_trait::async_trait;
+use ou_auth::passkeys::{ChallengeStore, InMemoryChallengeStore};
+use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_db_pg::PlanType;
-use ou_security::{Clock, SystemClock};
+use ou_security::{
+    ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig, InMemoryRateLimitStore,
+    SystemClock,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -44,6 +50,11 @@ pub struct CoreDomainConfig {
     pub server_version: String,
     /// Master admin global 2FA requirement toggle.
     pub require_two_factor_for_master_admins: bool,
+    /// The host the server is reached at (`HOST`): the WebAuthn relying
+    /// party's ID, and where the links the server hands out point.
+    pub host: String,
+    /// The protocol it is reached with (`HTTP_PROTOCOL`).
+    pub http_protocol: HttpProtocol,
 }
 
 impl std::fmt::Debug for CoreDomainConfig {
@@ -75,6 +86,8 @@ impl std::fmt::Debug for CoreDomainConfig {
                 "require_two_factor_for_master_admins",
                 &self.require_two_factor_for_master_admins,
             )
+            .field("host", &self.host)
+            .field("http_protocol", &self.http_protocol)
             .finish()
     }
 }
@@ -95,6 +108,8 @@ impl Default for CoreDomainConfig {
             billing_enabled: true,
             server_version: "18.7.0".to_string(),
             require_two_factor_for_master_admins: false,
+            host: "localhost".to_string(),
+            http_protocol: HttpProtocol::Http,
         }
     }
 }
@@ -351,16 +366,47 @@ pub struct TeamMemberRecord {
     pub invitation_token: String,
 }
 
-/// Stored WebAuthn credential metadata.
+/// A security key or passkey of an account (Node's `UserWebAuthn` row).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UserWebAuthnCredential {
-    /// Credential ID.
+    /// Row ID.
     pub id: String,
     /// Human-readable label.
     pub name: String,
     /// Created timestamp ms.
     pub created_at_ms: i64,
+    /// The authenticator's credential ID, base64url (`credentialId`).
+    pub credential_id: String,
+    /// The key's COSE public key, standard base64 (`publicKey`): what
+    /// checks its signatures. Empty for a key that has none, which then
+    /// answers nothing.
+    pub public_key: String,
+    /// The last sign count the key answered with (`counter`).
+    pub counter: u32,
+    /// A passkey, which signs in on its own (`isPasskey`), or a key
+    /// registered as a second step only.
+    pub is_passkey: bool,
+    /// The transports the browser named for it (`transports`).
+    pub transports: Vec<String>,
+    /// Whether its registration was verified (`isVerified`): only a
+    /// verified key is offered or accepted.
+    pub is_verified: bool,
+}
+
+/// An authenticator app of an account (Node's `UserTotpAuth` row).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UserTotpAuthenticator {
+    /// Row ID.
+    pub id: String,
+    /// Human-readable label.
+    pub name: String,
+    /// Base32 TOTP secret (`twoFactorSecret`).
+    pub secret: String,
+    /// Whether a code from it was checked (`isVerified`): only a verified
+    /// app is a second step.
+    pub is_verified: bool,
 }
 
 /// User account record.
@@ -385,14 +431,16 @@ pub struct UserRecord {
     pub password_salt: Option<String>,
     /// Whether user has local sign-in credentials saved.
     pub has_local_sign_in: bool,
+    /// Whether the password is one OneUptime generated at a provider's
+    /// sign-in or SCIM provisioning (`isPasswordGenerated`), which nobody
+    /// was ever given: no password to confirm it's you with.
+    pub is_password_generated: bool,
     /// Whether 2FA is currently enabled by the user.
     pub enable_two_factor_auth: bool,
     /// Whether an admin marked 2FA required for this user.
     pub is_two_factor_auth_required: bool,
-    /// Base32 TOTP secret (when enrolled).
-    pub totp_secret: Option<String>,
-    /// Whether TOTP device has been validated.
-    pub totp_verified: bool,
+    /// Authenticator apps, verified or being set up.
+    pub totp_authenticators: Vec<UserTotpAuthenticator>,
     /// Hashed 2FA backup codes.
     pub backup_code_hashes: Vec<String>,
     /// Timestamp ms when backup codes were generated.
@@ -401,8 +449,6 @@ pub struct UserRecord {
     pub webauthn_credentials: Vec<UserWebAuthnCredential>,
     /// Pending WebAuthn registration challenge.
     pub pending_webauthn_challenge: Option<String>,
-    /// Timestamp ms of last successful reauthentication.
-    pub last_reauth_at_ms: Option<i64>,
     /// Profile picture raw bytes.
     pub profile_picture_bytes: Option<Vec<u8>>,
     /// Profile picture MIME type.
@@ -426,15 +472,14 @@ impl UserRecord {
             password_hash: None,
             password_salt: None,
             has_local_sign_in: true,
+            is_password_generated: false,
             enable_two_factor_auth: false,
             is_two_factor_auth_required: false,
-            totp_secret: None,
-            totp_verified: false,
+            totp_authenticators: Vec::new(),
             backup_code_hashes: Vec::new(),
             backup_codes_generated_at_ms: None,
             webauthn_credentials: Vec::new(),
             pending_webauthn_challenge: None,
-            last_reauth_at_ms: None,
             profile_picture_bytes: None,
             profile_picture_mime: None,
             reduce_routine_emails: false,
@@ -731,6 +776,9 @@ pub struct GlobalConfigState {
     /// Whether everybody but master admins must sign in with SSO
     /// (`requireSsoForLogin`).
     pub require_sso_for_login: bool,
+    /// Whether signing in with an emailed link is turned off
+    /// (`disableMagicLinkLogin`).
+    pub disable_magic_link_login: bool,
 }
 
 impl Default for GlobalConfigState {
@@ -762,6 +810,7 @@ impl Default for GlobalConfigState {
             disable_push_notifications: false,
             let_projects_choose_call_voice: false,
             require_sso_for_login: false,
+            disable_magic_link_login: false,
         }
     }
 }
@@ -1726,6 +1775,30 @@ pub trait CoreStore: Send + Sync + std::fmt::Debug {
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError>;
     /// Inserts or updates a user.
     async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError>;
+    /// Spends `user_id`'s unused backup code whose hash is `code_hash`, in
+    /// one step: whether one was spent (Node's
+    /// `UserTwoFactorBackupCodeService.consumeCode`, a single `UPDATE`), so
+    /// a code answers once however many requests carry it.
+    async fn consume_backup_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+    ) -> Result<bool, DomainError>;
+    /// Writes the sign count `user_id`'s key with row ID `credential_id`
+    /// last answered with (Node's `updateOneById` of `counter`).
+    async fn set_webauthn_counter(
+        &self,
+        user_id: &str,
+        credential_id: &str,
+        counter: u32,
+    ) -> Result<(), DomainError>;
+    /// Ends `user_id`'s session `session_id` while it is live: whether this
+    /// call ended it (Node's `UserSessionService.revokeLiveSessionOfUser`).
+    async fn revoke_live_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+    ) -> Result<bool, DomainError>;
     /// Fetches an API key by ID.
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError>;
     /// Inserts or updates an API key (hash-only!).
@@ -2043,6 +2116,7 @@ struct InMemoryData {
     teams: HashMap<String, TeamRecord>,
     team_members: HashMap<String, TeamMemberRecord>,
     users: HashMap<String, UserRecord>,
+    revoked_sessions: HashSet<String>,
     api_keys: HashMap<String, ApiKeyRecord>,
     notification_channels: HashMap<(VerificationChannelKind, String), NotificationChannelRecord>,
     telegram_channels: HashMap<String, TelegramChannelRecord>,
@@ -2121,6 +2195,14 @@ impl InMemoryCoreStore {
             .write()
             .users
             .insert(user.id.to_ascii_lowercase(), user);
+    }
+
+    /// Whether the session `session_id` was ended.
+    pub fn is_session_revoked(&self, session_id: &str) -> bool {
+        self.inner
+            .read()
+            .revoked_sessions
+            .contains(&session_id.to_ascii_lowercase())
     }
 
     /// Seeds an API key synchronously.
@@ -2519,6 +2601,51 @@ impl CoreStore for InMemoryCoreStore {
             .users
             .insert(user.id.to_ascii_lowercase(), user);
         Ok(())
+    }
+
+    async fn consume_backup_code(
+        &self,
+        user_id: &str,
+        code_hash: &str,
+    ) -> Result<bool, DomainError> {
+        let mut inner = self.inner.write();
+        let Some(user) = inner.users.get_mut(&user_id.to_ascii_lowercase()) else {
+            return Ok(false);
+        };
+        let before = user.backup_code_hashes.len();
+        user.backup_code_hashes.retain(|hash| hash != code_hash);
+        Ok(user.backup_code_hashes.len() < before)
+    }
+
+    async fn set_webauthn_counter(
+        &self,
+        user_id: &str,
+        credential_id: &str,
+        counter: u32,
+    ) -> Result<(), DomainError> {
+        let mut inner = self.inner.write();
+        let keys = inner
+            .users
+            .get_mut(&user_id.to_ascii_lowercase())
+            .map(|user| user.webauthn_credentials.iter_mut());
+        for key in keys.into_iter().flatten() {
+            if key.id == credential_id {
+                key.counter = counter;
+            }
+        }
+        Ok(())
+    }
+
+    async fn revoke_live_session(
+        &self,
+        _user_id: &str,
+        session_id: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(self
+            .inner
+            .write()
+            .revoked_sessions
+            .insert(session_id.to_ascii_lowercase()))
     }
 
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError> {
@@ -3375,6 +3502,15 @@ pub struct CoreDomainState {
     pub cloud_client: Arc<dyn CloudConnectionClient>,
     /// Per-monitor mutex lock registry for `MonitorStatusTimelineEngine`.
     pub monitor_locks: Arc<MonitorLockRegistry>,
+    /// Where a WebAuthn prompt's challenge is kept until it is answered.
+    pub challenges: Arc<dyn ChallengeStore>,
+    /// Where a session's confirmation that it's its person's, and its
+    /// attempts, are kept (Node keeps both in Valkey).
+    pub reauthentication: Arc<dyn ReauthenticationStore>,
+    /// The identity routes' attempt limits (Node's `IdentityRateLimit`).
+    pub identity_rate_limit: Arc<IdentityRateLimit>,
+    /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
+    pub client_ip: ClientIpResolver,
 }
 
 impl std::fmt::Debug for CoreDomainState {
@@ -3393,11 +3529,19 @@ impl CoreDomainState {
         auth: Arc<dyn AuthResolver>,
         store: Arc<dyn CoreStore>,
     ) -> Self {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         Self {
             config,
             auth,
             store,
-            clock: Arc::new(SystemClock),
+            challenges: Arc::new(InMemoryChallengeStore::new()),
+            reauthentication: Arc::new(InMemoryReauthenticationStore::new(Arc::clone(&clock))),
+            identity_rate_limit: Arc::new(IdentityRateLimit::new(
+                Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+                IdentityRateLimitConfig::default(),
+            )),
+            client_ip: ClientIpResolver::default(),
+            clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             dns_checker: Arc::new(InMemoryDnsChecker),
             ssl_orderer: Arc::new(InMemorySslOrderer::default()),
@@ -3408,6 +3552,17 @@ impl CoreDomainState {
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
             monitor_locks: Arc::new(MonitorLockRegistry::default()),
         }
+    }
+
+    /// Reads time off `clock` from now on, with the in-memory stores that
+    /// keep things for a while (confirmations, attempt counts) reading it too.
+    pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
+        self.reauthentication = Arc::new(InMemoryReauthenticationStore::new(Arc::clone(&clock)));
+        self.identity_rate_limit = Arc::new(IdentityRateLimit::new(
+            Arc::new(InMemoryRateLimitStore::with_clock(Arc::clone(&clock))),
+            IdentityRateLimitConfig::default(),
+        ));
+        self.clock = clock;
     }
 
     /// Current epoch timestamp in milliseconds as `i64`.

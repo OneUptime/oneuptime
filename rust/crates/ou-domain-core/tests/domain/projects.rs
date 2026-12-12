@@ -12,7 +12,7 @@ use ou_domain_core::projects::{
     LAST_TEAM_MEMBER_ERROR_MESSAGE,
 };
 use ou_domain_core::state::ProjectInvoice;
-use ou_domain_core::{CoreStore, ProjectRecord, TeamRecord, UserRecord};
+use ou_domain_core::{CoreStore, ProjectRecord, TeamRecord, UserRecord, UserTotpAuthenticator};
 use serde_json::{json, Value};
 
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
@@ -503,8 +503,12 @@ fn seed_saved_sign_in(fx: &Fixture, managed: bool) {
     member.password_hash = Some("hash".to_string());
     member.password_salt = Some("salt".to_string());
     member.enable_two_factor_auth = true;
-    member.totp_secret = Some("secret".to_string());
-    member.totp_verified = true;
+    member.totp_authenticators = vec![UserTotpAuthenticator {
+        id: "totp-1".to_string(),
+        name: "Phone".to_string(),
+        secret: "secret".to_string(),
+        is_verified: true,
+    }];
     member.backup_code_hashes = vec!["b".to_string()];
     fx.store.insert_user(member);
     let mut owner = UserRecord::new(OWNER, "owner@acme.test", "Olive Owner");
@@ -630,8 +634,8 @@ async fn an_owner_clears_the_sign_in_people_saved() -> TestResult {
         json!({ "projectId": PROJECT, "userId": MEMBER, "cleared": true })
     );
     let cleared = user(&fx, MEMBER).await?;
-    assert_eq!((cleared.password_hash, cleared.totp_secret), (None, None));
-    assert!(!cleared.enable_two_factor_auth && !cleared.totp_verified);
+    assert_eq!(cleared.password_hash, None);
+    assert!(!cleared.enable_two_factor_auth && cleared.totp_authenticators.is_empty());
     assert!(cleared.backup_code_hashes.is_empty());
 
     seed_saved_sign_in(&fx, true);

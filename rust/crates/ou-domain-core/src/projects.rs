@@ -526,8 +526,7 @@ fn clear_saved_sign_in(mut user: UserRecord) -> UserRecord {
     user.password_salt = None;
     user.has_local_sign_in = false;
     user.enable_two_factor_auth = false;
-    user.totp_secret = None;
-    user.totp_verified = false;
+    user.totp_authenticators.clear();
     user.backup_code_hashes.clear();
     user.webauthn_credentials.clear();
     user

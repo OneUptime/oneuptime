@@ -14,7 +14,8 @@ use ou_domain_core::{
     AcmeChallengeRecord, CoreDomainConfig, CoreStore, CustomDomainKind, CustomDomainRecord,
     CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry,
     DomainRecord, GlobalConfigState, InMemoryDomainVerifier, InMemorySslOrderer,
-    ServerAlertDestination, StoredFileRecord, UserRecord, UserWebAuthnCredential,
+    ServerAlertDestination, StoredFileRecord, UserRecord, UserTotpAuthenticator,
+    UserWebAuthnCredential,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -738,12 +739,23 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
     owner.password_hash = Some("scrypt-hash".to_string());
     owner.password_salt = Some("salt".to_string());
     owner.enable_two_factor_auth = true;
-    owner.totp_secret = Some("JBSWY3DPEHPK3PXP".to_string());
+    owner.totp_authenticators = vec![UserTotpAuthenticator {
+        id: "totp-1".to_string(),
+        name: "Phone".to_string(),
+        secret: "JBSWY3DPEHPK3PXP".to_string(),
+        is_verified: true,
+    }];
     owner.backup_code_hashes = vec!["backup-code-hash".to_string()];
     owner.webauthn_credentials = vec![UserWebAuthnCredential {
         id: "credential-1".to_string(),
         name: "Security key".to_string(),
         created_at_ms: fx.now_ms(),
+        credential_id: "Y3JlZGVudGlhbC0x".to_string(),
+        public_key: String::new(),
+        counter: 0,
+        is_passkey: false,
+        transports: Vec::new(),
+        is_verified: true,
     }];
     owner.sessions_without_sso = 3;
     fx.store.upsert_user(owner).await?;
@@ -784,11 +796,11 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
             owner.password_hash,
             owner.password_salt,
             owner.enable_two_factor_auth,
-            owner.totp_secret,
+            owner.totp_authenticators.len(),
             owner.backup_code_hashes.len(),
             owner.webauthn_credentials.len(),
         ),
-        (false, None, None, false, None, 0, 0)
+        (false, None, None, false, 0, 0, 0)
     );
     assert!(!user(&fx, MEMBER).await?.has_local_sign_in);
     assert_eq!(

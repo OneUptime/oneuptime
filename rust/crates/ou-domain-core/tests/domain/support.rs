@@ -4,6 +4,7 @@
 //! a request helper that answers with status, headers and body.
 
 use axum::body::{Body, Bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
@@ -19,6 +20,7 @@ use ou_domain_core::{
 };
 use ou_security::ManualClock;
 use serde_json::Value;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -182,7 +184,7 @@ impl Fixture {
             Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
             Arc::clone(&store) as Arc<dyn CoreStore>,
         );
-        state.clock = Arc::clone(&clock) as Arc<dyn ou_security::Clock>;
+        state.set_clock(Arc::clone(&clock) as Arc<dyn ou_security::Clock>);
         customize(&mut state);
         let state = Arc::new(state);
         let app = build_router(Arc::clone(&state));
@@ -309,6 +311,7 @@ pub struct Call<'a> {
     uri: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    peer: Option<SocketAddr>,
 }
 
 impl<'a> Call<'a> {
@@ -319,7 +322,14 @@ impl<'a> Call<'a> {
             uri: uri.to_string(),
             headers: Vec::new(),
             body: Vec::new(),
+            peer: None,
         }
+    }
+
+    /// From the transport peer `peer`, as a server with connect info sees it.
+    pub fn via_peer(mut self, peer: SocketAddr) -> Self {
+        self.peer = Some(peer);
+        self
     }
 
     pub fn header(mut self, name: &str, value: &str) -> Self {
@@ -396,7 +406,10 @@ impl<'a> Call<'a> {
         for (name, value) in &self.headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        let request = builder.body(Body::from(self.body))?;
+        let mut request = builder.body(Body::from(self.body))?;
+        if let Some(peer) = self.peer {
+            request.extensions_mut().insert(ConnectInfo(peer));
+        }
         let response = self.fx.app.clone().oneshot(request).await?;
         let status = response.status();
         let headers = response.headers().clone();

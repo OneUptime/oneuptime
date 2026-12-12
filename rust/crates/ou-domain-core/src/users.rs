@@ -4,16 +4,18 @@
 //! IncomingCallNumber), `UserTelegramAPI`, workspace/webhook test APIs, and `UserPushAPI`.
 
 use crate::projects::remove_user_memberships_in_project;
+use crate::reauthentication::{self, session_of, Proof, ReauthenticationPurpose};
 use crate::state::{
     ApiKeyRecord, CoreDomainState, NotificationChannelRecord, PushDeviceRecord, UserRecord,
     UserWebAuthnCredential, VerificationChannelKind,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, assert_master_admin,
-    assert_master_admin_or_master_api_key, assert_permitted_in_project, assert_tenant_scoped,
-    authenticate, generate_random_secret_uuid, keyed_secret_hash, no_store_json, parse_json_object,
-    parse_uuid, secret_hint, DomainError,
+    assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
+    assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
+    assert_tenant_scoped, authenticate, client_ip, generate_random_secret_uuid, keyed_secret_hash,
+    no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint, ClientPeer,
+    DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -25,7 +27,7 @@ use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, MasterAdminTwoFactorRequirement,
     TwoFactorRequirementAccount,
 };
-use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal, verify_password};
+use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal};
 use rand::Rng;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -582,7 +584,7 @@ fn verification_status_json(state: &CoreDomainState, channel: &NotificationChann
 }
 
 /// A millisecond timestamp as JavaScript's `Date.toISOString()` writes it.
-fn iso_millis(ms: i64) -> Option<String> {
+pub(crate) fn iso_millis(ms: i64) -> Option<String> {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
@@ -591,7 +593,10 @@ fn iso_millis(ms: i64) -> Option<String> {
 // UserAPI — Self & Admin Handlers
 // ============================================================================
 
-async fn require_user(state: &CoreDomainState, user_id: &str) -> Result<UserRecord, DomainError> {
+pub(crate) async fn require_user(
+    state: &CoreDomainState,
+    user_id: &str,
+) -> Result<UserRecord, DomainError> {
     state
         .store
         .get_user(user_id)
@@ -603,7 +608,7 @@ fn is_two_factor_required_for(state: &CoreDomainState, user: &UserRecord) -> boo
     let account = TwoFactorRequirementAccount {
         is_master_admin: user.is_master_admin,
         enable_two_factor_auth: user.enable_two_factor_auth,
-        is_password_generated: false,
+        is_password_generated: user.is_password_generated,
     };
     let server_requires = MasterAdminTwoFactorRequirement::is_required_of(account, || {
         Ok(state.config.require_two_factor_for_master_admins)
@@ -643,107 +648,64 @@ async fn two_factor_auth_status(
         "userId": user.id,
         "enableTwoFactorAuth": user.enable_two_factor_auth,
         "isTwoFactorAuthRequired": required,
-        "totpVerified": user.totp_verified,
+        "totpVerified": user.totp_authenticators.iter().any(|app| app.is_verified),
         "backupCodesRemaining": user.backup_code_hashes.len(),
         "passkeyCount": user.webauthn_credentials.len(),
     })))
 }
 
+/// Where the caller's session stands for Confirm it's you (Node's
+/// `GET /user/reauthentication`).
 async fn get_reauthentication(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let uid = assert_authenticated_user(&props)?;
-    let user = require_user(&state, &uid).await?;
-    let now_ms = state.now_ms();
-    let fresh = user
-        .last_reauth_at_ms
-        .is_some_and(|t| now_ms.saturating_sub(t) <= 15 * 60_000);
-    Ok(Json(json!({
-        "reauthenticated": fresh,
-        "lastReauthAtMs": user.last_reauth_at_ms,
-        "methods": {
-            "password": user.password_hash.is_some(),
-            "totp": user.totp_verified,
-            "webauthn": !user.webauthn_credentials.is_empty(),
-        }
-    })))
+    assert_credentials_present(&props)?;
+    let session = session_of(&props, ReauthenticationPurpose::OwnSignIn)?;
+    let status = reauthentication::status(&state, &session).await?;
+    Ok(no_cache_json(status))
 }
 
+/// The caller's session confirms it's theirs (Node's
+/// `POST /user/reauthentication`). The body is never logged.
 async fn post_reauthentication(
     State(state): State<Arc<CoreDomainState>>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let uid = assert_authenticated_user(&props)?;
-    let mut user = require_user(&state, &uid).await?;
-
-    let password = payload.get("password").and_then(Value::as_str);
-    let totp = payload.get("totpCode").and_then(Value::as_str);
-    let webauthn_verified = payload
-        .get("webauthnCredentialId")
-        .and_then(Value::as_str)
-        .is_some_and(|cid| user.webauthn_credentials.iter().any(|c| c.id == cid));
-
-    let ok = if let Some(pw) = password {
-        match user.password_hash.as_deref() {
-            Some(stored) => verify_password(
-                pw,
-                stored,
-                user.password_salt.as_deref(),
-                &state.config.encryption_secret,
-            )
-            .unwrap_or(false),
-            None => false,
-        }
-    } else if let Some(code) = totp {
-        match user.totp_secret.as_deref() {
-            Some(sec) => verify_totp_code(sec, code, state.clock.now_ms() / 1_000),
-            None => false,
-        }
-    } else {
-        webauthn_verified
-    };
-
-    if !ok {
-        return Err(DomainError::NotAuthenticated(
-            "Reauthentication failed. Verify your credentials and try again.".to_string(),
-        ));
-    }
-
-    let now_ms = state.now_ms();
-    user.last_reauth_at_ms = Some(now_ms);
-    state.store.upsert_user(user).await?;
-    Ok(Json(json!({
-        "reauthenticated": true,
-        "reauthenticatedAtMs": now_ms,
-    })))
+    assert_credentials_present(&props)?;
+    let session = session_of(&props, ReauthenticationPurpose::OwnSignIn)?;
+    let proof = Proof::from_body(&payload);
+    let client = client_ip(&state, &headers, peer);
+    let until = reauthentication::confirm(&state, &session, &proof, &client).await?;
+    Ok(no_cache_json(
+        json!({ "confirmedUntil": iso_millis(until) }),
+    ))
 }
 
+/// The options for a key's prompt (Node's
+/// `POST /user/reauthentication/webauthn-options`).
 async fn reauthentication_webauthn_options(
     State(state): State<Arc<CoreDomainState>>,
+    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let uid = assert_authenticated_user(&props)?;
-    let user = require_user(&state, &uid).await?;
-    let challenge = generate_random_secret_uuid();
-    let allow_credentials: Vec<Value> = user
-        .webauthn_credentials
-        .iter()
-        .map(|c| json!({ "id": c.id, "type": "public-key" }))
-        .collect();
-    Ok(Json(json!({
-        "challenge": challenge,
-        "allowCredentials": allow_credentials,
-        "userVerification": "required",
-    })))
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credentials_present(&props)?;
+    let session = session_of(&props, ReauthenticationPurpose::OwnSignIn)?;
+    let client = client_ip(&state, &headers, peer);
+    let options =
+        reauthentication::webauthn_options(&state, &session, payload.get("kind"), &client).await?;
+    Ok(no_cache_json(json!({ "options": options })))
 }
 
 async fn bulk_update_profiles(
@@ -990,8 +952,7 @@ async fn admin_reset_two_factor_auth(
     assert_master_admin(&props)?;
     let mut user = require_user(&state, &target_uid).await?;
     user.enable_two_factor_auth = false;
-    user.totp_secret = None;
-    user.totp_verified = false;
+    user.totp_authenticators.clear();
     user.backup_code_hashes.clear();
     user.backup_codes_generated_at_ms = None;
     user.webauthn_credentials.clear();
@@ -1016,8 +977,7 @@ async fn admin_clear_local_sign_in(
     user.password_salt = None;
     user.has_local_sign_in = false;
     user.enable_two_factor_auth = false;
-    user.totp_secret = None;
-    user.totp_verified = false;
+    user.totp_authenticators.clear();
     user.backup_code_hashes.clear();
     user.webauthn_credentials.clear();
     state.store.upsert_user(user).await?;
@@ -1045,15 +1005,15 @@ async fn validate_totp(
         .and_then(Value::as_str)
         .ok_or_else(|| DomainError::BadData("TOTP code is required.".to_string()))?;
     let mut user = require_user(&state, &uid).await?;
-    let secret = user
-        .totp_secret
-        .as_deref()
+    let now_seconds = state.clock.now_ms() / 1_000;
+    let app = user
+        .totp_authenticators
+        .first_mut()
         .ok_or_else(|| DomainError::BadData("No TOTP authenticator is configured.".to_string()))?;
-    let valid = verify_totp_code(secret, code, state.clock.now_ms() / 1_000);
-    if !valid {
+    if !verify_totp_code(&app.secret, code, now_seconds) {
         return Err(DomainError::BadData("Invalid TOTP code.".to_string()));
     }
-    user.totp_verified = true;
+    app.is_verified = true;
     user.enable_two_factor_auth = true;
     state.store.upsert_user(user).await?;
     Ok(Json(json!({ "verified": true })))
@@ -1147,10 +1107,18 @@ async fn webauthn_verify_registration(
         ));
     }
     user.pending_webauthn_challenge = None;
+    // No attestation is checked here, so the key has no public key, and is
+    // not verified: it is neither offered nor accepted.
     user.webauthn_credentials.push(UserWebAuthnCredential {
         id: credential_id.to_string(),
         name: name.to_string(),
         created_at_ms: state.now_ms(),
+        credential_id: credential_id.to_string(),
+        public_key: String::new(),
+        counter: 0,
+        is_passkey: false,
+        transports: Vec::new(),
+        is_verified: false,
     });
     user.enable_two_factor_auth = true;
     state.store.upsert_user(user).await?;

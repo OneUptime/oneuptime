@@ -796,7 +796,7 @@ async fn global_config_clear_saved_sign_in_settings(
             u.password_hash = None;
             u.password_salt = None;
             u.enable_two_factor_auth = false;
-            u.totp_secret = None;
+            u.totp_authenticators.clear();
             u.backup_code_hashes.clear();
             u.webauthn_credentials.clear();
             state.store.upsert_user(u).await?;

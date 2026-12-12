@@ -6,8 +6,13 @@ pub mod files_settings;
 pub mod monitors_probes;
 pub mod network_inventory;
 pub mod projects;
+pub mod reauthentication;
 pub mod state;
 pub mod users;
+
+pub use reauthentication::{
+    InMemoryReauthenticationStore, ReauthenticationPurpose, ReauthenticationStore,
+};
 
 pub use state::{
     AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, CloudConnectionClient,
@@ -25,11 +30,13 @@ pub use state::{
     ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectRecord,
     ProjectRetentionConfig, ProjectTelemetryLimits, PushDeviceRecord, ResourceAiAgentRecord,
     ServerAlertDestination, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
-    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserWebAuthnCredential,
-    VerificationChannelKind,
+    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserTotpAuthenticator,
+    UserWebAuthnCredential, VerificationChannelKind,
 };
 
 use axum::body::Bytes;
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -39,6 +46,8 @@ use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -454,6 +463,33 @@ pub(crate) fn parse_uuid(raw: &str, err_msg: &str) -> Result<String, DomainError
     Uuid::parse_str(raw.trim())
         .map(|u| u.to_string())
         .map_err(|_| DomainError::BadData(err_msg.to_string()))
+}
+
+/// The transport peer's address, when the server is served with connect
+/// info: the client a request's address falls back to when
+/// `X-Forwarded-For` holds fewer entries than the trusted proxies write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClientPeer(pub(crate) Option<IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Infallible> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        Ok(Self(peer.map(|ConnectInfo(address)| address.ip())))
+    }
+}
+
+/// The client a request came from, as the rate limits count it (Node's
+/// `IdentityRateLimit.resolveClientIp`): "unknown" when it cannot be told.
+pub(crate) fn client_ip(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+) -> String {
+    ou_security::ClientIp(state.client_ip.resolve(headers, peer))
+        .as_rate_limit_key()
+        .to_string()
 }
 
 /// Parses an optional JSON object body (`{}` if body is empty).
