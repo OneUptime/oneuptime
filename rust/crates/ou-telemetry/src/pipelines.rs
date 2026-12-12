@@ -913,18 +913,17 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             .filter(|k| !k.is_empty())
             .collect();
 
-        if rule.pattern_type == ScrubPatternType::NamedKeys {
-            if !key_set.is_empty() {
-                out.push(CompiledScrubRule {
-                    rule,
-                    regex: None,
-                    key_set,
-                });
-            }
-            continue;
-        }
-
         let regex = match rule.pattern_type {
+            ScrubPatternType::NamedKeys => {
+                if !key_set.is_empty() {
+                    out.push(CompiledScrubRule {
+                        rule,
+                        regex: None,
+                        key_set,
+                    });
+                }
+                continue;
+            }
             ScrubPatternType::Email => builtins.email.clone(),
             ScrubPatternType::CreditCard => builtins.credit_card.clone(),
             ScrubPatternType::Ssn => builtins.ssn.clone(),
@@ -933,7 +932,6 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             ScrubPatternType::PostalCode => builtins.postal_code.clone(),
             ScrubPatternType::Coordinates => builtins.coordinates.clone(),
             ScrubPatternType::SensitiveKeys => builtins.sensitive_keys.clone(),
-            ScrubPatternType::NamedKeys => None,
             ScrubPatternType::Custom => {
                 let pat = rule.custom_regex.as_deref().unwrap_or("").trim();
                 if pat.is_empty() {
@@ -972,34 +970,37 @@ pub fn canonicalize_ip(raw: &str) -> String {
     trimmed.to_ascii_lowercase()
 }
 
+/// HMAC-SHA256 of `data` under `key`. HMAC takes a key of any length, so the
+/// zero fallback is never taken.
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    HmacSha256::new_from_slice(key)
+        .map(|mut mac| {
+            mac.update(data);
+            mac.finalize().into_bytes().into()
+        })
+        .unwrap_or([0u8; 32])
+}
+
 /// Computes project-keyed HMAC scrub hash token (`[HASHED:<16-lower-hex>]`, never all digits).
 pub fn scrub_hash_token(secret: &str, project_id: &str, value: &str) -> String {
     let pid = project_id.trim().to_lowercase();
     if pid.is_empty() {
         return SCRUB_REDACTED_TEXT.to_string();
     }
-    let Ok(mut key_mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
-        return SCRUB_REDACTED_TEXT.to_string();
-    };
-    key_mac.update(format!("{SCRUB_HASH_DERIVATION_LABEL}:{pid}").as_bytes());
-    let project_key = key_mac.finalize().into_bytes();
+    let project_key = hmac_sha256(
+        secret.as_bytes(),
+        format!("{SCRUB_HASH_DERIVATION_LABEL}:{pid}").as_bytes(),
+    );
+    let digest_hex = hex::encode(hmac_sha256(&project_key, value.as_bytes()));
 
-    let Ok(mut val_mac) = HmacSha256::new_from_slice(&project_key) else {
-        return SCRUB_REDACTED_TEXT.to_string();
-    };
-    val_mac.update(value.as_bytes());
-    let digest_hex = hex::encode(val_mac.finalize().into_bytes());
-
-    // Select first 16-hex chunk that contains at least one hex letter (a-f) so it never looks like a 16-digit card.
-    let mut chosen = None;
-    for chunk_start in (0..=digest_hex.len().saturating_sub(16)).step_by(16) {
-        let slice = &digest_hex[chunk_start..chunk_start + 16];
-        if !slice.bytes().all(|b| b.is_ascii_digit()) {
-            chosen = Some(slice.to_string());
-            break;
-        }
-    }
-    let hex_part = chosen.unwrap_or_else(|| format!("f{}", &digest_hex[1..16]));
+    // The first 16-hex chunk holding a hex letter (a-f), so the token never
+    // reads as a 16-digit card number; Node's fallback for a digest of
+    // digits alone (never seen: a chance in ten trillion) is kept.
+    let all_digits_fallback = format!("f{}", &digest_hex[1..16]);
+    let hex_part = (0..digest_hex.len() / 16)
+        .map(|chunk| &digest_hex[chunk * 16..chunk * 16 + 16])
+        .find(|chunk| !chunk.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(all_digits_fallback, str::to_string);
     format!("[HASHED:{hex_part}]")
 }
 
@@ -1098,13 +1099,10 @@ fn scrub_string_with_rule(
     now_str: &str,
     sidecars: &mut ScrubSidecars,
 ) -> (String, u64) {
-    let Some(re) = &compiled.regex else {
-        return (input.to_string(), 0);
-    };
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
     let mut count = 0u64;
-    for m in re.find_iter(input) {
+    for m in compiled.regex.iter().flat_map(|re| re.find_iter(input)) {
         if m.end() <= m.start() {
             continue;
         }
@@ -1149,10 +1147,9 @@ fn truncate_hour_str(dt: DateTime<Utc>) -> String {
     format_ch_datetime(floored)
 }
 
+/// Adds `delta` (callers pass only counts above zero) to `rule_id`'s count.
 fn record_value_count(counts: &mut HashMap<String, u64>, rule_id: &str, delta: u64) {
-    if delta > 0 {
-        *counts.entry(rule_id.to_string()).or_insert(0) += delta;
-    }
+    *counts.entry(rule_id.to_string()).or_insert(0) += delta;
 }
 
 fn flush_value_counts(
@@ -2304,12 +2301,10 @@ impl MetricPipelineRuleService {
         dirty_keys: &mut bool,
         random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<MetricItemV3> {
-        let matched = Self::matches_rule(&row, rule);
-        if rule.rule_type == MetricPipelineRuleType::Filter {
-            return if matched { Some(row) } else { None };
-        }
-        if !matched {
-            return Some(row);
+        if !Self::matches_rule(&row, rule) {
+            // A filter keeps only the rows it matches; any other rule leaves
+            // the rest as they are.
+            return (rule.rule_type != MetricPipelineRuleType::Filter).then_some(row);
         }
 
         match rule.rule_type {
