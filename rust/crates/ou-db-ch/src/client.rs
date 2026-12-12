@@ -195,17 +195,68 @@ fn wire_param_value(value: &str, ch_type: Option<&str>) -> String {
     out
 }
 
-/// Detects whether a ClickHouse HTTP status or body indicates a query timeout.
-pub fn is_clickhouse_timeout_response(status_code: u16, body: &str) -> bool {
-    if status_code == 504 || status_code == 408 {
-        return true;
-    }
-    let upper = body.to_ascii_uppercase();
-    upper.contains("TIMEOUT_EXCEEDED")
-        || upper.contains("CODE: 159")
-        || upper.contains("MAX_EXECUTION_TIME")
-        || upper.contains("TIMEOUT EXCEEDED")
-        || upper.contains("EXECUTION TIME EXCEEDED")
+/// The codes and the names of the errors ClickHouse stops a query with at
+/// its time limit: TIMEOUT_EXCEEDED (159) once `max_execution_time` has
+/// passed, and TOO_SLOW (160) when it estimates up front that the query would
+/// not finish in time (`ClickhouseReadResult.ts` in Node).
+const TIME_LIMIT_ERROR_CODES: [&str; 2] = ["159", "160"];
+const TIME_LIMIT_ERROR_TYPES: [&str; 2] = ["TIMEOUT_EXCEEDED", "TOO_SLOW"];
+
+/// Whether ClickHouse's answer `body` is a stop at the query's time limit,
+/// read as Node reads one (`ClickhouseReadResult.isTimeLimitError`): by the
+/// code or the type of its error, as `@clickhouse/client` parses them
+/// (`clickhouse_error_code_and_type`). Words elsewhere in the answer say
+/// nothing, since ClickHouse quotes the query in its errors, its SETTINGS
+/// `max_execution_time` included. Nor does the status, which Node's client
+/// does not read: ClickHouse answers a stop with 408 and code 159, and a
+/// proxy's 504 is no answer of ClickHouse's.
+pub fn is_clickhouse_timeout_response(_status_code: u16, body: &str) -> bool {
+    clickhouse_error_code_and_type(body).is_some_and(|(code, kind)| {
+        TIME_LIMIT_ERROR_CODES.contains(&code) || TIME_LIMIT_ERROR_TYPES.contains(&kind)
+    })
+}
+
+/// The code and the type of the error in ClickHouse's answer `body`, as
+/// `@clickhouse/client` 1.10 reads them (`parseError`), with
+/// `/(Code|Error): (?<code>\d+).*Exception: (?<message>.+)\((?<type>(?=.+[A-Z]{3})[A-Z0-9_]+?)\)/s`:
+/// the digits after the first `Code: ` or `Error: ` that has any, and the
+/// last `(TYPE)` of capitals, digits and underscores with three capitals
+/// somewhere after its first character, provided an `Exception: ` and some
+/// message come between the two. `None` for an answer of any other shape.
+fn clickhouse_error_code_and_type(body: &str) -> Option<(&str, &str)> {
+    let (_, digits_at, code_end) = ["Code: ", "Error: "]
+        .into_iter()
+        .flat_map(|word| {
+            body.match_indices(word)
+                .map(move |(at, _)| (at, at + word.len()))
+        })
+        .filter_map(|(at, digits_at)| {
+            let digits = body[digits_at..]
+                .bytes()
+                .take_while(u8::is_ascii_digit)
+                .count();
+            (digits > 0).then_some((at, digits_at, digits_at + digits))
+        })
+        .min()?;
+    let last_capitals = body
+        .as_bytes()
+        .windows(3)
+        .rposition(|three| three.iter().all(u8::is_ascii_uppercase));
+    let (open, kind) = body.match_indices('(').rev().find_map(|(open, _)| {
+        let start = open + 1;
+        let len = body[start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+            .count();
+        let closed = body[start + len..].starts_with(')');
+        let capitals_after = last_capitals.is_some_and(|at| at > start);
+        (len > 0 && closed && capitals_after).then(|| (open, &body[start..start + len]))
+    })?;
+    let between = body.get(code_end..open)?;
+    between
+        .match_indices("Exception: ")
+        .any(|(at, word)| at + word.len() < between.len())
+        .then_some((&body[digits_at..code_end], kind))
 }
 
 /// Detects whether a ClickHouse error indicates lightweight DELETE refusal.
@@ -578,5 +629,42 @@ impl ClickHouseClient {
             applied.push(name.to_string());
         }
         Ok(applied)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_is_read_as_node_s_client_reads_it() {
+        // Each answer, and the code and the type @clickhouse/client 1.10's
+        // parseError read from it: None where it read no ClickHouse error.
+        for (body, node) in [
+            ("Code: 62. DB::Exception: Syntax error: failed at position 1 (SELEC): SELEC 1 SETTINGS max_execution_time = 5. Expected one of: Query, Query with output, EXPLAIN. (SYNTAX_ERROR) (version 26.7.38.18 (official build))", Some(("62", "SYNTAX_ERROR"))),
+            ("Code: 47. DB::Exception: Unknown expression identifier `nope` in scope SELECT nope FROM system.one SETTINGS max_execution_time = 5, timeout_overflow_mode = 'throw'. (UNKNOWN_IDENTIFIER) (version 26.7.38.18 (official build))", Some(("47", "UNKNOWN_IDENTIFIER"))),
+            ("Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))", Some(("159", "TIMEOUT_EXCEEDED"))),
+            ("Code: 47. DB::Exception: Unknown expression identifier `nope` in scope SELECT 'TIMEOUT_EXCEEDED Code: 159', nope FROM system.one SETTINGS max_execution_time = 5. (UNKNOWN_IDENTIFIER) (version 26.7.38.18 (official build))", Some(("47", "UNKNOWN_IDENTIFIER"))),
+            ("Code: 395. DB::Exception: Code: 159. DB::Exception: x (TIMEOUT_EXCEEDED): while executing 'FUNCTION throwIf(1_UInt8 :: 1, 'Code: 159. DB::Exception: x (TIMEOUT_EXCEEDED)'_String :: 2) -> throwIf(1_UInt8, 'Code: 159. DB::Exception: x (TIMEOUT_EXCEEDED)'_String) UInt8 : 3'. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.7.38.18 (official build))", Some(("395", "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO"))),
+            ("<html><body><h1>504 Gateway Time-out</h1></body></html>", None),
+            ("Code: 159. DB::Exception: Timeout exceeded", None),
+            ("Error: 160. Exception: too slow (TOO_SLOW)", Some(("160", "TOO_SLOW"))),
+            ("code: 159. db::exception: timeout exceeded (timeout_exceeded)", None),
+            ("Code: 1. DB::Exception: x (AB)", None),
+            ("Code: 1. DB::Exception: a (FOO_BAR) Code: 159. DB::Exception: b (TIMEOUT_EXCEEDED)", Some(("1", "TIMEOUT_EXCEEDED"))),
+            ("Code: x. Code: 159. DB::Exception: t (TIMEOUT_EXCEEDED)", Some(("159", "TIMEOUT_EXCEEDED"))),
+            ("Code: 1. DB::Exception: x (TIMEOUT_EXCEEDED", None),
+            ("Code: 159. DB::Exception: x ()", None),
+            ("Code: 159. DB::Exception: (TIMEOUT_EXCEEDED)", None),
+            ("(TIMEOUT_EXCEEDED) Code: 1. DB::Exception: x", None),
+            ("DB::Exception: x Code: 159 (TIMEOUT_EXCEEDED)", None),
+            ("Code: 160. DB::Exception: Estimated query execution time (123 seconds) is too long. Maximum: 5. (TOO_SLOW)", Some(("160", "TOO_SLOW"))),
+            ("Code: 1. DB::Exception: x (A1B) y", None),
+            ("Code: 1. DB::Exception: x (TOO_SLOW) é", Some(("1", "TOO_SLOW"))),
+            ("Code: 1. DB::Exception: x (T_1_ABC)", Some(("1", "T_1_ABC"))),
+            ("Code: 0159. DB::Exception: x (OTHER_ERROR)", Some(("0159", "OTHER_ERROR"))),
+        ] {
+            assert_eq!(clickhouse_error_code_and_type(body), node, "{body}");
+        }
     }
 }

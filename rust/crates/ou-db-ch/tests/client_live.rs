@@ -174,3 +174,37 @@ async fn text_parameters_reach_clickhouse_as_written() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_refusal_that_quotes_a_time_limit_is_no_timeout() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    // ClickHouse quotes the query in its errors, SETTINGS and all: a query
+    // refused for another reason under a max_execution_time is an HTTP
+    // error, as Node's isTimeLimitError reads its code and type.
+    for sql in [
+        "SELEC 1 SETTINGS max_execution_time = 5",
+        "SELECT nope FROM system.one SETTINGS max_execution_time = 5, timeout_overflow_mode = 'throw'",
+    ] {
+        match client.execute(sql).await {
+            Err(ClickHouseError::Http(message)) => {
+                assert!(message.contains("max_execution_time = 5"), "{message}");
+            }
+            other => return Err(format!("expected an HTTP error for {sql}, got {other:?}").into()),
+        }
+    }
+    // As is a statement run under the settings of an interactive read.
+    match client
+        .query_statement_json_values(
+            &Statement::from_sql("SELECT nope FROM system.one"),
+            &QuerySettings::interactive(),
+        )
+        .await
+    {
+        Err(ClickHouseError::Http(message)) => {
+            assert!(message.contains("max_execution_time"), "{message}");
+            assert!(message.contains("UNKNOWN_IDENTIFIER"), "{message}");
+        }
+        other => return Err(format!("expected an HTTP error, got {other:?}").into()),
+    }
+    Ok(())
+}

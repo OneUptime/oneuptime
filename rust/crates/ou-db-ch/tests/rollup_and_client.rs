@@ -21,6 +21,9 @@ use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// ClickHouse's answer to a query it stopped at its `max_execution_time`.
+const TIMED_OUT: &str = "Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))";
+
 fn as_map(v: Value) -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
     v.as_object()
         .cloned()
@@ -760,17 +763,20 @@ fn span_and_log_projection_routers() -> Result<(), Box<dyn std::error::Error>> {
 #[tokio::test]
 async fn clickhouse_client_parameterized_queries_timeout_deletes_wal_and_migrations(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Error detectors
-    assert!(is_clickhouse_timeout_response(504, ""));
-    assert!(is_clickhouse_timeout_response(408, ""));
+    // Error detectors. A stop at the time limit is told by its error's code
+    // or type, as Node's isTimeLimitError tells it: a refusal that quotes
+    // max_execution_time is none, nor is a status by itself.
+    assert!(is_clickhouse_timeout_response(408, TIMED_OUT));
     assert!(is_clickhouse_timeout_response(
         500,
-        "Code: 159. TIMEOUT_EXCEEDED"
+        "Code: 160. DB::Exception: Estimated query execution time (123 seconds) is too long. Maximum: 5. (TOO_SLOW)"
     ));
-    assert!(is_clickhouse_timeout_response(
-        500,
-        "Query execution time exceeded"
+    assert!(!is_clickhouse_timeout_response(
+        404,
+        "Code: 47. DB::Exception: Unknown expression identifier `nope` in scope SELECT nope FROM system.one SETTINGS max_execution_time = 5, timeout_overflow_mode = 'throw'. (UNKNOWN_IDENTIFIER) (version 26.7.38.18 (official build))"
     ));
+    assert!(!is_clickhouse_timeout_response(504, ""));
+    assert!(!is_clickhouse_timeout_response(408, ""));
     assert!(!is_clickhouse_timeout_response(500, "Syntax error"));
 
     assert!(is_lightweight_delete_refusal(
@@ -807,7 +813,7 @@ async fn clickhouse_client_parameterized_queries_timeout_deletes_wal_and_migrati
             let idx = rc.fetch_add(1, Ordering::SeqCst);
 
             let (status, body) = if raw.contains("TIMEOUT_ME") {
-                ("504 Gateway Timeout", "Code: 159. TIMEOUT_EXCEEDED")
+                ("408 Request Timeout", TIMED_OUT)
             } else if raw.contains("ERR_500") {
                 ("500 Internal Server Error", "some server failure")
             } else if raw.contains("BAD_JSON_ROW") {
@@ -997,7 +1003,7 @@ async fn clickhouse_client_parameterized_queries_timeout_deletes_wal_and_migrati
         Err(ClickHouseError::Timeout(message)) => {
             assert_eq!(
                 message,
-                "insert HTTP 504 Gateway Timeout: Code: 159. TIMEOUT_EXCEEDED"
+                format!("insert HTTP 408 Request Timeout: {TIMED_OUT}")
             );
         }
         other => return Err(format!("expected an insert timeout, got {other:?}").into()),
