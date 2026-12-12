@@ -238,6 +238,10 @@ fn an_emoji_is_never_split_between_encoded_words() {
 
 #[test]
 fn an_ascii_sender_name_is_bare_or_quoted_as_nodemailer_writes_it() {
+    // nodemailer given the name and the address apart, as Node's Mailgun path
+    // gives them (MimeMessage.ts). Its SMTP path gives one "name <address>"
+    // string, which nodemailer parses again: the same for every name here but
+    // the one with quotes, which it drops.
     let cases = [
         ("Alerts", "From: Alerts <alerts@oneuptime.local>"),
         (
