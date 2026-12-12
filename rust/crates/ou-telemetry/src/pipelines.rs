@@ -25,12 +25,20 @@ use thiserror::Error;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Reserved OneUptime internal metric prefixes that `RenameMetric` rules MUST NOT target.
+/// Prefixes of OneUptime's own metric names: a metric that `RenameMetric`
+/// rules rename into one is dropped, as Node's `OtelMetricsIngestService`
+/// drops it (session replay budget, product analytics, Kubernetes cost,
+/// VMware swap rate, telemetry ingestion budget and telemetry usage).
 pub const RESERVED_METRIC_PREFIXES: &[&str] = &[
-    "oneuptime.rum.session.replay.",
+    SESSION_REPLAY_METRIC_PREFIX,
     "oneuptime.rum.product.",
     "oneuptime.kubernetes.cost.",
+    "oneuptime.vmware.",
+    "oneuptime.telemetry.budget.",
+    "oneuptime.telemetry.usage.",
 ];
+
+const SESSION_REPLAY_METRIC_PREFIX: &str = "oneuptime.rum.session.replay.";
 
 /// Default redaction replacement string.
 pub const SCRUB_REDACTED_TEXT: &str = "[REDACTED]";
@@ -2208,12 +2216,20 @@ pub struct MetricPipelineRule {
     pub sort_order: i32,
 }
 
-/// Returns `true` if `metric_name` begins with a reserved OneUptime internal prefix.
+/// Returns `true` if `metric_name` begins with a reserved OneUptime prefix,
+/// lowercased and trimmed as JavaScript does - except that Node's
+/// session-replay check does not trim.
 pub fn is_reserved_metric_name(metric_name: &str) -> bool {
-    let lower = metric_name.trim().to_ascii_lowercase();
-    RESERVED_METRIC_PREFIXES
-        .iter()
-        .any(|p| lower.starts_with(p))
+    let lower = metric_name.to_lowercase();
+    let trimmed = lower.trim_matches(is_js_space);
+    RESERVED_METRIC_PREFIXES.iter().any(|prefix| {
+        let name = if *prefix == SESSION_REPLAY_METRIC_PREFIX {
+            lower.as_str()
+        } else {
+            trimmed
+        };
+        name.starts_with(prefix)
+    })
 }
 
 /// Metric pipeline rule engine (service-scoped rules before project-wide rules).
@@ -2222,8 +2238,8 @@ pub struct MetricPipelineRuleService;
 
 impl MetricPipelineRuleService {
     /// Applies all applicable rules to `row`. Returns `Some(row)` if surviving,
-    /// or `None` if dropped (including when a `RenameMetric` attempts to rename into
-    /// a reserved OneUptime prefix).
+    /// or `None` if dropped (including when the rules leave it renamed into a
+    /// reserved OneUptime prefix).
     pub fn apply_rules<F: FnMut() -> f64>(
         mut row: MetricItemV3,
         all_rules: &[MetricPipelineRule],
@@ -2285,9 +2301,6 @@ impl MetricPipelineRuleService {
             }
             MetricPipelineRuleType::RenameMetric => {
                 if let Some(to) = rule.rename_to_key.as_deref().filter(|s| !s.is_empty()) {
-                    if is_reserved_metric_name(to) {
-                        return None;
-                    }
                     row.name = to.to_string();
                 }
                 Some(row)

@@ -2436,3 +2436,57 @@ fn remove_and_redact_attribute_rules_name_their_key_as_node_reads_it() -> TestRe
     assert_eq!(out.attributes.get("b").map(String::as_str), Some("2"));
     Ok(())
 }
+
+#[test]
+fn metrics_renamed_into_oneuptime_names_are_dropped_as_node_drops_them() -> TestResult {
+    // OtelMetricsIngestService.ts checks the name the pipeline ends with
+    // against each OneUptime prefix, only when it differs from the name
+    // the metric came with.
+    let renamed = |from: &str, to: &[&str]| {
+        let rules: Vec<MetricPipelineRule> = to
+            .iter()
+            .zip(1..)
+            .map(|(name, order)| {
+                let mut rule = metric_rule(MetricPipelineRuleType::RenameMetric, order);
+                rule.rename_to_key = Some((*name).to_string());
+                rule
+            })
+            .collect();
+        MetricPipelineRuleService::apply_rules(make_metric(from, "svc-1", &[]), &rules, || 0.0)
+            .map(|row| row.name)
+    };
+    for reserved in [
+        "oneuptime.rum.session.replay.bytes",
+        "oneuptime.rum.product.clicks",
+        "oneuptime.kubernetes.cost.cpu",
+        "oneuptime.vmware.swap.rate",
+        "oneuptime.telemetry.budget.bytes",
+        "oneuptime.telemetry.usage.rows",
+        // trimmed and lowercased as JavaScript does, U+FEFF and the
+        // Kelvin sign included
+        "\u{feff} OneUptime.\u{212A}ubernetes.Cost.cpu",
+    ] {
+        assert_eq!(renamed("app.m", &[reserved]), None, "{reserved:?}");
+    }
+    // Node's session-replay check alone does not trim the name.
+    assert_eq!(
+        renamed("app.m", &[" oneuptime.rum.session.replay.bytes"]).as_deref(),
+        Some(" oneuptime.rum.session.replay.bytes")
+    );
+    // A reserved name passed through on the way is no reason to drop...
+    assert_eq!(
+        renamed("app.m", &["oneuptime.rum.product.x", "app.n"]).as_deref(),
+        Some("app.n")
+    );
+    // ...nor one the metric already had.
+    assert_eq!(
+        renamed(
+            "oneuptime.kubernetes.cost.cpu",
+            &["oneuptime.kubernetes.cost.cpu"]
+        )
+        .as_deref(),
+        Some("oneuptime.kubernetes.cost.cpu")
+    );
+    assert!(is_reserved_metric_name("oneuptime.vmware.swap.rate"));
+    Ok(())
+}
