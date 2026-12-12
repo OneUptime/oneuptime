@@ -601,3 +601,25 @@ fn a_null_data_email_falls_through_to_the_top_level_one() {
         "none"
     );
 }
+
+/// `CaptchaEnabled` is `parseBooleanEnvVar("CAPTCHA_ENABLED", false)`: only `true`
+/// or `false`, in any case, count; `1` and `yes` keep the default, off.
+#[tokio::test]
+async fn captcha_is_switched_on_only_by_true() -> TestResult {
+    let verifier = |raw: &str| {
+        CaptchaVerifier::from_env(&EnvSource::from_pairs([
+            ("CAPTCHA_ENABLED", raw),
+            ("CAPTCHA_SECRET_KEY", "hcaptcha-secret"),
+        ]))
+    };
+    for on in ["true", " TRUE ", "True"] {
+        assert!(verifier(on).is_enabled(), "{on:?}");
+    }
+    for off in ["1", "yes", "on", "false", ""] {
+        let off_verifier = verifier(off);
+        assert!(!off_verifier.is_enabled(), "{off:?}");
+        // Off, a request needs no token at all.
+        assert_eq!(off_verifier.verify(None, None).await, Ok(()));
+    }
+    Ok(())
+}
