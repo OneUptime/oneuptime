@@ -589,6 +589,11 @@ async fn an_aggregate_is_refused_as_node_refuses_it() -> Result<(), Box<dyn std:
             json!({"aggregationType": 5}),
             format!("Invalid aggregationType: 5. Allowed values: {types}"),
         ),
+        // A list is no falsy value, and no type: shown as JSON (documented).
+        (
+            json!({"aggregationType": ["Avg"]}),
+            format!("Invalid aggregationType: [\"Avg\"]. Allowed values: {types}"),
+        ),
         (
             json!({"aggregationInterval": "Fortnight", "aggregateColumnName": "<absent>"}),
             format!("Invalid aggregationInterval: Fortnight. Allowed values: {intervals}"),

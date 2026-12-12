@@ -1021,7 +1021,7 @@ async fn handle_cloud_cost_export(
 // ============================================================================
 
 /// A table every build of the schema IR holds.
-fn schema_table(name: &str) -> Result<&'static ChTableDescriptor, AnalyticsApiError> {
+pub(crate) fn schema_table(name: &str) -> Result<&'static ChTableDescriptor, AnalyticsApiError> {
     find_ch_table(name).ok_or(AnalyticsApiError::Internal(format!(
         "{name} missing from Schema-IR"
     )))

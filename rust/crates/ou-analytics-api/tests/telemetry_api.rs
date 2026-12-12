@@ -1,7 +1,10 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{ndjson, owner_headers, send_json, MockClickHouse, TEST_TENANT_ID};
+use axum::Router;
+use common::{
+    ndjson, owner_headers, send_json, send_json_with_headers, MockClickHouse, TEST_TENANT_ID,
+};
 use serde_json::{json, Value};
 
 #[tokio::test]
@@ -687,5 +690,273 @@ async fn a_telemetry_read_without_the_signals_permission_is_refused_in_nodes_wor
         assert_eq!(serde_json::from_str::<Value>(&body)?["message"], message);
     }
     assert_eq!(mock.request_count(), 0);
+    Ok(())
+}
+
+/// A project owner's read of `path`, its answer as JSON (or as text).
+async fn read(
+    router: &Router,
+    path: &str,
+    body: Value,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let (status, text) =
+        send_json(router, Method::POST, path, &owner_headers(), Some(body)).await?;
+    Ok((
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    ))
+}
+
+#[tokio::test]
+async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // ClickHouse quotes 64-bit counts in JSON.
+    let mock = MockClickHouse::start(|_| {
+        (
+            200,
+            ndjson(&[json!({"count": "7", "sessionCount": "3", "spanCount": "2"})]),
+        )
+    })
+    .await?;
+    let router = mock.router()?;
+    let sent = || mock.last_request().unwrap_or_default();
+
+    assert_eq!(
+        read(&router, "/telemetry/logs/monitor-preview", json!({})).await?,
+        (StatusCode::OK, json!({"count": 7, "matched": true}))
+    );
+    assert_eq!(
+        read(&router, "/telemetry/traces/session-count", json!({})).await?,
+        (StatusCode::OK, json!({"sessionCount": 3}))
+    );
+    let (status, setup) = read(&router, "/telemetry/llm/setup-check", json!({})).await?;
+    assert_eq!(
+        (status, &setup["spanCount"], &setup["hasData"]),
+        (StatusCode::OK, &json!(2), &json!(true))
+    );
+
+    // Each aggregation the analytics read takes; anything else counts.
+    for (aggregation, sql) in [
+        ("sum", "sum(severityNumber)"),
+        ("AVG", "avg(severityNumber)"),
+        ("min", "min(severityNumber)"),
+        ("max", "max(severityNumber)"),
+        ("p95", "quantile(0.95)(severityNumber)"),
+        ("p99", "quantile(0.99)(severityNumber)"),
+        ("median", "count()"),
+    ] {
+        let (status, _) = read(
+            &router,
+            "/telemetry/logs/analytics",
+            json!({"aggregationType": aggregation}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(sent().contains(sql), "{aggregation}: {}", sent());
+    }
+
+    // Resources named by ObjectID objects, and attribute filters.
+    let (status, _) = read(
+        &router,
+        "/telemetry/logs/histogram",
+        json!({
+            "serviceIds": [{"_type": "ObjectID", "value": "svc-obj"}, {"value": 5}, ""],
+            "attributes": {"http.method": "GET"}
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        sent().contains("svc-obj") && sent().contains("http.method"),
+        "{}",
+        sent()
+    );
+    let (status, refused) = read(
+        &router,
+        "/telemetry/logs/histogram",
+        json!({"attributes": {"": "x"}}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], "Invalid attribute key: \"\"");
+
+    // A search narrows only by what it is sent.
+    read(
+        &router,
+        "/telemetry/logs/error-pattern-correlation",
+        json!({}),
+    )
+    .await?;
+    assert!(!sent().contains("ILIKE"), "{}", sent());
+    read(
+        &router,
+        "/network-traffic/find-address",
+        json!({"query": " 10.0 "}),
+    )
+    .await?;
+    assert!(sent().contains("sourceIp ILIKE"), "{}", sent());
+    read(
+        &router,
+        "/telemetry/rum/session-replay/for-exception",
+        json!({}),
+    )
+    .await?;
+    assert!(!sent().contains("fingerprint ="), "{}", sent());
+    read(
+        &router,
+        "/telemetry/rum/session-replay/target",
+        json!({"traceId": "trace-9"}),
+    )
+    .await?;
+    assert!(sent().contains("trace-9"), "{}", sent());
+    for (by, sql) in [
+        ("osName", "SELECT osName AS key"),
+        ("nope", "SELECT name AS key"),
+        ("bad id", "SELECT name AS key"),
+    ] {
+        read(
+            &router,
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({"by": by}),
+        )
+        .await?;
+        assert!(sent().contains(sql), "{by}: {}", sent());
+    }
+
+    // The log export as CSV.
+    let (status, headers, csv) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/telemetry/logs/export",
+        &owner_headers(),
+        Some(json!({"format": "csv"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("text/csv; charset=utf-8")
+    );
+    assert!(
+        csv.starts_with("_id,time,severityText,body,traceId,spanId,primaryEntityId\n"),
+        "{csv}"
+    );
+
+    // What a read needs, refused when missing.
+    for (path, body, message) in [
+        (
+            "/telemetry/logs/context",
+            json!({}),
+            "time is required for log context",
+        ),
+        (
+            "/telemetry/rum/session-replay/manifest",
+            json!({"sessionId": ""}),
+            "sessionId is required",
+        ),
+        (
+            "/telemetry/rum/session-replay/chunks",
+            json!({}),
+            "sessionId is required",
+        ),
+        (
+            "/telemetry/rum/product-analytics/person",
+            json!({}),
+            "personKey is required",
+        ),
+        (
+            "/telemetry/rum/product-analytics/funnel",
+            json!({"steps": []}),
+            "steps is required for funnel query",
+        ),
+        (
+            "/telemetry/service-dependency-timeseries",
+            json!({"callerServiceId": "svc-a"}),
+            "calleeServiceId is required",
+        ),
+    ] {
+        let (status, answer) = read(&router, path, body).await?;
+        assert_eq!(
+            (status, &answer["message"]),
+            (StatusCode::BAD_REQUEST, &json!(message)),
+            "{path}"
+        );
+    }
+
+    // A read of nothing asks ClickHouse nothing; a stack trace resolves nothing.
+    let asked = mock.request_count();
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/profiles/trace-presence",
+            json!({"traceIds": []})
+        )
+        .await?,
+        (StatusCode::OK, json!({"traceIds": []}))
+    );
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/rum/session-replay/summaries",
+            json!({})
+        )
+        .await?,
+        (StatusCode::OK, json!({"summaries": []}))
+    );
+    assert_eq!(
+        read(
+            &router,
+            "/telemetry/exceptions/resolve-stack-trace",
+            json!({"stackTrace": "at a (x.js:1)\n\n   at b (y.js:2)  "}),
+        )
+        .await?,
+        (
+            StatusCode::OK,
+            json!({"frames": [
+                {"raw": "at a (x.js:1)", "resolved": false},
+                {"raw": "at b (y.js:2)", "resolved": false}
+            ], "resolved": false})
+        )
+    );
+    assert_eq!(mock.request_count(), asked);
+
+    // An answer of no rows reads as zeros.
+    mock.set_responder(|_| (200, String::new()));
+    for (path, zeros) in [
+        (
+            "/telemetry/logs/drop-filter-estimate",
+            json!({"matchedCount": 0, "matchedBytes": 0}),
+        ),
+        (
+            "/telemetry/traces/health",
+            json!({"totalSpans": 0, "errorSpans": 0}),
+        ),
+        (
+            "/telemetry/llm/answer-stats",
+            json!({"totalAnswers": 0, "problemAnswers": 0}),
+        ),
+        (
+            "/telemetry/rum/session-replay/heartbeat",
+            json!({"maxChunkIndex": 0}),
+        ),
+        (
+            "/telemetry/rum/session-replay/ingest-status",
+            json!({"sessionCount": 0}),
+        ),
+        (
+            "/telemetry/rum/product-analytics/summary",
+            json!({"totalEvents": 0, "uniqueSessions": 0, "uniquePeople": 0}),
+        ),
+        (
+            "/telemetry/logs/monitor-preview",
+            json!({"count": 0, "matched": false}),
+        ),
+    ] {
+        assert_eq!(
+            read(&router, path, json!({})).await?,
+            (StatusCode::OK, zeros),
+            "{path}"
+        );
+    }
     Ok(())
 }

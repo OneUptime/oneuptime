@@ -1,9 +1,25 @@
-//! Full `TelemetryAPI` Axum router mounting every route under `/telemetry/*`,
-//! `/receiving-gaps`, and `/network-traffic/*` with tenant/RBAC/`@OwnedThrough`
-//! scoping, `AttributeFilterStatement`, `AttributeKeyPrefilter`, and
-//! parameterized ClickHouse SQL execution.
+//! The `TelemetryAPI` routes under `/telemetry/*`, `/receiving-gaps`, and
+//! `/network-traffic/*`, with tenant/RBAC/`@OwnedThrough` scoping,
+//! `AttributeFilterStatement`, `AttributeKeyPrefilter`, and parameterized
+//! ClickHouse SQL execution.
+//!
+//! This is a partial port of Node's `TelemetryAPI.ts`. The paths are Node's,
+//! and so are the refusals of a caller who names no project or lacks the
+//! signal's permissions. Most handlers' request fields and answers are
+//! simplified stand-ins, not Node's. For example:
+//! - `/telemetry/traces/analytics` reads `aggregationType` where Node reads
+//!   `chartType` and `metric`;
+//! - `/telemetry/rum/product-analytics/breakdown` reads `by` where Node
+//!   reads `dimension`;
+//! - `/telemetry/logs/context` reads no `logId` or `primaryEntityId`;
+//! - `/telemetry/logs/export` answers its own columns, and does not stream;
+//! - `/telemetry/exceptions/resolve-stack-trace` resolves nothing.
+//!
+//! The RUM product-analytics handlers count a `personKey` column that
+//! `RumProductAnalyticsEventV1` does not have (it has `visitorId` and
+//! `identifiedUserKey`). Porting each handler is follow-up work.
 
-use crate::base_api::rows_to_csv;
+use crate::base_api::{rows_to_csv, schema_table};
 use crate::scope::{
     authorize_and_scope_query, parse_caller_headers, CallerContext, OperationKind, ScopeError,
     TelemetryReadScope, TelemetryServiceFilter,
@@ -403,9 +419,7 @@ fn prepare_signal_request(
     sig: SignalSpec,
 ) -> Result<ScopedSignalRequest, AnalyticsApiError> {
     let caller = parse_caller_headers(headers)?;
-    let table = find_ch_table(sig.table).ok_or_else(|| {
-        AnalyticsApiError::Internal(format!("{} missing from Schema-IR", sig.table))
-    })?;
+    let table = schema_table(sig.table)?;
     // A read that names no project is refused as Node's telemetry routes
     // refuse it. Their guard asks the anonymous who they are (401, below),
     // lets a master admin through and tells anyone else that the route needs
@@ -474,6 +488,18 @@ fn refused_as_nodes_guard(caller: &CallerContext, error: ScopeError) -> Analytic
         ),
         other => other.into(),
     }
+}
+
+/// The count `key` of the first row ClickHouse answers, 0 when there is none.
+/// ClickHouse quotes a 64-bit integer in JSON, so a count is read from a
+/// string of digits as from a number.
+fn read_count(rows: &[Value], key: &str) -> u64 {
+    let value = rows.first().and_then(|row| row.get(key));
+    value.map_or(0, |v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or(0)
+    })
 }
 
 fn extract_opt_string_vec(body: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
@@ -838,14 +864,7 @@ async fn run_monitor_preview(
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    let count = rows
-        .first()
-        .and_then(|r| r.get("count"))
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
-        .unwrap_or(0);
+    let count = read_count(&rows, "count");
     Ok((
         StatusCode::OK,
         Json(json!({ "count": count, "matched": count > 0 })),
@@ -873,14 +892,7 @@ async fn run_session_count(
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    let session_count = rows
-        .first()
-        .and_then(|r| r.get("sessionCount"))
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
-        .unwrap_or(0);
+    let session_count = read_count(&rows, "sessionCount");
     Ok((
         StatusCode::OK,
         Json(json!({ "sessionCount": session_count })),
@@ -1109,11 +1121,12 @@ async fn logs_export(
             "primaryEntityId".into(),
         ];
         let csv = rows_to_csv(&cols, &rows);
-        return Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
-            .body(axum::body::Body::from(csv))
-            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()));
+        return Ok((
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+            csv,
+        )
+            .into_response());
     }
     Ok((StatusCode::OK, Json(json!({ "logs": rows }))).into_response())
 }
@@ -1437,14 +1450,7 @@ async fn llm_setup_check(
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    let count = rows
-        .first()
-        .and_then(|r| r.get("spanCount"))
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
-        .unwrap_or(0);
+    let count = read_count(&rows, "spanCount");
     Ok((
         StatusCode::OK,
         Json(json!({ "hasData": count > 0, "spanCount": count })),
