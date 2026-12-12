@@ -1502,6 +1502,110 @@ async fn handle_runner_heartbeat(
         .into_response()
 }
 
+/// Every step type a Runner runs (Node's `RUNNER_EXECUTED_STEP_TYPES`).
+const RUNNER_EXECUTED_STEP_TYPES: [RunbookStepType; 6] = [
+    RunbookStepType::JavaScript,
+    RunbookStepType::Bash,
+    RunbookStepType::Ssh,
+    RunbookStepType::Kubernetes,
+    RunbookStepType::Kubectl,
+    RunbookStepType::McpProxy,
+];
+
+/// `RUNNER_EXECUTED_STEP_TYPES` as a refused claim names them.
+const RUNNER_EXECUTED_STEP_TYPE_NAMES: &str =
+    "JavaScript, Bash, SSH, Kubernetes, Kubectl, McpProxy";
+
+/// The kinds of work and the step types a claim may be served.
+type ClaimFilters = (Vec<RunnerJobOrigin>, Vec<RunbookStepType>);
+
+/// The kinds of work and the step types a claim may be served, as Node's
+/// `RunnerIngressAPI.claimNextJob` / `claimGlobalJob` decide them, or
+/// `None` when the Runner is to be served nothing.
+///
+/// The kinds of work come from the Runner's capabilities in OneUptime,
+/// never from the claim: revoking one stops that work on the next claim.
+/// The Runner may narrow its step types (`stepTypes`), and a claim naming
+/// anything else is refused. The Kubernetes agent chart's in-cluster
+/// Runner is served kubectl only, whatever it asks for: a shell in that pod
+/// would bypass the kubectl tier policy. A global Runner is served the
+/// steps global Runners run while it runs runbooks.
+fn claim_filters(
+    runner: &RegisteredRunner,
+    body: &Value,
+) -> Result<Option<ClaimFilters>, Response> {
+    let caps = runner.capabilities;
+    let (origins, step_types) = if runner.is_global_runner {
+        let requested = parse_requested_step_types(body.get("stepTypes"))?;
+        if !caps.can_run_runbooks {
+            return Ok(None);
+        }
+        let step_types = requested
+            .unwrap_or_else(|| vec![RunbookStepType::JavaScript])
+            .into_iter()
+            .filter(|step_type| step_type.is_global_runner_allowed())
+            .collect();
+        (vec![RunnerJobOrigin::Runbook], step_types)
+    } else {
+        let mut origins = Vec::new();
+        if caps.can_run_runbooks {
+            origins.push(RunnerJobOrigin::Runbook);
+        }
+        if caps.can_run_ai_commands {
+            origins.extend([
+                RunnerJobOrigin::AiRemediation,
+                RunnerJobOrigin::AiInvestigation,
+            ]);
+        }
+        if origins.is_empty() {
+            return Ok(None);
+        }
+        let mut step_types = parse_requested_step_types(body.get("stepTypes"))?
+            .unwrap_or_else(|| RUNNER_EXECUTED_STEP_TYPES.to_vec());
+        if runner.is_kubernetes_agent {
+            step_types.retain(|step_type| *step_type == RunbookStepType::Kubectl);
+        }
+        (origins, step_types)
+    };
+    Ok((!step_types.is_empty()).then_some((origins, step_types)))
+}
+
+/// Node's `RunnerIngressAPI.parseRequestedStepTypes`: no list is no
+/// narrowing; a list may name only runner step types, each once.
+fn parse_requested_step_types(
+    raw: Option<&Value>,
+) -> Result<Option<Vec<RunbookStepType>>, Response> {
+    let items = match raw {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(items)) => items,
+        Some(_) => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "stepTypes must be an array of runner step types.",
+            ))
+        }
+    };
+    let mut step_types = Vec::new();
+    for item in items {
+        let step_type = item
+            .as_str()
+            .and_then(|_| serde_json::from_value::<RunbookStepType>(item.clone()).ok())
+            .filter(|step_type| step_type.is_runner_side())
+            .ok_or_else(|| {
+                json_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!(
+                        "stepTypes may only name runner step types ({RUNNER_EXECUTED_STEP_TYPE_NAMES}); got {item}."
+                    ),
+                )
+            })?;
+        if !step_types.contains(&step_type) {
+            step_types.push(step_type);
+        }
+    }
+    Ok(Some(step_types))
+}
+
 async fn handle_runner_claim_next_job(
     State(state): State<Arc<RunbookServerState>>,
     client: ClientAddress,
@@ -1515,65 +1619,11 @@ async fn handle_runner_claim_next_job(
     };
     let now = Utc::now();
 
-    // Parse requested origins & stepTypes from runner, then INTERSECT with authoritative server caps!
-    let requested_origins: Vec<RunnerJobOrigin> = body
-        .get("allowedOrigins")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| serde_json::from_value::<RunnerJobOrigin>(v.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_else(|| vec![RunnerJobOrigin::Runbook]);
-
-    let allowed_origins: Vec<RunnerJobOrigin> = requested_origins
-        .into_iter()
-        .filter(|origin| match origin {
-            RunnerJobOrigin::Runbook => runner.capabilities.can_run_runbooks,
-            RunnerJobOrigin::AiRemediation | RunnerJobOrigin::AiInvestigation => {
-                !runner.is_global_runner && runner.capabilities.can_run_ai_commands
-            }
-        })
-        .collect();
-
-    if allowed_origins.is_empty() {
-        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
-    }
-
-    let requested_step_types: Vec<RunbookStepType> = body
-        .get("stepTypes")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| serde_json::from_value::<RunbookStepType>(v.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            vec![
-                RunbookStepType::JavaScript,
-                RunbookStepType::Bash,
-                RunbookStepType::Ssh,
-                RunbookStepType::Kubernetes,
-                RunbookStepType::Kubectl,
-                RunbookStepType::McpProxy,
-            ]
-        });
-
-    let allowed_step_types: Vec<RunbookStepType> = requested_step_types
-        .into_iter()
-        .filter(|st| {
-            if !st.is_runner_side() {
-                return false;
-            }
-            if runner.is_global_runner {
-                return st.is_global_runner_allowed();
-            }
-            if runner.is_kubernetes_agent && *st == RunbookStepType::McpProxy {
-                return false;
-            }
-            true
-        })
-        .collect();
+    let (allowed_origins, allowed_step_types) = match claim_filters(&runner, &body) {
+        Ok(Some(filters)) => filters,
+        Ok(None) => return (StatusCode::OK, Json(json!({ "job": null }))).into_response(),
+        Err(refusal) => return refusal,
+    };
 
     let features: HashSet<String> = body
         .get("features")
