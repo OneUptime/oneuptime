@@ -16,7 +16,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use ou_http_kit::{verify_sha256_signature, verify_slack_signature, verify_timestamped_v1};
+use ou_http_kit::{
+    verify_sha256_signature, verify_slack_signature, verify_timestamped_v1, CLUSTER_KEY_HEADER,
+};
 use ou_jobs::EnqueueJob;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -291,7 +293,7 @@ pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeader
         let lower = name.as_str().to_ascii_lowercase();
 
         // Never forward internal cluster key headers into monitor payloads
-        if lower == "x-oneuptime-cluster-key" || lower == "clusterkey" {
+        if lower == "x-oneuptime-cluster-key" || lower == CLUSTER_KEY_HEADER {
             continue;
         }
 

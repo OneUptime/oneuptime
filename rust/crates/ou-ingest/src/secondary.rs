@@ -25,6 +25,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
 use ou_db_ch::IngestBuffer;
+use ou_http_kit::CLUSTER_KEY_HEADER;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -3697,7 +3698,7 @@ async fn telemetry_writer_insert(
     body: Bytes,
 ) -> Result<Response, Response> {
     let presented_key = header_str(&headers, "x-oneuptime-cluster-key")
-        .or_else(|| header_str(&headers, "clusterkey"))
+        .or_else(|| header_str(&headers, CLUSTER_KEY_HEADER))
         .unwrap_or("");
     if !state.key_store.verify_cluster_key(presented_key) {
         return Err(json_error(StatusCode::UNAUTHORIZED, "Invalid cluster key."));
