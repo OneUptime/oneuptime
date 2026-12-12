@@ -1217,7 +1217,7 @@ async fn handle_verify_totp_auth(
         .totp_secret
         .as_deref()
         .ok_or_else(|| AuthError::BadData("Authenticator app is not configured.".to_string()))?;
-    if !verify_totp_code(secret, code, Utc::now().timestamp() as u64)? {
+    if !verify_totp_code(secret, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData("Invalid two-factor code.".to_string()));
     }
     let (session, access_token, cookies) =
@@ -1245,7 +1245,7 @@ async fn handle_verify_totp_enrolment(
         .pending_totp_secret
         .clone()
         .ok_or_else(|| AuthError::BadData("No pending TOTP enrolment found.".to_string()))?;
-    if !verify_totp_code(&pending, code, Utc::now().timestamp() as u64)? {
+    if !verify_totp_code(&pending, code, Utc::now().timestamp() as u64) {
         return Err(AuthError::BadData(
             "Invalid TOTP enrolment code.".to_string(),
         ));

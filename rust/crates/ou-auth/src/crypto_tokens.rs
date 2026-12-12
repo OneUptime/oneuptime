@@ -11,6 +11,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha1::Sha1;
+use sha2::Sha256;
 use std::collections::BTreeMap;
 use subtle::ConstantTimeEq;
 
@@ -1538,47 +1539,96 @@ pub fn generate_totp_secret() -> String {
     BASE32_NOPAD.encode(&bytes)
 }
 
-/// Computes a 6-digit RFC 6238 TOTP code for `secret_base32` at Unix timestamp `unix_seconds`.
-pub fn generate_totp_code(secret_base32: &str, unix_seconds: u64) -> Result<String, AuthError> {
+/// Steps either side of now whose code is taken (`TotpAuth.ts`
+/// `TotpValidationWindow`): three steps of 30 seconds.
+pub const TOTP_VALIDATION_WINDOW: i64 = 3;
+
+/// The HMAC an authenticator code is computed with (`SupportedTotpAlgorithms`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpAlgorithm {
+    /// HMAC-SHA-1, which the URIs OneUptime shows ask for (`DefaultTotpAlgorithm`).
+    Sha1,
+    /// HMAC-SHA-256.
+    Sha256,
+}
+
+/// The algorithms a code is tried with, in Node's order.
+const TOTP_ALGORITHMS: [TotpAlgorithm; 2] = [TotpAlgorithm::Sha1, TotpAlgorithm::Sha256];
+
+/// The key a base 32 secret holds, read as otpauth reads it: spaces and
+/// trailing `=` dropped, any case.
+fn decode_totp_secret(secret_base32: &str) -> Option<Vec<u8>> {
     let normalized = secret_base32
         .trim()
         .trim_end_matches('=')
         .replace(' ', "")
         .to_ascii_uppercase();
-    let key = BASE32_NOPAD
-        .decode(normalized.as_bytes())
-        .map_err(|_| AuthError::BadData("Invalid TOTP secret.".to_string()))?;
-    let counter = unix_seconds / 30;
-    let mut mac = HmacSha1::new_from_slice(&key)
-        .map_err(|_| AuthError::BadData("Invalid TOTP secret length.".to_string()))?;
-    mac.update(&counter.to_be_bytes());
-    let hash = mac.finalize().into_bytes();
-    let offset = usize::from(hash[19] & 0x0f);
-    let binary = ((u32::from(hash[offset]) & 0x7f) << 24)
-        | (u32::from(hash[offset + 1]) << 16)
-        | (u32::from(hash[offset + 2]) << 8)
-        | u32::from(hash[offset + 3]);
-    Ok(format!("{:06}", binary % 1_000_000))
+    BASE32_NOPAD.decode(normalized.as_bytes()).ok()
 }
 
-/// Verifies a 6-digit TOTP code against `secret_base32` with a ±1 step (30s) window in constant time.
-pub fn verify_totp_code(
+/// `HMAC(key, counter)` with `M`, which takes keys of any length.
+fn totp_digest<M: Mac + hmac::digest::KeyInit>(key: &[u8], counter: u64) -> Option<Vec<u8>> {
+    let mut mac = <M as hmac::digest::KeyInit>::new_from_slice(key).ok()?;
+    mac.update(&counter.to_be_bytes());
+    Some(mac.finalize().into_bytes().to_vec())
+}
+
+/// The six-digit code of `counter` (RFC 4226 dynamic truncation).
+fn totp_code_at(key: &[u8], counter: u64, algorithm: TotpAlgorithm) -> Option<String> {
+    let digest = match algorithm {
+        TotpAlgorithm::Sha1 => totp_digest::<HmacSha1>(key, counter)?,
+        TotpAlgorithm::Sha256 => totp_digest::<Hmac<Sha256>>(key, counter)?,
+    };
+    let offset = usize::from(digest[digest.len() - 1] & 0x0f);
+    let binary = u32::from_be_bytes([
+        digest[offset] & 0x7f,
+        digest[offset + 1],
+        digest[offset + 2],
+        digest[offset + 3],
+    ]);
+    Some(format!("{:06}", binary % 1_000_000))
+}
+
+/// Computes the 6-digit RFC 6238 code (SHA-1, 30-second steps) for
+/// `secret_base32` at Unix time `unix_seconds`.
+pub fn generate_totp_code(secret_base32: &str, unix_seconds: u64) -> Result<String, AuthError> {
+    generate_totp_code_with(secret_base32, unix_seconds, TotpAlgorithm::Sha1)
+}
+
+/// Computes the 6-digit RFC 6238 code with `algorithm`.
+pub fn generate_totp_code_with(
     secret_base32: &str,
-    code: &str,
-    now_unix_seconds: u64,
-) -> Result<bool, AuthError> {
-    let trimmed = code.trim();
-    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok(false);
+    unix_seconds: u64,
+    algorithm: TotpAlgorithm,
+) -> Result<String, AuthError> {
+    decode_totp_secret(secret_base32)
+        .and_then(|key| totp_code_at(&key, unix_seconds / 30, algorithm))
+        .ok_or_else(|| AuthError::BadData("Invalid TOTP secret.".to_string()))
+}
+
+/// Whether `code` is the authenticator code of `secret_base32`, as Node's
+/// `TotpAuth.verifyToken` decides: only its digits are read ("123 456" is
+/// "123456"), it must have six, and it may be the code of any step within
+/// `TOTP_VALIDATION_WINDOW` of now, computed with SHA-1 or SHA-256 (an app
+/// given a SHA-256 URI). An empty or unreadable secret verifies nothing.
+/// Each comparison is in constant time.
+pub fn verify_totp_code(secret_base32: &str, code: &str, now_unix_seconds: u64) -> bool {
+    let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+    if secret_base32.is_empty() || digits.len() != 6 {
+        return false;
     }
-    for delta in [-30i64, 0, 30] {
-        let ts = now_unix_seconds.saturating_add_signed(delta);
-        let expected = generate_totp_code(secret_base32, ts)?;
-        if bool::from(expected.as_bytes().ct_eq(trimmed.as_bytes())) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let Some(key) = decode_totp_secret(secret_base32) else {
+        return false;
+    };
+    let now_counter = now_unix_seconds / 30;
+    TOTP_ALGORITHMS.iter().any(|&algorithm| {
+        (-TOTP_VALIDATION_WINDOW..=TOTP_VALIDATION_WINDOW).any(|delta| {
+            now_counter
+                .checked_add_signed(delta)
+                .and_then(|counter| totp_code_at(&key, counter, algorithm))
+                .is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(digits.as_bytes())))
+        })
+    })
 }
 
 /// The characters of a backup code (`TwoFactorBackupCode.ts`
@@ -2361,10 +2411,10 @@ mod tests {
         let secret = generate_totp_secret();
         let code = generate_totp_code(&secret, 1_700_000_000)?;
         assert_eq!(code.len(), 6);
-        assert!(verify_totp_code(&secret, &code, 1_700_000_000)?);
-        assert!(verify_totp_code(&secret, &code, 1_700_000_030)?); // +1 step skew
-        assert!(!verify_totp_code(&secret, "000000", 1_700_000_999)?);
-        assert!(!verify_totp_code(&secret, "bad", 1_700_000_000)?);
+        assert!(verify_totp_code(&secret, &code, 1_700_000_000));
+        assert!(verify_totp_code(&secret, &code, 1_700_000_030)); // +1 step skew
+        assert!(!verify_totp_code(&secret, "000000", 1_700_000_999));
+        assert!(!verify_totp_code(&secret, "bad", 1_700_000_000));
 
         let codes = generate_backup_codes("user-1", "secret-1");
         assert_eq!(codes.len(), BACKUP_CODE_SET_SIZE);

@@ -252,3 +252,114 @@ fn backup_codes_are_hashed_read_and_issued_as_node_does() {
     }
     assert_eq!(seen.len(), BACKUP_CODE_SET_SIZE);
 }
+
+/// An authenticator code as RFC 6238 computes it with HMAC-SHA-256 (what an
+/// app given a SHA-256 URI shows), written here independently of the crate.
+fn sha256_totp(
+    secret_base32: &str,
+    unix_seconds: u64,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use hmac::{Hmac, Mac};
+    let key = data_encoding::BASE32_NOPAD.decode(secret_base32.as_bytes())?;
+    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&key)?;
+    mac.update(&(unix_seconds / 30).to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    let offset = usize::from(digest[31] & 0x0f);
+    let binary = u32::from_be_bytes([
+        digest[offset],
+        digest[offset + 1],
+        digest[offset + 2],
+        digest[offset + 3],
+    ]) & 0x7fff_ffff;
+    Ok(format!("{:06}", binary % 1_000_000))
+}
+
+/// Node's `TotpAuth.verifyToken` takes a code from three steps either side
+/// of now (`TotpValidationWindow`), computed with SHA-1 or SHA-256
+/// (`SupportedTotpAlgorithms`), and reads only its digits ("123 456").
+#[tokio::test]
+async fn authenticator_codes_are_taken_as_node_takes_them() -> TestResult {
+    use ou_auth::crypto_tokens::generate_totp_code;
+    let app = App::new()?;
+    let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let mut account = user("totp@example.com", "Totp-Password-1")?;
+    account.enable_two_factor_auth = true;
+    account.totp_secret = Some(secret.to_string());
+    app.store.upsert_user(account).await?;
+
+    let now = f5_common::now_secs();
+    let two_steps_ago = generate_totp_code(secret, now - 60)?;
+    let spaced = format!("{} {}", &two_steps_ago[..3], &two_steps_ago[3..]);
+    for code in [two_steps_ago, spaced, sha256_totp(secret, now)?] {
+        let (status, _, body) = app
+            .post(
+                "/api/identity/verify-totp-auth",
+                json!({ "data": { "email": "totp@example.com", "password": "Totp-Password-1", "token": code } }),
+                &[],
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{code}: {body}");
+    }
+    Ok(())
+}
+
+/// Codes of `JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP` around 1 700 000 000 as
+/// Node's otpauth computes them (`TOTP.generate`), by steps from now.
+const OTPAUTH_SHA1: [(i64, &str); 7] = [
+    (-4, "802198"),
+    (-3, "169221"),
+    (-1, "797823"),
+    (0, "406058"),
+    (1, "661763"),
+    (3, "072814"),
+    (4, "962926"),
+];
+const OTPAUTH_SHA256: [(i64, &str); 7] = [
+    (-4, "331045"),
+    (-3, "289625"),
+    (-1, "401375"),
+    (0, "053238"),
+    (1, "996081"),
+    (3, "983961"),
+    (4, "875685"),
+];
+
+#[test]
+fn authenticator_codes_match_otpauth_within_three_steps() -> TestResult {
+    use ou_auth::crypto_tokens::{
+        generate_totp_code, generate_totp_code_with, verify_totp_code, TotpAlgorithm,
+    };
+    let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let now: u64 = 1_700_000_000;
+    for (algorithm, table) in [
+        (TotpAlgorithm::Sha1, OTPAUTH_SHA1),
+        (TotpAlgorithm::Sha256, OTPAUTH_SHA256),
+    ] {
+        for (step, code) in table {
+            let at = now.checked_add_signed(step * 30).ok_or("time")?;
+            assert_eq!(generate_totp_code_with(secret, at, algorithm)?, code);
+            // Taken within three steps of now (otpauth's validate, window 3).
+            assert_eq!(
+                verify_totp_code(secret, code, now),
+                step.abs() <= 3,
+                "{code}"
+            );
+        }
+    }
+    assert_eq!(generate_totp_code(secret, now)?, "406058");
+    // Secrets read as otpauth reads them; digits only in the code.
+    assert!(verify_totp_code(
+        "jbswy3dpehpk3pxp jbswy3dpehpk3pxp==",
+        "406-058",
+        now
+    ));
+    assert!(!verify_totp_code(secret, "40605", now));
+    assert!(!verify_totp_code(secret, "4060581", now));
+    assert!(!verify_totp_code("", "406058", now));
+    assert!(!verify_totp_code("not base 32!", "406058", now));
+    assert!(generate_totp_code("not base 32!", now).is_err());
+    // Before the epoch's fourth step, the steps before it do not exist.
+    let first = generate_totp_code(secret, 0)?;
+    assert!(verify_totp_code(secret, &first, 0));
+    Ok(())
+}
