@@ -3,9 +3,15 @@
 //! binaries.
 
 pub mod datastores;
+pub mod js;
+pub mod setup;
 
 pub use datastores::{
     ClickHouseSettings, ClickHouseTls, DatastoreConfig, PostgresSettings, PostgresTls,
+};
+pub use setup::{
+    is_shipped_secret_value, ClickhouseCapacitySettings, EncryptionSettings, FirstAdminSettings,
+    GlobalLlmProviderSettings, GlobalRunnerSettings, InstallKind, MessagingSettings, SetupConfig,
 };
 
 use serde::{Deserialize, Serialize};
@@ -282,6 +288,73 @@ impl EnvSource {
                 default
             }
         }
+    }
+
+    /// Reads a switch as the Node release's `parseBooleanEnvVar` does: unset
+    /// or blank is `default`; `true` or `false`, in any case and with spaces
+    /// around unless `exact`; anything else is `default`, with Node's warning.
+    pub fn parse_switch(
+        &self,
+        key: &str,
+        default: bool,
+        exact: bool,
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> bool {
+        let Some(raw) = self.get(key).filter(|raw| !js::trim(raw).is_empty()) else {
+            return default;
+        };
+        let value = if exact {
+            raw.to_string()
+        } else {
+            js::trim(raw).to_lowercase()
+        };
+        match value.as_str() {
+            "true" => true,
+            "false" => false,
+            _ => {
+                let reason = if exact {
+                    "expected true or false, exactly as written"
+                } else {
+                    "expected true or false"
+                };
+                warnings.push(ConfigWarning {
+                    key: key.to_string(),
+                    message: format!(
+                        "Invalid environment variable {key}=\"{raw}\" ({reason}). Falling back to default {default}. Set {key}=true or {key}=false."
+                    ),
+                });
+                default
+            }
+        }
+    }
+
+    /// Reads one of `choices`, written exactly, as the Node release's
+    /// `parseEnumEnvVar(..., { isExact: true })` does: unset or blank is the
+    /// first choice; anything else is the first choice, with Node's warning.
+    pub fn parse_exact_choice<'a>(
+        &self,
+        key: &str,
+        choices: &[&'a str],
+        warnings: &mut Vec<ConfigWarning>,
+    ) -> &'a str {
+        let default = choices.first().copied().unwrap_or_default();
+        let Some(raw) = self.get(key).filter(|raw| !js::trim(raw).is_empty()) else {
+            return default;
+        };
+        if let Some(choice) = choices.iter().find(|choice| **choice == raw) {
+            return choice;
+        }
+        let listed = match choices.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            _ => choices.join(""),
+        };
+        warnings.push(ConfigWarning {
+            key: key.to_string(),
+            message: format!(
+                "Invalid environment variable {key}=\"{raw}\" (expected {listed}, exactly as written). Falling back to default {default}."
+            ),
+        });
+        default
     }
 
     /// Parses an enum string against a list of allowed lowercase values.
@@ -749,6 +822,49 @@ fn lossy(text: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switches_are_read_as_parse_boolean_env_var_reads_them() {
+        let env = EnvSource::from_pairs([
+            ("LOOSE", " FALSE "),
+            ("EXACT", "true"),
+            ("EXACT_SPACED", " true"),
+            ("BLANK", " "),
+        ]);
+        let mut warnings = Vec::new();
+        assert!(!env.parse_switch("LOOSE", true, false, &mut warnings));
+        assert!(env.parse_switch("EXACT", false, true, &mut warnings));
+        assert!(env.parse_switch("BLANK", true, true, &mut warnings));
+        assert!(env.parse_switch("UNSET", true, false, &mut warnings));
+        assert!(warnings.is_empty());
+        assert!(!env.parse_switch("EXACT_SPACED", false, true, &mut warnings));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, "EXACT_SPACED");
+    }
+
+    #[test]
+    fn exact_choices_are_read_as_parse_enum_env_var_reads_them() {
+        let env = EnvSource::from_pairs([("ONE", "b"), ("NONE", "x")]);
+        let mut warnings = Vec::new();
+        assert_eq!(
+            env.parse_exact_choice("ONE", &["a", "b"], &mut warnings),
+            "b"
+        );
+        assert_eq!(
+            env.parse_exact_choice("UNSET", &["a", "b"], &mut warnings),
+            "a"
+        );
+        assert!(warnings.is_empty());
+        assert_eq!(env.parse_exact_choice("ONE", &["a"], &mut warnings), "a");
+        assert_eq!(env.parse_exact_choice("NONE", &[], &mut warnings), "");
+        assert_eq!(
+            warnings[0].message,
+            "Invalid environment variable ONE=\"b\" (expected a, exactly as written). Falling back to default a."
+        );
+        assert!(warnings[1]
+            .message
+            .contains("(expected , exactly as written)"));
+    }
 
     #[cfg(unix)]
     #[test]
