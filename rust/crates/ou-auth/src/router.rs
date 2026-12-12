@@ -871,42 +871,41 @@ async fn handle_sign_up_invitation(
 
     let password = CredentialGuard::assert_present(field_str(data, "password"), "Password", None)?;
     let name = field_str(data, "name").unwrap_or("Invited User");
+
+    // The token proves the invited mailbox, not the right to an account
+    // that is there already: that one signs in as it always does, and its
+    // password is never replaced here (Node's invitation routes set none).
+    if state.store.find_user_by_email(&inv.email).await?.is_some() {
+        return Err(AuthError::BadData(
+            "An account with this email already exists. Sign in to accept the invitation."
+                .to_string(),
+        ));
+    }
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-
-    let user = match state.store.find_user_by_email(&inv.email).await? {
-        Some(mut existing) => {
-            existing.password_hash = hash;
-            existing.password_salt = Some(salt);
-            existing.is_email_verified = true;
-            state.store.upsert_user(existing).await?
-        }
-        None => {
-            state
-                .store
-                .upsert_user(UserRecord {
-                    id: Uuid::new_v4().to_string(),
-                    email: inv.email.to_ascii_lowercase(),
-                    name: name.to_string(),
-                    timezone: None,
-                    profile_pic_id: None,
-                    password_hash: hash,
-                    password_salt: Some(salt),
-                    is_password_generated: false,
-                    is_email_verified: true,
-                    is_blocked: false,
-                    is_master_admin: false,
-                    enable_two_factor_auth: false,
-                    totp_secret: None,
-                    pending_totp_secret: None,
-                    backup_code_hashes: Vec::new(),
-                    email_verification_token: None,
-                    reset_password_token: None,
-                    magic_link_token: None,
-                })
-                .await?
-        }
-    };
+    let user = state
+        .store
+        .upsert_user(UserRecord {
+            id: Uuid::new_v4().to_string(),
+            email: inv.email.to_ascii_lowercase(),
+            name: name.to_string(),
+            timezone: None,
+            profile_pic_id: None,
+            password_hash: hash,
+            password_salt: Some(salt),
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            totp_secret: None,
+            pending_totp_secret: None,
+            backup_code_hashes: Vec::new(),
+            email_verification_token: None,
+            reset_password_token: None,
+            magic_link_token: None,
+        })
+        .await?;
     state.store.accept_invitation(inv_token, &user.id).await?;
     finish_login_response(&state, &user, &headers).await
 }

@@ -2568,6 +2568,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    // An account that exists already is never taken over by an invitation.
     let (st, _, _) = app
         .post_json(
             "/api/identity/sign-up-invitation",
@@ -2575,7 +2576,7 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Unknown emails on forgot-password / send-magic-link, invalid reset/verify tokens
     let (st, _, _) = app

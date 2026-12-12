@@ -436,3 +436,53 @@ async fn a_reseller_signs_in_as_node_answers_it() -> TestResult {
     }
     Ok(())
 }
+
+/// An invitation's token proves only the invited mailbox, and Node's
+/// invitation routes never set a password (`/sign-up-invitation` reads the
+/// invitation, `/signup` makes a new account). Redeeming one for an address
+/// that already has an account must not replace that account's password and
+/// sign the holder in as it.
+#[tokio::test]
+async fn an_invitation_never_takes_over_an_existing_account() -> TestResult {
+    use ou_auth::router::InvitationRecord;
+    let app = App::new()?;
+    let mut admin = user("admin@example.com", "Admin-Password-1")?;
+    admin.is_master_admin = true;
+    app.store.upsert_user(admin).await?;
+    app.store.seed_invitation(InvitationRecord {
+        token: "invitation-for-admin".to_string(),
+        project_id: "4f8a7d0e-2c1b-4e6f-9a3d-5b7c9e1f2a3b".to_string(),
+        team_id: "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d".to_string(),
+        email: "admin@example.com".to_string(),
+        accepted: false,
+    });
+
+    let (status, headers, body) = app
+        .post(
+            "/api/identity/sign-up-invitation",
+            json!({ "data": { "token": "invitation-for-admin", "password": "Attacker-Password-1" } }),
+            &[],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.get("token").is_none());
+    assert!(headers.get("set-cookie").is_none());
+
+    let (status, _, _) = app
+        .post(
+            "/api/identity/login",
+            json!({ "data": { "email": "admin@example.com", "password": "Admin-Password-1" } }),
+            &[],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = app
+        .post(
+            "/api/identity/login",
+            json!({ "data": { "email": "admin@example.com", "password": "Attacker-Password-1" } }),
+            &[],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
