@@ -766,3 +766,27 @@ async fn llms_txt_and_llms_full_txt_are_written_as_llms_txt_ts_writes_them() -> 
     assert_eq!(full.body, expected_full);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_french_page_keeps_its_marks_with_their_words_outside_code_and_tags() -> TestResult {
+    use ou_frontend_host::docs::apply_french_nbsp_in_html;
+    // NoBreakSpaces.ts withFrenchSpacingInHtml: a narrow no-break space before
+    // ; ! and ?, a no-break space before : and » and after «, in the text only:
+    // never in a tag, code or preformatted text. A "<" that no ">" closes is no
+    // tag, so the text after it is set too.
+    assert_eq!(
+        apply_french_nbsp_in_html(
+            r#"<p title="a : b">Vraiment ? Oui ; « Salut » : fin !</p><code>x : y</code><pre><code>a ; b</code></pre>"#
+        ),
+        "<p title=\"a : b\">Vraiment\u{202F}? Oui\u{202F}; «\u{A0}Salut\u{A0}»\u{A0}: fin\u{202F}!</p><code>x : y</code><pre><code>a ; b</code></pre>"
+    );
+    assert_eq!(
+        apply_french_nbsp_in_html("deux < trois ?"),
+        "deux < trois\u{202F}?"
+    );
+    assert_eq!(
+        apply_french_nbsp_in_html("é <b>gras</b> !"),
+        "é <b>gras</b>\u{202F}!"
+    );
+    Ok(())
+}

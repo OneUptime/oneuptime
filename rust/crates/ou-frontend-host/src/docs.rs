@@ -879,58 +879,61 @@ pub fn add_english_anchor_aliases(html: &str, aliases: &[DocsAnchorAlias]) -> St
     out
 }
 
-/// Applies French typographic non-breaking spaces (`\u{202F}` before `;`, `!`, `?`;
-/// `\u{00A0}` before `:` and `»` and after `«`) to HTML text nodes while leaving
-/// tags and `<code>`/`<pre>` blocks untouched.
+/// Applies French typographic no-break spaces (`\u{202F}` before `;`, `!`, `?`; `\u{00A0}`
+/// before `:` and `»` and after `«`) to the text of a page's HTML, never in a tag or inside
+/// `<code>`/`<pre>`, as NoBreakSpaces.ts's withFrenchSpacingInHtml sets a French page; a
+/// `<` that no `>` closes is text, as it is there.
+///
+/// Not ported yet (a follow-up): Node sets a space only between a word and its mark
+/// (`BEFORE_A_MARK`/`AFTER_A_MARK`, so "Essayez !, @" keeps its space), makes a run of
+/// spaces one no-break space, also leaves `kbd`, `samp`, `script`, `style`, `textarea` and
+/// comments as written, and reads `<` as a tag only before a letter or `/`.
 pub fn apply_french_nbsp_in_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len() + 32);
-    let mut in_tag = false;
     let mut code_depth = 0usize;
     let mut pre_depth = 0usize;
-    let mut i = 0usize;
-    let bytes = html.as_bytes();
-
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            in_tag = true;
-            if let Some(close) = html[i..].find('>') {
-                let tag = &html[i..=i + close];
-                let lower = tag.to_ascii_lowercase();
-                if lower.starts_with("<code") {
-                    code_depth += 1;
-                } else if lower.starts_with("</code") {
-                    code_depth = code_depth.saturating_sub(1);
-                } else if lower.starts_with("<pre") {
-                    pre_depth += 1;
-                } else if lower.starts_with("</pre") {
-                    pre_depth = pre_depth.saturating_sub(1);
-                }
-                out.push_str(tag);
-                i += close + 1;
-                in_tag = false;
-                continue;
+    let mut rest = html;
+    while !rest.is_empty() {
+        let tag_len = rest
+            .starts_with('<')
+            .then(|| rest.find('>'))
+            .flatten()
+            .map(|close| close + 1);
+        if let Some(len) = tag_len {
+            let lower = rest[..len].to_ascii_lowercase();
+            if lower.starts_with("<code") {
+                code_depth += 1;
+            } else if lower.starts_with("</code") {
+                code_depth = code_depth.saturating_sub(1);
+            } else if lower.starts_with("<pre") {
+                pre_depth += 1;
+            } else if lower.starts_with("</pre") {
+                pre_depth = pre_depth.saturating_sub(1);
             }
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+            continue;
         }
-        if !in_tag {
-            let next_lt = html[i..].find('<').unwrap_or(html.len() - i);
-            let segment = &html[i..i + next_lt];
-            if code_depth == 0 && pre_depth == 0 {
-                let spaced = segment
+        let text_len = rest
+            .char_indices()
+            .skip(1)
+            .find(|&(_, c)| c == '<')
+            .map_or(rest.len(), |(at, _)| at);
+        let segment = &rest[..text_len];
+        if code_depth == 0 && pre_depth == 0 {
+            out.push_str(
+                &segment
                     .replace(" ;", "\u{202F};")
                     .replace(" !", "\u{202F}!")
                     .replace(" ?", "\u{202F}?")
                     .replace(" :", "\u{00A0}:")
                     .replace(" \u{00BB}", "\u{00A0}\u{00BB}")
-                    .replace("\u{00AB} ", "\u{00AB}\u{00A0}");
-                out.push_str(&spaced);
-            } else {
-                out.push_str(segment);
-            }
-            i += next_lt;
+                    .replace("\u{00AB} ", "\u{00AB}\u{00A0}"),
+            );
         } else {
-            out.push_str(&html[i..]);
-            break;
+            out.push_str(segment);
         }
+        rest = &rest[text_len..];
     }
     out
 }
