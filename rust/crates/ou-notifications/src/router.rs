@@ -17,8 +17,9 @@ use crate::voice_sms::{
     GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{OriginalUri, Path, Query, State};
+use axum::http::uri::PathAndQuery;
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -140,13 +141,35 @@ fn parse_form_params(body: &[u8]) -> BTreeMap<String, Vec<String>> {
     map
 }
 
-fn candidate_twilio_urls(base_url: &str, path: &str) -> Vec<String> {
-    let base = base_url.trim_end_matches('/');
-    let rewritten = rewrite_twilio_public_path(path);
-    let mut urls = vec![format!("{base}{path}")];
-    let alt = format!("{base}{rewritten}");
-    if !urls.contains(&alt) {
-        urls.push(alt);
+/// The first value of a forwarded header: a chain of proxies lists one per hop
+/// (`https, http`), the first being what the caller used.
+fn first_forwarded_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    header_str(headers, name)
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// The public URLs Twilio may have signed a webhook request at, as Node's
+/// `getTwilioWebhookUrls` (`Common/Server/Utils/TwilioWebhookSignature.ts`) builds
+/// them: the request's own path and query, behind the ingress's `/api/notification`
+/// to `/notification` rewrite, at the scheme and host the request names and at the
+/// configured public base URL, each once. Twilio signs the exact URL it called, so
+/// the path is never taken from anything but the request itself.
+fn twilio_webhook_urls(public_base_url: &str, headers: &HeaderMap, uri: &Uri) -> Vec<String> {
+    let path = rewrite_twilio_public_path(uri.path_and_query().map_or("/", PathAndQuery::as_str));
+    let mut urls = Vec::with_capacity(2);
+    let host = first_forwarded_value(headers, "x-forwarded-host")
+        .or_else(|| first_forwarded_value(headers, header::HOST.as_str()));
+    if let Some(host) = host {
+        let scheme = first_forwarded_value(headers, "x-forwarded-proto")
+            .or(uri.scheme_str())
+            .unwrap_or("http");
+        urls.push(format!("{scheme}://{host}{path}"));
+    }
+    let configured = format!("{}{path}", public_base_url.trim_end_matches('/'));
+    if !urls.contains(&configured) {
+        urls.push(configured);
     }
     urls
 }
@@ -588,48 +611,55 @@ async fn handle_call_gather_input(
         .into_response()
 }
 
+/// A Twilio delivery-status callback, held to both locks Node's `API/SMS.ts` and
+/// `API/Call.ts` status callbacks hold it to: the URL token and Twilio's signature of
+/// the URL it called. A request failing either is refused with `403`.
 async fn handle_twilio_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path(token): Path<String>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let Some(expected_token) = state.twilio_callback_token.as_deref() else {
-        return json_error(StatusCode::UNAUTHORIZED, "callback token not configured");
+        return json_error(StatusCode::FORBIDDEN, "callback token not configured");
     };
     let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() else {
-        return json_error(StatusCode::UNAUTHORIZED, "twilio auth token not configured");
+        return json_error(StatusCode::FORBIDDEN, "twilio auth token not configured");
     };
     let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
-    let path_hdr = header_str(&headers, "x-forwarded-uri").unwrap_or("/sms/status-callback");
-    let candidates = candidate_twilio_urls(&state.twilio_public_base_url, path_hdr);
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
     if !verify_twilio_webhook_signature(
         auth_token,
         sig,
-        &candidates,
+        &urls,
         &params,
         Some(expected_token),
         Some(&token),
     ) {
-        return json_error(StatusCode::UNAUTHORIZED, "invalid twilio signature");
+        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
+/// An incoming call, answered only when Twilio signed it (Node's `API/IncomingCall.ts`,
+/// `TwilioCallProvider.validateWebhookSignature`): no auth token to check the signature
+/// with refuses the call rather than skipping the check.
 async fn handle_incoming_call_webhook(
     State(state): State<Arc<NotificationRouterState>>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() {
-        let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
-        let path_hdr = header_str(&headers, "x-forwarded-uri").unwrap_or("/incoming-call/webhook");
-        let candidates = candidate_twilio_urls(&state.twilio_public_base_url, path_hdr);
-        let params = parse_form_params(&body);
-        if !verify_twilio_webhook_signature(auth_token, sig, &candidates, &params, None, None) {
-            return json_error(StatusCode::UNAUTHORIZED, "invalid twilio signature");
-        }
+    let Some(auth_token) = state.twilio_webhook_auth_token.as_deref() else {
+        return json_error(StatusCode::FORBIDDEN, "twilio auth token not configured");
+    };
+    let sig = header_str(&headers, "x-twilio-signature").unwrap_or("");
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
+    let params = parse_form_params(&body);
+    if !verify_twilio_webhook_signature(auth_token, sig, &urls, &params, None, None) {
+        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
     }
     let keypad_tok = sign_keypad_token(
         &state.keypad_signing_secret,

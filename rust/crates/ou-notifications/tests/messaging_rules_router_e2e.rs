@@ -1310,8 +1310,9 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
 
     let app = notification_router(Arc::new(state));
 
-    // Verify BOTH `/` and `/api/notification` prefixes!
-    for prefix in ["", "/api/notification"] {
+    // Verify BOTH `/` and `/api/notification` prefixes! Twilio is given the public
+    // URL, where `/api/notification` is served as `/notification`.
+    for (prefix, public_prefix) in [("", ""), ("/api/notification", "/notification")] {
         let (st, v) = send_json(
             &app,
             &format!("{prefix}/email/send"),
@@ -1425,14 +1426,13 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         ]);
         let tw_sig = compute_twilio_signature(
             "twilio-auth",
-            &format!("https://oneuptime.local{cb_path}"),
+            &format!("https://oneuptime.local{public_prefix}{cb_path}"),
             &cb_params,
         );
         let tw_req = Request::builder()
             .method("POST")
             .uri(format!("{prefix}{cb_path}"))
             .header("x-twilio-signature", tw_sig)
-            .header("x-forwarded-uri", cb_path)
             .body(Body::from(cb_form))?;
         assert_eq!(app.clone().oneshot(tw_req).await?.status(), StatusCode::OK);
 
@@ -1440,14 +1440,13 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         let inc_path = "/incoming-call/webhook";
         let inc_sig = compute_twilio_signature(
             "twilio-auth",
-            &format!("https://oneuptime.local{inc_path}"),
+            &format!("https://oneuptime.local{public_prefix}{inc_path}"),
             &BTreeMap::new(),
         );
         let inc_req = Request::builder()
             .method("POST")
             .uri(format!("{prefix}{inc_path}"))
             .header("x-twilio-signature", inc_sig)
-            .header("x-forwarded-uri", inc_path)
             .body(Body::empty())?;
         assert_eq!(app.clone().oneshot(inc_req).await?.status(), StatusCode::OK);
 
