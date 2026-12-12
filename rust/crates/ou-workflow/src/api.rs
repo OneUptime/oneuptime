@@ -281,32 +281,87 @@ pub fn strip_cluster_key_headers(headers: &HeaderMap) -> Map<String, Value> {
     out
 }
 
-fn verify_cluster_key(state: &WorkflowState, headers: &HeaderMap) -> Result<(), Response> {
-    if is_shipped_secret_value(Some(&state.cluster_key)) {
+/// `CLUSTER_KEY_IN_URL_MESSAGE` (Server/Middleware/ClusterKeyAuthorization.ts).
+const CLUSTER_KEY_IN_URL_MESSAGE: &str = r#"OneUptime takes the cluster key only in the "clusterkey" request header, never in the URL, which proxies and access logs keep. Send it in the header, and if it was sent in a URL, change ONEUPTIME_SECRET on the OneUptime app and on every service that uses it."#;
+
+/// `CLUSTER_KEY_NOT_FOUND_MESSAGE`.
+const CLUSTER_KEY_NOT_FOUND_MESSAGE: &str =
+    r#"Cluster key not found. OneUptime's services send it in the "clusterkey" request header."#;
+
+/// `SHIPPED_CLUSTER_KEY_MESSAGE`.
+const SHIPPED_CLUSTER_KEY_MESSAGE: &str = r#"This cluster key is a value the OneUptime repository ships ("secret", or a "please-change-this-to-random-value" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service."#;
+
+/// `INVALID_CLUSTER_KEY_MESSAGE`.
+const INVALID_CLUSTER_KEY_MESSAGE: &str = "Invalid cluster key provided";
+
+/// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`, which refuses with a 400
+/// (BadDataException) a request that names the key in its URL, sends none, sends a value
+/// the repository ships, or sends a wrong one.
+///
+/// Not ported here: the limit on wrong keys a client may send (`WrongClusterKeyLimit`),
+/// and the key an installation whose `ONEUPTIME_SECRET` is a shipped value derives from
+/// its token signing key - this refuses every key then. ou-security's
+/// `ClusterKeyAuthorization` has both; ou-workflow does not depend on it.
+fn verify_cluster_key(
+    state: &WorkflowState,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+) -> Result<(), Response> {
+    let names_the_key = express_query(raw_query).keys().any(|name| {
+        let name: String = name
+            .to_lowercase()
+            .chars()
+            .filter(|c| *c != '-' && *c != '_' && !crate::js::is_js_whitespace(*c))
+            .collect();
+        name == CLUSTER_KEY_HEADER || name == format!("x{CLUSTER_KEY_HEADER}")
+    });
+    if names_the_key {
         return Err(json_err(
-            StatusCode::UNAUTHORIZED,
-            "Cluster key is not configured.",
+            StatusCode::BAD_REQUEST,
+            CLUSTER_KEY_IN_URL_MESSAGE,
         ));
     }
-    let expected = encode_cluster_key_header_value(&state.cluster_key)
-        .map_err(|_| json_err(StatusCode::UNAUTHORIZED, "Cluster key is not configured."))?;
-    let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
 
-    let presented = headers
-        .get(CLUSTER_KEY_HEADER)
-        .or_else(|| headers.get(prefixed.as_str()))
-        .and_then(|v| v.to_str().ok());
-
-    let Some(val) = presented else {
+    // The key in `clusterkey`, else in `x-clusterkey` (KEDA's): whichever is not empty.
+    let presented = [
+        CLUSTER_KEY_HEADER.to_string(),
+        format!("x-{CLUSTER_KEY_HEADER}"),
+    ]
+    .iter()
+    .filter_map(|name| node_header_value(headers, name))
+    .find_map(|value| {
+        value
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    });
+    let Some(presented) = presented else {
         return Err(json_err(
-            StatusCode::UNAUTHORIZED,
-            &format!("Missing required \"{CLUSTER_KEY_HEADER}\" header."),
+            StatusCode::BAD_REQUEST,
+            CLUSTER_KEY_NOT_FOUND_MESSAGE,
         ));
     };
 
-    let eq = val.len() == expected.len() && bool::from(val.as_bytes().ct_eq(expected.as_bytes()));
-    if !eq {
-        return Err(json_err(StatusCode::UNAUTHORIZED, "Invalid cluster key."));
+    let decoded = decode_uri_component(&presented);
+    if is_shipped_secret_value(Some(&presented))
+        || decoded.is_some_and(|text| is_shipped_secret_value(Some(&text)))
+    {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            SHIPPED_CLUSTER_KEY_MESSAGE,
+        ));
+    }
+
+    // The installation's key as it travels: `encodeURIComponent(ONEUPTIME_SECRET)`.
+    let accepted = encode_cluster_key_header_value(&state.cluster_key).is_ok_and(|expected| {
+        presented.len() == expected.len()
+            && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
+    });
+    if !accepted {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            INVALID_CLUSTER_KEY_MESSAGE,
+        ));
     }
     Ok(())
 }
@@ -361,9 +416,10 @@ fn json_err(status: StatusCode, message: &str) -> Response {
 async fn handle_update_workflow(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers) {
+    if let Err(resp) = verify_cluster_key(&state, &headers, raw_query.as_deref()) {
         return resp;
     }
 
@@ -1061,10 +1117,16 @@ fn qs_parse(text: &str, array_limit: usize) -> Map<String, Value> {
 }
 
 /// qs's decoder: `+` as a space, then `decodeURIComponent`, or the text as it was when
-/// that throws (a `%` not followed by two hex digits, or bytes that are no UTF-8).
+/// that throws.
 fn qs_decode(text: &str) -> String {
     let spaced = text.replace('+', " ");
-    let raw = spaced.as_bytes();
+    decode_uri_component(&spaced).unwrap_or(spaced)
+}
+
+/// `decodeURIComponent`: nothing when it throws - a `%` not followed by two hex digits,
+/// or escapes that are no UTF-8.
+fn decode_uri_component(text: &str) -> Option<String> {
+    let raw = text.as_bytes();
     let mut bytes = Vec::with_capacity(raw.len());
     let mut at = 0;
     while at < raw.len() {
@@ -1073,16 +1135,11 @@ fn qs_decode(text: &str) -> String {
             at += 1;
             continue;
         }
-        let hex = raw
-            .get(at + 1..at + 3)
-            .and_then(|pair| std::str::from_utf8(pair).ok());
-        match hex.and_then(|pair| u8::from_str_radix(pair, 16).ok()) {
-            Some(byte) => bytes.push(byte),
-            None => return spaced,
-        }
+        let hex = std::str::from_utf8(raw.get(at + 1..at + 3)?).ok()?;
+        bytes.push(u8::from_str_radix(hex, 16).ok()?);
         at += 3;
     }
-    String::from_utf8(bytes).unwrap_or(spaced)
+    String::from_utf8(bytes).ok()
 }
 
 /// StartServer's answer to JSON that does not parse, or whose top level is no object or
@@ -1612,10 +1669,11 @@ struct IncomingEmailPayload {
 
 async fn handle_incoming_email_trigger(
     State(state): State<Arc<WorkflowState>>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
     Json(payload): Json<IncomingEmailPayload>,
 ) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers) {
+    if let Err(resp) = verify_cluster_key(&state, &headers, raw_query.as_deref()) {
         return resp;
     }
 
@@ -1697,10 +1755,11 @@ struct ModelTriggerPayload {
 async fn handle_model_trigger(
     State(state): State<Arc<WorkflowState>>,
     Path((project_id, model_id, event_type)): Path<(String, String, String)>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
     Json(payload): Json<ModelTriggerPayload>,
 ) -> Response {
-    if let Err(resp) = verify_cluster_key(&state, &headers) {
+    if let Err(resp) = verify_cluster_key(&state, &headers, raw_query.as_deref()) {
         return resp;
     }
 

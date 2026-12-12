@@ -108,7 +108,8 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
     let inc_wf = make_wf("wf-inc", "incident-on-create");
     store.upsert_workflow(inc_wf);
 
-    // 1. POST /workflow/update/{workflowId} requires valid ClusterKey
+    // 1. POST /workflow/update/{workflowId} requires valid ClusterKey (Node's
+    // ClusterKeyAuthorization refuses with a 400, BadDataException)
     let no_ck = app
         .clone()
         .oneshot(
@@ -118,7 +119,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(no_ck.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(no_ck.status(), StatusCode::BAD_REQUEST);
 
     let bad_ck = app
         .clone()
@@ -130,7 +131,7 @@ async fn update_manual_run_csrf_run_again_run_step_samples_records_and_schema(
                 .body(Body::empty())?,
         )
         .await?;
-    assert_eq!(bad_ck.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(bad_ck.status(), StatusCode::BAD_REQUEST);
 
     let ok_upd = app
         .clone()

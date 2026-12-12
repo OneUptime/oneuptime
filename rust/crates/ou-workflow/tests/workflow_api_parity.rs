@@ -8,6 +8,7 @@ use axum::{
     Router,
 };
 use http_body_util::BodyExt as _;
+use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_workflow::{
     build_router, AuthenticatedMember, InMemoryBaseModelStore, InMemoryWorkflowQueue,
     InMemoryWorkflowStore, WorkflowDefinition, WorkflowGraph, WorkflowNode, WorkflowRunAs,
@@ -119,6 +120,10 @@ async fn send(app: &Router, request: Request<Body>) -> Result<Answer, Box<dyn st
 
 fn post(uri: &str) -> axum::http::request::Builder {
     Request::builder().method(Method::POST).uri(uri)
+}
+
+fn cluster_key() -> Result<String, Box<dyn std::error::Error>> {
+    Ok(encode_cluster_key_header_value(TEST_CLUSTER_KEY)?)
 }
 
 // Common/Server/Types/Workflow/Components/Webhook.ts initTrigger, and the
@@ -709,13 +714,14 @@ impl ou_workflow::WorkflowQueue for ScriptedQueue {
 }
 
 fn state_with(
+    cluster_key: &str,
     store: Arc<dyn ou_workflow::WorkflowStore>,
     queue: Arc<dyn ou_workflow::WorkflowQueue>,
     models: Arc<dyn ou_workflow::BaseModelStore>,
 ) -> Arc<WorkflowState> {
     let engine = ou_workflow::WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
     Arc::new(WorkflowState {
-        cluster_key: TEST_CLUSTER_KEY.to_string(),
+        cluster_key: cluster_key.to_string(),
         workflows_product_enabled: true,
         store,
         queue,
@@ -741,6 +747,7 @@ async fn a_huntress_delivery_that_was_not_queued_is_forgotten() -> TestResult {
         ou_workflow::WorkflowError::BadData("Workflow not found".to_string()),
     ]);
     let app = build_router(state_with(
+        TEST_CLUSTER_KEY,
         store,
         Arc::clone(&queue) as Arc<dyn ou_workflow::WorkflowQueue>,
         Arc::new(InMemoryBaseModelStore::default()),
@@ -770,5 +777,121 @@ async fn a_huntress_delivery_that_was_not_queued_is_forgotten() -> TestResult {
     assert_eq!(retried.status, StatusCode::OK);
     assert_eq!(retried.json()?["status"], Value::from("Scheduled"));
     assert_eq!(queue.jobs.lock().len(), 1);
+    Ok(())
+}
+
+// Common/Server/Middleware/ClusterKeyAuthorization.ts authorize: a key named in
+// the URL is refused whatever else is sent; the key is read from clusterkey, or
+// x-clusterkey when clusterkey is empty; a value the repository ships is refused
+// as such, raw or URI-decoded; and every refusal is a 400 (BadDataException) in
+// Node's words.
+#[tokio::test]
+async fn the_cluster_key_is_checked_as_node_checks_it() -> TestResult {
+    let f = fixture();
+    f.store.upsert_workflow(make_wf("wf", "webhook"));
+    let key = cluster_key()?;
+    let update = |uri: &str| post(uri);
+
+    let in_url = r#"OneUptime takes the cluster key only in the "clusterkey" request header, never in the URL, which proxies and access logs keep. Send it in the header, and if it was sent in a URL, change ONEUPTIME_SECRET on the OneUptime app and on every service that uses it."#;
+    let not_found = r#"Cluster key not found. OneUptime's services send it in the "clusterkey" request header."#;
+    let shipped = r#"This cluster key is a value the OneUptime repository ships ("secret", or a "please-change-this-to-random-value" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service."#;
+    let invalid = "Invalid cluster key provided";
+
+    let cases: Vec<(Request<Body>, &str)> = vec![
+        (
+            update("/workflow/update/wf?clusterkey=x")
+                .header(CLUSTER_KEY_HEADER, key.as_str())
+                .body(Body::empty())?,
+            in_url,
+        ),
+        (
+            update("/workflow/update/wf?a=1&X-Cluster_Key")
+                .header(CLUSTER_KEY_HEADER, key.as_str())
+                .body(Body::empty())?,
+            in_url,
+        ),
+        (
+            update("/workflow/update/wf").body(Body::empty())?,
+            not_found,
+        ),
+        (
+            update("/workflow/update/wf")
+                .header(CLUSTER_KEY_HEADER, "")
+                .body(Body::empty())?,
+            not_found,
+        ),
+        (
+            update("/workflow/update/wf")
+                .header(CLUSTER_KEY_HEADER, "secret")
+                .body(Body::empty())?,
+            shipped,
+        ),
+        (
+            update("/workflow/update/wf")
+                .header("x-clusterkey", "please%2Dchange%2Dthis%2Dkey")
+                .body(Body::empty())?,
+            shipped,
+        ),
+        (
+            update("/workflow/update/wf")
+                .header(CLUSTER_KEY_HEADER, "wrong-key")
+                .body(Body::empty())?,
+            invalid,
+        ),
+        // Two keys are one header to Node, "key, key", which is no key.
+        (
+            update("/workflow/update/wf")
+                .header(CLUSTER_KEY_HEADER, key.as_str())
+                .header(CLUSTER_KEY_HEADER, key.as_str())
+                .body(Body::empty())?,
+            invalid,
+        ),
+    ];
+    for (request, sentence) in cases {
+        let uri = request.uri().to_string();
+        let answer = send(&f.app, request).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(answer.message()?, sentence, "{uri}");
+    }
+
+    // An empty clusterkey is no key, so x-clusterkey is read.
+    let prefixed = send(
+        &f.app,
+        update("/workflow/update/wf")
+            .header(CLUSTER_KEY_HEADER, "")
+            .header("x-clusterkey", key.as_str())
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(prefixed.status, StatusCode::OK);
+
+    // An installation whose own key is a shipped value accepts no key here: Node
+    // presents a key derived from its token signing key then, which this does not
+    // hold, so every key is a wrong one.
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(make_wf("wf", "webhook"));
+    let shipped_install = build_router(state_with(
+        "please-change-this-to-random-value",
+        store,
+        Arc::new(InMemoryWorkflowQueue::default()),
+        Arc::new(InMemoryBaseModelStore::default()),
+    ));
+    let refused = send(
+        &shipped_install,
+        update("/workflow/update/wf")
+            .header(CLUSTER_KEY_HEADER, "please-change-this-to-random-value")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(refused.message()?, shipped);
+    let refused = send(
+        &shipped_install,
+        update("/workflow/update/wf")
+            .header(CLUSTER_KEY_HEADER, key.as_str())
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.message()?, invalid);
     Ok(())
 }
