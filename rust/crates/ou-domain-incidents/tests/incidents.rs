@@ -17,7 +17,7 @@ use ou_domain_incidents::state::{
     PrivacyScope, ProjectRecord, ProviderTranscriptResult, PublicNoteApprovalPolicy,
     PublicNoteApprovalPolicyStep, PublicNoteApprovalRequestRecord, PublicNoteApprovalStatus,
     ReferenceTranscriptProvider, RootCauseSuggestionStatus, StateDefinition,
-    StateTimelineRecordKind, StatusPageSummary,
+    StateTimelineRecordKind, StatusPageSummary, WhoWasToldEntry,
 };
 use ou_wire::{HEADER_API_KEY, HEADER_MULTI_TENANT};
 use serde_json::{json, Value};
@@ -4105,5 +4105,82 @@ async fn call_transcripts_and_reviews_follow_what_the_call_has() -> TestResult {
     );
     assert_eq!(suggested.root_cause_suggestion_reviewed_by_user_id, None);
     assert_eq!(suggested.root_cause_suggestion_reviewed_at, None);
+    Ok(())
+}
+
+/// A told person or channel, sent at `t0`.
+fn told(id: &str, record: (&str, &str), restricted: bool) -> WhoWasToldEntry {
+    WhoWasToldEntry {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        record_kind: record.0.to_string(),
+        record_id: record.1.to_string(),
+        channel: "Email".to_string(),
+        recipient_label: "On-call engineer".to_string(),
+        status: "Sent".to_string(),
+        sent_at: t0(),
+        restricted,
+    }
+}
+
+/// `WhoWasToldService` finds no incident (alert) that is none of the project's or is private
+/// to others ("Incident not found.", "Alert not found."), and counts the entries a caller
+/// may not read rather than listing them.
+#[tokio::test]
+async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let mut secret = incident(INC_2);
+    secret.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_incident(secret).await?;
+    w.store.upsert_alert(alert(ALERT_1)).await?;
+    let mut secret_alert = alert("e2222222-2222-4222-8222-222222222222");
+    secret_alert.privacy = private_to(&[OWNER], &[]);
+    w.store.upsert_alert(secret_alert).await?;
+    w.store
+        .add_who_was_told(told(
+            "71000000-0000-4000-8000-000000000001",
+            ("incident", INC_1),
+            false,
+        ))
+        .await?;
+    w.store
+        .add_who_was_told(told(
+            "71000000-0000-4000-8000-000000000002",
+            ("incident", INC_1),
+            true,
+        ))
+        .await?;
+    let member = w.sign_in(MEMBER, &["IncidentViewer", "AlertViewer"])?;
+
+    for (uri, message) in [
+        (
+            format!("/who-was-told/incident/{INC_2}"),
+            "Incident not found.",
+        ),
+        (
+            format!("/who-was-told/incident/{ALERT_1}"),
+            "Incident not found.",
+        ),
+        (
+            "/who-was-told/alert/e2222222-2222-4222-8222-222222222222".to_string(),
+            "Alert not found.",
+        ),
+        (format!("/who-was-told/alert/{INC_1}"), "Alert not found."),
+    ] {
+        assert_refused(&w.get(&uri, &member).await?, StatusCode::NOT_FOUND, message);
+    }
+
+    let uri = format!("/who-was-told/incident/{INC_1}");
+    let (status, body) = w.get(&uri, &member).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ids_of(&body["entries"]),
+        vec!["71000000-0000-4000-8000-000000000001".to_string()]
+    );
+    assert_eq!(body["hiddenCount"], 1);
+    let (_, body) = w.get(&uri, &w.owner()?).await?;
+    assert_eq!(ids_of(&body["entries"]).len(), 2);
+    assert_eq!(body["hiddenCount"], 0);
     Ok(())
 }
