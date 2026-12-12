@@ -681,3 +681,28 @@ fn diagnose_sh_is_stamped_where_node_stamps_it() {
         Bytes::from("# \u{fffd}\nSCRIPT_RELEASE=\"18.8.0\"\n")
     );
 }
+
+/// PrecompressedFiles.getRequestedFile decodes a path with `decodeURIComponent`, and answers
+/// nothing for one it cannot decode: a `%` without two hex digits after it, or bytes that are no
+/// UTF-8. express.static then fails to decode it too, so no file is sent.
+#[test]
+fn an_address_decodeuricomponent_cannot_decode_names_no_file() -> TestResult {
+    use ou_frontend_host::ingress::resolve_compressible_file;
+
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("100%.js"), b"x")?;
+    std::fs::write(root.path().join("caf\u{e9}.js"), b"x")?;
+
+    assert_eq!(resolve_compressible_file(root.path(), "100%.js"), None);
+    assert_eq!(resolve_compressible_file(root.path(), "100%2.js"), None);
+    assert_eq!(resolve_compressible_file(root.path(), "caf%e9.js"), None);
+    assert_eq!(
+        resolve_compressible_file(root.path(), "100%25.js"),
+        Some(root.path().join("100%.js"))
+    );
+    assert_eq!(
+        resolve_compressible_file(root.path(), "caf%C3%A9.js"),
+        Some(root.path().join("caf\u{e9}.js"))
+    );
+    Ok(())
+}

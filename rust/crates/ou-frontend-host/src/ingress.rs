@@ -1491,12 +1491,33 @@ pub fn accepted_encodings(accept_encoding: Option<&str>) -> Vec<PrecompressedEnc
     candidates.into_iter().map(|(enc, _, _)| enc).collect()
 }
 
-/// Validates and resolves `request_path` under `root` for precompressed asset serving.
-/// Rejects NUL bytes, trailing slashes, dotfiles, path traversal, and non-compressible extensions.
+/// `path` decoded as JavaScript's `decodeURIComponent` decodes it: `None` where that throws - a
+/// `%` without two hex digits after it, or bytes that are no UTF-8.
+pub(crate) fn decode_uri_component(path: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let bytes = path.as_bytes();
+    let well_formed = bytes
+        .iter()
+        .enumerate()
+        .filter(|&(_, &b)| b == b'%')
+        .all(|(at, _)| {
+            bytes
+                .get(at + 1..at + 3)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        });
+    well_formed
+        .then(|| {
+            percent_encoding::percent_decode_str(path)
+                .decode_utf8()
+                .ok()
+        })
+        .flatten()
+}
+
+/// Validates and resolves `request_path` under `root` for precompressed asset serving, as
+/// PrecompressedFiles.getRequestedFile does: rejects an address `decodeURIComponent` cannot
+/// decode, NUL bytes, trailing slashes, dotfiles, path traversal, and non-compressible extensions.
 pub fn resolve_compressible_file(root: &Path, request_path: &str) -> Option<PathBuf> {
-    let decoded = percent_encoding::percent_decode_str(request_path)
-        .decode_utf8()
-        .ok()?;
+    let decoded = decode_uri_component(request_path)?;
     if decoded.contains('\0') || decoded.ends_with('/') || decoded.ends_with('\\') {
         return None;
     }
