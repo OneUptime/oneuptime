@@ -1048,3 +1048,76 @@ async fn a_sleep_with_nothing_after_it_does_not_suspend_the_run() -> TestResult 
     );
     Ok(())
 }
+
+/// Each built-in component's title, as Node's component metadata has it.
+const NODE_TITLES: [(&str, &str); 44] = [
+    ("webhook", "Webhook"),
+    ("incoming-email", "Incoming Email"),
+    ("huntress-incident-report", "Huntress Incident Report"),
+    ("schedule", "Schedule"),
+    ("manual", "Manual"),
+    ("if-else", "If / Else"),
+    ("switch", "Switch / Case"),
+    ("for-each", "For Each (Loop)"),
+    ("sleep", "Sleep"),
+    ("request-approval", "Request Approval"),
+    ("workflow-run", "Execute Workflow"),
+    ("runbook-run", "Run Runbook"),
+    ("log", "Log"),
+    ("api-get", "API Get (JSON)"),
+    ("api-get-by-id", "API Get By ID (JSON)"),
+    ("api-post", "API Post (JSON)"),
+    ("api-put", "API Put (JSON)"),
+    ("api-patch", "API Patch (JSON)"),
+    ("api-delete", "API Delete (JSON)"),
+    ("javascript", "Run Custom JavaScript"),
+    ("javascript-check", "Check With JavaScript"),
+    ("send-email", "Send Email"),
+    ("slack-send-message-to-channel", "Send Message to Slack"),
+    ("discord-send-message-to-channel", "Send Message to Discord"),
+    (
+        "microsoft-teams-send-message-to-channel",
+        "Send Message to Teams",
+    ),
+    ("telegram-send-message-to-chat", "Send Message to Telegram"),
+    ("irc-send-message-to-channel", "Send Message to IRC"),
+    (
+        "mattermost-send-message-to-channel",
+        "Send Message to Mattermost",
+    ),
+    ("page-users", "Page Users"),
+    ("page-team", "Page a Team"),
+    ("page-on-call", "Page Whoever Is On Call"),
+    ("page-on-call-policy", "Page an On-Call Policy"),
+    ("json-to-text", "JSON to Text"),
+    ("text-to-json", "Text to JSON"),
+    ("merge-json", "Merge JSON"),
+    ("transform-data", "Transform Data"),
+    ("ai-generate-text", "Generate Text with AI"),
+    ("verify-production-health", "Verify Production Health"),
+    ("get-files-from-markdown", "Get Files From Markdown"),
+    ("get-attachments-from-record", "Get Attachments From Record"),
+    ("incident-from-another-tool", "Incident From Another Tool"),
+    ("alert-from-another-tool", "Alert From Another Tool"),
+    ("openstack-propose-fix", "Propose an OpenStack fix"),
+    ("zabbix-update-problem", "Update Zabbix Problem"),
+];
+
+#[test]
+fn components_carry_nodes_titles() {
+    let registry = ComponentRegistry::default();
+    let titles: Vec<(&str, &str)> = NODE_TITLES
+        .iter()
+        .map(|(id, _)| {
+            let title = registry.get(id).map_or("", |desc| desc.title.as_str());
+            (*id, title)
+        })
+        .collect();
+    assert_eq!(titles, NODE_TITLES);
+    // The registry holds them and a step for each record table, once each.
+    let ids: std::collections::BTreeSet<&str> =
+        registry.all().map(|desc| desc.id.as_str()).collect();
+    assert_eq!(ids.len(), registry.len());
+    assert!(NODE_TITLES.iter().all(|(id, _)| ids.contains(id)));
+    assert!(ids.contains("incident-create-one") && registry.len() > NODE_TITLES.len());
+}

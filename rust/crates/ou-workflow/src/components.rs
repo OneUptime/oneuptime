@@ -761,7 +761,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "for-each",
-            "For Each",
+            "For Each (Loop)",
             ControlFlow,
             false,
             true,
@@ -805,7 +805,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "runbook-run",
-            "Execute Runbook",
+            "Run Runbook",
             ControlFlow,
             false,
             false,
@@ -828,7 +828,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         // 6 HTTP / API
         desc(
             "api-get",
-            "API Get",
+            "API Get (JSON)",
             Api,
             false,
             false,
@@ -839,7 +839,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "api-get-by-id",
-            "API Get By ID",
+            "API Get By ID (JSON)",
             Api,
             false,
             false,
@@ -850,7 +850,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "api-post",
-            "API Post",
+            "API Post (JSON)",
             Api,
             false,
             false,
@@ -861,7 +861,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "api-put",
-            "API Put",
+            "API Put (JSON)",
             Api,
             false,
             false,
@@ -872,7 +872,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "api-patch",
-            "API Patch",
+            "API Patch (JSON)",
             Api,
             false,
             false,
@@ -883,7 +883,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "api-delete",
-            "API Delete",
+            "API Delete (JSON)",
             Api,
             false,
             false,
@@ -895,7 +895,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         // 2 Custom JS
         desc(
             "javascript",
-            "Custom JavaScript Code",
+            "Run Custom JavaScript",
             CustomCode,
             false,
             false,
@@ -929,7 +929,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "slack-send-message-to-channel",
-            "Slack: Send Message to Channel",
+            "Send Message to Slack",
             MessagingAndOnCall,
             false,
             false,
@@ -940,7 +940,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "discord-send-message-to-channel",
-            "Discord: Send Message to Channel",
+            "Send Message to Discord",
             MessagingAndOnCall,
             false,
             false,
@@ -951,7 +951,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "microsoft-teams-send-message-to-channel",
-            "Microsoft Teams: Send Message",
+            "Send Message to Teams",
             MessagingAndOnCall,
             false,
             false,
@@ -962,7 +962,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "telegram-send-message-to-chat",
-            "Telegram: Send Message to Chat",
+            "Send Message to Telegram",
             MessagingAndOnCall,
             false,
             false,
@@ -973,7 +973,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "irc-send-message-to-channel",
-            "IRC: Send Message to Channel",
+            "Send Message to IRC",
             MessagingAndOnCall,
             false,
             false,
@@ -984,7 +984,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "mattermost-send-message-to-channel",
-            "Mattermost: Send Message",
+            "Send Message to Mattermost",
             MessagingAndOnCall,
             false,
             false,
@@ -1006,7 +1006,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "page-team",
-            "Page Team",
+            "Page a Team",
             MessagingAndOnCall,
             false,
             false,
@@ -1017,7 +1017,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "page-on-call",
-            "Page On-Call",
+            "Page Whoever Is On Call",
             MessagingAndOnCall,
             false,
             false,
@@ -1028,7 +1028,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "page-on-call-policy",
-            "Page On-Call Policy",
+            "Page an On-Call Policy",
             MessagingAndOnCall,
             false,
             false,
@@ -1084,7 +1084,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "ai-generate-text",
-            "AI: Generate Text",
+            "Generate Text with AI",
             DataAiAndIntegrations,
             false,
             false,
@@ -1150,7 +1150,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "openstack-propose-fix",
-            "OpenStack: Propose Fix",
+            "Propose an OpenStack fix",
             DataAiAndIntegrations,
             false,
             false,
@@ -1161,7 +1161,7 @@ pub fn static_builtin_descriptors() -> Vec<ComponentDescriptor> {
         ),
         desc(
             "zabbix-update-problem",
-            "Zabbix: Update Problem",
+            "Update Zabbix Problem",
             DataAiAndIntegrations,
             false,
             false,
