@@ -167,12 +167,17 @@ pub fn normalize_ip_candidate(candidate: Option<&str>) -> Option<String> {
         }
     }
 
-    // Strip `::ffff:` prefix (case-insensitive) when followed by a dotted IPv4 literal
-    if value.len() > 7 && value[..7].eq_ignore_ascii_case("::ffff:") {
-        let tail = &value[7..];
-        if tail.parse::<Ipv4Addr>().is_ok() {
-            value = tail;
-        }
+    // Strip `::ffff:` prefix (case-insensitive) when followed by a dotted IPv4 literal.
+    // Compared as bytes: the candidate may hold any text, and slicing it as a `str`
+    // at byte 7 would panic inside a multi-byte character.
+    let mapped_v4 = value
+        .as_bytes()
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case(b"::ffff:"))
+        .and_then(|_| value.get(7..))
+        .filter(|tail| tail.parse::<Ipv4Addr>().is_ok());
+    if let Some(tail) = mapped_v4 {
+        value = tail;
     }
 
     if value.is_empty()
