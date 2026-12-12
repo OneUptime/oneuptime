@@ -17,8 +17,8 @@ pub use crypto_host::{
 pub use error::{sanitize_error_message, SandboxError, MAX_SCRIPT_ERROR_MESSAGE_LEN};
 pub use host::{
     CapturedMetric, FuelTracker, HostRuntime, LogBuffer, MemoryTracker, TimerManager,
-    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_LOG_BYTES, MAX_LOG_MESSAGES,
-    MAX_METRIC_NAME_LEN,
+    MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_LOG_BYTES, MAX_LOG_CHARACTERS,
+    MAX_LOG_MESSAGES, MAX_LOG_MESSAGE_CHARACTERS, MAX_METRIC_NAME_LEN,
 };
 pub use http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, DnsLookup, HttpBridge,

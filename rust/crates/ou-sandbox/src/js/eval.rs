@@ -6,7 +6,7 @@ use crate::crypto_host::{
     HashAlgorithm,
 };
 use crate::error::SandboxError;
-use crate::host::HostRuntime;
+use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, HttpBridgeRequest,
 };
@@ -1434,16 +1434,15 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         match handle {
             NativeHandle::Console => {
-                if matches!(method, "log" | "info" | "warn" | "error") {
-                    let msg: String = args
+                // VMRunner's console has `log` alone.
+                if method == "log" {
+                    let msg = args
                         .iter()
                         .map(JsValue::to_console_string)
                         .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(250_000)
-                        .collect();
-                    self.host.record_log(msg);
+                        .join(" ");
+                    self.host
+                        .record_log(cut_to_utf16_units(msg, MAX_LOG_MESSAGE_CHARACTERS));
                     Ok(JsValue::Undefined)
                 } else {
                     Err(SandboxError::RuntimeError(format!(
@@ -2301,6 +2300,22 @@ impl Evaluator {
             ))),
         }
     }
+}
+
+/// `text` cut to its first `limit` UTF-16 code units, as JavaScript's
+/// `substring(0, limit)` cuts it, except that a character split by the limit
+/// is left out whole (Rust strings cannot hold half of one).
+fn cut_to_utf16_units(text: String, limit: usize) -> String {
+    let mut units = 0usize;
+    for (index, character) in text.char_indices() {
+        units += character.len_utf16();
+        if units > limit {
+            let mut text = text;
+            text.truncate(index);
+            return text;
+        }
+    }
+    text
 }
 
 fn format_thrown(val: &JsValue) -> String {

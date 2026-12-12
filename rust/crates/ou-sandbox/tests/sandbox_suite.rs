@@ -454,13 +454,13 @@ async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
 async fn sandbox_enforces_console_1000_and_1mib_caps_and_100_metric_cap() {
     let runner = SandboxRunner::new();
 
-    // Console message count cap (1,000) across log/info/warn/error
+    // Console message count cap (1,000)
     let res_count = runner
         .run_code(
             r#"
-            console.info("start");
-            console.warn("mid", { a: 1 });
-            console.error("err");
+            console.log("start");
+            console.log("mid", { a: 1 });
+            console.log("err");
             for (let i = 0; i < 1200; i++) {
                 console.log("msg", i);
             }
@@ -493,7 +493,8 @@ async fn sandbox_enforces_console_1000_and_1mib_caps_and_100_metric_cap() {
     assert_eq!(res_bytes.script_error, None);
     let total_bytes: usize = res_bytes.log_messages.iter().map(String::len).sum();
     assert!(total_bytes <= MAX_LOG_BYTES);
-    assert_eq!(res_bytes.log_messages.len(), 5); // 5 * 200_000 = 1_000_000 <= 1_048_576, 6th = 1_200_000 dropped!
+    // VMRunner's console.log stops at 500,000 characters: 2 * 200,000 fit.
+    assert_eq!(res_bytes.log_messages.len(), 2);
 
     // Metrics cap (100) + name truncation + NaN rejection
     let res_metrics = runner

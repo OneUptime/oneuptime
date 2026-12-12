@@ -15,8 +15,15 @@ use std::time::{Duration, Instant};
 
 /// Maximum console log messages captured per execution (`1,000`).
 pub const MAX_LOG_MESSAGES: usize = 1_000;
-/// Maximum cumulative UTF-8 bytes of console logs captured per execution (`1 MiB`).
-pub const MAX_LOG_BYTES: usize = 1024 * 1024;
+/// Maximum cumulative UTF-8 bytes of console logs the host keeps per execution
+/// (`1,000,000`, `VMRunner`'s `MAX_LOG_BYTES`).
+pub const MAX_LOG_BYTES: usize = 1_000_000;
+/// Maximum cumulative characters (UTF-16 code units, as JavaScript counts
+/// them) of console logs per execution (`500,000`): `VMRunner`'s `console.log`
+/// counts these inside the isolate, before the host's byte cap.
+pub const MAX_LOG_CHARACTERS: usize = 500_000;
+/// Characters (UTF-16 code units) one console message is cut to (`250,000`).
+pub const MAX_LOG_MESSAGE_CHARACTERS: usize = 250_000;
 /// Maximum custom metrics captured via `oneuptime.captureMetric` per execution (`100`).
 pub const MAX_CAPTURED_METRICS: usize = 100;
 /// Maximum metric name length.
@@ -36,13 +43,17 @@ pub struct CapturedMetric {
     pub attributes: Option<Map<String, Value>>,
 }
 
-/// Bounded console log accumulator enforcing both message count (`1,000`) and cumulative
-/// byte (`1 MiB`) ceilings.
+/// Bounded console log accumulator with `VMRunner`'s two stages: the
+/// script's `console.log` (`1,000` messages, `500,000` characters) and the
+/// host's log callback (`1,000` messages, `1,000,000` UTF-8 bytes). A message
+/// the second stage drops still counts towards the first, as in `VMRunner`.
 #[derive(Debug)]
 pub struct LogBuffer {
     max_messages: usize,
     max_bytes: usize,
     bytes_used: usize,
+    script_messages: usize,
+    script_characters: usize,
     messages: Vec<String>,
 }
 
@@ -59,13 +70,27 @@ impl LogBuffer {
             max_messages,
             max_bytes,
             bytes_used: 0,
+            script_messages: 0,
+            script_characters: 0,
             messages: Vec::new(),
         }
     }
 
-    /// Appends a formatted console message if both count and byte budgets permit.
-    /// Returns `true` if stored, `false` if silently dropped at the cap.
+    /// Appends a formatted console message if both stages' budgets permit.
+    /// Returns `true` if stored, `false` if silently dropped at a cap.
     pub fn push(&mut self, message: String) -> bool {
+        // The script's `console.log`.
+        if self.script_messages >= self.max_messages || self.script_characters >= MAX_LOG_CHARACTERS
+        {
+            return false;
+        }
+        let characters = message.encode_utf16().count();
+        if self.script_characters.saturating_add(characters) > MAX_LOG_CHARACTERS {
+            return false;
+        }
+        self.script_messages += 1;
+        self.script_characters += characters;
+        // The host's log callback.
         if self.messages.len() >= self.max_messages {
             return false;
         }
