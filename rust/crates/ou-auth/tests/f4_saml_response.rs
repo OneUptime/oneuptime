@@ -600,3 +600,44 @@ fn refusal_of(s: &Setup, xml: &str) -> String {
         Err(err) => err.to_string(),
     }
 }
+
+/// No certificate, nothing to verify against; an assertion the Response's
+/// signature covers but that names no ID is refused; a zone that is not
+/// `±HH:MM` makes a time unreadable.
+#[test]
+fn a_response_needs_a_certificate_an_assertion_id_and_readable_zones() -> TestResult {
+    let s = setup()?;
+    let doc = Doc::new(&s);
+    let refused = verify_saml_response(&doc.build(&s.idp)?, "  ", &s.sp, s.now);
+    assert_eq!(
+        refused.err().map(|e| e.to_string()).as_deref(),
+        Some("Public Certificate not found")
+    );
+
+    let assertion = format!(
+        r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" Version="2.0"{}><saml:Issuer>{ISSUER}</saml:Issuer>{}{}{}</saml:Assertion>"#,
+        doc.assertion_attributes, doc.subject, doc.conditions, doc.authn_statement
+    );
+    let response = format!(
+        r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r1" Version="2.0"{}><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{ISSUER}</saml:Issuer>{}{assertion}</samlp:Response>"#,
+        doc.response_attributes, doc.status
+    );
+    let signature = build_enveloped_rsa_sha256_signature_xml(&response, "_r1", &s.idp.kp, None)?;
+    let signed = response.replacen("</saml:Issuer>", &format!("</saml:Issuer>{signature}"), 1);
+    let refused = verify_saml_response(&signed, &s.idp.cert_pem, &s.sp, s.now);
+    assert_eq!(
+        refused.err().map(|e| e.to_string()).as_deref(),
+        Some("SAML Assertion has no ID")
+    );
+
+    for zone in ["+01_00", "+0a:00"] {
+        let mut doc = Doc::new(&s);
+        doc.assertion_attributes = format!(r#" IssueInstant="2026-06-01T12:00:00{zone}""#);
+        assert_eq!(
+            doc.refusal(&s)?,
+            "SAML Assertion has an invalid IssueInstant",
+            "{zone}"
+        );
+    }
+    Ok(())
+}

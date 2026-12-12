@@ -454,3 +454,97 @@ fn a_logout_request_names_exactly_one_person() -> TestResult {
     assert_eq!(request.session_indexes, vec!["_s1".to_string()]);
     Ok(())
 }
+
+/// What a sign-out message must be before anything in it is read: at most
+/// one signature, and one over the message itself; a SAML 2.0 protocol
+/// message with an ID; the kind the endpoint takes; a request signed.
+#[test]
+fn a_sign_out_message_is_one_signed_protocol_message_of_the_kind_expected() -> TestResult {
+    let p = parties()?;
+    let attributes = format!(
+        r#" Destination="{SLO_URL}" IssueInstant="{}""#,
+        p.now.to_rfc3339()
+    );
+    let request = logout_request(&attributes, ADA);
+
+    let signature = build_enveloped_rsa_sha256_signature_xml(&request, "_lr1", &p.idp_kp, None)?;
+    let twice = request.replacen(
+        "</saml:Issuer>",
+        &format!("</saml:Issuer>{signature}{signature}"),
+        1,
+    );
+    assert_eq!(
+        refusal(post_request(&p, &twice))?,
+        "SAML SLO message must contain at most one <ds:Signature>."
+    );
+
+    let named = logout_request(
+        &attributes,
+        r#"<saml:NameID ID="_n1">ada@example.com</saml:NameID>"#,
+    );
+    let over_name = build_enveloped_rsa_sha256_signature_xml(&named, "_n1", &p.idp_kp, None)?;
+    let over_name = named.replacen("</saml:Issuer>", &format!("</saml:Issuer>{over_name}"), 1);
+    assert_eq!(
+        refusal(post_request(&p, &over_name))?,
+        "SAML SLO XML Signature must cover the root message."
+    );
+
+    let foreign = request.replace(
+        &format!(r#"xmlns:samlp="{SAML_PROTOCOL_NS}""#),
+        r#"xmlns:samlp="urn:example""#,
+    );
+    assert_eq!(
+        refusal(post_request(&p, &foreign))?,
+        "SAML SLO root must be in SAML 2.0 protocol namespace."
+    );
+
+    let response = logout_response("", &status("urn:oasis:names:tc:SAML:2.0:status:Success"));
+    assert_eq!(
+        refusal(post_response(&p, &response.replace(r#" ID="_resp1""#, "")))?,
+        "SAML SLO message missing valid ID."
+    );
+    assert_eq!(
+        refusal(post_request(&p, &response))?,
+        "Expected <LogoutRequest> root element."
+    );
+    assert_eq!(
+        refusal(post_response(&p, &request))?,
+        "Expected <LogoutResponse> root element."
+    );
+    assert_eq!(
+        refusal(post_request(&p, &logout_request("", ADA)))?,
+        "Incoming SAML LogoutRequest must be cryptographically signed."
+    );
+    Ok(())
+}
+
+/// An HTTP-Redirect request hands its RelayState on; one whose inflated
+/// message is not UTF-8 text is refused.
+#[test]
+fn a_redirect_message_is_text_and_hands_on_its_relay_state() -> TestResult {
+    let p = parties()?;
+    let attributes = format!(
+        r#" Destination="{SLO_URL}" IssueInstant="{}""#,
+        p.now.to_rfc3339()
+    );
+    let query = signed_redirect_query(
+        &p,
+        "SAMLRequest",
+        &logout_request(&attributes, ADA),
+        Some("state-1"),
+    )?;
+    let request = redirect(&p, &query)?.ok().ok_or("not a request")?;
+    assert_eq!(request.relay_state.as_deref(), Some("state-1"));
+
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, b"\xff\xfe<a/>")?;
+    let encoded: String =
+        url::form_urlencoded::byte_serialize(STANDARD.encode(encoder.finish()?).as_bytes())
+            .collect();
+    assert_eq!(
+        refusal(redirect(&p, &format!("SAMLRequest={encoded}")))?,
+        "Inflated SAML message is not valid UTF-8."
+    );
+    Ok(())
+}

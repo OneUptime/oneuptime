@@ -11,24 +11,22 @@ use crate::oidc::is_valid_email;
 use crate::passkeys::ChallengeStore;
 use crate::xml_dsig::{
     decode_pem_certificate_der, extract_public_key_from_pem_cert, parse_xml_strict,
-    verify_signature_bytes, verify_xml_signature, XmlElement, XmlNode, SIG_RSA_SHA1,
-    SIG_RSA_SHA256, SIG_RSA_SHA384, SIG_RSA_SHA512, XMLDSIG_NS,
+    rsa_sha256_signature, verify_signature_bytes, verify_xml_signature, XmlElement, XmlNode,
+    SIG_RSA_SHA1, SIG_RSA_SHA256, SIG_RSA_SHA384, SIG_RSA_SHA512, XMLDSIG_NS,
 };
 use crate::{AuthError, HttpProtocol};
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
+use aws_lc_rs::signature::RsaKeyPair;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
+use flate2::read::{DeflateDecoder, DeflateEncoder};
 use flate2::Compression;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use url::Url;
@@ -271,6 +269,20 @@ fn comparable_path(path: &str) -> String {
 // 2. SP-Initiated `<AuthnRequest>` (HTTP-Redirect Binding)
 // ============================================================================
 
+/// Raw DEFLATE, as the HTTP-Redirect binding carries a message (SAML Bindings
+/// 3.4.4.1). Compressing from memory into memory does not fail, so the error
+/// is built up front rather than in a branch that never runs.
+fn deflate_raw(data: &[u8]) -> Result<Vec<u8>, AuthError> {
+    let mut deflated = Vec::new();
+    DeflateEncoder::new(data, Compression::default())
+        .read_to_end(&mut deflated)
+        .ok()
+        .ok_or(AuthError::Internal(
+            "Failed to deflate the SAML message.".to_string(),
+        ))?;
+    Ok(deflated)
+}
+
 /// Builds an SP-initiated `<samlp:AuthnRequest>` HTTP-Redirect URL (raw deflate + base64 + URL-encode).
 pub fn create_saml_request_url(
     sign_on_url: &str,
@@ -299,14 +311,7 @@ pub fn create_saml_request_url(
         escape_xml(issuer_url),
     );
 
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(xml.as_bytes())
-        .map_err(|_| AuthError::Internal("Failed to deflate SAML AuthnRequest.".to_string()))?;
-    let deflated = encoder.finish().map_err(|_| {
-        AuthError::Internal("Failed to finish SAML AuthnRequest deflate.".to_string())
-    })?;
-    let encoded = STANDARD.encode(deflated);
+    let encoded = STANDARD.encode(deflate_raw(xml.as_bytes())?);
 
     let mut url = Url::parse(sign_on_url)
         .map_err(|_| AuthError::BadData("Invalid SAML sign-on URL.".to_string()))?;
@@ -608,21 +613,24 @@ fn validate_signature_placements<'a>(
 /// AttributeValue.
 fn assert_identity_values_are_plain_text(assertion: &XmlElement) -> Result<(), AuthError> {
     if let Some(issuer) = first_child_named(assertion, "Issuer") {
-        assert_plain_text_only(issuer)?;
+        plain_trimmed_text(issuer)?;
     }
     if let Some(name_id) =
         first_child_named(assertion, "Subject").and_then(|s| first_child_named(s, "NameID"))
     {
-        assert_plain_text_only(name_id)?;
+        plain_trimmed_text(name_id)?;
     }
     for (_, value) in attribute_value_elements(assertion) {
-        assert_plain_text_only(value)?;
+        plain_trimmed_text(value)?;
     }
     Ok(())
 }
 
-/// As `SSOUtil.assertPlainTextOnly`: character data (text or CDATA) only.
-fn assert_plain_text_only(element: &XmlElement) -> Result<(), AuthError> {
+/// As `SSOUtil.assertPlainTextOnly`, then `SSOUtil.getTrimmedText`: an
+/// element holding character data (text or CDATA) only, read without the
+/// space around it.
+fn plain_trimmed_text(element: &XmlElement) -> Result<String, AuthError> {
+    let mut text = String::new();
     for node in &element.children {
         match node {
             XmlNode::Comment(_) => {
@@ -635,21 +643,10 @@ fn assert_plain_text_only(element: &XmlElement) -> Result<(), AuthError> {
                     "SAML Assertion identity values must not contain nested elements".to_string(),
                 ))
             }
-            XmlNode::Text(_) | XmlNode::CData(_) => {}
+            XmlNode::Text(t) | XmlNode::CData(t) => text.push_str(t),
         }
     }
-    Ok(())
-}
-
-/// An element's character data without space around it (`SSOUtil.getTrimmedText`).
-fn trimmed_text(element: &XmlElement) -> String {
-    let mut text = String::new();
-    for node in &element.children {
-        if let XmlNode::Text(t) | XmlNode::CData(t) = node {
-            text.push_str(t);
-        }
-    }
-    text.trim().to_string()
+    Ok(text.trim().to_string())
 }
 
 /// The first direct child with this local name, in any namespace
@@ -719,12 +716,12 @@ fn verify_covering_signature(
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| {
-        AuthError::BadData(
-            "Signature is not valid or Public Certificate configured with this SSO provider is not valid"
-                .to_string(),
-        )
-    }))
+    // Placement checks leave at least one signature, so a refusal is always
+    // there; the fallback is built up front rather than in a branch that never runs.
+    Err(last_err.unwrap_or(AuthError::BadData(
+        "Signature is not valid or Public Certificate configured with this SSO provider is not valid"
+            .to_string(),
+    )))
 }
 
 /// As `SSOUtil.assertStatusIsSuccess`: one Status in the whole document,
@@ -826,8 +823,7 @@ fn id_attribute(element: &XmlElement) -> &str {
 fn extract_issuer(assertion: &XmlElement) -> Result<String, AuthError> {
     let issuer = first_child_named(assertion, "Issuer")
         .ok_or_else(|| AuthError::BadData("Issuer not found in SAML Assertion".to_string()))?;
-    assert_plain_text_only(issuer)?;
-    let text = trimmed_text(issuer);
+    let text = plain_trimmed_text(issuer)?;
     if text.is_empty() {
         return Err(AuthError::BadData(
             "Issuer URL not found in SAML response".to_string(),
@@ -844,8 +840,7 @@ fn extract_name_id(assertion: &XmlElement) -> Result<SamlNameId, AuthError> {
         .ok_or_else(|| AuthError::BadData("SAML Subject not found".to_string()))?;
     let nid = first_child_named(subject, "NameID")
         .ok_or_else(|| AuthError::BadData("SAML NAME ID not found".to_string()))?;
-    assert_plain_text_only(nid)?;
-    let value = trimmed_text(nid);
+    let value = plain_trimmed_text(nid)?;
     if value.is_empty() {
         return Err(AuthError::BadData("SAML Email not found".to_string()));
     }
@@ -874,8 +869,7 @@ fn read_attribute(
         let Some((_, element)) = attributes.iter().find(|(name, _)| *name == wanted) else {
             continue;
         };
-        assert_plain_text_only(element)?;
-        let value = trimmed_text(element);
+        let value = plain_trimmed_text(element)?;
         if !value.is_empty() {
             return Ok(value);
         }
@@ -1121,8 +1115,10 @@ fn verify_audience_recipient_and_time(
     }
 
     let Some(best_open_until) = conf_open_until else {
-        return Err(first_refusal
-            .unwrap_or_else(|| AuthError::BadData(SAML_RESPONSE_EXPIRED_MESSAGE.to_string())));
+        // With a matching confirmation and none open, one was refused.
+        return Err(first_refusal.unwrap_or(AuthError::BadData(
+            SAML_RESPONSE_EXPIRED_MESSAGE.to_string(),
+        )));
     };
     if let Some(cap) = best_open_until {
         if cap < acceptable_until {
@@ -1738,12 +1734,16 @@ impl SamlSigningKey {
     pub fn generate(common_name: &str) -> Result<Self, AuthError> {
         use aws_lc_rs::encoding::AsDer;
         use aws_lc_rs::rsa::KeySize;
-        let kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| {
-            AuthError::Internal("Failed to generate RSA-2048 SAML key.".to_string())
-        })?;
-        let pkcs8 = kp
-            .as_der()
-            .map_err(|_| AuthError::Internal("Failed to encode RSA key as PKCS#8.".to_string()))?;
+        // aws-lc generates and encodes an RSA-2048 key without fail, so the
+        // errors are built up front rather than in branches that never run.
+        let kp = RsaKeyPair::generate(KeySize::Rsa2048)
+            .ok()
+            .ok_or(AuthError::Internal(
+                "Failed to generate RSA-2048 SAML key.".to_string(),
+            ))?;
+        let pkcs8 = kp.as_der().ok().ok_or(AuthError::Internal(
+            "Failed to encode RSA key as PKCS#8.".to_string(),
+        ))?;
         let cert_pem = crate::xml_dsig::build_self_signed_rsa_x509_pem(&kp, common_name)?;
         Ok(Self {
             private_key_pkcs8_der: pkcs8.as_ref().to_vec(),
@@ -1857,10 +1857,9 @@ impl SamlSingleLogout {
         if !bool::from(mac.as_bytes().ct_eq(expected.as_bytes())) {
             return false;
         }
-        let Ok(ends_secs) = i64::from_str_radix(ends_at, 16) else {
-            return false;
-        };
-        now.timestamp() < ends_secs + CLOCK_SKEW_SECONDS
+        // Twelve hex digits always fit an i64.
+        i64::from_str_radix(ends_at, 16)
+            .is_ok_and(|ends_secs| now.timestamp() < ends_secs + CLOCK_SKEW_SECONDS)
     }
 
     fn request_id_mac(
@@ -1975,13 +1974,7 @@ impl SamlSingleLogout {
             ));
         }
 
-        let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(xml.as_bytes())
-            .map_err(|_| AuthError::Internal("SLO deflate failed.".to_string()))?;
-        let deflated = enc
-            .finish()
-            .map_err(|_| AuthError::Internal("SLO deflate finish failed.".to_string()))?;
-        let encoded = STANDARD.encode(deflated);
+        let encoded = STANDARD.encode(deflate_raw(xml.as_bytes())?);
 
         let mut signed_query = format!("{param_name}={}", encode_uri_component(&encoded));
         if let Some(rs) =
@@ -1992,15 +1985,7 @@ impl SamlSingleLogout {
         signed_query.push_str(&format!("&SigAlg={}", encode_uri_component(SIG_RSA_SHA256)));
 
         let kp = signing_key.key_pair()?;
-        let mut sig_buf = vec![0u8; kp.public_modulus_len()];
-        kp.sign(
-            &RSA_PKCS1_SHA256,
-            &SystemRandom::new(),
-            signed_query.as_bytes(),
-            &mut sig_buf,
-        )
-        .map_err(|_| AuthError::Internal("SLO RSA-SHA256 signing failed.".to_string()))?;
-        let sig_b64 = STANDARD.encode(sig_buf);
+        let sig_b64 = STANDARD.encode(rsa_sha256_signature(&kp, signed_query.as_bytes())?);
 
         let sep = if parsed.query().is_some() { "&" } else { "?" };
         Ok(format!(
@@ -2522,6 +2507,8 @@ mod tests {
     };
     use aws_lc_rs::rsa::KeySize;
     use chrono::TimeZone;
+    use flate2::write::DeflateEncoder;
+    use std::io::Write;
 
     struct TestIdp {
         kp: RsaKeyPair,
@@ -2530,7 +2517,7 @@ mod tests {
 
     impl TestIdp {
         fn new(cn: &str) -> Result<Self, Box<dyn std::error::Error>> {
-            let kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa gen")?;
+            let kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
             let cert_pem = build_self_signed_rsa_x509_pem(&kp, cn)?;
             Ok(Self { kp, cert_pem })
         }
@@ -4073,6 +4060,176 @@ mod tests {
         assert!(inflate_bounded(&bomb, 128).is_err());
         assert!(percent_decode("%FF").is_err());
 
+        Ok(())
+    }
+
+    fn window(
+        sp: &SamlServiceProvider,
+        now: DateTime<Utc>,
+        conditions: &str,
+        confirmations: &str,
+    ) -> Result<(DateTime<Utc>, Option<String>), Box<dyn std::error::Error>> {
+        let xml = format!(
+            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}"><saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" IssueInstant="{}"><saml:Subject><saml:NameID>ada@example.com</saml:NameID>{confirmations}</saml:Subject><saml:Conditions{conditions}><saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction></saml:Conditions></saml:Assertion></samlp:Response>"#,
+            now.to_rfc3339(),
+            sp.entity_id
+        );
+        let response = parse_xml_strict(&xml)?;
+        let assertion = response.direct_children_ns(SAML2_ASSERTION_NS, "Assertion")[0];
+        Ok(verify_audience_recipient_and_time(
+            &response, assertion, sp, now,
+        )?)
+    }
+
+    /// The assertion is open until the earliest of its own lifetime, its
+    /// Conditions and the latest confirmation open now; a confirmation for
+    /// another address, or none open, refuses it.
+    #[test]
+    fn an_assertion_is_open_until_its_conditions_and_confirmations_close(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc
+            .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+            .single()
+            .ok_or("now")?;
+        let sp = SamlServiceProvider::for_project_sso(
+            HttpProtocol::Https,
+            "oneuptime.example.com",
+            "p1",
+            "s1",
+        );
+        let confirmation = |recipient: &str, minutes: i64| {
+            format!(
+                r#"<saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{recipient}" NotOnOrAfter="{}"/></saml:SubjectConfirmation>"#,
+                (now + ChronoDuration::minutes(minutes)).to_rfc3339()
+            )
+        };
+        let bare = format!(r#"<saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"/>"#);
+        let skew = ChronoDuration::seconds(CLOCK_SKEW_SECONDS);
+
+        let not_before = format!(r#" NotBefore="{}""#, now.to_rfc3339());
+        let open = format!("{bare}{}", confirmation(&sp.reply_url, 60));
+        let (until, _) = window(&sp, now, &not_before, &open)?;
+        assert_eq!(
+            until,
+            now + ChronoDuration::seconds(MAX_ASSERTION_AGE_SECONDS) + skew
+        );
+
+        let late = format!(
+            r#" NotOnOrAfter="{}""#,
+            (now + ChronoDuration::hours(1)).to_rfc3339()
+        );
+        let two_open = format!(
+            "{}{}",
+            confirmation(&sp.reply_url, 2),
+            confirmation(&sp.reply_url, 4)
+        );
+        let (until, _) = window(&sp, now, &late, &two_open)?;
+        assert_eq!(until, now + ChronoDuration::minutes(4) + skew);
+
+        let elsewhere = confirmation("https://elsewhere.example.com/acs", 5);
+        assert_eq!(
+            window(&sp, now, "", &elsewhere)
+                .err()
+                .map(|e| e.to_string())
+                .as_deref(),
+            Some(SAML_RECIPIENT_MISMATCH_MESSAGE)
+        );
+
+        let two_closed = format!(
+            "{}{}",
+            confirmation(&sp.reply_url, -60),
+            confirmation(&sp.reply_url, -30)
+        );
+        assert!(window(&sp, now, "", &two_closed).is_err());
+        Ok(())
+    }
+
+    /// An attribute sent without a value gives no value; the signed copy of
+    /// the assertion must be the one assertion, in the SAML namespace and in
+    /// its place.
+    #[test]
+    fn attribute_values_and_the_signed_assertion_are_read_where_they_stand(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let xml = format!(
+            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="_a1"><saml:AttributeStatement><saml:Attribute Name="{SAML_NAME_CLAIM}"/></saml:AttributeStatement></saml:Assertion>"#
+        );
+        let assertion = parse_xml_strict(&xml)?;
+        assert!(attribute_value_elements(&assertion).is_empty());
+
+        let refusal = |signed: String| {
+            extract_verified_assertion_from_signed_bytes(&signed, &assertion)
+                .err()
+                .map(|e| e.to_string())
+        };
+        assert_eq!(
+            refusal(format!(
+                r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}"><x:Assertion xmlns:x="urn:example" ID="_a1"/></samlp:Response>"#
+            ))
+            .as_deref(),
+            Some("SAML Assertion has an invalid namespace")
+        );
+        assert_eq!(
+            refusal(format!(
+                r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}"><samlp:Extensions><saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="_a1"/></samlp:Extensions></samlp:Response>"#
+            ))
+            .as_deref(),
+            Some("SAML Assertion must be a direct child of the SAML Response")
+        );
+        Ok(())
+    }
+
+    /// An AuthnRequest without RelayState carries none; a confirmation link
+    /// that is not `<expiry>.<mac>` is not valid; a sign-out request names
+    /// only the parts of the Name ID there are.
+    #[test]
+    fn requests_and_links_carry_only_what_there_is() -> Result<(), Box<dyn std::error::Error>> {
+        let now = Utc
+            .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+            .single()
+            .ok_or("now")?;
+        let url = create_saml_request_url(
+            "https://idp.example.com/sso",
+            "https://oneuptime.example.com/acs",
+            "https://oneuptime.example.com",
+            false,
+            None,
+            None,
+            None,
+        );
+        assert!(!url?.contains("RelayState"));
+
+        let key = TokenSigningKey::from_encryption_secret(Some("gov-secret-123"));
+        for token in ["no-dot", "soon.abc"] {
+            assert!(ProjectSsoSignInGate::verify_confirmation_hmac(
+                &key,
+                token,
+                "saml",
+                "p1",
+                "s1",
+                "ada@example.com",
+                now,
+            )
+            .is_err());
+        }
+
+        let signing_key = SamlSigningKey::generate("oneuptime.example.com")?;
+        let name_id = SamlNameId {
+            value: "ada@example.com".to_string(),
+            format: None,
+            name_qualifier: None,
+            sp_name_qualifier: None,
+        };
+        let built = SamlSingleLogout::build_logout_request_url(
+            "https://idp.example.com/slo",
+            "https://oneuptime.example.com",
+            "ProjectSSO",
+            "s1",
+            &name_id,
+            None,
+            &signing_key,
+            now,
+        );
+        assert!(built?.1.contains("SAMLRequest="));
         Ok(())
     }
 }
