@@ -23,6 +23,7 @@ use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -859,6 +860,20 @@ pub fn verify_ssh_host_key_pin(
     ))
 }
 
+/// An environment's variables as Node's `process.env` reads them: a name or
+/// value that is not UTF-8 is decoded lossily (each bad byte becomes U+FFFD)
+/// where `std::env::vars()` would panic and take the Runner down.
+fn lossy_environment(vars: Vec<(OsString, OsString)>) -> BTreeMap<String, String> {
+    vars.into_iter()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
 /// Step execution context passed to `RunnerStepExecutor`.
 #[derive(Debug)]
 pub struct RunnerStepExecutor {
@@ -939,11 +954,17 @@ impl RunnerStepExecutor {
         raw
     }
 
+    /// The environment a step's command starts from: the override, or the
+    /// Runner's own process environment.
+    fn base_environment(&self) -> BTreeMap<String, String> {
+        match &self.base_env_override {
+            Some(env) => env.clone(),
+            None => lossy_environment(std::env::vars_os().collect()),
+        }
+    }
+
     async fn execute_bash(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let base_env: BTreeMap<String, String> = self
-            .base_env_override
-            .clone()
-            .unwrap_or_else(|| std::env::vars().collect());
+        let base_env = self.base_environment();
         let mut clean_env = without_runner_own_environment(&base_env);
 
         // Inject runbook inputs strictly as `ONEUPTIME_INPUT_*` / `ONEUPTIME_INPUTS` / `ONEUPTIME_TRIGGER`
@@ -1057,10 +1078,7 @@ impl RunnerStepExecutor {
             };
         }
 
-        let base_env: BTreeMap<String, String> = self
-            .base_env_override
-            .clone()
-            .unwrap_or_else(|| std::env::vars().collect());
+        let base_env = self.base_environment();
         let clean_env = without_runner_own_environment(&base_env);
 
         let mut cmd = Command::new(&self.kubectl_binary);
