@@ -342,7 +342,7 @@ async fn the_docs_root_and_raw_markdown_pick_a_language_as_node_pick_language() 
         assert_eq!(answer.status, StatusCode::MOVED_PERMANENTLY, "{from}");
         assert_eq!(
             answer.header("location"),
-            Some(format!("/docs/as-markdown/xx/{to}?a=1").as_str())
+            Some(format!("/docs/as-markdown/xx/{to}").as_str())
         );
         assert_eq!(answer.header("x-robots-tag"), Some("noindex"));
     }
@@ -1567,5 +1567,60 @@ async fn a_search_report_is_measured_as_javascript_measures_text() -> TestResult
         .map(|report| report.query_length)
         .collect();
     assert_eq!(lengths, vec![2, 500]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_old_docs_address_redirects_as_its_index_ts_route_does() -> TestResult {
+    use ou_frontend_host::docs::resolve_docs_permanent_redirect;
+    // Index.ts's routes for moved pages redirect to the new address alone: none of
+    // them carries the query (only a category's and an old page's do, withQueryOf).
+    let app = router(engine_with(nav(), &monitor_pages()));
+    for (from, to, noindex) in [
+        ("/docs/copilot?utm=x", "/docs/en/ai/ai-agent", None),
+        (
+            "/docs/zh/monitor/api-monitor?x=1",
+            "/docs/zh-CN/monitor/api-monitor",
+            None,
+        ),
+        (
+            "/docs/as-markdown/de/copilot?x=1",
+            "/docs/as-markdown/de/ai/ai-agent",
+            Some("noindex"),
+        ),
+    ] {
+        let answer = get(&app, from).await?;
+        assert_eq!(answer.status, StatusCode::MOVED_PERMANENTLY, "{from}");
+        assert_eq!(answer.header("location"), Some(to), "{from}");
+        assert_eq!(answer.header("x-robots-tag"), noindex, "{from}");
+    }
+    for (from, to) in [
+        (
+            "/docs/as-markdown/de/copilot/x",
+            "/docs/as-markdown/de/ai/ai-agent",
+        ),
+        ("/docs/as-markdown/copilot", "/docs/as-markdown/ai/ai-agent"),
+        (
+            "/docs/as-markdown/self-hosted/integration-network-access",
+            "/docs/as-markdown/en/integrations/index",
+        ),
+        (
+            "/docs/as-markdown/runbooks/credentials",
+            "/docs/as-markdown/ai/infrastructure-ai-agents",
+        ),
+        (
+            "/docs/as-markdown/monitor/monitor",
+            "/docs/as-markdown/monitor/create-monitor",
+        ),
+        ("/docs/fr/copilot", "/docs/fr/ai/ai-agent"),
+        ("/docs/copilot/a", "/docs/en/ai/ai-agent"),
+    ] {
+        assert_eq!(
+            resolve_docs_permanent_redirect(from).as_deref(),
+            Some(to),
+            "{from}"
+        );
+    }
+    assert_eq!(resolve_docs_permanent_redirect("/docs/xx/copilot"), None);
     Ok(())
 }

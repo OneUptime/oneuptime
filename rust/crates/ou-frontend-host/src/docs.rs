@@ -3218,12 +3218,9 @@ async fn docs_as_markdown_dispatch(
     headers: HeaderMap,
 ) -> Response {
     let raw_path = uri.path();
+    // Index.ts's routes for moved pages send the new address alone, without the query.
     if let Some(target) = resolve_docs_permanent_redirect(raw_path) {
-        return redirect_response(
-            StatusCode::MOVED_PERMANENTLY,
-            &with_query(&target, &uri),
-            true,
-        );
+        return redirect_response(StatusCode::MOVED_PERMANENTLY, &target, true);
     }
 
     let Some(names) = decoded_names(raw_path.strip_prefix("/docs/as-markdown/").unwrap_or(""))
@@ -3293,13 +3290,10 @@ async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri)
     let raw_path = uri.path();
 
     // 1. All 9 permanent 301 redirects, matched on the path as it was sent, as Express
-    // matches its routes (/docs/zh/* keeps the rest of it as it came: req.path).
+    // matches its routes (/docs/zh/* keeps the rest of it as it came: req.path), to the
+    // new address alone, without the query, as Index.ts sends them.
     if let Some(target) = resolve_docs_permanent_redirect(raw_path) {
-        return redirect_response(
-            StatusCode::MOVED_PERMANENTLY,
-            &with_query(&target, &uri),
-            false,
-        );
+        return redirect_response(StatusCode::MOVED_PERMANENTLY, &target, false);
     }
 
     let Some(names) = decoded_names(raw_path.strip_prefix("/docs/").unwrap_or("")) else {
