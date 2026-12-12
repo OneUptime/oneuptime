@@ -123,15 +123,20 @@ pub fn resolve_forwarded_proto(inbound: Option<&str>, listener_is_tls: bool) -> 
     }
 }
 
-/// Redacts sensitive query strings (`pageToken=` or `token=`) from a `Referer` header before logging.
+/// Redacts the query of a `Referer` that carries a `pageToken=` or `token=` parameter, its name
+/// in any case, before it is logged: nginx.conf's `$oneuptime_logged_referer` map
+/// (`~*^(?<oneuptime_referer_base>[^?]+)\?(?:[^&]*&)*(?:pageToken|token)=`). Unlike the map,
+/// whose base is one character at least, a Referer that is only a query is redacted too: it
+/// carries the same token.
 pub fn redact_referer(referer: &str) -> String {
     let Some(q_idx) = referer.find('?') else {
         return referer.to_string();
     };
     let query = &referer[q_idx + 1..];
     let has_secret_param = query.split('&').any(|pair| {
-        let key = pair.split('=').next().unwrap_or("");
-        pair.contains('=') && (key == "pageToken" || key == "token")
+        pair.split_once('=').is_some_and(|(key, _)| {
+            key.eq_ignore_ascii_case("pageToken") || key.eq_ignore_ascii_case("token")
+        })
     });
     if has_secret_param {
         format!("{}?[REDACTED]", &referer[..q_idx])
