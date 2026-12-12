@@ -95,14 +95,43 @@ describe("ErrorHandler", () => {
   });
 
   it("should exit with AuthError for 401 errors", () => {
-    handleError(new Error("HTTP 401 response"));
+    handleError(new Error("API error (401): Session expired"));
     expect(exitSpy).toHaveBeenCalledWith(ExitCode.AuthError);
   });
 
   it("should exit with NotFound for 404 errors", () => {
-    handleError(new Error("HTTP 404 response"));
-    expect(printErrorSpy).toHaveBeenCalledWith("Not found: HTTP 404 response");
+    handleError(new Error("API error (404): Gone"));
+    expect(printErrorSpy).toHaveBeenCalledWith(
+      "Not found: API error (404): Gone",
+    );
     expect(exitSpy).toHaveBeenCalledWith(ExitCode.NotFound);
+  });
+
+  /*
+   * A 401 or a 404 is the status OneUptime answered with, not those digits
+   * anywhere in the message: a port, or an ID, holds them by chance.
+   */
+  it("exits with GeneralError when a request could not reach a port holding 401 or 404", () => {
+    for (const port of ["40123", "34040"]) {
+      const message: string = `Request failed to http://127.0.0.1:${port}/api/incident/get-list. connect ECONNREFUSED 127.0.0.1:${port}`;
+      const described: DescribedError = describeError(new Error(message));
+
+      expect(described.exitCode).toBe(ExitCode.GeneralError);
+      expect(described.line).toBe(`Error: ${message}`);
+      expect(described.status).toBeNull();
+      expect(described.hint).toContain("oneuptime whoami");
+    }
+  });
+
+  it("exits with GeneralError for a refusal naming a record whose ID holds 401 or 404", () => {
+    const described: DescribedError = describeError(
+      new Error(
+        "API error (500): Monitor 5f3c4041-0404-4c1e-9a40-1d2e3f4a5b6c could not be checked.",
+      ),
+    );
+
+    expect(described.exitCode).toBe(ExitCode.GeneralError);
+    expect(described.status).toBe(500);
   });
 
   it("should exit with NotFound for not found errors", () => {

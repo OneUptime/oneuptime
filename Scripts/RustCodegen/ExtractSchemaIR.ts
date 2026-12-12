@@ -110,6 +110,8 @@ export interface SchemaIRPgModel {
   };
   slugifyColumn: string | null;
   saveSlugToColumn: string | null;
+  // The column a record is known by (@TableMetadata's displayNameColumn).
+  displayNameColumn: string | null;
   canAccessIfCanReadOn: string | null;
   currentUserCanAccessColumnBy: string | null;
   uniqueColumnsTogether: Array<Array<string>>;
@@ -735,6 +737,7 @@ function extractPostgresModels(): Array<SchemaIRPgModel> {
       },
       slugifyColumn: instance.slugifyColumn || null,
       saveSlugToColumn: instance.saveSlugToColumn || null,
+      displayNameColumn: instance.getDisplayNameColumn(),
       canAccessIfCanReadOn:
         typeof anyInst["canAccessIfCanReadOn"] === "string"
           ? (anyInst["canAccessIfCanReadOn"] as string)

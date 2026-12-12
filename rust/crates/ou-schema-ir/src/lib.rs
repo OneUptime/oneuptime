@@ -145,6 +145,9 @@ pub struct PgTableDescriptor {
     pub slugify_column: Option<&'static str>,
     /// Destination column for automatic slug generation.
     pub save_slug_to_column: Option<&'static str>,
+    /// The column a record is known by (`@TableMetadata`'s `displayNameColumn`), when the
+    /// model names one.
+    pub display_name_column: Option<&'static str>,
     create_perms_id: u32,
     read_perms_id: u32,
     update_perms_id: u32,

@@ -647,9 +647,19 @@ mod tests {
             "{}",
             err.message
         );
-        assert_eq!(err.status_code, None);
-        assert_eq!(err.exit_code(), CliExitCode::GeneralError);
-        assert!(err.hint().unwrap_or_default().contains("oneuptime doctor"));
+        // Each check says what the error was: its port is the one the OS picked.
+        assert_eq!(err.status_code, None, "{}", err.message);
+        assert_eq!(
+            err.exit_code(),
+            CliExitCode::GeneralError,
+            "{}",
+            err.message
+        );
+        assert!(
+            err.hint().unwrap_or_default().contains("oneuptime doctor"),
+            "{}",
+            err.message
+        );
         Ok(())
     }
 

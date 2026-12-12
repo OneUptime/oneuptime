@@ -1517,7 +1517,7 @@ mod tests {
 
     #[test]
     fn connection_order_alternates_families_from_the_first_answer() -> TestResult {
-        let addrs: Vec<SocketAddr> = [
+        let parsed: Result<Vec<SocketAddr>, _> = [
             "[2001:db8::1]:443",
             "[2001:db8::2]:443",
             "192.0.2.1:443",
@@ -1528,7 +1528,8 @@ mod tests {
         ]
         .iter()
         .map(|addr| addr.parse())
-        .collect::<Result<_, _>>()?;
+        .collect();
+        let addrs = parsed?;
         let order: Vec<String> = connection_order(&addrs)
             .iter()
             .map(ToString::to_string)
