@@ -618,3 +618,48 @@ async fn json_in_a_pages_script_is_escaped_as_node_escapes_it() -> TestResult {
         .contains(r#""STATUS_PAGE_CNAME_RECORD":"</script><script>alert(1)</script> & <!-- "#));
     Ok(())
 }
+
+/// A public dashboard whose link answers nobody - private, or no such dashboard - is a 404
+/// kept out of search results (`applyPublicPageNotFound`: X-Robots-Tag: noindex, nofollow), at
+/// its address under /public-dashboard and on its own domain.
+#[tokio::test]
+async fn a_public_dashboard_answering_nobody_is_kept_out_of_search_results() -> TestResult {
+    use axum::http::StatusCode;
+    use ou_frontend_host::spa::{
+        CustomDomainKind, InMemoryFrontendResolver, PublicDashboardDocumentMeta,
+    };
+
+    let mut resolver = InMemoryFrontendResolver::default();
+    resolver.public_dashboards.insert(
+        "dash-private".to_string(),
+        PublicDashboardDocumentMeta {
+            id: "dash-private".to_string(),
+            title: "Private".to_string(),
+            description: "Shared with its project only".to_string(),
+            theme: "light".to_string(),
+            is_private_or_missing: true,
+        },
+    );
+    resolver.custom_domains.insert(
+        "gone.acme.test".to_string(),
+        CustomDomainKind::DashboardDomain {
+            dashboard_id: "dash-gone".to_string(),
+        },
+    );
+    let host = spa_host(primary_config(), resolver, None);
+
+    for (on, uri) in [
+        ("oneuptime.test", "/public-dashboard/dash-private"),
+        ("oneuptime.test", "/public-dashboard/dash-unknown"),
+        ("gone.acme.test", "/"),
+    ] {
+        let answer = get(&host, on, uri, &[]).await?;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{on}{uri}");
+        assert_eq!(
+            header_of(&answer, "x-robots-tag").as_deref(),
+            Some("noindex, nofollow"),
+            "{on}{uri}"
+        );
+    }
+    Ok(())
+}

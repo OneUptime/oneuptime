@@ -1270,7 +1270,18 @@ impl SpaHostState {
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store, max-age=0"),
         );
-        let Some(meta) = self.resolver.resolve_public_dashboard(id_or_host).await else {
+        let Some(meta) = self
+            .resolver
+            .resolve_public_dashboard(id_or_host)
+            .await
+            .filter(|meta| !meta.is_private_or_missing)
+        else {
+            // No dashboard answers on this link: the app still loads and says so, as a 404 kept
+            // out of search results (applyPublicPageNotFound).
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
             let html = self.render_spa_html(
                 "Dashboard Not Found",
                 "public-dashboard",
@@ -1281,17 +1292,6 @@ impl SpaHostState {
             );
             return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
         };
-        if meta.is_private_or_missing {
-            let html = self.render_spa_html(
-                "Dashboard Not Found",
-                "public-dashboard",
-                "en",
-                "ltr",
-                "",
-                "",
-            );
-            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
-        }
         let extra_head = format!(
             r#"<meta name="oneuptime-dashboard-theme" content="{}">"#,
             escape_html(&meta.theme)
