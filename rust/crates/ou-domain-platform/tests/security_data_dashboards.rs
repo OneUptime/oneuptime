@@ -2277,3 +2277,30 @@ async fn a_decision_without_a_body_and_on_a_run_that_is_not_there() -> TestResul
     }
     Ok(())
 }
+
+/// A run whose step to approve is missing is refused as decide() does:
+/// "The step waiting for approval is missing."
+#[tokio::test]
+async fn approving_a_run_whose_step_is_missing_is_refused_in_nodes_words() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let mut run = run_waiting(&project_id);
+    run.current_step_index = 1;
+    let run_id = run.id.clone();
+    state.store.upsert_playbook_run(run).await;
+    let router = build_router(state);
+    let missing_step = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &user_headers("approver-bob", &project_id),
+        &json!({}),
+    )
+    .await?;
+    assert_eq!(missing_step.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        missing_step.json()?["message"],
+        "The step waiting for approval is missing."
+    );
+    Ok(())
+}

@@ -1079,10 +1079,9 @@ async fn decide_playbook_run(
 
     let expected_version = run.version;
     let step_idx = run.current_step_index;
-    let step = run
-        .step_results
-        .get_mut(step_idx)
-        .ok_or_else(|| PlatformError::BadData("Active playbook step not found.".to_string()))?;
+    let step = run.step_results.get_mut(step_idx).ok_or_else(|| {
+        PlatformError::BadData("The step waiting for approval is missing.".to_string())
+    })?;
 
     if approved {
         // Target narrowing ONLY: approver may leave targets out, NEVER add new ones!
