@@ -3,6 +3,7 @@
 //! `/workflow/*` HTTP API (`ou-workflow`).
 
 pub mod api;
+mod child_workflow;
 pub mod components;
 mod condition;
 pub mod engine;

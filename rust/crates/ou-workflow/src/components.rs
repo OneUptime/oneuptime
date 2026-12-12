@@ -178,12 +178,12 @@ impl ComponentRunOutcome {
 /// Callback interface for invoking a child workflow from the `workflow-run` component.
 #[async_trait]
 pub trait ChildWorkflowInvoker: Send + Sync + Debug {
-    /// Enqueues or invokes `target_workflow_id` with `payload`.
+    /// Queues `target_workflow_id` to run with `payload`, or says why not.
     async fn invoke_child(
         &self,
         target_workflow_id: &str,
         payload: Value,
-    ) -> Result<Value, WorkflowError>;
+    ) -> Result<(), WorkflowError>;
 }
 
 /// Backend interface for messaging, on-call, AI, runbooks, attachments, and integrations.
@@ -776,7 +776,7 @@ impl ComponentRegistry {
             "for-each" => Ok(crate::for_each::run_for_each(args, ctx.logs)),
             "sleep" => Ok(crate::sleep::run_sleep(args, ctx.logs)),
             "request-approval" => execute_request_approval(args, ctx).await,
-            "workflow-run" => execute_workflow_run(args, ctx).await,
+            "workflow-run" => Ok(crate::child_workflow::run_workflow_run(args, ctx).await),
             "runbook-run" => execute_integration_step(component_id, args, ctx, "success").await,
             "log" => Ok(crate::json_steps::run_log(args, ctx.logs)),
 
@@ -1661,58 +1661,6 @@ fn route_approval_record(
                 suspend_for_ms: Some(rem_ms.min(MAX_SLEEP_IN_MS)),
                 reenter_current_component_on_resume: true,
             }
-        }
-    }
-}
-
-// ============================================================================
-// WorkflowRun (sub-workflow invocation)
-// ============================================================================
-
-async fn execute_workflow_run(
-    args: &Map<String, Value>,
-    ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
-    let target_id = args
-        .get("workflowId")
-        .or_else(|| args.get("workflow-id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if target_id.is_empty() {
-        return Ok(ComponentRunOutcome::ok(
-            "error",
-            json!({ "error": "Workflow ID is required." }),
-        ));
-    }
-    if target_id == ctx.workflow_id {
-        return Ok(ComponentRunOutcome::ok(
-            "error",
-            json!({ "error": "A workflow cannot execute itself." }),
-        ));
-    }
-
-    let payload = match args.get("arguments") {
-        None | Some(Value::Null) => json!({}),
-        Some(Value::String(s)) => match serde_json::from_str::<Value>(s) {
-            Ok(v) => v,
-            Err(e) => {
-                return Ok(ComponentRunOutcome::ok(
-                    "error",
-                    json!({ "error": format!("Arguments must be valid JSON: {e}") }),
-                ));
-            }
-        },
-        Some(other) => other.clone(),
-    };
-
-    match ctx.child_invoker.invoke_child(target_id, payload).await {
-        Ok(res) => Ok(ComponentRunOutcome::ok("out", res)),
-        Err(err) => {
-            let msg = err.to_string();
-            ctx.logs
-                .push(format!("Failed to execute child workflow: {msg}"));
-            Ok(ComponentRunOutcome::ok("error", json!({ "error": msg })))
         }
     }
 }

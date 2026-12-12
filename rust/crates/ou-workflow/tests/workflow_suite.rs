@@ -881,9 +881,10 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         [true, true, false, false, false, true, false, false, true]
     );
 
-    // Parent (Default) -> Child (ProjectOwner) MUST fail with NotAuthorized!
+    // Parent (Default) -> Child (ProjectOwner) is refused; Run Workflow
+    // takes workflow IDs, as Node does.
     let mut child_owner = make_workflow(
-        "wf-child-owner",
+        "c0000000-0000-4000-8000-000000000001",
         "proj-1",
         vec![make_node("t", "manual", true, json!({}))],
         vec![],
@@ -892,7 +893,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
     store.upsert_workflow(child_owner);
 
     let child_other_proj = make_workflow(
-        "wf-other-proj",
+        "c0000000-0000-4000-8000-000000000002",
         "proj-2",
         vec![make_node("t", "manual", true, json!({}))],
         vec![],
@@ -900,7 +901,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
     store.upsert_workflow(child_other_proj);
 
     let child_ok = make_workflow(
-        "wf-child-ok",
+        "c0000000-0000-4000-8000-000000000003",
         "proj-1",
         vec![make_node("t", "manual", true, json!({}))],
         vec![],
@@ -916,19 +917,19 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
                 "call-escalate",
                 "workflow-run",
                 false,
-                json!({ "workflowId": "wf-child-owner" }),
+                json!({ "workflowId": "c0000000-0000-4000-8000-000000000001" }),
             ),
             make_node(
                 "call-cross",
                 "workflow-run",
                 false,
-                json!({ "workflowId": "wf-other-proj" }),
+                json!({ "workflowId": "c0000000-0000-4000-8000-000000000002" }),
             ),
             make_node(
                 "call-ok",
                 "workflow-run",
                 false,
-                json!({ "workflowId": "wf-child-ok", "arguments": { "k": "v" } }),
+                json!({ "workflowId": "c0000000-0000-4000-8000-000000000003", "arguments": { "k": "v" } }),
             ),
         ],
         vec![
@@ -957,7 +958,10 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         .await?;
     assert_eq!(parent_log.workflow_status, WorkflowStatus::Success);
     assert_eq!(queue.queued_jobs().len(), 1);
-    assert_eq!(queue.queued_jobs()[0].request.workflow_id, "wf-child-ok");
+    assert_eq!(
+        queue.queued_jobs()[0].request.workflow_id,
+        "c0000000-0000-4000-8000-000000000003"
+    );
 
     // Depth 10 hard cap on callChain
     let depth_10_chain: Vec<String> = (0..MAX_WORKFLOW_CALL_DEPTH)
@@ -965,7 +969,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         .collect();
     let depth_err = engine
         .execute(ExecuteWorkflowRequest {
-            workflow_id: "wf-child-ok".to_string(),
+            workflow_id: "c0000000-0000-4000-8000-000000000003".to_string(),
             workflow_log_id: None,
             data: json!({}),
             is_test_run: false,

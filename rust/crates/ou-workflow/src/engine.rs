@@ -11,6 +11,7 @@
 //! resume state in its own shape. This engine logs a step's own lines and its
 //! failure, and keeps traces and resume state in the shapes in `types.rs`.
 
+use crate::child_workflow::EngineChildInvoker;
 use crate::components::{
     default_dns_lookup, ApprovalRecord, ApprovalStatus, ApprovalStore, BaseModelStore,
     ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry, ComponentRunContext,
@@ -27,7 +28,7 @@ use crate::template::{
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
-    WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus,
+    WorkflowLogRecord, WorkflowNode, WorkflowRunAsAuthority, WorkflowStatus,
     WorkflowStepTraceEntry, WorkflowVariable, DEFAULT_SCRIPT_TIMEOUT_MS,
     DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
@@ -571,7 +572,11 @@ impl WorkflowEngine {
             .await?
             .ok_or_else(|| WorkflowError::NotFound("Workflow not found".to_string()))?;
 
-        // Sub-workflow depth and cycle checks.
+        // A run a Run Workflow step queued was checked when it was queued
+        // (`EngineChildInvoker`, as Node's `executeWorkflow`). Node checks
+        // nothing more when the child starts; it is checked again here, so a
+        // job queued some other way, or a workflow raised in the meantime,
+        // cannot get past the cycle, depth and Run As rules.
         if req.call_chain.contains(&workflow.id) {
             return Err(WorkflowError::CyclicWorkflow(format!(
                 "Cyclic sub-workflow call detected for workflow '{}'.",
@@ -584,7 +589,6 @@ impl WorkflowEngine {
             )));
         }
 
-        // Non-escalation check when invoked by a parent workflow.
         if let Some(ref caller_run_as) = req.caller_run_as {
             WorkflowRunAsAuthority::assert_may_start(
                 caller_run_as,
@@ -1275,88 +1279,6 @@ fn combine_redaction_texts(secrets: &[String], sensitive: &SensitiveValues) -> V
     let mut all: Vec<String> = secrets.to_vec();
     all.extend(sensitive.texts());
     get_secret_values_for_redaction(all.iter().map(String::as_str))
-}
-
-#[derive(Debug)]
-struct EngineChildInvoker {
-    parent_project_id: String,
-    caller_run_as: WorkflowRunAs,
-    call_chain: Vec<String>,
-    store: Arc<dyn WorkflowStore>,
-    queue: Arc<dyn WorkflowQueue>,
-}
-
-#[async_trait]
-impl ChildWorkflowInvoker for EngineChildInvoker {
-    async fn invoke_child(
-        &self,
-        target_workflow_id: &str,
-        payload: Value,
-    ) -> Result<Value, WorkflowError> {
-        if self.call_chain.contains(&target_workflow_id.to_string()) {
-            return Err(WorkflowError::CyclicWorkflow(format!(
-                "Cyclic sub-workflow call detected for '{target_workflow_id}'."
-            )));
-        }
-        if self.call_chain.len() >= MAX_WORKFLOW_CALL_DEPTH {
-            return Err(WorkflowError::BadData(format!(
-                "Maximum workflow call depth ({MAX_WORKFLOW_CALL_DEPTH}) reached."
-            )));
-        }
-
-        let target = self
-            .store
-            .get_workflow(target_workflow_id)
-            .await?
-            .ok_or_else(|| {
-                WorkflowError::NotFound(format!("Child workflow '{target_workflow_id}' not found."))
-            })?;
-
-        if target.project_id != self.parent_project_id {
-            return Err(WorkflowError::NotAuthorized(
-                "Sub-workflows can only invoke workflows within the same project.".to_string(),
-            ));
-        }
-        if target.is_archived {
-            return Err(WorkflowError::BadData(
-                "Cannot invoke an archived child workflow.".to_string(),
-            ));
-        }
-        if !target.is_enabled {
-            return Err(WorkflowError::BadData(
-                "Cannot invoke a disabled child workflow.".to_string(),
-            ));
-        }
-
-        WorkflowRunAsAuthority::assert_may_start(
-            &self.caller_run_as,
-            &target.run_as,
-            Some(&target.name),
-        )?;
-
-        self.queue
-            .enqueue(QueuedWorkflowJob {
-                request: ExecuteWorkflowRequest {
-                    workflow_id: target.id.clone(),
-                    workflow_log_id: None,
-                    data: payload,
-                    is_test_run: false,
-                    is_dry_run: false,
-                    call_chain: self.call_chain.clone(),
-                    run_only_component_id: None,
-                    pinned_step_outputs: BTreeMap::new(),
-                    resume_state: None,
-                    started_by_user_id: None,
-                    caller_run_as: Some(self.caller_run_as.clone()),
-                    timeout_ms: None,
-                },
-                delay_ms: 0,
-                idempotency_key: None,
-            })
-            .await?;
-
-        Ok(json!({ "enqueuedWorkflowId": target.id }))
-    }
 }
 
 // ============================================================================

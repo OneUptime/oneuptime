@@ -218,7 +218,7 @@ struct NoChildren;
 
 #[async_trait]
 impl ChildWorkflowInvoker for NoChildren {
-    async fn invoke_child(&self, _id: &str, _payload: Value) -> Result<Value, WorkflowError> {
+    async fn invoke_child(&self, _id: &str, _payload: Value) -> Result<(), WorkflowError> {
         Err(WorkflowError::BadData(
             "no child workflows here".to_string(),
         ))
