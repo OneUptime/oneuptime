@@ -71,3 +71,41 @@ async fn for_in_and_for_of_go_over_what_javascript_goes_over() {
         assert_eq!(result.script_error.as_deref(), Some(message), "{code}");
     }
 }
+
+#[tokio::test]
+async fn break_and_continue_outside_loops_do_not_compile() {
+    for (code, message) in [
+        ("break;", "Illegal break statement"),
+        (
+            "continue;",
+            "Illegal continue statement: no surrounding iteration statement",
+        ),
+        // Refused before anything runs.
+        ("console.log('ran'); break;", "Illegal break statement"),
+        (
+            "for (const x of [1]) { const f = () => { break; }; }",
+            "Illegal break statement",
+        ),
+        (
+            "while (true) { function f() { continue; } }",
+            "Illegal continue statement: no surrounding iteration statement",
+        ),
+        (
+            "switch (1) { case 1: continue; }",
+            "Illegal continue statement: no surrounding iteration statement",
+        ),
+    ] {
+        let result = run(code).await;
+        assert_eq!(result.script_error.as_deref(), Some(message), "{code}");
+        assert!(result.log_messages.is_empty(), "{code}");
+    }
+
+    let legal = run("let n = 0;
+         while (n < 3) { switch (n) { case 1: n += 10; continue; default: n++; } }
+         switch (1) { case 1: break; }
+         for (;;) { const f = function () { for (;;) { break; } return 1; }; n += f(); break; }
+         return n;")
+    .await;
+    assert_eq!(legal.script_error, None);
+    assert_eq!(legal.return_value, json!(12));
+}

@@ -278,7 +278,9 @@ impl Evaluator {
         let mut last_value = JsValue::Undefined;
         for stmt in stmts {
             match self.exec_stmt(stmt, Arc::clone(&env), 0).await? {
-                ControlFlow::None => {}
+                // The parser refuses `break` and `continue` outside loops
+                // and switches, which take them.
+                ControlFlow::None | ControlFlow::Break | ControlFlow::Continue => {}
                 ControlFlow::Return(val) => {
                     last_value = val;
                     break;
@@ -286,12 +288,6 @@ impl Evaluator {
                 ControlFlow::Throw(err) => {
                     self.cancel_all_timers();
                     return Err(self.throw_value(err));
-                }
-                ControlFlow::Break | ControlFlow::Continue => {
-                    self.cancel_all_timers();
-                    return Err(SandboxError::SyntaxError(
-                        "Illegal break or continue statement".to_string(),
-                    ));
                 }
             }
         }

@@ -23,6 +23,8 @@ pub fn parse_program(source: &str) -> Result<Vec<Stmt>, SandboxError> {
         tokens,
         pos: 0,
         depth: 0,
+        loops: 0,
+        switches: 0,
     };
     let mut stmts = Vec::new();
     while !parser.at_eof() {
@@ -42,6 +44,8 @@ fn parse_expr_str(source: &str, depth: usize) -> Result<Expr, SandboxError> {
         tokens,
         pos: 0,
         depth,
+        loops: 0,
+        switches: 0,
     };
     let expr = parser.parse_expr()?;
     Ok(expr)
@@ -51,6 +55,10 @@ struct Parser {
     tokens: Vec<TokenKind>,
     pos: usize,
     depth: usize,
+    /// Loops around the statement being parsed, within its function.
+    loops: usize,
+    /// Switches around the statement being parsed, within its function.
+    switches: usize,
 }
 
 impl Parser {
@@ -187,6 +195,13 @@ impl Parser {
                 self.eat(&TokenKind::Semi);
                 Ok(Stmt::Throw(expr))
             }
+            // V8's messages, which it gives before running anything.
+            TokenKind::Break if self.loops == 0 && self.switches == 0 => Err(
+                SandboxError::SyntaxError("Illegal break statement".to_string()),
+            ),
+            TokenKind::Continue if self.loops == 0 => Err(SandboxError::SyntaxError(
+                "Illegal continue statement: no surrounding iteration statement".to_string(),
+            )),
             TokenKind::Break => {
                 self.bump();
                 self.eat(&TokenKind::Semi);
@@ -274,12 +289,35 @@ impl Parser {
         self.expect(&TokenKind::Function)?;
         let name = self.expect_ident()?;
         let params = self.parse_params()?;
-        let body = self.parse_block()?;
+        let body = self.parse_function_body(Self::parse_block)?;
         Ok(Stmt::FnDecl {
             name,
             params: Arc::new(params),
             body: Arc::new(body),
         })
+    }
+
+    /// A loop's body, where `break` and `continue` are legal.
+    fn parse_loop_body(&mut self) -> Result<Stmt, SandboxError> {
+        self.loops += 1;
+        let body = self.parse_stmt();
+        self.loops -= 1;
+        body
+    }
+
+    /// A function's body, which loops and switches around the function do
+    /// not reach into.
+    fn parse_function_body(
+        &mut self,
+        parse: fn(&mut Self) -> Result<Vec<Stmt>, SandboxError>,
+    ) -> Result<Vec<Stmt>, SandboxError> {
+        let outer = (
+            std::mem::take(&mut self.loops),
+            std::mem::take(&mut self.switches),
+        );
+        let body = parse(self);
+        (self.loops, self.switches) = outer;
+        body
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, SandboxError> {
@@ -318,7 +356,7 @@ impl Parser {
         self.expect(&TokenKind::LParen)?;
         let cond = self.parse_expr()?;
         self.expect(&TokenKind::RParen)?;
-        let body = Box::new(self.parse_stmt()?);
+        let body = Box::new(self.parse_loop_body()?);
         Ok(Stmt::While { cond, body })
     }
 
@@ -338,7 +376,7 @@ impl Parser {
             let is_of = matches!(self.bump(), TokenKind::Of);
             let target = self.parse_expr()?;
             self.expect(&TokenKind::RParen)?;
-            let body = Box::new(self.parse_stmt()?);
+            let body = Box::new(self.parse_loop_body()?);
             return Ok(Stmt::ForIter {
                 binding,
                 is_of,
@@ -378,7 +416,7 @@ impl Parser {
             Some(u)
         };
 
-        let body = Box::new(self.parse_stmt()?);
+        let body = Box::new(self.parse_loop_body()?);
         Ok(Stmt::For {
             init,
             cond,
@@ -394,6 +432,7 @@ impl Parser {
         self.expect(&TokenKind::RParen)?;
         self.expect(&TokenKind::LBrace)?;
         let mut cases = Vec::new();
+        self.switches += 1;
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
             let test = if self.eat(&TokenKind::Case) {
                 let expr = self.parse_expr()?;
@@ -420,6 +459,7 @@ impl Parser {
             }
             cases.push(SwitchCase { test, body });
         }
+        self.switches -= 1;
         self.expect(&TokenKind::RBrace)?;
         Ok(Stmt::Switch {
             discriminant,
@@ -505,7 +545,7 @@ impl Parser {
         {
             let name = self.expect_ident()?;
             self.bump(); // =>
-            let body = self.parse_arrow_body()?;
+            let body = self.parse_function_body(Self::parse_arrow_body)?;
             return Ok(Some(Expr::Function {
                 params: Arc::new(vec![(name, None)]),
                 body: Arc::new(body),
@@ -516,7 +556,7 @@ impl Parser {
         if matches!(self.peek(), TokenKind::LParen) && self.paren_opens_arrow_params() {
             let params = self.parse_params()?;
             self.expect(&TokenKind::Arrow)?;
-            let body = self.parse_arrow_body()?;
+            let body = self.parse_function_body(Self::parse_arrow_body)?;
             return Ok(Some(Expr::Function {
                 params: Arc::new(params),
                 body: Arc::new(body),
@@ -893,7 +933,7 @@ impl Parser {
                     self.bump();
                 }
                 let params = self.parse_params()?;
-                let body = self.parse_block()?;
+                let body = self.parse_function_body(Self::parse_block)?;
                 Ok(Expr::Function {
                     params: Arc::new(params),
                     body: Arc::new(body),
@@ -904,7 +944,7 @@ impl Parser {
                     self.bump();
                 }
                 let params = self.parse_params()?;
-                let body = self.parse_block()?;
+                let body = self.parse_function_body(Self::parse_block)?;
                 Ok(Expr::Function {
                     params: Arc::new(params),
                     body: Arc::new(body),
