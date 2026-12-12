@@ -765,25 +765,20 @@ pub fn grouping_text(
     lines.join("\n")
 }
 
-/// Formats grouping v1 preimage text.
+/// Formats grouping v1 preimage text as Node's `ExceptionUtil.getGroupingTextV1`
+/// writes it: the project id, the primary entity id, the normalized message,
+/// the normalized stack trace and the type, run together with nothing between
+/// them, neither trimmed nor cut - so a group Node made under v1 is found again.
 pub fn grouping_text_v1(
     project_id: &str,
     primary_entity_id: &str,
     content: &ExceptionContent,
 ) -> String {
-    let norm_msg =
-        normalize_exception_text(&truncate_utf16(&content.message, MAX_GROUPING_MESSAGE_LEN));
-    let norm_stack = normalize_exception_text(&truncate_utf16(
-        &content.stack_trace,
-        MAX_GROUPING_STACK_TRACE_LEN,
-    ));
     format!(
-        "{}|{}|{}|{}|{}",
-        project_id,
-        primary_entity_id,
-        content.exception_type.trim(),
-        norm_msg.trim(),
-        norm_stack.trim()
+        "{project_id}{primary_entity_id}{}{}{}",
+        normalize_exception_text(&content.message),
+        normalize_exception_text(&content.stack_trace),
+        content.exception_type
     )
 }
 

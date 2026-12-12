@@ -719,3 +719,29 @@ fn stack_lines_the_parser_cannot_read_leave_the_message_as_in_node() {
         assert_eq!(key.parts, vec![part.to_string()]);
     }
 }
+
+#[test]
+fn grouping_v1_text_and_fingerprints_are_the_ones_node_makes() {
+    // ExceptionUtil.getGroupingTextV1: project id, primary entity id,
+    // normalized message, normalized stack trace and type, run together.
+    let content = ExceptionContent {
+        exception_type: " TypeError ".to_string(),
+        message: "  Cannot read id=42 of undefined  ".to_string(),
+        stack_trace: "TypeError: x\n    at f (/app/a.js:1:2)\n".to_string(),
+    };
+    let text = grouping_text_v1("proj-1", "svc-1", &content);
+    assert_eq!(
+        text,
+        "proj-1svc-1  Cannot read id=<ID> of undefined  TypeError: x\n    at f (/app/a.js:<LINE>:<COL>)\n TypeError "
+    );
+    // Node: fingerprintSha256(text) and KeyedExceptionFingerprint.ofFirstGroupingText
+    // with ENCRYPTION_SECRET "test-secret".
+    let v1 = "e2d7602a9c7792af0d4a2dbc0a4af159032365f3e2eb1f6f73f6a93e03b6be0a";
+    let kv1 = "3befd46f605812e3fd94594756fe59778a2329d6ad4c895bfddec59bde9af4e1";
+    assert_eq!(sha256_hex(&text), v1);
+    assert_eq!(keyed_fingerprint_v1("test-secret", "proj-1", &text), kv1);
+    let fps = compute_occurrence_fingerprints("proj-1", "svc-1", &content, None, "test-secret");
+    assert_eq!(fps.hashes.v1, v1);
+    assert_eq!(fps.hashes.kv1, kv1);
+    assert_eq!(fps.fingerprint_v1, v1);
+}
