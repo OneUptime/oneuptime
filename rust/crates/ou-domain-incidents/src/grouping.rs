@@ -129,18 +129,11 @@ impl EpisodeGroupingKey {
 }
 
 fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
-    // HMAC-SHA256 accepts keys of any length; new_from_slice cannot fail for Sha256.
-    type HmacSha256 = Hmac<Sha256>;
-    match HmacSha256::new_from_slice(key) {
-        Ok(mut mac) => {
-            mac.update(data);
-            let bytes = mac.finalize().into_bytes();
-            let mut out = [0u8; 32];
-            out.copy_from_slice(&bytes);
-            out
-        }
-        Err(_) => [0u8; 32],
-    }
+    // HMAC takes a key of any length, so new_from_slice never refuses one.
+    Hmac::<Sha256>::new_from_slice(key).map_or([0u8; 32], |mut mac| {
+        mac.update(data);
+        mac.finalize().into_bytes().into()
+    })
 }
 
 // ============================================================================
@@ -568,10 +561,7 @@ impl EpisodeGroupingEngine {
 
         // Lock by canonical hashed key so public & private records with the same logical title
         // serialize on the exact same per-group mutex!
-        let lock_key = match_keys
-            .last()
-            .cloned()
-            .unwrap_or_else(|| store_key.clone());
+        let lock_key = match_keys.last().unwrap_or(&store_key).clone();
         let lock = self.group_lock(&record.project_id, &lock_key);
         let _guard = lock.lock().await;
 
