@@ -1411,6 +1411,49 @@ async fn probe_network_flow(
     Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
 }
 
+/// Node's refusal of an email addressed to nothing on the inbound domain.
+pub const INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE: &str = "Invalid recipient. The email was not sent to the address of a monitor or a workflow on the inbound email domain.";
+
+/// An address on the inbound domain, and its local part, read as Node's
+/// IncomingEmailMonitorAddress.parseRecipient reads it: the address in the
+/// first `<...>` that holds no other bracket, else the whole text, in lower
+/// case; the local part before its last `@` must be a well-formed custom
+/// name, which generated `monitor-<id>` names are, or a workflow's
+/// `workflow-<id>`. Node also sorts them into those kinds for the job; that
+/// is not ported, the job gets the address and its local part.
+fn inbound_recipient(text: &str, inbound_domain: &str) -> Option<(String, String)> {
+    let bracketed = text.match_indices('<').find_map(|(start, _)| {
+        let rest = &text[start + 1..];
+        let end = rest.find(['<', '>'])?;
+        (end > 0 && rest[end..].starts_with('>')).then(|| &rest[..end])
+    });
+    let address = bracketed.unwrap_or(text).trim().to_lowercase();
+    let (local, domain) = address.rsplit_once('@')?;
+    let accepted = is_custom_local_part(local) || is_workflow_local_part(local.trim());
+    (accepted && domain == inbound_domain).then(|| (address.clone(), local.to_string()))
+}
+
+/// Node's isStructurallyValidLocalPart: at most 64 characters of
+/// `[a-z0-9._-]`, starting and ending with a letter or digit, no `..`.
+fn is_custom_local_part(local: &str) -> bool {
+    let is_edge = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let bytes = local.as_bytes();
+    let is_name_byte = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(b);
+    local.len() <= 64
+        && is_edge(bytes.first())
+        && is_edge(bytes.last())
+        && bytes.iter().all(is_name_byte)
+        && !local.contains("..")
+}
+
+/// Node's IncomingEmailTrigger local part: `workflow-` and a whole UUID.
+fn is_workflow_local_part(local: &str) -> bool {
+    local.strip_prefix("workflow-").is_some_and(|id| {
+        let lengths = id.split('-').map(str::len);
+        lengths.eq([8, 4, 4, 4, 12]) && id.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
+    })
+}
+
 /// Node's answer when a syslog batch could not be stored, 503 with
 /// Retry-After: 5 (PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE).
 pub const PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE: &str =
@@ -1704,35 +1747,29 @@ async fn incoming_email_sendgrid(
         return json_error(StatusCode::BAD_REQUEST, "Malformed inbound email payload.");
     };
 
-    let domain_suffix = format!("@{}", domain.trim().to_ascii_lowercase());
-    let matched_recipients: Vec<String> = to
-        .split(',')
-        .map(|addr| {
-            let trimmed = addr.trim();
-            if let Some(start) = trimmed.find('<') {
-                if let Some(end) = trimmed[start + 1..].find('>') {
-                    return trimmed[start + 1..start + 1 + end]
-                        .trim()
-                        .to_ascii_lowercase();
-                }
-            }
-            trimmed.to_ascii_lowercase()
-        })
-        .filter(|addr| addr.ends_with(&domain_suffix))
-        .collect();
+    let inbound_domain = domain.trim().to_lowercase();
+    let mut matched_recipients: Vec<(String, String)> = Vec::new();
+    for addr in to.split(',') {
+        // Node's parseRecipients keeps each recipient once.
+        let recipient = inbound_recipient(addr, &inbound_domain);
+        let is_new = |(_, local): &(String, String)| {
+            !matched_recipients
+                .iter()
+                .any(|(_, seen)| seen.trim() == local.trim())
+        };
+        if let Some(recipient) = recipient.filter(is_new) {
+            matched_recipients.push(recipient);
+        }
+    }
 
     if matched_recipients.is_empty() {
         return json_error(
             StatusCode::BAD_REQUEST,
-            "Invalid recipient. Email was not sent to an address on the inbound email domain.",
+            INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE,
         );
     }
 
-    for recipient in matched_recipients {
-        let local = recipient
-            .strip_suffix(&domain_suffix)
-            .unwrap_or("")
-            .to_string();
+    for (recipient, local) in matched_recipients {
         let job = EnqueueJob::new(
             "incoming-email",
             json!({

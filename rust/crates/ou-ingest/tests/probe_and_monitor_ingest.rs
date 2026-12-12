@@ -17,8 +17,8 @@ use ou_ingest::monitor_ingest::{
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
     ProbeSchedulingLane, ProbeSchedulingLimiter, WrongKeyLimiter,
-    PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE, UNREADABLE_SYSLOG_BATCH_MESSAGE,
-    WRONG_PROBE_ID_OR_KEY_MESSAGE,
+    INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE, PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
+    UNREADABLE_SYSLOG_BATCH_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE,
 };
 use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
@@ -2157,6 +2157,69 @@ async fn probe_syslog_batches_are_refused_and_skipped_as_node_does() -> TestResu
     assert_eq!(
         serde_json::from_slice::<Value>(&answer)?["message"],
         PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn inbound_email_recipients_are_read_as_node_reads_them() -> TestResult {
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    state.set_inbound_email(
+        Some(" In.Example ".to_string()),
+        Some("email-secret".to_string()),
+    );
+    let app = probe_ingest::router(state);
+    let email = |to: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-email/sendgrid/email-secret")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"from": "a@b.com", "to": to, "subject": "s", "text": "t"}).to_string(),
+            ))
+    };
+
+    // Node's parseRecipient: the address in the first <...> holding no other
+    // bracket, else the whole text; a well-formed name or a workflow's
+    // before the last "@"; the inbound domain in any case. parseRecipients
+    // keeps each recipient once.
+    let workflow = "workflow-0f8fad5b-d9cb-469f-a165-70867728950e";
+    let to = format!(
+        "Bob <bob@other.example>, Carl <carl@in.example, @in.example, -x@in.example, \
+         a..b@in.example, {long}@in.example, A <<a@in.example>, a@IN.example, \
+         mon-1@in.example.evil, mon-1@in.example, {workflow} @in.example, {workflow}@in.example, \
+         workflow-0f8fad5b @in.example",
+        long = "a".repeat(65)
+    );
+    let (status, _, _) = send(&app, email(&to)?).await?;
+    assert_eq!(status, StatusCode::OK);
+    let read: Vec<(Value, Value)> = jobs
+        .snapshot()
+        .iter()
+        .map(|job| {
+            (
+                job.payload["recipient"].clone(),
+                job.payload["localPart"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (json!("a@in.example"), json!("a")),
+            (json!("mon-1@in.example"), json!("mon-1")),
+            (
+                json!(format!("{workflow} @in.example")),
+                json!(format!("{workflow} "))
+            ),
+        ]
+    );
+
+    let (status, _, answer) = send(&app, email("@in.example, x@other.example")?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?["message"],
+        INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE
     );
     Ok(())
 }
