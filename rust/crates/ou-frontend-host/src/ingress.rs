@@ -937,63 +937,99 @@ impl StatusPageMicroCache {
     ) -> Response
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(StatusCode, HeaderMap, Bytes), String>>,
+        Fut: std::future::Future<Output = UpstreamFetchResult>,
     {
+        // Generic only in `fetch`: the cache itself is `look_up` and `keep`, one copy for all.
+        let pending = match self.look_up(&key, has_authorization, request_id, now).await {
+            MicroCacheLookup::Kept(response) => return response,
+            MicroCacheLookup::Fetch(pending) => pending,
+        };
+        let answer = fetch().await;
+        self.keep(key, pending, answer, request_id, now).await
+    }
+
+    /// Answers from the cache where it can; otherwise says what the App is to be asked with.
+    async fn look_up(
+        &self,
+        key: &MicroCacheKey,
+        has_authorization: bool,
+        request_id: &str,
+        now: Instant,
+    ) -> MicroCacheLookup {
         if has_authorization {
-            return match fetch().await {
-                Ok((status, headers, body)) => {
-                    build_cached_response(status, headers, body, request_id, CacheStatus::Bypass)
-                }
-                Err(_) => upstream_unavailable_response(StatusCode::BAD_GATEWAY, None),
-            };
+            return MicroCacheLookup::Fetch(PendingFetch {
+                bypass: true,
+                existing: None,
+                _refreshing: None,
+            });
         }
 
         // Fast path: fresh hit
-        if let Some(entry) = self.cache.get(&key).await {
+        if let Some(entry) = self.cache.get(key).await {
             if now < entry.fresh_until {
-                return build_cached_response(
+                return MicroCacheLookup::Kept(build_cached_response(
                     entry.status,
                     entry.headers,
                     entry.body,
                     request_id,
                     CacheStatus::Hit,
-                );
+                ));
             }
         }
 
         // Serialize per-key refreshes so we NEVER serve stale while updating!
-        let key_lock = self.lock_for(&key);
-        let _guard = key_lock.lock().await;
+        let refreshing = self.lock_for(key).lock_owned().await;
 
         // Re-check after acquiring lock: an earlier refresh may now be fresh.
-        let existing = self.cache.get(&key).await;
+        let existing = self.cache.get(key).await;
         if let Some(ref entry) = existing {
             if now < entry.fresh_until {
-                return build_cached_response(
+                return MicroCacheLookup::Kept(build_cached_response(
                     entry.status,
                     entry.headers.clone(),
                     entry.body.clone(),
                     request_id,
                     CacheStatus::Hit,
-                );
+                ));
             }
         }
 
-        match fetch().await {
-            Ok((status, headers, body)) if status.is_server_error() => {
-                if let Some(stale) = existing {
-                    build_cached_response(
-                        stale.status,
-                        stale.headers,
-                        stale.body,
-                        request_id,
-                        CacheStatus::Stale,
-                    )
-                } else {
-                    build_cached_response(status, headers, body, request_id, CacheStatus::Miss)
-                }
+        MicroCacheLookup::Fetch(PendingFetch {
+            bypass: false,
+            existing,
+            _refreshing: Some(refreshing),
+        })
+    }
+
+    /// Answers with what the App said - or, where it failed, a kept copy - and keeps what may be
+    /// kept.
+    async fn keep(
+        &self,
+        key: MicroCacheKey,
+        pending: PendingFetch,
+        answer: UpstreamFetchResult,
+        request_id: &str,
+        now: Instant,
+    ) -> Response {
+        let PendingFetch {
+            bypass,
+            existing,
+            _refreshing,
+        } = pending;
+        match (answer, existing) {
+            (Ok((status, headers, body)), _) if bypass => {
+                build_cached_response(status, headers, body, request_id, CacheStatus::Bypass)
             }
-            Ok((status, headers, body)) => {
+            (Err(_), _) if bypass => upstream_unavailable_response(StatusCode::BAD_GATEWAY, None),
+            (answer, Some(stale)) if app_failed(&answer) => build_cached_response(
+                stale.status,
+                stale.headers,
+                stale.body,
+                request_id,
+                CacheStatus::Stale,
+            ),
+            (Err(_), _) => upstream_unavailable_response(StatusCode::GATEWAY_TIMEOUT, None),
+            (Ok((status, headers, body)), existing) => {
                 let cache_status = if existing.is_some() {
                     CacheStatus::Expired
                 } else {
@@ -1016,21 +1052,37 @@ impl StatusPageMicroCache {
                 }
                 build_cached_response(status, headers, body, request_id, cache_status)
             }
-            Err(_) => {
-                if let Some(stale) = existing {
-                    build_cached_response(
-                        stale.status,
-                        stale.headers,
-                        stale.body,
-                        request_id,
-                        CacheStatus::Stale,
-                    )
-                } else {
-                    upstream_unavailable_response(StatusCode::GATEWAY_TIMEOUT, None)
-                }
-            }
         }
     }
+}
+
+/// What the App answered a micro-cached request: `Ok((status, headers, body))`, or `Err(reason)`
+/// when it could not be reached or did not answer in time.
+pub type UpstreamFetchResult = Result<(StatusCode, HeaderMap, Bytes), String>;
+
+/// Where a request stands once the micro-cache has been read.
+enum MicroCacheLookup {
+    /// Answered from the cache.
+    Kept(Response),
+    /// The App is to be asked.
+    Fetch(PendingFetch),
+}
+
+/// A request the App is asked, and what the cache holds for it meanwhile.
+struct PendingFetch {
+    /// It carries `Authorization`: never answered from the cache, nor kept in it.
+    bypass: bool,
+    /// The copy kept for it, now expired: served stale if the App fails.
+    existing: Option<CachedUpstreamResponse>,
+    /// Its key's refresh lock, held until the App's answer is kept.
+    _refreshing: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+/// Whether the App failed to answer: it could not be reached, or answered with a 5xx.
+fn app_failed(answer: &UpstreamFetchResult) -> bool {
+    answer
+        .as_ref()
+        .map_or(true, |(status, _, _)| status.is_server_error())
 }
 
 fn build_cached_response(
