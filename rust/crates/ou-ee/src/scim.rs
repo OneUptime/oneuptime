@@ -1452,21 +1452,91 @@ async fn project_scim_patch_group(
     let Some(g) = guard.get_mut(&conn.id).and_then(|m| m.get_mut(&group_id)) else {
         return scim_error_response(StatusCode::NOT_FOUND, None, "Group not found");
     };
-    if let Some(ops) = effective.get("Operations").and_then(|v| v.as_array()) {
-        for op in ops {
-            let kind = op.get("op").and_then(|v| v.as_str()).unwrap_or("");
-            if kind.eq_ignore_ascii_case("remove") {
-                if let Some(arr) = op.get("value").and_then(|v| v.as_array()) {
-                    for item in arr {
-                        if let Some(uid) = item.get("value").and_then(|v| v.as_str()) {
-                            g.members.remove(uid);
-                        }
-                    }
-                }
-            }
+    let removed = removed_member_ids(&effective);
+    g.members
+        .retain(|member| !removed.contains(&member.trim().to_lowercase()));
+    scim_json_response(StatusCode::OK, group_to_scim_json(g))
+}
+
+/// The members a group PATCH removes, as Node plans them
+/// (`planScimGroupPatch`): a `remove` of `members` names them as values (a list
+/// of members or one), and a `remove` of `members[value eq "..."]` names them
+/// in its filter (`getMemberIdsFromMemberFilter`, how Okta removes a member).
+/// Ids are trimmed and lower-cased, as `toComparableUserId` compares them.
+fn removed_member_ids(body: &serde_json::Value) -> BTreeSet<String> {
+    let mut removed = BTreeSet::new();
+    let operations = body.get("Operations").and_then(|v| v.as_array());
+    for operation in operations.into_iter().flatten() {
+        let is_remove = operation
+            .get("op")
+            .and_then(|v| v.as_str())
+            .is_some_and(|op| op.eq_ignore_ascii_case("remove"));
+        if !is_remove {
+            continue;
+        }
+        let path = operation
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if path.eq_ignore_ascii_case("members") {
+            let value = operation.get("value").unwrap_or(&serde_json::Value::Null);
+            let members = match value {
+                serde_json::Value::Array(members) => members.iter().collect(),
+                serde_json::Value::Object(_) => vec![value],
+                _ => Vec::new(),
+            };
+            removed.extend(
+                members
+                    .into_iter()
+                    .filter_map(|m| m.get("value")?.as_str())
+                    .map(|id| id.trim().to_lowercase())
+                    .filter(|id| !id.is_empty()),
+            );
+        } else if let Some(ids) = member_filter_ids(path) {
+            removed.extend(ids);
         }
     }
-    scim_json_response(StatusCode::OK, group_to_scim_json(g))
+    removed
+}
+
+/// The member ids a `members[value eq "..." or value eq "..."]` path names, or
+/// `None` when it is not such a path (`getMemberIdsFromMemberFilter`).
+fn member_filter_ids(path: &str) -> Option<Vec<String>> {
+    let (name, rest) = path.split_at_checked("members".len())?;
+    if !name.eq_ignore_ascii_case("members") {
+        return None;
+    }
+    let mut rest = rest
+        .trim_start()
+        .strip_prefix('[')?
+        .strip_suffix(']')?
+        .trim();
+    let mut ids = Vec::new();
+    loop {
+        let quoted = after_keyword(after_keyword(rest, "value")?, "eq")?.strip_prefix('"')?;
+        let (id, tail) = quoted.split_once('"')?;
+        if id.is_empty() {
+            return None;
+        }
+        ids.push(id.trim().to_lowercase());
+        let next = tail.trim_start();
+        if next.is_empty() {
+            return Some(ids);
+        }
+        if next.len() == tail.len() {
+            return None;
+        }
+        rest = after_keyword(next, "or")?;
+    }
+}
+
+/// `text` after its leading `word` (in any case) and the whitespace that must
+/// follow it, or `None` when it does not start so.
+fn after_keyword<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let (head, tail) = text.split_at_checked(word.len())?;
+    let rest = tail.trim_start();
+    (head.eq_ignore_ascii_case(word) && rest.len() < tail.len()).then_some(rest)
 }
 
 async fn project_scim_delete_group(

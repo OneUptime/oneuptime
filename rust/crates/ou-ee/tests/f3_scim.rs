@@ -624,3 +624,112 @@ async fn user_updates_read_active_as_node_does() -> TestResult {
     }
     Ok(())
 }
+
+fn member_ids(group: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = group["members"]
+        .as_array()
+        .map(|members| {
+            members
+                .iter()
+                .filter_map(|m| m["value"].as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// Node (`planScimGroupPatch`, `getMemberIdsFromMemberFilter`,
+/// `toComparableUserId`) removes a group member named by a `remove` of
+/// `members` with values, or by a `members[value eq "..."]` filter path (how
+/// Okta removes one), joined by `or`, comparing ids trimmed and without regard
+/// to case. A member the identity provider removed must not keep the group.
+#[tokio::test]
+async fn group_member_removals_take_the_member_out() -> TestResult {
+    let conn = connection("project-a", "bearer-a", "client-a", "secret-a");
+    let id = conn.id;
+    let state = state_with(trial_license(), vec![conn], vec![]);
+    let identity = build_scim_identity_router(state);
+    let mut ids = Vec::new();
+    for name in [
+        "alice@acme.com",
+        "bob@acme.com",
+        "carol@acme.com",
+        "dan@acme.com",
+        "erin@acme.com",
+    ] {
+        let (_, _, user) = send(
+            &identity,
+            scim_send(
+                Method::POST,
+                &format!("/scim/v2/{id}/Users"),
+                "bearer-a",
+                &json!({ "userName": name }),
+            )?,
+        )
+        .await?;
+        ids.push(user["id"].as_str().ok_or("id")?.to_string());
+    }
+    let members: Vec<Value> = ids.iter().map(|i| json!({ "value": i })).collect();
+    let (status, _, group) = send(
+        &identity,
+        scim_send(
+            Method::POST,
+            &format!("/scim/v2/{id}/Groups"),
+            "bearer-a",
+            &json!({ "displayName": "Engineering", "members": members }),
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let group_uri = format!(
+        "/scim/v2/{id}/Groups/{}",
+        group["id"].as_str().ok_or("group id")?
+    );
+    let patch = |operations: Value| json!({ "Operations": operations });
+
+    let mut expected = ids.clone();
+    expected.sort();
+    for (operations, removed) in [
+        // Okta: the member named in the path, in any case.
+        (
+            json!([{ "op": "remove", "path": format!("members[value eq \"{}\"]", ids[0].to_uppercase()) }]),
+            vec![ids[0].clone()],
+        ),
+        // Two at once, joined by `or`.
+        (
+            json!([{ "op": "Remove", "path": format!("Members [ value eq \"{}\" OR value  eq \"{}\" ]", ids[1], ids[2]) }]),
+            vec![ids[1].clone(), ids[2].clone()],
+        ),
+        // Entra ID: the members as values, one as a lone object, trimmed.
+        (
+            json!([{ "op": "remove", "path": "members", "value": { "value": format!(" {} ", ids[3].to_uppercase()) } }]),
+            vec![ids[3].clone()],
+        ),
+        // Not a member filter: nothing is removed.
+        (
+            json!([
+                { "op": "remove", "path": format!("members[display eq \"{}\"]", ids[4]) },
+                { "op": "remove", "path": format!("members[value eq \"{}\" and value eq \"x\"]", ids[4]) },
+                { "op": "remove", "path": "members", "value": [{ "value": "   " }, "not-a-member-object"] },
+                { "op": "add", "path": format!("members[value eq \"{}\"]", ids[4]) },
+            ]),
+            vec![],
+        ),
+    ] {
+        let (status, _, group) = send(
+            &identity,
+            scim_send(
+                Method::PATCH,
+                &group_uri,
+                "bearer-a",
+                &patch(operations.clone()),
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{operations}");
+        expected.retain(|m| !removed.contains(m));
+        assert_eq!(member_ids(&group), expected, "{operations}");
+    }
+    Ok(())
+}
