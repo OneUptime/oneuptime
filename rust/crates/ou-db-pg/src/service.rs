@@ -6343,4 +6343,594 @@ mod tests {
             Self::default()
         }
     }
+
+    fn row_of(value: Value) -> PgRow {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    /// The in-memory executor stands in for Postgres in the service's tests: each condition
+    /// it reads, it reads as the SQL the compiler writes for it would.
+    #[test]
+    fn the_in_memory_executor_reads_each_condition_as_its_sql_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let team = find_pg_table("Team").ok_or("Team")?;
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let (id, label) = (Uuid::new_v4(), Uuid::parse_str(L1)?);
+        let mut state = InMemoryState::default();
+        state.m2m.insert("MonitorLabel".into(), vec![(id, label)]);
+        let other_team = Uuid::new_v4().to_string();
+        let member = row_of(json!({"teamId": other_team, "userId": U1}));
+        state.tables.insert("TeamMember".into(), vec![member]);
+        let row = row_of(json!({"_id": id.to_string(), "projectId": P1, "name": "Mon"}));
+        let no_id = row_of(json!({"projectId": P1, "name": "Mon"}));
+        let props = InteractionProps::root();
+        let blocked = |join_table: &str| ScopePredicate::NotHasAnyLabel {
+            join_table: join_table.into(),
+            source_fk: "monitorId".into(),
+            target_fk: "labelId".into(),
+            label_ids: vec![label],
+        };
+
+        // Scope: a branch no one may read, a label block on a row that carries the label,
+        // and every predicate of an And.
+        assert!(!eval_scope_pred(&state, &row, &ScopePredicate::False));
+        assert!(!eval_scope_pred(&state, &row, &blocked("MonitorLabel")));
+        let none_blocked = ScopePredicate::And(vec![blocked("OtherLabel")]);
+        assert!(eval_scope_pred(&state, &row, &none_blocked));
+
+        // Owners: a caller with no user of its own, and a team id that is not one.
+        let mut no_user = InteractionProps::root();
+        no_user.user_team_ids = vec!["not-a-uuid".into()];
+        let owned = json!({"_type": "OwnedBy", "match": "AnyOf", "userIds": [U1], "me": true, "myTeams": true});
+        assert!(!eval_field_cond(
+            &state, monitor, &row, "owners", &owned, &no_user
+        ));
+
+        // Linked records: a link table with no link of the row's, a row without an id, a
+        // label link of a row without an id, a project that is not the row's, and a
+        // relation the table does not have.
+        let members = json!({"_type": "LinkedTo", "relations": {"members": [U1]}});
+        assert!(!eval_field_cond(
+            &state, team, &row, "linkedTo", &members, &props
+        ));
+        assert!(!eval_field_cond(
+            &state, team, &no_id, "linkedTo", &members, &props
+        ));
+        let labels = json!({"_type": "LinkedTo", "relations": {"labels": [L1]}});
+        assert!(!eval_field_cond(
+            &state, monitor, &no_id, "linkedTo", &labels, &props
+        ));
+        let project = json!({"_type": "LinkedTo", "relations": {"project": [P2]}});
+        assert!(!eval_field_cond(
+            &state, monitor, &row, "linkedTo", &project, &props
+        ));
+        let unknown =
+            json!({"_type": "LinkedTo", "match": "NoneOf", "relations": {"nothing": [L1]}});
+        assert!(eval_field_cond(
+            &state, monitor, &row, "linkedTo", &unknown, &props
+        ));
+
+        // A relation's key: labels of a row without an id, the project by its id, and the
+        // project by a number, which is no id and no nested query.
+        assert!(!eval_field_cond(
+            &state,
+            monitor,
+            &no_id,
+            "labels",
+            &json!(L1),
+            &props
+        ));
+        assert!(eval_field_cond(
+            &state,
+            monitor,
+            &row,
+            "project",
+            &json!(P1),
+            &props
+        ));
+        assert!(!eval_field_cond(
+            &state,
+            monitor,
+            &row,
+            "project",
+            &json!(5),
+            &props
+        ));
+
+        // A retired column a branch asks for a value of: the branch reads no row.
+        let retired = ScopedQueryBranch {
+            query: row_of(json!({"deletedByUserId": U1})),
+            scope_predicates: Vec::new(),
+        };
+        assert!(!eval_branch(&state, incident, &row, &retired, &props));
+
+        // Scalar operators: NotContains holds for null, an operator a column does not take
+        // and an unknown one compare the value as it is.
+        assert!(eval_scalar_cond(
+            None,
+            &json!({"_type": "NotContains", "value": "x"})
+        ));
+        let multi = json!({"_type": "MultiSearch", "value": "Mon"});
+        assert!(!eval_scalar_cond(Some(&json!("Mon")), &multi));
+        let bogus = json!({"_type": "NoSuchOperator", "value": "Mon"});
+        assert!(!eval_scalar_cond(Some(&json!("Mon")), &bogus));
+        assert!(scalar_eq(None, &Value::Null));
+        assert!(!scalar_eq(None, &json!("x")));
+
+        // LIKE escapes: `\%` is a percent sign, not any run of characters.
+        assert!(like_matches_ci("50%", "50\\%"));
+        assert!(!like_matches_ci("50x", "50\\%"));
+
+        // Sort: nulls last, false before true, text by text, equal rows equal.
+        let asc = [SortItem {
+            column: "v".into(),
+            direction: SortDirection::Asc,
+        }];
+        let cmp = |a: Value, b: Value| {
+            compare_rows(&row_of(json!({"v": a})), &row_of(json!({"v": b})), &asc)
+        };
+        assert_eq!(cmp(Value::Null, Value::Null), Equal);
+        assert_eq!(cmp(Value::Null, json!(1)), Greater);
+        assert_eq!(cmp(json!(1), Value::Null), Less);
+        assert_eq!(cmp(json!(false), json!(true)), Less);
+        assert_eq!(cmp(json!("b"), json!("a")), Greater);
+        assert_eq!(cmp(json!("a"), json!("a")), Equal);
+
+        // A link seeded twice is one link.
+        let exec = InMemoryPgExecutor::new();
+        exec.seed_m2m("MonitorLabel", id, label);
+        exec.seed_m2m("MonitorLabel", id, label);
+        assert_eq!(
+            exec.state.lock().m2m.get("MonitorLabel"),
+            Some(&vec![(id, label)])
+        );
+        Ok(())
+    }
+
+    /// Lists to change, the renumbering of a move, and the replica router, case by case.
+    #[test]
+    fn list_changes_moves_and_the_replica_router_decide_each_case(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let service_tbl = find_pg_table("Service").ok_or("Service")?;
+        let parse = |body: Value| parse_list_changes(service_tbl, &row_of(body), None);
+        // No list, or a null one, changes nothing; an entry sent twice is one entry.
+        assert_eq!(parse(json!({}))?, None);
+        assert_eq!(parse(json!({"addToList": null}))?, None);
+        let changes = parse(json!({"removeFromList": {"labels": [L1, L1]}}))?.ok_or("changes")?;
+        let label = Uuid::parse_str(L1)?;
+        let expected = ListChange {
+            add: Vec::new(),
+            remove: vec![label],
+        };
+        assert_eq!(changes.get("labels"), Some(&expected));
+
+        // A move renumbers 1..n by order, then by creation, then by id, rows without an
+        // order last; a row already at its number is not changed.
+        let rows = vec![
+            ("e".to_string(), None, Some("t0".to_string())),
+            ("a".to_string(), Some(1), Some("t1".to_string())),
+            ("d".to_string(), Some(1), Some("t0".to_string())),
+            ("c".to_string(), Some(1), Some("t0".to_string())),
+            ("b".to_string(), Some(2), None),
+        ];
+        // The same rows, the one without an order last.
+        let mut later = rows.clone();
+        later.rotate_left(1);
+        let order = |pairs: &[(&str, i64)]| {
+            pairs
+                .iter()
+                .map(|(id, order)| MovedRow {
+                    id: (*id).to_string(),
+                    order: *order,
+                })
+                .collect::<Vec<_>>()
+        };
+        // c d a b e -> d c a b e: d keeps 1, the others move one on.
+        let ascending = compute_move_in_list(&rows, "d", "c", false, true)?;
+        assert_eq!(ascending, order(&[("c", 2), ("a", 3), ("b", 4), ("e", 5)]));
+        // Descending, b c d a e -> e b c d a, numbered 5..1: a keeps 1.
+        let descending = compute_move_in_list(&later, "e", "b", true, true)?;
+        assert_eq!(descending, order(&[("e", 5), ("b", 4), ("c", 3), ("d", 2)]));
+        let kept = vec![
+            ("x".to_string(), Some(1), None),
+            ("y".to_string(), Some(2), None),
+            ("z".to_string(), Some(3), None),
+        ];
+        let swapped = compute_move_in_list(&kept, "x", "y", false, false)?;
+        assert_eq!(swapped, order(&[("y", 1), ("x", 2)]));
+
+        // Reads after a write: the writer, or anyone of the project on the table written,
+        // read the primary; the project's other tables read the replica.
+        let router = ReadReplicaRouter::new(true);
+        let writer = InteractionProps::for_user(U1, Some(P1));
+        router.mark_write(&writer, "IncidentFeed");
+        let colleague =
+            InteractionProps::for_user("44444444-4444-4444-8444-444444444444", Some(P1));
+        assert_eq!(
+            router.decide(&colleague, "IncidentFeed", Some(0)),
+            ReadReplicaDecision::PrimaryRecentWrite
+        );
+        assert_eq!(
+            router.decide(&colleague, "Monitor", Some(0)),
+            ReadReplicaDecision::Replica
+        );
+        Ok(())
+    }
+
+    /// A hook that puts a list into the update it is given, as a hook may.
+    struct ListSendingHooks;
+
+    #[async_trait]
+    impl PgHooks for ListSendingHooks {
+        async fn on_before_update(
+            &self,
+            _t: &'static PgTableDescriptor,
+            mut data: PgRow,
+            _p: &InteractionProps,
+        ) -> Result<PgRow, DbError> {
+            data.insert("labels".to_string(), json!([L2]));
+            Ok(data)
+        }
+    }
+
+    /// Each way through the service's writes and reads: with hooks and without, with hooks
+    /// ignored, refused, and on the tables whose columns are kept, hashed or encrypted.
+    #[tokio::test]
+    async fn the_service_takes_each_way_through_a_write_and_a_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let mut service = PgService::new(exec.clone(), PgServiceConfig::default());
+        service.register_hooks("Monitor", Arc::new(NoopPgHooks));
+        service.register_hooks("Service", Arc::new(ListSendingHooks));
+        assert!(std::ptr::eq(service.rbac(), &service.config.rbac));
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let label_tbl = find_pg_table("Label").ok_or("Label")?;
+        let service_tbl = find_pg_table("Service").ok_or("Service")?;
+        let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let mut quiet = owner.clone();
+        quiet.ignore_hooks = true;
+        let root = InteractionProps::root();
+        let id_of = |record: &PgRow| -> Result<Uuid, Box<dyn std::error::Error>> {
+            Ok(Uuid::parse_str(
+                record.get("_id").and_then(Value::as_str).ok_or("no _id")?,
+            )?)
+        };
+        let project = json!({"_id": P1, "name": "Acme"});
+        exec.seed_row("Project", row_of(project));
+
+        // Creates: a null _id is no _id; root may choose the _id; hooks ignored; a slug
+        // from a blank title, and from none, is not written.
+        let first = service
+            .create(
+                monitor,
+                row_of(json!({"_id": null, "name": "First", "description": ""})),
+                &owner,
+                vec![],
+            )
+            .await?;
+        let first_id = id_of(&first.record)?;
+        let chosen = Uuid::new_v4();
+        let blue = row_of(json!({"_id": chosen.to_string(), "projectId": P1, "name": "Blue"}));
+        let rooted = service.create(label_tbl, blue, &root, vec![]).await?;
+        assert_eq!(id_of(&rooted.record)?, chosen);
+        let second = service
+            .create(monitor, row_of(json!({"name": "Second"})), &quiet, vec![])
+            .await?;
+        let second_id = id_of(&second.record)?;
+        let blank = service
+            .create(incident, row_of(json!({"title": "   "})), &owner, vec![])
+            .await?;
+        assert_eq!(blank.record.get("slug"), None);
+        let untitled = service
+            .create(
+                incident,
+                row_of(json!({"description": "No title"})),
+                &owner,
+                vec![],
+            )
+            .await?;
+        assert_eq!(untitled.record.get("slug"), None);
+        // A client's _id is refused on a table with no hooks.
+        let own_id = service
+            .create(
+                label_tbl,
+                row_of(json!({"_id": U1, "name": "Red"})),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert_eq!(own_id.err().map(|e| e.http_status()), Some(400));
+
+        // A list relation sent as no list, with an entry that is no id, or an id twice.
+        let not_list = service
+            .create(
+                monitor,
+                row_of(json!({"name": "M", "labels": "x"})),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert_eq!(not_list.err().map(|e| e.http_status()), Some(400));
+        let no_id = service
+            .create(
+                monitor,
+                row_of(json!({"name": "M", "labels": ["nope"]})),
+                &owner,
+                vec![],
+            )
+            .await;
+        assert_eq!(no_id.err().map(|e| e.http_status()), Some(400));
+        let twice = service
+            .create(
+                monitor,
+                row_of(json!({"name": "Twice", "labels": [chosen, chosen]})),
+                &owner,
+                vec![],
+            )
+            .await?;
+        let twice_id = id_of(&twice.record)?;
+        assert_eq!(
+            exec.state.lock().m2m.get("MonitorLabel").map(Vec::len),
+            Some(1)
+        );
+
+        // Reads: with the default hook, with hooks ignored, and the related records: the
+        // project's id kept beside it when selected, no template (no id), and a link to a
+        // label that is not there left out.
+        let all = service
+            .find_by(monitor, Map::new(), None, None, 0, 10, &owner, false)
+            .await?;
+        assert_eq!(all.rows.len(), 3);
+        let quietly = service
+            .find_by(monitor, Map::new(), None, None, 0, 10, &quiet, false)
+            .await?;
+        assert_eq!(quietly.rows.len(), 3);
+        exec.seed_m2m("MonitorLabel", twice_id, Uuid::new_v4());
+        let select = row_of(
+            json!({"projectId": true, "project": {"name": true}, "monitorTemplate": true, "labels": {"name": true}}),
+        );
+        let read = service
+            .find_one_by_id(monitor, twice_id, Some(&select), &owner)
+            .await?
+            .ok_or("twice")?;
+        assert_eq!(
+            Value::Object(read),
+            json!({
+                "_id": twice_id.to_string(),
+                "projectId": P1,
+                "project": {"_id": P1, "name": "Acme"},
+                "monitorTemplate": null,
+                "labels": [{"_id": chosen.to_string(), "name": "Blue"}],
+            })
+        );
+
+        // Counts under a cap they do not reach, and a group of more than one row.
+        let under = service
+            .count_by(monitor, Map::new(), Some(100), &owner, false)
+            .await?;
+        assert_eq!((under.count, under.is_capped), (3, false));
+        let grouped = service
+            .count_by_group(
+                monitor,
+                Map::new(),
+                &["projectId".to_string()],
+                &owner,
+                false,
+            )
+            .await?;
+        assert_eq!(grouped.groups.first().map(|g| g.count), Some(3));
+
+        // Failures of a read, an update and a delete: told to the table's hooks, and with
+        // no hooks, or hooks ignored, just answered.
+        let timeout = || PgDriverErrorInfo {
+            code: Some("57014".into()),
+            message: "timeout".into(),
+            ..PgDriverErrorInfo::default()
+        };
+        for (table, props) in [(monitor, &owner), (label_tbl, &owner), (monitor, &quiet)] {
+            exec.inject_next_driver_error(timeout());
+            let read = service
+                .find_by(table, Map::new(), None, None, 0, 10, props, false)
+                .await;
+            assert_eq!(read.err().map(|e| e.http_status()), Some(504));
+            exec.inject_next_driver_error(timeout());
+            let update = service
+                .update_one_by_id(table, first_id, row_of(json!({"name": "x"})), None, props)
+                .await;
+            assert_eq!(update.err().map(|e| e.http_status()), Some(504));
+            exec.inject_next_driver_error(timeout());
+            let delete = service
+                .delete_one_by_id(table, first_id, false, props)
+                .await;
+            assert_eq!(delete.err().map(|e| e.http_status()), Some(504));
+        }
+
+        // Updates and deletes that succeed with no hooks, and with hooks ignored; a list
+        // sent whole replaces the links there are.
+        assert_eq!(
+            service
+                .update_one_by_id(
+                    label_tbl,
+                    chosen,
+                    row_of(json!({"name": "Navy"})),
+                    None,
+                    &owner
+                )
+                .await?,
+            1
+        );
+        assert_eq!(
+            service
+                .update_one_by_id(
+                    monitor,
+                    twice_id,
+                    row_of(json!({"labels": [L1]})),
+                    None,
+                    &quiet
+                )
+                .await?,
+            1
+        );
+        assert_eq!(
+            exec.state
+                .lock()
+                .m2m
+                .get("MonitorLabel")
+                .map(|links| links.iter().filter(|(s, _)| *s == twice_id).count()),
+            Some(1)
+        );
+        assert_eq!(
+            service
+                .delete_one_by_id(monitor, second_id, false, &quiet)
+                .await?,
+            1
+        );
+        assert_eq!(
+            service
+                .delete_one_by_id(label_tbl, chosen, false, &owner)
+                .await?,
+            1
+        );
+
+        // A hook that sends a list the caller changes by entry.
+        let svc = service
+            .create(
+                service_tbl,
+                row_of(json!({"name": "Checkout"})),
+                &owner,
+                vec![],
+            )
+            .await?;
+        let changes = parse_list_changes(
+            service_tbl,
+            &row_of(json!({"addToList": {"labels": [L1]}})),
+            None,
+        )?;
+        let both = service
+            .update_one_by_id(
+                service_tbl,
+                id_of(&svc.record)?,
+                Map::new(),
+                changes,
+                &owner,
+            )
+            .await;
+        assert_eq!(
+            both.err().map(|e| e.to_string()),
+            Some(sent_whole_and_by_entry_message("labels"))
+        );
+
+        // Moves: a row that is not there, a row onto itself, and a list whose scope is a
+        // column left empty.
+        let place = Uuid::new_v4();
+        let nowhere = service
+            .move_in_list(
+                find_pg_table("StatusPageResource").ok_or("SPR")?,
+                Uuid::new_v4(),
+                place,
+                &owner,
+            )
+            .await;
+        assert_eq!(nowhere.err().map(|e| e.http_status()), Some(404));
+        let resources = find_pg_table("StatusPageResource").ok_or("SPR")?;
+        let page = Uuid::new_v4().to_string();
+        let (r1, r2) = (Uuid::new_v4(), Uuid::new_v4());
+        for (rid, order) in [(r1, 1), (r2, 2)] {
+            let resource = json!({"_id": rid.to_string(), "projectId": P1, "statusPageId": page, "statusPageGroupId": null, "order": order});
+            exec.seed_row("StatusPageResource", row_of(resource));
+        }
+        assert!(service
+            .move_in_list(resources, r1, r1, &owner)
+            .await?
+            .changed_rows
+            .is_empty());
+        let moved = service.move_in_list(resources, r2, r1, &owner).await?;
+        let renumbered = vec![
+            MovedRow {
+                id: r2.to_string(),
+                order: 1,
+            },
+            MovedRow {
+                id: r1.to_string(),
+                order: 2,
+            },
+        ];
+        assert_eq!(moved.changed_rows, renumbered);
+
+        // Ownership through a team of the caller's only.
+        let team_owner = json!({"_id": Uuid::new_v4().to_string(), "monitorId": first_id.to_string(), "teamId": T1});
+        exec.seed_row("MonitorOwnerTeam", row_of(team_owner));
+        let owners = service
+            .record_ownership(monitor, &[first_id], &owner)
+            .await?;
+        let info = owners.get(&first_id.to_string()).ok_or("ownership")?;
+        assert!(info.is_owner);
+        assert_eq!(
+            (info.user_ids.len(), info.team_ids.clone()),
+            (0, vec![T1.to_string()])
+        );
+
+        // Hashed columns: a master password with no salt column is hashed bare, a user's
+        // password with the salt it was sent with.
+        let page_tbl = find_pg_table("StatusPage").ok_or("StatusPage")?;
+        service
+            .create(
+                page_tbl,
+                row_of(json!({"projectId": P1, "name": "Status", "masterPassword": "hunter2"})),
+                &root,
+                vec![],
+            )
+            .await?;
+        let stored = exec.all_rows("StatusPage");
+        let secret = &service.config.encryption_secret;
+        assert_eq!(
+            stored[0].get("masterPassword"),
+            Some(&json!(legacy_hash_bare("hunter2", secret)))
+        );
+        let user_tbl = find_pg_table("User").ok_or("User")?;
+        service
+            .create(
+                user_tbl,
+                row_of(json!({"email": "a@example.com", "password": "pw", "passwordSalt": "salt"})),
+                &root,
+                vec![],
+            )
+            .await?;
+        let users = exec.all_rows("User");
+        assert_eq!(
+            users[0].get("password"),
+            Some(&json!(hash_password("pw", "salt", secret)?))
+        );
+
+        // An encrypted value that does not decrypt is returned as it is stored.
+        let repo_tbl = find_pg_table("CodeRepository").ok_or("CodeRepository")?;
+        let garbled = format!("{ENCRYPTED_VALUE_PREFIX}not-ciphertext");
+        let repo = Uuid::new_v4();
+        exec.seed_row("CodeRepository", row_of(json!({"_id": repo.to_string(), "projectId": P1, "name": "r", "secretToken": garbled})));
+        let found = service
+            .find_one_by_id(repo_tbl, repo, None, &owner)
+            .await?
+            .ok_or("repo")?;
+        assert_eq!(found.get("secretToken"), Some(&json!(garbled)));
+
+        // Withholding on a table with no labels to hold columns to, and no owner tables.
+        let mut plan = ColumnWithholdingPlan::default();
+        plan.columns_kept_to_labels
+            .insert("name".into(), vec![label_id(L1)?]);
+        plan.columns_kept_to_owners
+            .insert("name".into(), (None, Vec::new()));
+        let mut rows = vec![row_of(json!({"_id": chosen.to_string(), "name": "Navy"}))];
+        service
+            .apply_withholding(label_tbl, &mut rows, &[chosen], &plan)
+            .await?;
+        assert_eq!(rows[0].get("name"), None);
+        Ok(())
+    }
+
+    fn label_id(id: &str) -> Result<Uuid, uuid::Error> {
+        Uuid::parse_str(id)
+    }
 }
