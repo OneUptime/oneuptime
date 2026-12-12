@@ -2807,3 +2807,147 @@ async fn cross_origin_callers_get_nodes_cors_headers() -> TestResult {
     assert!(headers.get(header::ACCESS_CONTROL_ALLOW_HEADERS).is_some());
     Ok(())
 }
+
+#[tokio::test]
+async fn an_authorization_request_is_read_in_nodes_order_and_words() -> TestResult {
+    let h = harness();
+    let client = register_public(&h.app).await?;
+    let start = |edit: &dyn Fn(&mut AuthorizeParams)| {
+        let mut params = authorize_params(&client, REDIRECT_URI, None);
+        edit(&mut params);
+        let oauth = Arc::clone(&h.state.oauth);
+        async move { oauth.start_authorization(params, Utc::now()).await }
+    };
+    let refusal = |result: Result<PendingAuthRequest, OAuthError>| {
+        result
+            .err()
+            .map(|e| (e.code.to_string(), e.description))
+            .unwrap_or_default()
+    };
+    let says = |code: &str, description: &str| (code.to_string(), description.to_string());
+
+    // Who the client is and where its answer goes come first (resolveClientAndRedirectUri):
+    // a request wrong in every way is refused for its client.
+    assert_eq!(
+        refusal(start(&|p| p.client_id = String::new()).await),
+        says("invalid_request", "client_id is required.")
+    );
+    assert_eq!(
+        refusal(
+            start(&|p| {
+                p.client_id = "no-such-client".to_string();
+                p.response_type = "token".to_string();
+            })
+            .await
+        )
+        .0,
+        "invalid_client"
+    );
+    assert_eq!(
+        refusal(start(&|p| p.redirect_uri = String::new()).await),
+        says("invalid_request", "redirect_uri is required.")
+    );
+
+    // Then the rest, in AuthorizationRequest.parse's order and words.
+    let long_state = "\u{1F600}".repeat(513); // 1026 UTF-16 units
+    assert_eq!(
+        refusal(
+            start(&|p| {
+                p.state = Some(long_state.clone());
+                p.response_type = String::new();
+            })
+            .await
+        ),
+        says(
+            "invalid_request",
+            "state must be a single value of at most 1024 characters."
+        )
+    );
+    assert!(start(&|p| p.state = Some("\u{e9}".repeat(1024)))
+        .await
+        .is_ok());
+    assert_eq!(
+        refusal(start(&|p| p.response_type = String::new()).await),
+        says("invalid_request", "response_type must be \"code\".")
+    );
+    assert_eq!(
+        refusal(start(&|p| p.response_type = "token".to_string()).await),
+        says(
+            "unsupported_response_type",
+            "response_type must be \"code\"."
+        )
+    );
+    assert_eq!(
+        refusal(
+            start(&|p| {
+                p.code_challenge = String::new();
+                p.code_challenge_method = "plain".to_string();
+            })
+            .await
+        ),
+        says(
+            "invalid_request",
+            "code_challenge is required: this server requires PKCE."
+        )
+    );
+    for method in ["", "plain", "s256"] {
+        assert_eq!(
+            refusal(start(&|p| p.code_challenge_method = method.to_string()).await),
+            says("invalid_request", "code_challenge_method must be \"S256\".")
+        );
+    }
+    assert_eq!(
+        refusal(start(&|p| p.code_challenge = "short".to_string()).await),
+        says(
+            "invalid_request",
+            "code_challenge is not a valid S256 challenge (43 base64url characters)."
+        )
+    );
+
+    // Scopes this server does not issue are ignored; read is always granted with write, and
+    // given when no access scope is named (readScopes).
+    for (asked, granted) in [
+        (None, vec![McpOAuthScope::Read]),
+        (Some(""), vec![McpOAuthScope::Read]),
+        (
+            Some("openid mcp:write profile"),
+            vec![McpOAuthScope::Read, McpOAuthScope::Write],
+        ),
+        (
+            Some("offline_access"),
+            vec![McpOAuthScope::Read, McpOAuthScope::OfflineAccess],
+        ),
+        (Some("email"), vec![McpOAuthScope::Read]),
+    ] {
+        let pending = start(&|p| p.scope = asked.map(str::to_string)).await?;
+        assert_eq!(pending.scopes, granted, "{asked:?}");
+    }
+    for malformed in [
+        "mcp:read  mcp:write",
+        " mcp:read",
+        "mcp:read\tmcp:write",
+        "caf\u{e9}",
+    ] {
+        assert_eq!(
+            refusal(start(&|p| p.scope = Some(malformed.to_string())).await),
+            says(
+                "invalid_scope",
+                "scope must be a space-delimited list of scope names."
+            ),
+            "{malformed:?}"
+        );
+    }
+
+    // Over HTTP, a parameter left out is named rather than failing to deserialize.
+    let (status, _, body) = send(
+        &h.app,
+        Method::GET,
+        &format!("/mcp/oauth/authorize?client_id={client}"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error_description"], "redirect_uri is required.");
+    Ok(())
+}

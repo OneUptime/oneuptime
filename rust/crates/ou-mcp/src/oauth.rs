@@ -1460,6 +1460,9 @@ impl RateLimitRefusal {
     }
 }
 
+/// The longest `state` an authorization request may carry, in UTF-16 units (`MAX_STATE_LENGTH`).
+pub const MAX_STATE_LENGTH: usize = 1024;
+
 /// What an MCP request with a refused access token is told (`RequestGate.INVALID_TOKEN_DESCRIPTION`).
 pub const INVALID_TOKEN_DESCRIPTION: &str =
     "The access token is invalid, expired or has been revoked.";
@@ -1702,8 +1705,10 @@ pub struct RegisterClientResponse {
     pub client_secret_expires_at: Option<i64>,
 }
 
-/// Parameters for `GET|POST /mcp/oauth/authorize`.
-#[derive(Debug, Clone, Deserialize)]
+/// Parameters for `GET|POST /mcp/oauth/authorize`. A parameter that is absent reads as empty,
+/// and an empty one counts as not sent (`AuthorizationRequest.single`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct AuthorizeParams {
     /// Must be `"code"`.
     pub response_type: String,
@@ -1993,36 +1998,19 @@ impl McpOAuthServer {
         now: DateTime<Utc>,
     ) -> Result<PendingAuthRequest, OAuthError> {
         self.ensure_enabled()?;
-        if params.response_type != "code" {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "unsupported_response_type",
-                "response_type must be 'code'",
-            ));
-        }
-        if params.code_challenge_method != Pkce::METHOD_S256 {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "PKCE code_challenge_method must be 'S256' ('plain' is not allowed)",
-            ));
-        }
-        if !Pkce::is_valid_code_challenge(&params.code_challenge) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "Invalid PKCE S256 code_challenge",
-            ));
-        }
-
-        let canonical_resource = self.config.resource();
-        if let Some(resource) = params.resource.as_deref() {
-            if !self.config.is_this_resource(resource) {
-                return Err(invalid_target(&canonical_resource));
+        let required = |value: &str, description: &str| {
+            if value.is_empty() {
+                Err(invalid_request(description))
+            } else {
+                Ok(())
             }
-        }
+        };
 
+        // Stage one (resolveClientAndRedirectUri): who the client is and where its answer goes.
+        // Node shows these on a page of its own, which is not ported; they are answered as JSON.
+        required(&params.client_id, "client_id is required.")?;
         let client = self.resolve_client(&params.client_id).await?;
+        required(&params.redirect_uri, "redirect_uri is required.")?;
         if !client
             .redirect_uris
             .iter()
@@ -2035,18 +2023,50 @@ impl McpOAuthServer {
             ));
         }
 
-        let scope_str = params.scope.as_deref().unwrap_or("mcp:read");
-        let (mut scopes, unknown) = McpOAuthScope::parse_list(scope_str);
-        if !unknown.is_empty() {
+        // Stage two (AuthorizationRequest.parse), in Node's order and words. Node sends these to
+        // the now-verified redirect URI; the Rust front channel answers them as JSON.
+        if params
+            .state
+            .as_deref()
+            .is_some_and(|state| js_length(state) > MAX_STATE_LENGTH)
+        {
+            return Err(invalid_request(format!(
+                "state must be a single value of at most {MAX_STATE_LENGTH} characters."
+            )));
+        }
+        if params.response_type != "code" {
+            let code = if params.response_type.is_empty() {
+                "invalid_request"
+            } else {
+                "unsupported_response_type"
+            };
             return Err(OAuthError::new(
                 StatusCode::BAD_REQUEST,
-                "invalid_scope",
-                format!("Unsupported scope(s): {}", unknown.join(", ")),
+                code,
+                "response_type must be \"code\".",
             ));
         }
-        if scopes.is_empty() {
-            scopes.push(McpOAuthScope::Read);
+        required(
+            &params.code_challenge,
+            "code_challenge is required: this server requires PKCE.",
+        )?;
+        // RFC 7636 defaults a missing method to "plain", which is not offered: refused, not
+        // defaulted.
+        if params.code_challenge_method != Pkce::METHOD_S256 {
+            return Err(invalid_request("code_challenge_method must be \"S256\"."));
         }
+        if !Pkce::is_valid_code_challenge(&params.code_challenge) {
+            return Err(invalid_request(
+                "code_challenge is not a valid S256 challenge (43 base64url characters).",
+            ));
+        }
+        let canonical_resource = self.config.resource();
+        if let Some(resource) = params.resource.as_deref() {
+            if !self.config.is_this_resource(resource) {
+                return Err(invalid_target(&canonical_resource));
+            }
+        }
+        let scopes = read_requested_scopes(params.scope.as_deref())?;
 
         let req = PendingAuthRequest {
             request_id: Uuid::new_v4().to_string(),
@@ -2788,6 +2808,30 @@ fn invalid_target(resource: &str) -> OAuthError {
         "invalid_target",
         format!("The resource must be {resource}."),
     )
+}
+
+/// The access an authorization request asks for (`AuthorizationRequest.readScopes`).
+///
+/// Scopes this server does not issue are ignored, as RFC 6749 section 3.3 allows - clients
+/// habitually append `openid`, `profile` or `email`. A request naming no access scope gets the
+/// least there is, read-only, and write is spelled out as read and write.
+fn read_requested_scopes(scope: Option<&str>) -> Result<Vec<McpOAuthScope>, OAuthError> {
+    let scope = scope.unwrap_or_default();
+    if scope.is_empty() {
+        return Ok(vec![McpOAuthScope::Read]);
+    }
+    if !McpOAuthScope::is_well_formed(scope) {
+        return Err(OAuthError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "scope must be a space-delimited list of scope names.",
+        ));
+    }
+    let (mut scopes, _ignored) = McpOAuthScope::parse_list(scope);
+    if !scopes.contains(&McpOAuthScope::Read) {
+        scopes.insert(0, McpOAuthScope::Read);
+    }
+    Ok(scopes)
 }
 
 fn invalid_grant(description: &str) -> OAuthError {
