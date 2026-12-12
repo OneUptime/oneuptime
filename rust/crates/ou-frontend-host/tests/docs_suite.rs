@@ -1489,6 +1489,18 @@ async fn the_docs_files_are_kept_as_docs_static_assets_ts_says() -> TestResult {
     assert_eq!(cache(&get(&app, &twice).await?), none);
     let doubled = get(&app, "/docs/static//css/docs.css").await?;
     assert_eq!(doubled.status, StatusCode::OK);
+    // A browser that takes gzip gets the build's compressed copy, kept the same way.
+    std::fs::write(dir.path().join("css/docs.css.gz"), b"gz")?;
+    let compressed = get_with(
+        &app,
+        "/docs/static/css/docs.css",
+        header::ACCEPT_ENCODING,
+        "gzip",
+    )
+    .await?;
+    assert_eq!(compressed.header("content-encoding"), Some("gzip"));
+    assert_eq!(compressed.body, "gz");
+    assert_eq!(cache(&compressed), none);
 
     let png = get(&app, "/docs/static/images/shot.png").await?;
     assert_eq!(png.status, StatusCode::OK);
