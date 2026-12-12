@@ -62,8 +62,9 @@ pub const WORKFLOW_TURNED_OFF_MESSAGE: &str = "This workflow is turned off, so i
 pub const TIMEOUT_SWEEPER_BATCH_SIZE: usize = 500;
 /// Grace period for `Scheduled` runs before timing out (`5 minutes`).
 pub const SCHEDULED_TIMEOUT_SECS: i64 = 5 * 60;
-/// Grace period past `resumeAt` for `Waiting` runs before timing out (`5 minutes`).
-pub const WAITING_TIMEOUT_SECS: i64 = 5 * 60;
+/// Grace period past `resumeAt` for `Waiting` runs before timing out (`10 minutes`, as Node's
+/// `Workflow:TimeoutJobs`).
+pub const WAITING_TIMEOUT_SECS: i64 = 10 * 60;
 /// Minimum stale threshold for `Running` zombie runs (`10 minutes`).
 pub const MIN_RUNNING_STALE_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 
@@ -223,8 +224,11 @@ pub trait WorkflowStore: Send + Sync + Debug {
         limit: usize,
     ) -> Result<Vec<String>, WorkflowError>;
 
-    /// Atomically transitions a log from `expected_status` to `Timeout` (appending `log_line`
-    /// and optionally clearing `resume_data` + `resume_at`) without loading `logs` upfront.
+    /// Atomically ends a stuck run as Node's `markTimedOutWithoutSelectingLogs` does: from
+    /// `expected_status` to `Error`, with `log_line` appended, without loading `logs` upfront.
+    /// The sweeper sets `clear_resume_state` for runs that had started (`Waiting`, `Running`):
+    /// they also lose `resume_data` + `resume_at` and get `completed_at`; a `Scheduled` run
+    /// gets neither, as in Node.
     async fn mark_timed_out_atomic(
         &self,
         log_id: &str,
@@ -428,10 +432,10 @@ impl WorkflowStore for InMemoryWorkflowStore {
         if log.workflow_status != expected_status {
             return Ok(false);
         }
-        log.workflow_status = WorkflowStatus::Timeout;
+        log.workflow_status = WorkflowStatus::Error;
         log.updated_at = now;
-        log.completed_at = Some(now);
         if clear_resume_state {
+            log.completed_at = Some(now);
             log.resume_data = None;
             log.resume_at = None;
         }
@@ -1304,7 +1308,7 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
 pub struct TimeoutSweepReport {
     /// Count of `Scheduled` runs timed out (`createdAt < now - 5m`).
     pub scheduled_timed_out: usize,
-    /// Count of `Waiting` runs timed out (`resumeAt < now - 5m`).
+    /// Count of `Waiting` runs timed out (`resumeAt < now - 10m`).
     pub waiting_timed_out: usize,
     /// Count of `Running` zombie runs timed out (`updatedAt < now - max(2*timeout, 10m)`).
     pub running_timed_out: usize,
@@ -1320,7 +1324,7 @@ pub struct TimeoutJobsSweeper {
     pub batch_size: usize,
     /// Grace seconds for `Scheduled` runs (default 5m).
     pub scheduled_grace_secs: i64,
-    /// Grace seconds past `resumeAt` for `Waiting` runs (default 5m).
+    /// Grace seconds past `resumeAt` for `Waiting` runs (default 10m).
     pub waiting_grace_secs: i64,
 }
 
@@ -1357,7 +1361,7 @@ impl TimeoutJobsSweeper {
             )
             .await?;
 
-        // 2. Waiting > 5m past resumeAt (clears resume state)
+        // 2. Waiting > 10m past resumeAt (clears resume state)
         let waiting_cutoff = now - chrono::Duration::seconds(self.waiting_grace_secs);
         report.waiting_timed_out = self
             .sweep_status(

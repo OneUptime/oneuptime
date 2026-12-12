@@ -15,7 +15,9 @@ use ou_workflow::{
     WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStore,
     WorkflowVariable,
 };
-use ou_workflow::{PgWorkflowQueue, QueuedWorkflowJob, WorkflowQueue, WORKFLOW_QUEUE_NAME};
+use ou_workflow::{
+    PgWorkflowQueue, QueuedWorkflowJob, TimeoutJobsSweeper, WorkflowQueue, WORKFLOW_QUEUE_NAME,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -583,5 +585,110 @@ async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> Test
         .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
         .await?;
     assert!(next.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stuck_runs_end_as_node_ends_them() -> TestResult {
+    let now = Utc::now();
+    let minutes_ago = |minutes: i64| now - chrono::Duration::minutes(minutes);
+    let stuck = |id: &str, status: WorkflowStatus, minutes: i64| {
+        let mut log = log_record(id, "wf", status);
+        log.logs = "Earlier line".to_string();
+        log.created_at = minutes_ago(minutes);
+        log.updated_at = minutes_ago(minutes);
+        if status == WorkflowStatus::Waiting {
+            log.resume_data = Some(json!({ "pendingStack": ["next"] }));
+            log.resume_at = Some(minutes_ago(minutes));
+        }
+        log
+    };
+    let store = InMemoryWorkflowStore::default();
+    for log in [
+        stuck("scheduled-6", WorkflowStatus::Scheduled, 6),
+        stuck("scheduled-2", WorkflowStatus::Scheduled, 2),
+        // Node gives a run 10 minutes past its resume time.
+        stuck("waiting-11", WorkflowStatus::Waiting, 11),
+        stuck("waiting-12", WorkflowStatus::Waiting, 12),
+        stuck("waiting-6", WorkflowStatus::Waiting, 6),
+        stuck("running-15", WorkflowStatus::Running, 15),
+        stuck("running-1", WorkflowStatus::Running, 1),
+        stuck("done", WorkflowStatus::Success, 60),
+    ] {
+        store.save_log(log).await?;
+    }
+    let sweeper = TimeoutJobsSweeper {
+        batch_size: 1,
+        ..TimeoutJobsSweeper::default()
+    };
+    let report = sweeper.run_once(&store, now).await?;
+    assert_eq!(
+        (
+            report.scheduled_timed_out,
+            report.waiting_timed_out,
+            report.running_timed_out
+        ),
+        (1, 2, 1)
+    );
+    let mut ended = Vec::new();
+    for id in ["scheduled-6", "waiting-11", "running-15"] {
+        let log = store.get_log(id).await?.ok_or("log missing")?;
+        let last_line = log.logs.lines().last().map(str::to_string);
+        ended.push((
+            log.workflow_status,
+            last_line,
+            log.completed_at,
+            log.resume_at.is_some(),
+        ));
+    }
+    let line = |text: &str| Some(text.to_string());
+    assert_eq!(
+        ended,
+        [
+            // A run that never started gets no completion time.
+            (
+                WorkflowStatus::Error,
+                line("Workflow was not picked up by the runner and has timed out."),
+                None,
+                false
+            ),
+            (
+                WorkflowStatus::Error,
+                line("Workflow was waiting to resume but the resume job was not picked up in time. Marking as failed."),
+                Some(now),
+                false
+            ),
+            (
+                WorkflowStatus::Error,
+                line("Workflow execution timed out because the worker stopped before completing it."),
+                Some(now),
+                false
+            ),
+        ]
+    );
+    let mut untouched = Vec::new();
+    for id in ["scheduled-2", "waiting-6", "running-1", "done"] {
+        untouched.push(store.get_log(id).await?.map(|log| log.workflow_status));
+    }
+    assert_eq!(
+        untouched,
+        [
+            Some(WorkflowStatus::Scheduled),
+            Some(WorkflowStatus::Waiting),
+            Some(WorkflowStatus::Running),
+            Some(WorkflowStatus::Success),
+        ]
+    );
+
+    // A run that moved on, or is gone, is left alone.
+    let missed = [
+        store
+            .mark_timed_out_atomic("done", WorkflowStatus::Running, "x", true, now)
+            .await?,
+        store
+            .mark_timed_out_atomic("gone", WorkflowStatus::Running, "x", true, now)
+            .await?,
+    ];
+    assert_eq!(missed, [false, false]);
     Ok(())
 }

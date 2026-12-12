@@ -1027,7 +1027,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         .logs
         .contains("{{global.variables.globalSecret}}"));
 
-    // TimeoutJobs sweeper: Scheduled (>5m), Waiting (>5m past resumeAt), Running keyed on updatedAt NOT startedAt!
+    // TimeoutJobs sweeper: Scheduled (>5m), Waiting (>10m past resumeAt), Running keyed on updatedAt NOT startedAt!
     let now = Utc::now();
     let mk_log = |id: &str,
                   status: WorkflowStatus,
@@ -1075,7 +1075,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
             None,
         ))
         .await?;
-    // Stuck Waiting (resumeAt 6m ago) vs Waiting due in future
+    // Stuck Waiting (resumeAt 11m ago) vs Waiting due in future
     store
         .save_log(mk_log(
             "log-wait-old",
@@ -1083,7 +1083,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
             30,
             30,
             30,
-            Some(6),
+            Some(11),
         ))
         .await?;
     store
@@ -1136,7 +1136,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
             .get_log("log-sched-old")
             .await?
             .map(|l| l.workflow_status),
-        Some(WorkflowStatus::Timeout)
+        Some(WorkflowStatus::Error)
     );
     assert_eq!(
         store
@@ -1149,7 +1149,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         .get_log("log-wait-old")
         .await?
         .ok_or("missing wait_old")?;
-    assert_eq!(wait_old.workflow_status, WorkflowStatus::Timeout);
+    assert_eq!(wait_old.workflow_status, WorkflowStatus::Error);
     assert!(wait_old.resume_data.is_none());
     assert!(wait_old.resume_at.is_none());
     // Resumed running workflow with old startedAt & fresh updatedAt stays Running!
@@ -1165,7 +1165,7 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
             .get_log("log-run-zombie")
             .await?
             .map(|l| l.workflow_status),
-        Some(WorkflowStatus::Timeout)
+        Some(WorkflowStatus::Error)
     );
 
     Ok(())
