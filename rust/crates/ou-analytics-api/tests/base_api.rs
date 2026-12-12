@@ -658,6 +658,85 @@ async fn an_aggregate_is_refused_as_node_refuses_it() -> Result<(), Box<dyn std:
 }
 
 #[tokio::test]
+async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let create = |path: &'static str, headers: Vec<(&'static str, &'static str)>, data: Value| {
+        let router = router.clone();
+        async move {
+            let (status, body) = send_json(
+                &router,
+                Method::POST,
+                path,
+                &headers,
+                Some(json!({ "data": data })),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            Ok::<Value, Box<dyn std::error::Error>>(serde_json::from_str(&body)?)
+        }
+    };
+
+    // Every model with a CRUD path has the columns create stamps.
+    for table in ch_tables().iter().filter(|t| t.crud_api_path.is_some()) {
+        assert!(table.find_column("_id").is_some(), "{}", table.table_name);
+        assert!(
+            table.find_column("createdAt").is_some(),
+            "{}",
+            table.table_name
+        );
+    }
+
+    // The id sent is kept; the creation time is the server's, not the one sent.
+    let before = chrono::Utc::now() - chrono::Duration::seconds(5);
+    let row = create(
+        "/logs",
+        hdrs.to_vec(),
+        json!({"_id": "row-kept", "createdAt": "2020-01-01 00:00:00", "body": "b"}),
+    )
+    .await?;
+    assert_eq!(row["_id"], "row-kept");
+    assert_eq!(row["projectId"], TEST_TENANT_ID);
+    let created_at = row["createdAt"].as_str().ok_or("createdAt")?;
+    let created_at = chrono::NaiveDateTime::parse_from_str(created_at, "%Y-%m-%d %H:%M:%S")?;
+    assert!(created_at >= before.naive_utc(), "{created_at}");
+    // The answer is the row as inserted.
+    let inserted = mock.last_request().ok_or("no insert")?;
+    assert!(
+        inserted.contains("INSERT+INTO+LogItemV3+FORMAT+JSONEachRow"),
+        "{inserted}"
+    );
+
+    // A retention date sent is kept; a table without the column gets none.
+    let row = create(
+        "/logs",
+        hdrs.to_vec(),
+        json!({"retentionDate": "2030-01-01 00:00:00"}),
+    )
+    .await?;
+    assert_eq!(row["retentionDate"], "2030-01-01 00:00:00");
+    let cost = create("/cloud-cost", hdrs.to_vec(), json!({"service": "EC2"})).await?;
+    assert!(cost.get("retentionDate").is_none());
+    assert_eq!(
+        cost["_id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| id.get_version_num()),
+        Some(7)
+    );
+
+    // A master admin naming no project creates the row in the project it names.
+    let master_admin = vec![
+        ("x-ou-user-id", "33333333-3333-3333-3333-333333333333"),
+        ("x-ou-is-master-admin", "true"),
+    ];
+    let row = create("/logs", master_admin, json!({"projectId": "p-named"})).await?;
+    assert_eq!(row["projectId"], "p-named");
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_aggregate_is_answered_from_the_cache_only_for_the_same_question(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|_| {

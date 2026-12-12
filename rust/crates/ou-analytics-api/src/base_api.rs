@@ -562,30 +562,24 @@ async fn handle_create_item(
         &cols,
     )?;
 
+    // Every analytics table is tenant-scoped on `projectId`.
     if let Some(ref tenant) = caller.tenant_id {
-        if table.find_column("projectId").is_some() {
-            item.insert("projectId".to_string(), Value::String(tenant.clone()));
-        }
+        item.insert("projectId".to_string(), Value::String(tenant.clone()));
     }
 
     check_create_row_scope(&caller, table, &item)?;
 
-    if table.find_column("_id").is_some() && !item.contains_key("_id") {
+    // Every model with a CRUD path has an `_id` and a `createdAt`
+    // (`AnalyticsBaseModel`): the row keeps an id it was sent with, and its
+    // creation time is the server's, whatever was sent (`sanitizeCreate`).
+    if !item.contains_key("_id") {
         item.insert("_id".to_string(), Value::String(Uuid::now_v7().to_string()));
     }
     let now = Utc::now();
-    if table.find_column("createdAt").is_some() && !item.contains_key("createdAt") {
-        item.insert(
-            "createdAt".to_string(),
-            Value::String(format_clickhouse_datetime(now)),
-        );
-    }
-    if table.find_column("updatedAt").is_some() && !item.contains_key("updatedAt") {
-        item.insert(
-            "updatedAt".to_string(),
-            Value::String(format_clickhouse_datetime(now)),
-        );
-    }
+    item.insert(
+        "createdAt".to_string(),
+        Value::String(format_clickhouse_datetime(now)),
+    );
     if table.find_column("retentionDate").is_some() && !item.contains_key("retentionDate") {
         let retention = now + ChronoDuration::days(state.default_retention_days);
         item.insert(
@@ -595,10 +589,7 @@ async fn handle_create_item(
     }
 
     let row_val = Value::Object(item);
-    let payload = format!(
-        "{}\n",
-        serde_json::to_string(&row_val).map_err(|e| AnalyticsApiError::Internal(e.to_string()))?
-    );
+    let payload = format!("{row_val}\n");
     state
         .client
         .insert_json_each_row_bytes(table.table_name, payload.as_bytes())
