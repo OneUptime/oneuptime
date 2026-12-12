@@ -476,3 +476,59 @@ async fn a_test_page_result_is_read_only_of_a_test_page_by_who_may_read_it() -> 
     assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }
+
+// ============================================================================
+// Credentials that may not write (DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite)
+// ============================================================================
+
+#[tokio::test]
+async fn a_read_only_credential_sends_no_test_page_and_saves_no_ladder() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    let ladder =
+        json!({ "steps": [{ "startAfterMinutes": 0, "methodType": "SMS", "methodId": null }] });
+    let writes: [(&str, Value); 7] = [
+        ("/on-call-test-page/preview", json!({ "userId": MEMBER })),
+        ("/on-call-test-page/page-person", json!({ "userId": ADMIN })),
+        (
+            "/on-call-test-page/page-policy",
+            json!({ "onCallDutyPolicyId": POLICY }),
+        ),
+        (
+            "/on-call-test-page/fire-drill/preview",
+            json!({ "monitorId": INCIDENT, "onCallDutyPolicyIds": [POLICY] }),
+        ),
+        (
+            "/on-call-test-page/fire-drill/start",
+            json!({ "monitorId": INCIDENT, "onCallDutyPolicyIds": [POLICY] }),
+        ),
+        ("/paging-ladder/apply-default", json!({})),
+        ("/paging-ladder/apply", ladder.clone()),
+    ];
+    for (uri, body) in writes {
+        let (status, answer) = w.post(uri, Who::ReadOnlyAdmin, body).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {answer}");
+        assert_eq!(message_of(&answer), READ_ONLY, "{uri}");
+    }
+    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+    assert!(w.dispatcher.sent().is_empty());
+    assert!(w
+        .store
+        .get_user_paging_ladder(PROJ, ADMIN)
+        .await?
+        .is_empty());
+
+    // A ladder is somebody's: a project API key saves none, and a non-member none either.
+    for who in [Who::Key, Who::ReadOnlyKey] {
+        let (status, answer) = w.post("/paging-ladder/apply", who, ladder.clone()).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(message_of(&answer), API_KEY_REFUSED);
+    }
+    let (status, answer) = w
+        .post("/paging-ladder/apply", Who::Outsider, ladder.clone())
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(message_of(&answer), NOT_AUTHORIZED);
+    Ok(())
+}

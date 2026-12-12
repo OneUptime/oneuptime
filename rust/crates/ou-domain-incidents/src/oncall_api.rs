@@ -38,9 +38,9 @@ use crate::schedule_math::{
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, authenticate_http, has_project_access,
-    holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of, DomainError,
-    FireDrillRecord, IncidentsDomainState, PagingLadderStep, StoredScheduleLayer,
+    assert_credential_can_write, authenticate_http, holds_any_permission, json_no_cache,
+    parse_uuid, schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
+    PagingLadderStep, StoredScheduleLayer,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -989,6 +989,7 @@ async fn test_page_preview(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let now = state.clock.now();
 
     if let Some(pid_raw) = body.on_call_duty_policy_id.as_deref() {
@@ -1052,6 +1053,7 @@ async fn test_page_person(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
     if !target_uid.eq_ignore_ascii_case(&caller_id)
         && !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS)
@@ -1164,6 +1166,7 @@ async fn test_page_policy(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
         return Err(DomainError::NotAuthorized(
             "You do not have permission to test page an on-call policy.".to_string(),
@@ -1199,6 +1202,7 @@ async fn fire_drill_preview(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
     let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
     let now = state.clock.now();
@@ -1250,6 +1254,7 @@ async fn fire_drill_start(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
         return Err(DomainError::NotAuthorized(
             "You do not have permission to start a fire drill.".to_string(),
@@ -1593,6 +1598,7 @@ async fn paging_ladder_apply_default(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let default_steps = state
         .oncall_store
         .get_default_paging_ladder(&project_id)
@@ -1635,16 +1641,8 @@ async fn paging_ladder_apply(
     Json(body): Json<PagingLadderApplyRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let caller_id = assert_authenticated_user(
-        &props,
-        "Applying a paging ladder requires a signed-in user session.",
-    )?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    if !has_project_access(&props, &project_id) {
-        return Err(DomainError::NotAuthorized(
-            "You do not belong to this project.".to_string(),
-        ));
-    }
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     if body.steps.is_empty() {
         return Err(DomainError::BadData(
             "Paging ladder must include at least one step.".to_string(),
