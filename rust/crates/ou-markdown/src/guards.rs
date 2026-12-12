@@ -339,6 +339,12 @@ pub fn cut_to_length(text: &str, max_utf16_units: usize) -> &str {
     }
 
     let prefix = &text[..cut_byte];
+    // Node looks for the last line break at or before the cut
+    // (`text.lastIndexOf("\n", maxLength)`): one right at the cut keeps
+    // everything before it.
+    if text[cut_byte..].starts_with('\n') {
+        return prefix;
+    }
     if let Some(nl) = prefix.rfind('\n') {
         if prefix[..nl].encode_utf16().count() > max_utf16_units / 2 {
             return &text[..nl];
