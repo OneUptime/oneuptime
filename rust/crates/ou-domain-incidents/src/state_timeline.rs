@@ -3,14 +3,15 @@
 //! project numbering (`take_next_number`, `NumberPrefixUtil`).
 
 use crate::state::{
-    holds_any_permission, DomainClock, DomainError, IncidentsStore, NumberKind, PrivacyScope,
-    StateDefinition, StateTimelineRecordKind, StateTimelineRow,
+    holds_any_of, holds_any_permission, is_resolved_among, DomainClock, DomainError, EpisodeKind,
+    IncidentsStore, NumberKind, PrivacyScope, StateDefinition, StateTimelineRecordKind,
+    StateTimelineRow,
 };
 use chrono::{DateTime, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{InteractionProps, UserType};
 use parking_lot::Mutex as SyncMutex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
@@ -155,9 +156,7 @@ impl StateMoveUtil {
         if to_id.is_empty() {
             return false;
         }
-        let to = states
-            .iter()
-            .find(|s| s.id.eq_ignore_ascii_case(&to_id))
+        let to = Self::find_state(states, &to_id)
             .map(StateMoveState::from)
             .unwrap_or(StateMoveState {
                 id: to_id,
@@ -168,9 +167,7 @@ impl StateMoveUtil {
             return true;
         };
         let from_id = from_raw.to_lowercase();
-        let from = states
-            .iter()
-            .find(|s| s.id.eq_ignore_ascii_case(&from_id))
+        let from = Self::find_state(states, &from_id)
             .map(StateMoveState::from)
             .unwrap_or(StateMoveState {
                 id: from_id,
@@ -178,6 +175,12 @@ impl StateMoveUtil {
                 order: None,
             });
         from.id != to.id && Self::is_after(&to, &from) != Some(false)
+    }
+
+    /// The state whose id, trimmed and lower-cased as `StateMove.ts` reads every id, is `id`
+    /// (already trimmed and lower-cased).
+    fn find_state<'a>(states: &'a [StateDefinition], id: &str) -> Option<&'a StateDefinition> {
+        states.iter().find(|s| s.id.trim().to_lowercase() == id)
     }
 
     /// Filters `states` to those a record in `current_state_id` may move to next.
@@ -228,6 +231,107 @@ pub enum StateRowDeleteEffect {
     NothingMoves,
 }
 
+/// The permissions that post a state change's private note, its public note, and
+/// write its root cause, for each record kind: the create lists of the note models
+/// (`IncidentInternalNote`, `AlertInternalNote`, `IncidentEpisodeInternalNote`,
+/// `AlertEpisodeInternalNote`, `IncidentPublicNote`, `ScheduledMaintenancePublicNote`)
+/// and the update list of the `rootCause` column of `Incident` and `Alert`. `None` where
+/// Node takes no such side effect: a scheduled maintenance posts no private note, only
+/// incidents and scheduled maintenance post a public note, and only incidents and alerts
+/// take a root cause.
+type SideEffectPermissions = (
+    Option<&'static [&'static str]>,
+    Option<&'static [&'static str]>,
+    Option<&'static [&'static str]>,
+);
+
+const fn side_effect_permissions(record_kind: StateTimelineRecordKind) -> SideEffectPermissions {
+    const INCIDENT_ROOT_CAUSE: &[&str] = &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "ProjectMember",
+        "IncidentAdmin",
+        "IncidentMember",
+        "EditProjectIncident",
+    ];
+    match record_kind {
+        StateTimelineRecordKind::Incident => (
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "IncidentAdmin",
+                "IncidentMember",
+                "CreateIncidentInternalNote",
+            ]),
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "IncidentAdmin",
+                "IncidentMember",
+                "CreateIncidentPublicNote",
+            ]),
+            Some(INCIDENT_ROOT_CAUSE),
+        ),
+        StateTimelineRecordKind::Alert => (
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "AlertAdmin",
+                "AlertMember",
+                "CreateAlertInternalNote",
+            ]),
+            None,
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "AlertAdmin",
+                "AlertMember",
+                "EditAlert",
+            ]),
+        ),
+        StateTimelineRecordKind::IncidentEpisode => (
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "IncidentAdmin",
+                "IncidentMember",
+                "CreateIncidentEpisodeInternalNote",
+            ]),
+            None,
+            None,
+        ),
+        StateTimelineRecordKind::AlertEpisode => (
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "AlertAdmin",
+                "AlertMember",
+                "CreateAlertEpisodeInternalNote",
+            ]),
+            None,
+            None,
+        ),
+        StateTimelineRecordKind::ScheduledMaintenance => (
+            None,
+            Some(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "ScheduledMaintenanceAdmin",
+                "ScheduledMaintenanceMember",
+                "CreateScheduledMaintenancePublicNote",
+            ]),
+            None,
+        ),
+    }
+}
+
 /// Decides single-row deletion effect from predecessor/successor presence.
 pub const fn decide_state_row_delete(
     has_state_before: bool,
@@ -245,40 +349,63 @@ pub const fn decide_state_row_delete(
 // Private Record Related-Record Privacy Filter
 // ============================================================================
 
-/// Evaluates `applyIncidentRelatedRecordPrivacyFilter` / `applyAlertRelatedRecordPrivacyFilter`:
-/// - Public records are visible to any project reader.
-/// - Private records are visible ONLY to root, master admin, ProjectOwner, ProjectAdmin,
-///   direct record owners (`owner_user_ids`), or accepted members of `owner_team_ids`.
+/// Whether the caller may read a record with this privacy, by Node's rule for a
+/// private record held in memory (`PrivacyFilterUtil.canReadPrivateRecordWithOwners`):
+/// - a record that is not private, by anyone who reads the project;
+/// - a private one, by a caller who sees every private record of the project
+///   (`should_bypass_record_privacy`);
+/// - or by a person (no workflow's step, no API key) who owns it, or who is on one of
+///   its owner teams: `caller_team_ids` are the teams whose invitation the caller has
+///   accepted.
 pub fn can_access_related_record(
     privacy: &PrivacyScope,
     project_id: &str,
     props: &InteractionProps,
     caller_team_ids: &[String],
 ) -> bool {
-    if !privacy.is_private || props.is_root || props.is_master_admin {
+    if !privacy.is_private || should_bypass_record_privacy(project_id, props) {
         return true;
     }
-    if holds_any_permission(props, project_id, &["ProjectOwner", "ProjectAdmin"]) {
+    if props.user_type == UserType::Workflow {
+        return false;
+    }
+    let Some(uid) = props.user_id.as_deref() else {
+        return false;
+    };
+    if privacy
+        .owner_user_ids
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(uid))
+    {
         return true;
     }
-    if let Some(uid) = props.user_id.as_deref() {
-        let uid_lower = uid.to_lowercase();
-        if privacy
-            .owner_user_ids
-            .iter()
-            .any(|o| o.eq_ignore_ascii_case(&uid_lower))
-        {
-            return true;
-        }
-    }
-    let owner_teams: HashSet<String> = privacy
+    privacy
         .owner_team_ids
         .iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-    caller_team_ids
-        .iter()
-        .any(|t| owner_teams.contains(&t.to_lowercase()))
+        .any(|t| caller_team_ids.iter().any(|c| c.eq_ignore_ascii_case(t)))
+}
+
+/// `PrivacyFilterUtil.shouldBypassRecordPrivacy`: root and master admins see every
+/// private record; a workflow's step never does, though it acts as a project admin
+/// (#8914); nor does a request that names no project or reads across projects,
+/// whose private records are read by their owners alone. Anyone else does when it
+/// holds Project Owner or Project Admin by a grant that reaches the whole project,
+/// with no block on either (`holdsAnyOf` with `projectWideOnly`).
+///
+/// Node reads that grant in the project the request names (`tenantid`); every caller
+/// here passes that project as `project_id`, or reads across projects, where no grant
+/// counts.
+fn should_bypass_record_privacy(project_id: &str, props: &InteractionProps) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    if props.user_type == UserType::Workflow
+        || props.normalized_tenant_id().is_none()
+        || props.is_multi_tenant_request
+    {
+        return false;
+    }
+    holds_any_of(props, project_id, &["ProjectOwner", "ProjectAdmin"], true)
 }
 
 // ============================================================================
@@ -306,21 +433,23 @@ impl NumberPrefixUtil {
     /// Default fallback prefix when none is configured.
     pub const DEFAULT_PREFIX: &'static str = "#";
 
-    /// Formats `number` with `prefix`, falling back to `"#<number>"` when `prefix` is absent/empty.
+    /// Formats `number` with `prefix` as stored (untrimmed, as `formatNumber` does), falling
+    /// back to `"#<number>"` when `prefix` is absent or empty.
     pub fn format_number(prefix: Option<&str>, number: i64) -> String {
-        match prefix.map(str::trim).filter(|s| !s.is_empty()) {
+        match prefix.filter(|s| !s.is_empty()) {
             Some(p) => format!("{p}{number}"),
             None => format!("{}{number}", Self::DEFAULT_PREFIX),
         }
     }
 
-    /// Returns the validation problem for `prefix`, or `None` when valid.
+    /// Returns the validation problem for `prefix`, or `None` when valid. The prefix is
+    /// trimmed and measured as JavaScript does (`trim()`, UTF-16 `length`).
     pub fn get_problem(prefix: Option<&str>) -> Option<NumberPrefixProblem> {
-        let trimmed = prefix?.trim();
+        let trimmed = js_trim(prefix?);
         if trimmed.is_empty() {
             return None;
         }
-        if trimmed.chars().count() > Self::MAX_LENGTH {
+        if trimmed.encode_utf16().count() > Self::MAX_LENGTH {
             return Some(NumberPrefixProblem::TooLong);
         }
         if !trimmed.chars().all(Self::is_allowed_char) {
@@ -359,7 +488,7 @@ impl NumberPrefixUtil {
                 Self::problem_message(problem)
             )));
         }
-        let trimmed = raw.trim();
+        let trimmed = js_trim(raw);
         if trimmed.is_empty() {
             Ok(None)
         } else {
@@ -367,9 +496,22 @@ impl NumberPrefixUtil {
         }
     }
 
+    /// Node allows `[\p{L}\p{M}\p{Nd}_.:#/-]` and refuses a prefix ending in `\p{Nd}`.
+    /// Rust's standard library has no Unicode general-category lookup, and this crate takes no
+    /// dependency for one, so letters, marks and digits are read as `char::is_alphabetic` and
+    /// `char::is_numeric`: the same for every ASCII and most other prefixes, but a number that
+    /// is not a decimal digit (`²`, `Ⅻ`) is allowed here (and read as a digit at the end) where
+    /// Node refuses it as a character, and a combining mark that is not alphabetic (U+0301) is
+    /// refused here and allowed by Node.
     fn is_allowed_char(ch: char) -> bool {
         ch.is_alphabetic() || ch.is_numeric() || matches!(ch, '_' | '.' | ':' | '#' | '/' | '-')
     }
+}
+
+/// `String.prototype.trim`: JavaScript's white space and line terminators, which are Rust's
+/// `char::is_whitespace` less U+0085 (NEXT LINE) and plus U+FEFF (the byte order mark).
+fn js_trim(value: &str) -> &str {
+    value.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
 /// Result of atomically allocating a record number on a project.
@@ -389,6 +531,11 @@ pub struct AllocatedNumber {
 // ============================================================================
 
 /// Side effects requested alongside a state transition (permission-checked BEFORE locking).
+///
+/// Only an incident's root cause is written here. The notes are checked and not posted -
+/// Node posts them as the state changes (`StateChangeNote`, `StateChangePublicNote`) - and an
+/// alert's root cause, which Node writes too (`StateChangeRootCause`), is not written, as the
+/// alert record here has no field for it. Both are left to be ported.
 #[derive(Debug, Clone, Default)]
 pub struct StateTransitionSideEffects {
     /// Optional internal/private note markdown to attach.
@@ -462,6 +609,8 @@ impl StateTimelineEngine {
         kind: NumberKind,
     ) -> Result<AllocatedNumber, DomainError> {
         let (counter, prefix) = self.store.take_next_number(project_id, kind).await?;
+        // ProjectService.takeNextNumber: an empty prefix is no prefix.
+        let prefix = prefix.filter(|p| !p.is_empty());
         let number_with_prefix = NumberPrefixUtil::format_number(prefix.as_deref(), counter);
         Ok(AllocatedNumber {
             counter,
@@ -470,8 +619,15 @@ impl StateTimelineEngine {
         })
     }
 
-    /// Pre-lock permission check for transition side effects (`private_note`, `public_note`,
-    /// `written_root_cause`). Called BEFORE acquiring the per-record lock or writing any row.
+    /// Refuses a state change whose note or root cause the caller may not write, before
+    /// anything of the change is read or written (`StateChangeNote.assertCallerMayPost`,
+    /// `StateChangePublicNote.assertCallerMayPost`, `StateChangeRootCause.assertCallerMayWrite`).
+    /// Each is asked of the list its own model gives (`side_effect_permissions`); one the
+    /// record kind does not take is not asked, as Node posts none.
+    ///
+    /// Node asks the whole model permission check (`ModelPermission`) and words its refusal
+    /// with the titles of the permissions that would allow it. That check is not ported:
+    /// this asks `holds_any_permission` of the same list and says what was refused.
     pub fn assert_side_effect_permissions(
         record_kind: StateTimelineRecordKind,
         project_id: &str,
@@ -481,68 +637,30 @@ impl StateTimelineEngine {
         if props.is_root || props.is_master_admin {
             return Ok(());
         }
-        if side_effects.private_note.is_some() {
-            let perms: &[&str] = match record_kind {
-                StateTimelineRecordKind::Incident | StateTimelineRecordKind::IncidentEpisode => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateIncidentInternalNote",
-                    "EditProjectIncident",
-                ],
-                StateTimelineRecordKind::Alert | StateTimelineRecordKind::AlertEpisode => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateAlertInternalNote",
-                    "EditAlert",
-                ],
-                StateTimelineRecordKind::ScheduledMaintenance => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateScheduledMaintenanceInternalNote",
-                ],
-            };
-            if !holds_any_permission(props, project_id, perms) {
-                return Err(DomainError::NotAuthorized(
-                    "You do not have permission to add an internal note with this state change."
-                        .to_string(),
-                ));
-            }
-        }
-        if side_effects.public_note.is_some() {
-            let perms: &[&str] = match record_kind {
-                StateTimelineRecordKind::Incident | StateTimelineRecordKind::IncidentEpisode => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateIncidentPublicNote",
-                    "EditProjectIncident",
-                ],
-                StateTimelineRecordKind::ScheduledMaintenance => &[
-                    "ProjectOwner",
-                    "ProjectAdmin",
-                    "CreateScheduledMaintenancePublicNote",
-                ],
-                StateTimelineRecordKind::Alert | StateTimelineRecordKind::AlertEpisode => {
-                    &["ProjectOwner", "ProjectAdmin"]
+        let (private_note, public_note, root_cause) = side_effect_permissions(record_kind);
+        let asked = [
+            (
+                side_effects.private_note.is_some(),
+                private_note,
+                "You do not have permission to add an internal note with this state change.",
+            ),
+            (
+                side_effects.public_note.is_some(),
+                public_note,
+                "You do not have permission to add a public note with this state change.",
+            ),
+            (
+                side_effects.written_root_cause.is_some(),
+                root_cause,
+                "You do not have permission to update the root cause with this state change.",
+            ),
+        ];
+        for (is_asked, permissions, refusal) in asked {
+            if let Some(permissions) = permissions.filter(|_| is_asked) {
+                if !holds_any_permission(props, project_id, permissions) {
+                    return Err(DomainError::NotAuthorized(refusal.to_string()));
                 }
-            };
-            if !holds_any_permission(props, project_id, perms) {
-                return Err(DomainError::NotAuthorized(
-                    "You do not have permission to add a public note with this state change."
-                        .to_string(),
-                ));
             }
-        }
-        if side_effects.written_root_cause.is_some()
-            && !holds_any_permission(
-                props,
-                project_id,
-                &["ProjectOwner", "ProjectAdmin", "EditProjectIncident"],
-            )
-        {
-            return Err(DomainError::NotAuthorized(
-                "You do not have permission to update the root cause with this state change."
-                    .to_string(),
-            ));
         }
         Ok(())
     }
@@ -637,11 +755,10 @@ impl StateTimelineEngine {
 
         // Update current state on parent if this row is the latest (no successor).
         if successor.is_none() {
-            let resolved_at = if target_state.is_resolved_state {
-                Some(starts_at)
-            } else {
-                None
-            };
+            let resolved = is_resolved_among(&states, &target_state.id);
+            let resolved_at = self
+                .resolved_at_of(req.record_kind, &req.record_id, resolved, self.clock.now())
+                .await?;
             self.store
                 .set_record_current_state(
                     req.record_kind,
@@ -685,53 +802,81 @@ impl StateTimelineEngine {
             .position(|r| r.id.eq_ignore_ascii_case(row_id))
             .ok_or_else(|| DomainError::NotFound("State timeline row not found.".to_string()))?;
 
-        let has_before = target_idx > 0;
-        let has_after = target_idx + 1 < rows.len();
-        let effect = decide_state_row_delete(has_before, has_after);
+        let before = target_idx.checked_sub(1).and_then(|i| rows.get(i));
+        let after = rows.get(target_idx + 1);
+        let effect = decide_state_row_delete(before.is_some(), after.is_some());
 
-        if effect == StateRowDeleteEffect::OnlyState {
+        // The row the record is in once this one is gone: none when it is the only row.
+        let Some(latest) = rows
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, row)| (i != target_idx).then_some(row))
+        else {
             return Err(DomainError::BadData(
                 only_state_delete_message(record_kind).to_string(),
             ));
-        }
+        };
 
         self.store
             .delete_timeline_row(record_kind, record_id, row_id)
             .await?;
 
-        match effect {
-            StateRowDeleteEffect::PreviousIsCurrentAgain => {
-                if let Some(mut prev) = rows.get(target_idx - 1).cloned() {
-                    prev.ends_at = None;
-                    let prev_state_id = prev.state_id.clone();
-                    let prev_resolved_at = if prev.is_resolved_state {
-                        Some(prev.starts_at)
-                    } else {
-                        None
-                    };
-                    self.store.save_timeline_row(prev).await?;
-                    self.store
-                        .set_record_current_state(
-                            record_kind,
-                            record_id,
-                            &prev_state_id,
-                            prev_resolved_at,
-                        )
-                        .await?;
-                }
-            }
-            StateRowDeleteEffect::PreviousTakesOver => {
-                if let (Some(mut prev), Some(next)) =
-                    (rows.get(target_idx - 1).cloned(), rows.get(target_idx + 1))
-                {
-                    prev.ends_at = Some(next.starts_at);
-                    self.store.save_timeline_row(prev).await?;
-                }
-            }
-            StateRowDeleteEffect::NothingMoves | StateRowDeleteEffect::OnlyState => {}
+        // The row before runs on to the start of the row after, or on with no end when the
+        // deleted row was the newest.
+        if let Some(prev) = before {
+            let mut prev = prev.clone();
+            prev.ends_at = after.map(|next| next.starts_at);
+            self.store.save_timeline_row(prev).await?;
         }
 
+        // The record is where its latest row now puts it (`onDeleteSuccess`): deleting the
+        // row that resolved it reopens it, and one resolved again keeps the time it was
+        // resolved at, or takes the time its latest row started.
+        let states = self
+            .store
+            .list_states(&latest.project_id, record_kind)
+            .await?;
+        let resolved = is_resolved_among(&states, &latest.state_id);
+        let resolved_at = self
+            .resolved_at_of(record_kind, record_id, resolved, latest.starts_at)
+            .await?;
+        self.store
+            .set_record_current_state(record_kind, record_id, &latest.state_id, resolved_at)
+            .await?;
+
         Ok(effect)
+    }
+
+    /// When a record whose latest row is in a `resolved` state was resolved
+    /// (`IncidentEpisodeStateTimelineService`, `AlertEpisodeStateTimelineService`): an
+    /// episode keeps the time it was resolved at while it moves on from one resolved
+    /// state to another, and takes `at` when it had none; one not resolved has none.
+    /// Incidents and alerts keep no such time here.
+    async fn resolved_at_of(
+        &self,
+        record_kind: StateTimelineRecordKind,
+        record_id: &str,
+        resolved: bool,
+        at: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, DomainError> {
+        if !resolved {
+            return Ok(None);
+        }
+        let episode = match record_kind {
+            StateTimelineRecordKind::IncidentEpisode => {
+                self.store
+                    .get_episode(EpisodeKind::Incident, record_id)
+                    .await?
+            }
+            StateTimelineRecordKind::AlertEpisode => {
+                self.store
+                    .get_episode(EpisodeKind::Alert, record_id)
+                    .await?
+            }
+            _ => None,
+        };
+        Ok(Some(episode.and_then(|e| e.resolved_at).unwrap_or(at)))
     }
 
     /// Bulk / retention delete for a record's timeline rows older than `cutoff`

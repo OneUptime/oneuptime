@@ -35,12 +35,21 @@ pub enum DomainError {
     /// HTTP 401 Not Authenticated.
     #[error("{0}")]
     NotAuthenticated(String),
+    /// HTTP 402 Payment Required (`PaymentRequiredException`).
+    #[error("{0}")]
+    PaymentRequired(String),
     /// HTTP 403 Forbidden.
     #[error("{0}")]
     Forbidden(String),
     /// HTTP 404 Not Found.
     #[error("{0}")]
     NotFound(String),
+    /// HTTP 405 (`TenantNotFoundException`): the project the request names is not there.
+    #[error("{0}")]
+    TenantNotFound(String),
+    /// HTTP 406 (`SsoAuthorizationException`): the project requires SSO sign-in first.
+    #[error("{0}")]
+    SsoRequired(String),
     /// HTTP 409 Conflict (e.g., stale optimistic concurrency version on `save-layers`).
     #[error("{0}")]
     Conflict(String),
@@ -53,6 +62,9 @@ pub enum DomainError {
     /// HTTP 503 Service Unavailable.
     #[error("{0}")]
     ServiceUnavailable(String),
+    /// HTTP 504 (`QueryTimeoutException`): a read stopped at its time limit.
+    #[error("{0}")]
+    QueryTimeout(String),
     /// HTTP 500 Internal Server Error.
     #[error("{0}")]
     Internal(String),
@@ -64,12 +76,16 @@ impl DomainError {
         match self {
             Self::BadData(_) | Self::RecordInAnotherEpisode(_) => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
+            Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
             Self::NotFound(_) => ExceptionCode::NotFoundException,
+            Self::TenantNotFound(_) => ExceptionCode::TenantNotFoundException,
+            Self::SsoRequired(_) => ExceptionCode::SsoAuthorizationException,
             Self::Conflict(_) => ExceptionCode::ConflictException,
             Self::NotAuthorized(_) => ExceptionCode::NotAuthorizedException,
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
             Self::Internal(_) => ExceptionCode::ServerException,
         }
     }
@@ -92,14 +108,13 @@ impl From<DbError> for DomainError {
             DbError::Forbidden(m) => Self::Forbidden(m),
             DbError::NotFound(m) => Self::NotFound(m),
             DbError::NotAuthorized(m) => Self::NotAuthorized(m),
-            DbError::TenantNotFound(m) => Self::BadData(m),
-            DbError::SsoRequired(m) => Self::NotAuthorized(m),
-            DbError::PaymentRequired(m) => Self::Forbidden(m),
+            DbError::TenantNotFound(m) => Self::TenantNotFound(m),
+            DbError::SsoRequired(m) => Self::SsoRequired(m),
+            DbError::PaymentRequired(m) => Self::PaymentRequired(m),
             DbError::Conflict(m) => Self::Conflict(m),
             DbError::TooManyRequests(m) => Self::TooManyRequests(m),
-            DbError::ServiceUnavailable(m) | DbError::QueryTimeout(m) => {
-                Self::ServiceUnavailable(m)
-            }
+            DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
+            DbError::QueryTimeout(m) => Self::QueryTimeout(m),
             DbError::Database(m) => Self::Internal(m),
         }
     }
@@ -119,6 +134,7 @@ impl IntoResponse for DomainError {
         } else {
             Some(&details)
         };
+        // No domain error carries a retry time, so the wire response never has a Retry-After.
         let wire = build_error_response(
             self.exception_code(),
             &self.to_string(),
@@ -128,13 +144,7 @@ impl IntoResponse for DomainError {
             None,
         );
         let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let mut response = (status, Json(Value::Object(wire.body))).into_response();
-        if let Some(retry_after) = wire.retry_after {
-            if let Ok(val) = HeaderValue::from_str(&retry_after) {
-                response.headers_mut().insert(header::RETRY_AFTER, val);
-            }
-        }
-        response
+        (status, Json(Value::Object(wire.body))).into_response()
     }
 }
 
@@ -238,7 +248,19 @@ pub fn parse_uuid(raw: &str, msg: &str) -> Result<String, DomainError> {
     Ok(trimmed.to_lowercase())
 }
 
-/// Asserts the request carries credentials (401 on anonymous `UserType::Public`).
+/// What refusing an anonymous caller says (`DatabaseCommonInteractionPropsUtil`).
+pub const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Authentication required. Please sign in to access this resource.";
+
+/// What refusing a read-only credential's write says (`DatabaseCommonInteractionPropsUtil`):
+/// in Node only an MCP client connected with read-only access holds one.
+pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
+/// What refusing a caller with no rights in the request's project says (`CommonAPI`).
+const NOT_AUTHORIZED_IN_PROJECT_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// `CommonAPI.assertCredentialsPresent`: 401 for an anonymous caller.
 pub fn assert_credentials_present(props: &InteractionProps) -> Result<(), DomainError> {
     if props.is_root || props.is_master_admin {
         return Ok(());
@@ -246,32 +268,46 @@ pub fn assert_credentials_present(props: &InteractionProps) -> Result<(), Domain
     if props.user_type == UserType::Public && props.user_id.is_none() && props.api_key_id.is_none()
     {
         return Err(DomainError::NotAuthenticated(
-            "Authentication required.".to_string(),
+            AUTHENTICATION_REQUIRED_MESSAGE.to_string(),
         ));
     }
     Ok(())
 }
 
-/// Asserts a non-anonymous request scoped to a single tenant (`tenant_id`).
+/// `CommonAPI.assertTenantScoped`: a caller with credentials, in a request that names
+/// its project (`tenantid`); returns the project's id, lower-cased.
 pub fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, DomainError> {
     assert_credentials_present(props)?;
-    let tenant_id = props
-        .tenant_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("Tenant ID is required.".to_string()))?;
-    Ok(tenant_id.to_lowercase())
+    props.normalized_tenant_id().ok_or_else(|| {
+        DomainError::BadData(
+            "Project ID is required. Please pass the project ID in the 'tenantid' header."
+                .to_string(),
+        )
+    })
 }
 
-/// Asserts a human signed-in user session (rejects API keys with 422).
+/// The project the request names, for the project member and principal checks, which
+/// say less than `assert_tenant_scoped` when there is none (`CommonAPI`).
+fn project_of_request(props: &InteractionProps) -> Result<String, DomainError> {
+    props
+        .normalized_tenant_id()
+        .ok_or_else(|| DomainError::BadData("Project ID is required".to_string()))
+}
+
+/// `CommonAPI.assertAuthenticatedUser`: a signed-in person; anyone else (an API key, a
+/// workflow) is refused with 422 and `message`. Returns the user's id, lower-cased.
 pub fn assert_authenticated_user(
     props: &InteractionProps,
     message: &str,
 ) -> Result<String, DomainError> {
     assert_credentials_present(props)?;
+    signed_in_user(props).ok_or_else(|| DomainError::NotAuthorized(message.to_string()))
+}
+
+/// The person making the request: its user id, lower-cased, unless an API key makes it.
+fn signed_in_user(props: &InteractionProps) -> Option<String> {
     if props.user_type == UserType::Api || props.api_key_id.is_some() {
-        return Err(DomainError::NotAuthorized(message.to_string()));
+        return None;
     }
     props
         .user_id
@@ -279,95 +315,127 @@ pub fn assert_authenticated_user(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)
-        .ok_or_else(|| DomainError::NotAuthenticated("Authentication required.".to_string()))
 }
 
-/// Asserts a signed-in human member of the request's tenant project.
+/// `CommonAPI.assertAuthenticatedProjectMember`: a signed-in person with rights in the
+/// project the request names. Returns `(project_id, user_id)`.
 pub fn assert_authenticated_project_member(
     props: &InteractionProps,
 ) -> Result<(String, String), DomainError> {
-    let user_id = assert_authenticated_user(
-        props,
-        "This endpoint requires a signed-in user session, not an API key.",
-    )?;
-    let project_id = assert_tenant_scoped(props)?;
-    if !props.is_root && !props.is_master_admin && !has_project_access(props, &project_id) {
-        return Err(DomainError::NotAuthorized(
-            "You are not authorized to access this project's data.".to_string(),
-        ));
+    assert_credentials_present(props)?;
+    let project_id = project_of_request(props)?;
+    match signed_in_user(props) {
+        Some(user_id) if has_project_access(props, &project_id) => Ok((project_id, user_id)),
+        _ => Err(DomainError::NotAuthorized(
+            NOT_AUTHORIZED_IN_PROJECT_MESSAGE.to_string(),
+        )),
     }
-    Ok((project_id, user_id))
 }
 
-/// Asserts a signed-in project member OR a project-scoped API key.
+/// `CommonAPI.assertAuthenticatedProjectPrincipal`: a signed-in person or an API key with
+/// rights in the project the request names. Returns the project's id.
 pub fn assert_authenticated_project_principal(
     props: &InteractionProps,
 ) -> Result<String, DomainError> {
-    let project_id = assert_tenant_scoped(props)?;
-    if !props.is_root && !props.is_master_admin && !has_project_access(props, &project_id) {
+    assert_credentials_present(props)?;
+    let project_id = project_of_request(props)?;
+    let is_person_or_key = props.user_id.is_some() || props.user_type == UserType::Api;
+    let bypass = props.is_root || props.is_master_admin;
+    if !bypass && !(is_person_or_key && has_project_access(props, &project_id)) {
         return Err(DomainError::NotAuthorized(
-            "You are not authorized to access this project's data.".to_string(),
+            NOT_AUTHORIZED_IN_PROJECT_MESSAGE.to_string(),
         ));
     }
     Ok(project_id)
 }
 
-/// Rejects read-only credentials (e.g. read-only MCP delegation or read-only API keys).
+/// `DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite`: refuses a write made with
+/// a read-only credential, unless the server makes it.
 pub fn assert_credential_can_write(props: &InteractionProps) -> Result<(), DomainError> {
-    if props.is_read_only_credential {
+    if props.is_read_only_credential && !props.is_root {
         return Err(DomainError::NotAuthorized(
-            "This credential is read-only and cannot make changes.".to_string(),
+            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
         ));
     }
     Ok(())
 }
 
-/// Returns whether `props` has any non-empty permission entry for `project_id`.
+/// Whether the caller has rights in `project_id`: the project is in its permission set
+/// (`userTenantAccessPermission[projectId]`, as `CommonAPI` reads it), whatever rows it
+/// holds there.
+///
+/// Root and master admins have rights in every project here; Node reads only the set.
+/// The routes of this crate rely on this to let the server's own work and master admins
+/// act in any project, as `holds_any_permission` does.
 pub fn has_project_access(props: &InteractionProps, project_id: &str) -> bool {
-    if props.is_root || props.is_master_admin {
-        return true;
-    }
-    let key = project_id.to_lowercase();
-    props
-        .user_tenant_access_permission
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(&key))
-        .is_some_and(|(_, p)| !p.permissions.is_empty())
+    props.is_root
+        || props.is_master_admin
+        || props
+            .user_tenant_access_permission
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(project_id))
 }
 
-/// Evaluates `CallerPermission.holdsAnyOf` parity:
-/// - `is_root` / `is_master_admin` always hold permission.
-/// - Checks non-block (`!is_block_permission`) grants in `project_id`.
-/// - An unlabelled `BLOCK` row (`is_block_permission && label_ids.is_empty()`) on a matching
-///   permission revokes that permission.
+/// Whether the caller holds one of `accepted` in `project_id`, by Node's one rule
+/// (`CallerPermission.holdsAnyOf`, `HeldPermissionsUtil.holdsAnyOf`): an allow row
+/// for one of them, or a global permission unless the project awaits SSO sign-in,
+/// and no block row without labels on ANY of them. An empty list is held by nobody.
+///
+/// Root and master admins hold every permission here. Node's `CallerPermission`
+/// reads only the caller's rows; the routes of this crate rely on this to let the
+/// server's own work and master admins act in any project, as Node's model
+/// permission checks (`BasePermission`) let them.
 pub fn holds_any_permission(props: &InteractionProps, project_id: &str, allowed: &[&str]) -> bool {
     if props.is_root || props.is_master_admin {
         return true;
     }
-    let Some((_, tenant_perm)) = props
-        .user_tenant_access_permission
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(project_id))
-    else {
-        return false;
-    };
-
-    let blocked_unlabelled: HashSet<&str> = tenant_perm
-        .permissions
-        .iter()
-        .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-        .map(|p| p.permission.as_str())
-        .collect();
-
-    tenant_perm.permissions.iter().any(|p| {
-        !p.is_block_permission
-            && allowed.contains(&p.permission.as_str())
-            && !blocked_unlabelled.contains(p.permission.as_str())
-    })
+    holds_any_of(props, project_id, allowed, false)
 }
 
-/// Returns every project ID the caller may open (holds `ProjectUser` permission),
-/// matching `OnCallDutyPolicyAPI.getProjectsTheCallerMayOpen`.
+/// `CallerPermission.holdsAnyOf` as Node reads it, with no bypass: what the caller
+/// holds in `project_id` is its rows there and its global permissions, which a
+/// project awaiting SSO sign-in does not get (`CallerPermission.getHeld`). With
+/// `project_wide_only`, only an allow row that reaches every record of the project
+/// counts (`isProjectWideRow`); a global permission always does.
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    accepted: &[&str],
+    project_wide_only: bool,
+) -> bool {
+    let tenant = props
+        .user_tenant_access_permission
+        .iter()
+        .find_map(|(k, p)| k.eq_ignore_ascii_case(project_id).then_some(p));
+    let rows = tenant.map_or(&[][..], |p| p.permissions.as_slice());
+    let is_accepted = |permission: &String| accepted.contains(&permission.as_str());
+    // `isBlockedFromAny`: a block with no labels on one accepted permission refuses all.
+    if rows
+        .iter()
+        .any(|r| r.is_block_permission && r.label_ids.is_empty() && is_accepted(&r.permission))
+    {
+        return false;
+    }
+    let sso_awaited = tenant.is_some_and(|p| p.is_sso_sign_in_awaited);
+    let global = match &props.user_global_access_permission {
+        Some(g) if !sso_awaited => g.global_permissions.as_slice(),
+        _ => &[],
+    };
+    global.iter().any(is_accepted)
+        || rows.iter().any(|r| {
+            !r.is_block_permission
+                && is_accepted(&r.permission)
+                && (!project_wide_only || r.is_project_wide())
+        })
+}
+
+/// Every project a request across projects answers for, each once
+/// (`OnCallDutyPolicyAPI.getProjectsTheCallerMayOpen`): each project of the caller's
+/// in which it holds `ProjectUser`, which every member who may open the project
+/// holds, checked as Node checks it, with no root or master-admin bypass.
+///
+/// Sorted by id: Node keeps the order the token lists the projects in, which the
+/// map these permissions are read into does not keep.
 pub fn get_openable_project_ids(props: &InteractionProps) -> Vec<String> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
@@ -376,11 +444,7 @@ pub fn get_openable_project_ids(props: &InteractionProps) -> Vec<String> {
         if validate_uuid(&lower).is_err() || !seen.insert(lower.clone()) {
             continue;
         }
-        if holds_any_permission(
-            props,
-            &lower,
-            &["ProjectUser", "ProjectOwner", "ProjectAdmin"],
-        ) {
+        if holds_any_of(props, &lower, &["ProjectUser"], false) {
             ids.push(lower);
         }
     }
@@ -437,8 +501,6 @@ pub struct ProjectRecord {
     pub limit_incidents_to_one_episode: bool,
     /// Optional single-episode membership enforcement for alerts.
     pub limit_alerts_to_one_episode: bool,
-    /// Products turned off at server/project level (e.g. `"Incidents"`, `"Alerts"`, `"OnCall"`).
-    pub disabled_products: HashSet<String>,
     /// Atomic numbering counters per kind.
     pub sequences: HashMap<NumberKind, NumberSequenceConfig>,
     /// Whether on-call fallback to verified methods is enabled when no rule matches.
@@ -506,7 +568,6 @@ impl ProjectRecord {
             ai_context: None,
             limit_incidents_to_one_episode: false,
             limit_alerts_to_one_episode: false,
-            disabled_products: HashSet::new(),
             sequences,
             is_on_call_fallback_enabled: true,
             require_phone_method_for_on_call: false,
@@ -532,6 +593,25 @@ pub struct StateDefinition {
     pub is_acknowledged_state: bool,
     /// True for the resolved / ended state.
     pub is_resolved_state: bool,
+}
+
+/// Whether a record in state `state_id` is resolved, by the one rule
+/// (`ResolvedStateUtil.isResolved`, Common/Utils/ResolvedState.ts): among the
+/// project's `states`, the state flagged resolved, or one placed at or after the
+/// first state flagged resolved, flagged or not (`getStateListReachedBuiltIn`).
+/// A state the list does not have is not resolved.
+pub fn is_resolved_among(states: &[StateDefinition], state_id: &str) -> bool {
+    let id = state_id.trim().to_lowercase();
+    let Some(state) = states.iter().find(|s| s.id.to_lowercase() == id) else {
+        return false;
+    };
+    let resolved_order = states
+        .iter()
+        .filter(|s| s.is_resolved_state)
+        .filter_map(|s| s.order)
+        .min();
+    state.is_resolved_state
+        || matches!((state.order, resolved_order), (Some(order), Some(first)) if order >= first)
 }
 
 /// Record kind participating in `StateTimelineEngine`.
@@ -2752,7 +2832,9 @@ pub struct InMemoryOnCallStore {
     policies: RwLock<HashMap<String, OnCallPolicyRecord>>,
     rules: RwLock<HashMap<String, Vec<EscalationRuleRecord>>>,
     schedules: RwLock<HashMap<String, OnCallScheduleRecord>>,
-    overrides: RwLock<HashMap<String, StoredUserOverride>>,
+    /// Overrides by id, each with its place in the order they were added - the
+    /// `createdAt` Node lists them by - which a change to one keeps.
+    overrides: RwLock<HashMap<String, (usize, StoredUserOverride)>>,
     time_logs: RwLock<HashMap<String, OnCallTimeLogRecord>>,
     teams: RwLock<HashMap<String, TeamRecord>>,
     readiness: RwLock<HashMap<(String, String), UserReadinessProfile>>,
@@ -2935,20 +3017,21 @@ impl OnCallStore for InMemoryOnCallStore {
         project_id: &str,
     ) -> Result<Vec<StoredUserOverride>, DomainError> {
         let pid = project_id.to_lowercase();
-        let mut out: Vec<StoredUserOverride> = self
+        let mut out: Vec<(usize, StoredUserOverride)> = self
             .overrides
             .read()
             .values()
-            .filter(|o| o.project_id == pid)
+            .filter(|(_, o)| o.project_id == pid)
             .cloned()
             .collect();
-        out.sort_by(|a, b| {
+        // As loadOverridesForProjects sorts them: by start, then the one added first.
+        out.sort_by(|(a_added, a), (b_added, b)| {
             a.record
                 .starts_at
                 .cmp(&b.record.starts_at)
-                .then(a.id.cmp(&b.id))
+                .then(a_added.cmp(b_added))
         });
-        Ok(out)
+        Ok(out.into_iter().map(|(_, o)| o).collect())
     }
 
     async fn get_override(
@@ -2959,7 +3042,7 @@ impl OnCallStore for InMemoryOnCallStore {
             .overrides
             .read()
             .get(&override_id.to_lowercase())
-            .cloned())
+            .map(|(_, o)| o.clone()))
     }
 
     async fn upsert_override(&self, mut ov: StoredUserOverride) -> Result<(), DomainError> {
@@ -2976,7 +3059,9 @@ impl OnCallStore for InMemoryOnCallStore {
             .on_call_duty_policy_id
             .map(|s| s.to_lowercase())
             .filter(|s| !s.is_empty());
-        self.overrides.write().insert(ov.id.clone(), ov);
+        let mut guard = self.overrides.write();
+        let added = guard.get(&ov.id).map_or(guard.len(), |(added, _)| *added);
+        guard.insert(ov.id.clone(), (added, ov));
         Ok(())
     }
 
@@ -3374,7 +3459,8 @@ pub struct IncidentsDomainState {
     pub approval_engine: Arc<crate::postmortem::PublicNoteApprovalEngine>,
     /// Escalation execution & merged-page engine.
     pub escalation_engine: Arc<crate::escalation::EscalationEngine>,
-    /// Optional per-project disabled product overrides (mirrors `ServerProductRoutes`).
+    /// The products switched off on this server, by key (`ServerProducts`, read by
+    /// `ServerProductRoutes.refuseWhileOff`).
     pub server_disabled_products: RwLock<HashSet<String>>,
     /// Per-user test page rate tracking for basic abuse protection.
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
@@ -3486,26 +3572,34 @@ impl IncidentsDomainState {
         )
     }
 
-    /// Checks whether a server/project product (`"Incidents"`, `"Alerts"`, `"OnCall"`) is enabled.
+    /// Refuses what cannot be done while `product` (`"Incidents"`, `"Alerts"`, `"OnCall"`,
+    /// `"ScheduledMaintenance"`) is switched off on this server, as Node's
+    /// `ServerProductRoutes.refuseWhileOff` does (`ServerProducts.assertProductIsOn`): a 403
+    /// (`ProductSwitchedOffException`) in `getProductOffMessage`'s words.
+    ///
+    /// A project switches no product off - its product settings only hide one from its
+    /// menus, and a hidden product still works - so the project is not asked.
     pub async fn assert_product_enabled(
         &self,
-        project_id: Option<&str>,
+        _project_id: Option<&str>,
         product: &str,
     ) -> Result<(), DomainError> {
         if self.server_disabled_products.read().contains(product) {
-            return Err(DomainError::BadData(format!(
-                "{product} is currently disabled on this server."
+            return Err(DomainError::Forbidden(format!(
+                "{} is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.",
+                product_title(product)
             )));
         }
-        if let Some(pid) = project_id {
-            if let Some(project) = self.incidents_store.get_project(pid).await? {
-                if project.disabled_products.contains(product) {
-                    return Err(DomainError::BadData(format!(
-                        "{product} is currently disabled for this project."
-                    )));
-                }
-            }
-        }
         Ok(())
+    }
+}
+
+/// A product's title, as Node's `getProductTitle` gives it, for the products this crate names
+/// by key.
+fn product_title(product: &str) -> &str {
+    match product {
+        "OnCall" => "On-Call",
+        "ScheduledMaintenance" => "Scheduled Maintenance",
+        other => other,
     }
 }

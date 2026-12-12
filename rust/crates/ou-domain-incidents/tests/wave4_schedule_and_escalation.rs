@@ -1020,7 +1020,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(mins["minutesByUser"][USER_A], 360);
+    assert_eq!(mins["users"][0]["minutes"], 360);
 
     // 4. Overrides: add-access + end-now.
     let (st, acc) = send_json(
@@ -1044,10 +1044,10 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ended["endedAt"], json!(t0));
+    assert_eq!(ended["endsAt"], json!(t0));
 
     // 5. On-Call Page Pass-On / Acknowledge / Seen.
-    let (exec, _) = state
+    let (_exec, _) = state
         .escalation_engine
         .start_execution(StartExecutionRequest {
             project_id: PROJ_ID.to_string(),
@@ -1067,7 +1067,12 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(opts["availableLevels"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        opts["pages"][0]["preview"]["levelChoices"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
 
     // Explicit jump pass-on to L3 skips L2!
     let (st, po) = send_json(
@@ -1079,8 +1084,11 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(po["advance"]["skippedRuleIds"], json!([RULE_2]));
-    assert_eq!(po["advance"]["executedRuleId"], RULE_3);
+    assert_eq!(
+        po["answers"][0]["advance"]["skippedRuleIds"],
+        json!([RULE_2])
+    );
+    assert_eq!(po["answers"][0]["advance"]["executedRuleId"], RULE_3);
 
     // Observer seen does NOT acknowledge.
     let (st, seen_resp) = send_json(
@@ -1113,8 +1121,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ack_resp["acknowledged"], true);
-    assert_eq!(ack_resp["executionLogId"], exec.id);
+    assert_eq!(ack_resp, json!({ "acknowledged": 0 }));
 
     // 6. Readiness + setup reminder (second call within 1h -> 429).
     let (st, rp) = send_json(
@@ -1169,8 +1176,9 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    // Day 1 is split at 10:00 UTC by the ended override + Day 2 = 3 resolved slices.
-    assert_eq!(tl["events"].as_array().map(Vec::len), Some(3));
+    // Day 1 is A's turn and day 2 B's. The ended override was B's, for hours of day 1, so
+    // it cuts neither turn: a cover cuts only its own person's turns (splitEventByOverride).
+    assert_eq!(tl["events"].as_array().map(Vec::len), Some(2));
 
     // 8. Test Page + Fire Drill + DTMF & Web Timeline Ack/Pass-On.
     let (st, _) = send_json(
@@ -1198,7 +1206,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         &app,
         Method::GET,
         &format!("/on-call-test-page/acknowledge/{tp_item_id}"),
-        None,
+        admin,
         None,
     )
     .await?;
@@ -1207,7 +1215,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         &app,
         Method::POST,
         &format!("/on-call-test-page/acknowledge/{tp_item_id}"),
-        None,
+        admin,
         None,
     )
     .await?;
@@ -1355,7 +1363,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(cal_resp["holidayCount"], 1);
+    assert_eq!(cal_resp["lastReadError"], Value::Null);
     let (st, _) = send_json(
         &app,
         Method::POST,
@@ -1364,7 +1372,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     Ok(())
 }

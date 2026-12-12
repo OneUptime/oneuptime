@@ -89,9 +89,11 @@ impl EpisodeGroupingKey {
         grouping_key.replace(&plain, &hashed)
     }
 
-    /// Collapses keys longer than `500` chars (`ColumnLength.LongText`) to `"sha256:<hex>"`.
+    /// Collapses keys longer than `500` characters (`ColumnLength.LongText`) to `"sha256:<hex>"`,
+    /// measured as JavaScript measures a string (`groupingKey.length`): in UTF-16 code units,
+    /// so a character outside the Basic Multilingual Plane, an emoji, counts twice.
     pub fn fit_to_column(grouping_key: &str) -> String {
-        if grouping_key.chars().count() <= MAX_GROUPING_KEY_LENGTH {
+        if grouping_key.encode_utf16().count() <= MAX_GROUPING_KEY_LENGTH {
             return grouping_key.to_string();
         }
         let digest = Sha256::digest(grouping_key.as_bytes());
@@ -127,18 +129,11 @@ impl EpisodeGroupingKey {
 }
 
 fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> [u8; 32] {
-    // HMAC-SHA256 accepts keys of any length; new_from_slice cannot fail for Sha256.
-    type HmacSha256 = Hmac<Sha256>;
-    match HmacSha256::new_from_slice(key) {
-        Ok(mut mac) => {
-            mac.update(data);
-            let bytes = mac.finalize().into_bytes();
-            let mut out = [0u8; 32];
-            out.copy_from_slice(&bytes);
-            out
-        }
-        Err(_) => [0u8; 32],
-    }
+    // HMAC takes a key of any length, so new_from_slice never refuses one.
+    Hmac::<Sha256>::new_from_slice(key).map_or([0u8; 32], |mut mac| {
+        mac.update(data);
+        mac.finalize().into_bytes().into()
+    })
 }
 
 // ============================================================================
@@ -265,7 +260,8 @@ pub enum GroupingOutcome {
     },
 }
 
-/// Flapping evaluation result (`evaluateEpisodeFlapping`).
+/// Flapping evaluation result: reopenings counted in a window (this engine's own model, not
+/// Node's `evaluateEpisodeFlapping`, which counts the records that joined).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlappingEvaluation {
@@ -285,6 +281,24 @@ type GroupLockMap = HashMap<(String, String), Arc<AsyncMutex<()>>>;
 
 /// Priority-ordered episode grouping engine with per-group locking, HMAC title privacy,
 /// single-episode membership enforcement, waiting buffer, reopen, inactivity & flapping.
+///
+/// This engine is a model of its own, not a port of Node's grouping engines
+/// (`AlertGroupingEngineService`, `IncidentGroupingEngineService`); only the key helpers
+/// (`EpisodeGroupingKey`) are ported. Where Node differs:
+/// - its grouping key (`buildGroupingKey`) leaves out a dimension the record lacks, splits
+///   labels into the alert's and the monitor's, reads connected services and the affected
+///   resource through `ConnectedServices` and `AffectedResourceGroupingKey`, falls back
+///   from a missing series fingerprint to the monitor, and finds an episode by the rule
+///   apart from the key;
+/// - a record held by another episode in a project that allows one is left where it is,
+///   reported as grouped into that episode, not refused (`findHoldingEpisodeId`);
+/// - a rule with its time window off finds an open episode however long it was quiet;
+/// - records waiting for a rule's minimum count are found in the database, and flapping
+///   counts the records that joined in a window (`evaluateEpisodeFlapping`, enabled per
+///   rule, threshold 3 and window 15 by default), not reopenings;
+/// - episodes are named, raised to their most severe member and announced.
+///
+/// Porting them is a follow-up; until then episodes this engine opens are found only by it.
 pub struct EpisodeGroupingEngine {
     store: Arc<dyn IncidentsStore>,
     timeline_engine: Arc<StateTimelineEngine>,
@@ -331,6 +345,11 @@ impl EpisodeGroupingEngine {
     }
 
     /// Builds the raw (unhashed, unfitted) multi-dimension grouping key for `(rule, record)`.
+    ///
+    /// The key is this engine's own, not the one `buildGroupingKey` builds in Node's
+    /// grouping engines (see the engine's notes): it names the rule in the key, writes
+    /// `none` for a dimension the record lacks where Node leaves the part out, and has one
+    /// `labels:` part where Node has `alertLabels:` and `monitorLabels:`.
     pub fn build_raw_grouping_key(rule: &GroupingRule, record: &GroupableRecord) -> String {
         let mut parts = vec![format!("rule:{}", rule.id.to_lowercase())];
 
@@ -532,20 +551,19 @@ impl EpisodeGroupingEngine {
         };
 
         let raw_key = Self::build_raw_grouping_key(rule, &record);
+        // A private title is hashed under the project's id as stored, lower-cased, as Node
+        // hashes it under the id it read from the database.
         let (store_key, match_keys) = EpisodeGroupingKey::keys_for_record(
             &raw_key,
             &self.encryption_secret,
-            &record.project_id,
+            &record.project_id.to_lowercase(),
             &record.title,
             record.is_private,
         );
 
         // Lock by canonical hashed key so public & private records with the same logical title
         // serialize on the exact same per-group mutex!
-        let lock_key = match_keys
-            .last()
-            .cloned()
-            .unwrap_or_else(|| store_key.clone());
+        let lock_key = match_keys.last().unwrap_or(&store_key).clone();
         let lock = self.group_lock(&record.project_id, &lock_key);
         let _guard = lock.lock().await;
 

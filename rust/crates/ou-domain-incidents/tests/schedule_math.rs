@@ -1,0 +1,1612 @@
+//! Behaviour tests of `schedule_math`: rotations, restrictions, holidays,
+//! overrides, the layer merge, the schedule-layers version and the minutes
+//! on call by person. Where the Rust ports Node (Types/OnCallDutyPolicy), the
+//! expected values are what the Node code gives for the same input.
+
+use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
+use ou_domain_incidents::schedule_math::{
+    apply_restrictions, parse_timezone, step_rotation, subtract_holidays, DailyRestriction,
+    DayOfWeek, HolidayDates, LayerConfig, LayerInput, LayerUtil, RestrictionTimes, RestrictionType,
+    RotationCheckpoint, RotationInterval, RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil,
+    ScheduleLayersState, ScheduleLayersStateLayer, ScheduleLayersStateLayerUser,
+    ScheduleResolution, SimulationCaps, TimeLogStint, UserOverrideRecord, WallClockTime,
+    WeeklyRestriction,
+};
+use std::collections::{HashMap, HashSet};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+type AnyError = Box<dyn std::error::Error>;
+
+/// A UTC instant from its fields, or an error when they name none.
+fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> Result<DateTime<Utc>, AnyError> {
+    NaiveDate::from_ymd_opt(y, mo, d)
+        .and_then(|date| date.and_hms_opt(h, mi, s))
+        .map(|naive| naive.and_utc())
+        .ok_or_else(|| format!("no such time {y}-{mo}-{d} {h}:{mi}:{s}").into())
+}
+
+/// An instant on 2026-06-01, the day the minutes tests run on.
+fn jun1(h: u32, mi: u32, s: u32) -> Result<DateTime<Utc>, AnyError> {
+    utc(2026, 6, 1, h, mi, s)
+}
+
+/// The minutes by person, as `(person, minutes)` sorted by person.
+fn sorted(minutes: HashMap<String, i64>) -> Vec<(String, i64)> {
+    let mut out: Vec<(String, i64)> = minutes.into_iter().collect();
+    out.sort();
+    out
+}
+
+/// An instant written as Node's `toISOString` writes it.
+fn t(text: &str) -> Result<DateTime<Utc>, AnyError> {
+    Ok(DateTime::parse_from_rfc3339(text)?.with_timezone(&Utc))
+}
+
+/// An instant as Node's `toISOString` writes it.
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+const A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const C: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const D: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const POLICY: &str = "99999999-9999-4999-8999-999999999999";
+
+/// Who is on call when, as `(person, start, end)`.
+fn shifts(events: &[ScheduleEvent]) -> Vec<(String, String, String)> {
+    events
+        .iter()
+        .map(|event| {
+            (
+                event.user_id.clone(),
+                iso(event.starts_at),
+                iso(event.ends_at),
+            )
+        })
+        .collect()
+}
+
+fn rows(expected: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+    expected
+        .iter()
+        .map(|(user, start, end)| {
+            (
+                (*user).to_string(),
+                (*start).to_string(),
+                (*end).to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A layer of `users` taking turns of `count` `unit`s from `start`, handing off
+/// as it starts, around the clock on UTC's clock.
+fn rotating(
+    id: &str,
+    priority: i32,
+    users: &[&str],
+    start: &str,
+    unit: RotationUnit,
+    count: u32,
+) -> Result<LayerInput, AnyError> {
+    Ok(LayerInput {
+        layer_id: id.to_string(),
+        priority,
+        users: users.iter().map(|user| (*user).to_string()).collect(),
+        config: LayerConfig {
+            start_date_time_of_layer: t(start)?,
+            hand_off_time: t(start)?,
+            rotation: RotationInterval::new(unit, count),
+            restriction_times: RestrictionTimes::default(),
+            timezone: Some("UTC".to_string()),
+        },
+        holidays: Vec::new(),
+    })
+}
+
+/// On call each day from `from` to `to`, `(hour, minute, second)` on the layer's clock.
+fn daily(from: (u32, u32, u32), to: (u32, u32, u32)) -> RestrictionTimes {
+    RestrictionTimes {
+        restriction_type: RestrictionType::Daily,
+        day_restriction_times: Some(DailyRestriction {
+            start_time: WallClockTime::new(from.0, from.1, from.2),
+            end_time: WallClockTime::new(to.0, to.1, to.2),
+        }),
+        weekly_restriction_times: Vec::new(),
+    }
+}
+
+/// Who is on call over `[from, to)`, as the schedule resolves it with no overrides.
+fn resolve(
+    layers: &[LayerInput],
+    from: &str,
+    to: &str,
+) -> Result<Vec<(String, String, String)>, AnyError> {
+    let resolved = ScheduleResolution::resolve(
+        layers,
+        &[],
+        None,
+        t(from)?,
+        t(to)?,
+        SimulationCaps::default(),
+    );
+    assert!(!resolved.truncated);
+    Ok(shifts(&resolved.events))
+}
+
+fn pairs(expected: &[(&str, i64)]) -> Vec<(String, i64)> {
+    let mut out: Vec<(String, i64)> = expected
+        .iter()
+        .map(|(user, minutes)| ((*user).to_string(), *minutes))
+        .collect();
+    out.sort();
+    out
+}
+
+// ---------------------------------------------------------------------------
+// The schedule-layers version (ScheduleLayersSave.ts getVersion)
+// ---------------------------------------------------------------------------
+
+const LAYER_A: &str = "0d750000-0000-4000-8000-00000000000a";
+const LAYER_B: &str = "0d750000-0000-4000-8000-00000000000b";
+const LAYER_C: &str = "0d750000-0000-4000-8000-00000000000c";
+const ALICE: &str = "0d750000-0000-4000-8000-0000000000a1";
+const BOB: &str = "0d750000-0000-4000-8000-0000000000b1";
+const CAROL: &str = "0d750000-0000-4000-8000-0000000000c1";
+const DANA: &str = "0d750000-0000-4000-8000-0000000000d1";
+const ERIN: &str = "0d750000-0000-4000-8000-0000000000e1";
+
+fn layer(id: &str, order: i32) -> ScheduleLayersStateLayer {
+    ScheduleLayersStateLayer {
+        id: id.to_string(),
+        order,
+    }
+}
+
+fn row(id: &str, layer_id: &str, user_id: &str, order: i32) -> ScheduleLayersStateLayerUser {
+    ScheduleLayersStateLayerUser {
+        id: id.to_string(),
+        layer_id: layer_id.to_string(),
+        user_id: user_id.to_string(),
+        order,
+    }
+}
+
+/// The row of a person in a layer, as the Node test names it (`rowId`).
+fn row_id(layer_id: &str, turn: u32) -> String {
+    let head = layer_id
+        .get(..layer_id.len().saturating_sub(3))
+        .unwrap_or_default();
+    let tail = layer_id
+        .get(layer_id.len().saturating_sub(1)..)
+        .unwrap_or_default();
+    format!("{head}{tail}{turn:02}")
+}
+
+/// Layer A: Alice, Bob, Carol. Layer B: Dana. Layer C: Erin, Alice - the
+/// `savedState` of ScheduleLayersSave.test.ts.
+fn saved_state() -> ScheduleLayersState {
+    ScheduleLayersState {
+        layers: vec![layer(LAYER_A, 1), layer(LAYER_B, 2), layer(LAYER_C, 3)],
+        layer_users: vec![
+            row(&row_id(LAYER_A, 1), LAYER_A, ALICE, 1),
+            row(&row_id(LAYER_A, 2), LAYER_A, BOB, 2),
+            row(&row_id(LAYER_A, 3), LAYER_A, CAROL, 3),
+            row(&row_id(LAYER_B, 1), LAYER_B, DANA, 1),
+            row(&row_id(LAYER_C, 1), LAYER_C, ERIN, 1),
+            row(&row_id(LAYER_C, 2), LAYER_C, ALICE, 2),
+        ],
+    }
+}
+
+#[test]
+fn version_is_the_one_node_gives_for_the_same_rows() -> TestResult {
+    // The server compares the version a save is based on as a string: the
+    // dashboard and Terraform send what Node's getVersion gave them.
+    assert_eq!(row_id(LAYER_A, 2), "0d750000-0000-4000-8000-000000000a02");
+    assert_eq!(
+        ScheduleLayersSaveUtil::get_version(&ScheduleLayersState {
+            layers: Vec::new(),
+            layer_users: Vec::new(),
+        }),
+        "1-0-0-1kpm3s8qvjn-2f0m7b06f06"
+    );
+    assert_eq!(
+        ScheduleLayersSaveUtil::get_version(&saved_state()),
+        "1-3-6-1pif8y94udv-1ky1pwn50s0"
+    );
+
+    // However the rows are listed.
+    let mut shuffled = saved_state();
+    shuffled.layers.reverse();
+    shuffled.layer_users.rotate_left(4);
+    shuffled.layer_users.swap(1, 3);
+    assert_eq!(
+        ScheduleLayersSaveUtil::get_version(&shuffled),
+        "1-3-6-1pif8y94udv-1ky1pwn50s0"
+    );
+
+    // Twins (two layers with one order) by id, orders padded to ten places
+    // as text, so 10 sorts before 9, and a negative order padded before its sign.
+    let twins = ScheduleLayersState {
+        layers: vec![layer(LAYER_C, 1), layer(LAYER_B, 1), layer(LAYER_A, -2)],
+        layer_users: vec![
+            row(&row_id(LAYER_A, 1), LAYER_A, ALICE, 10),
+            row(&row_id(LAYER_A, 2), LAYER_A, BOB, 9),
+            row(&row_id(LAYER_A, 3), LAYER_A, CAROL, -5),
+        ],
+    };
+    assert_eq!(
+        ScheduleLayersSaveUtil::get_version(&twins),
+        "1-3-3-2f84essp24x-1cajy3roavt"
+    );
+
+    // Ids are read trimmed and lower-cased, as JavaScript trims them (a
+    // tab, a new line, a no-break space).
+    let plain = ScheduleLayersState {
+        layers: vec![layer(LAYER_A, 1)],
+        layer_users: vec![row(&row_id(LAYER_A, 1), LAYER_A, ALICE, 1)],
+    };
+    let shouted = ScheduleLayersState {
+        layers: vec![layer(&format!(" {}\t", LAYER_A.to_uppercase()), 1)],
+        layer_users: vec![row(
+            &row_id(LAYER_A, 1).to_uppercase(),
+            &format!("\n{}", LAYER_A.to_uppercase()),
+            &format!("{}\u{a0}", ALICE.to_uppercase()),
+            1,
+        )],
+    };
+    assert_eq!(
+        ScheduleLayersSaveUtil::get_version(&plain),
+        "1-1-1-1ceco6uw2ee-2zb5bt6rfm"
+    );
+    assert_eq!(
+        ScheduleLayersSaveUtil::get_version(&shouted),
+        "1-1-1-1ceco6uw2ee-2zb5bt6rfm"
+    );
+
+    // Text as JavaScript reads it: a byte-order mark is trimmed and a next
+    // line (U+0085) is not, ids sort by UTF-16 code unit (an emoji before a
+    // full-width letter), and the hash runs over UTF-16 code units.
+    let unicode = ScheduleLayersState {
+        layers: vec![
+            layer("\u{feff}é-layer\u{85}", 1),
+            layer("\u{1F600}", 1),
+            layer("\u{FF21}", 1),
+        ],
+        layer_users: vec![
+            row("r\u{1F600}", "x", "ÄÖ", 1),
+            row("r\u{FF21}", "x", "ΣΑΣ", 1),
+        ],
+    };
+    assert_eq!(
+        ScheduleLayersSaveUtil::get_version(&unicode),
+        "1-3-2-1fc52lz27t6-2e3xj8wkd53"
+    );
+
+    // Orders at the ends of their range: ten digits and a sign.
+    let big = ScheduleLayersState {
+        layers: vec![layer("l", i32::MAX), layer("m", i32::MIN)],
+        layer_users: vec![row("r", "l", "u", i32::MIN), row("s", "l", "u", i32::MAX)],
+    };
+    assert_eq!(
+        ScheduleLayersSaveUtil::get_version(&big),
+        "1-2-2-1goenh8g8la-3z6pxm9ql5"
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Minutes on call by person (OnCallTimeInRange.ts, OnCallTimeByUserQuery.ts)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn minutes_by_user_rounds_each_stretch_down_as_node_does() -> TestResult {
+    let stints: Vec<TimeLogStint> = vec![
+        // Two stretches of 90 seconds: a minute each.
+        ("a".to_string(), jun1(9, 0, 0)?, Some(jun1(10, 1, 30)?)),
+        ("a".to_string(), jun1(10, 30, 0)?, Some(jun1(10, 31, 30)?)),
+        // Overlapping stints, through two policies at once: counted once.
+        ("f".to_string(), jun1(10, 0, 0)?, Some(jun1(11, 0, 0)?)),
+        ("f".to_string(), jun1(10, 30, 0)?, Some(jun1(11, 30, 0)?)),
+        // Stints that touch are one stretch of a minute.
+        ("g".to_string(), jun1(11, 0, 0)?, Some(jun1(11, 0, 30)?)),
+        ("g".to_string(), jun1(11, 0, 30)?, Some(jun1(11, 1, 0)?)),
+        // Read to the millisecond, as a JavaScript date holds them: these
+        // touch, so they are one stretch of a minute too.
+        (
+            "j".to_string(),
+            jun1(12, 0, 0)?,
+            Some(jun1(12, 0, 30)? + Duration::microseconds(400)),
+        ),
+        (
+            "j".to_string(),
+            jun1(12, 0, 30)? + Duration::microseconds(900),
+            Some(jun1(12, 1, 0)?),
+        ),
+    ];
+
+    let minutes = ScheduleResolution::minutes_by_user(
+        &stints,
+        jun1(10, 0, 0)?,
+        jun1(14, 0, 0)?,
+        jun1(15, 0, 0)?,
+    );
+    assert_eq!(
+        sorted(minutes),
+        pairs(&[("a", 2), ("f", 90), ("g", 1), ("j", 1)])
+    );
+    Ok(())
+}
+
+#[test]
+fn minutes_by_user_cuts_a_closed_stint_at_the_range_not_at_now() -> TestResult {
+    let stints: Vec<TimeLogStint> = vec![
+        // Still on call: counted up to now.
+        ("b".to_string(), jun1(12, 0, 0)?, None),
+        // Ended, after now: counted to its end.
+        ("b".to_string(), jun1(13, 0, 0)?, Some(jun1(13, 10, 0)?)),
+    ];
+    let now = jun1(12, 30, 30)?;
+
+    let minutes =
+        ScheduleResolution::minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, now);
+    assert_eq!(sorted(minutes), pairs(&[("b", 40)]));
+
+    // A range that starts after now counts the stints that end in it.
+    let later = ScheduleResolution::minutes_by_user(&stints, jun1(13, 0, 0)?, jun1(14, 0, 0)?, now);
+    assert_eq!(sorted(later), pairs(&[("b", 10)]));
+    Ok(())
+}
+
+/// The stints of OnCallTimeInRange's cases: each is `(person, start, end)`.
+fn minute_stints() -> Result<Vec<TimeLogStint>, AnyError> {
+    Ok(vec![
+        // Two stints of 90 seconds in the range: a minute each, rounded down.
+        ("a".to_string(), jun1(9, 0, 0)?, Some(jun1(10, 1, 30)?)),
+        ("a".to_string(), jun1(10, 30, 0)?, Some(jun1(10, 31, 30)?)),
+        // Still on call, then a stint that ends after now: not cut at now.
+        ("b".to_string(), jun1(12, 0, 0)?, None),
+        ("b".to_string(), jun1(13, 0, 0)?, Some(jun1(13, 10, 0)?)),
+        // Thirty seconds in the range: on the list, with no whole minute.
+        ("c".to_string(), jun1(13, 59, 30)?, Some(jun1(15, 0, 0)?)),
+        // Before the range: not read.
+        ("d".to_string(), jun1(8, 0, 0)?, Some(jun1(9, 0, 0)?)),
+        // Still on call from after now: read, with nothing to count yet.
+        ("e".to_string(), jun1(13, 0, 0)?, None),
+        // No person: counts for nothing.
+        (String::new(), jun1(10, 0, 0)?, Some(jun1(11, 0, 0)?)),
+        // On call through two policies at once: counted once.
+        ("f".to_string(), jun1(10, 0, 0)?, Some(jun1(11, 0, 0)?)),
+        ("f".to_string(), jun1(10, 30, 0)?, Some(jun1(11, 30, 0)?)),
+        // Two stints that touch: one stretch of a minute.
+        ("g".to_string(), jun1(11, 0, 0)?, Some(jun1(11, 0, 30)?)),
+        ("g".to_string(), jun1(11, 0, 30)?, Some(jun1(11, 1, 0)?)),
+        // Ends as the range starts, and starts as the range ends: not read.
+        ("h".to_string(), jun1(9, 0, 0)?, Some(jun1(10, 0, 0)?)),
+        ("i".to_string(), jun1(14, 0, 0)?, None),
+    ])
+}
+
+#[test]
+fn minutes_by_user_lists_everyone_with_a_stint_the_range_reads() -> TestResult {
+    // The logs Node reads (OnCallTimeByUserQuery): started before the range
+    // ends, and ended after it starts or still going on - each person with
+    // one is listed, with no whole minute or none yet; a log with no person
+    // counts for nothing.
+    let stints = minute_stints()?;
+    let now = jun1(12, 30, 30)?;
+
+    let minutes =
+        ScheduleResolution::minutes_by_user(&stints, jun1(10, 0, 0)?, jun1(14, 0, 0)?, now);
+    assert_eq!(
+        sorted(minutes),
+        pairs(&[("a", 2), ("b", 40), ("c", 0), ("e", 0), ("f", 90), ("g", 1)])
+    );
+
+    let later = ScheduleResolution::minutes_by_user(&stints, jun1(13, 0, 0)?, jun1(14, 0, 0)?, now);
+    assert_eq!(sorted(later), pairs(&[("b", 10), ("c", 0), ("e", 0)]));
+
+    let after = ScheduleResolution::minutes_by_user(&stints, jun1(15, 0, 0)?, jun1(16, 0, 0)?, now);
+    assert_eq!(sorted(after), pairs(&[("b", 0), ("e", 0), ("i", 0)]));
+    Ok(())
+}
+
+#[test]
+fn minutes_by_user_reads_a_person_in_any_case_as_one() -> TestResult {
+    // Postgres writes ids lower-cased, so Node never sees one person's id in
+    // two cases; the Rust stores keep the case they were sent, and one
+    // person's stints count together however their id was written.
+    let stints: Vec<TimeLogStint> = vec![
+        ("ABC".to_string(), jun1(10, 0, 0)?, Some(jun1(10, 10, 0)?)),
+        ("abc".to_string(), jun1(10, 5, 0)?, Some(jun1(10, 20, 0)?)),
+    ];
+    let minutes = ScheduleResolution::minutes_by_user(
+        &stints,
+        jun1(10, 0, 0)?,
+        jun1(11, 0, 0)?,
+        jun1(12, 0, 0)?,
+    );
+    assert_eq!(sorted(minutes), pairs(&[("abc", 20)]));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Restriction times of a layer (Layer.ts trimStartAndEndTimesBasedOnRestrictionTimes)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_daily_restriction_with_no_window_is_on_call_at_no_time() -> TestResult {
+    // Layer.ts reads a Daily restriction stored with no window of the day as
+    // no time on call: the layers below it take its time.
+    let mut never = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    never.config.restriction_times = RestrictionTimes {
+        restriction_type: RestrictionType::Daily,
+        day_restriction_times: None,
+        weekly_restriction_times: Vec::new(),
+    };
+    let below = rotating("L2", 2, &[C], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&never),
+            "2026-06-01T00:00:00Z",
+            "2026-06-03T00:00:00Z"
+        )?,
+        rows(&[])
+    );
+    assert_eq!(
+        resolve(
+            &[never, below],
+            "2026-06-01T00:00:00Z",
+            "2026-06-03T00:00:00Z"
+        )?,
+        rows(&[(C, "2026-06-01T00:00:00.000Z", "2026-06-03T00:00:00.000Z")])
+    );
+    Ok(())
+}
+
+#[test]
+fn an_overnight_daily_restriction_is_two_shifts_a_night_split_at_midnight() -> TestResult {
+    // Layer.ts getEventsByDailyRestriction: each night from the window's
+    // start to the end of the day (23:59:59.999), and from the start of the
+    // next day to the window's end.
+    let mut nights = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    nights.config.restriction_times = daily((23, 0, 0), (11, 0, 0));
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&nights),
+            "2026-06-01T00:00:00Z",
+            "2026-06-03T00:00:00Z"
+        )?,
+        rows(&[
+            (A, "2026-06-01T00:00:00.000Z", "2026-06-01T11:00:00.000Z"),
+            (A, "2026-06-01T23:00:00.000Z", "2026-06-01T23:59:59.999Z"),
+            (A, "2026-06-02T00:00:00.000Z", "2026-06-02T11:00:00.000Z"),
+            (A, "2026-06-02T23:00:00.000Z", "2026-06-02T23:59:59.999Z"),
+        ])
+    );
+
+    // On the layer's own clock: 22:00 to 06:00 in New York.
+    nights.config.restriction_times = daily((22, 0, 0), (6, 0, 0));
+    nights.config.timezone = Some("America/New_York".to_string());
+    assert_eq!(
+        resolve(&[nights], "2026-06-01T00:00:00Z", "2026-06-03T00:00:00Z")?,
+        rows(&[
+            (A, "2026-06-01T02:00:00.000Z", "2026-06-01T03:59:59.999Z"),
+            (A, "2026-06-01T04:00:00.000Z", "2026-06-01T10:00:00.000Z"),
+            (A, "2026-06-02T02:00:00.000Z", "2026-06-02T03:59:59.999Z"),
+            (A, "2026-06-02T04:00:00.000Z", "2026-06-02T10:00:00.000Z"),
+        ])
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// A layer's turns (Layer.ts getEvents)
+// ---------------------------------------------------------------------------
+
+/// Who is on call at each of `instants`, as a page to the schedule finds them.
+fn on_call_at(layers: &[LayerInput], instants: &[&str]) -> Result<Vec<Option<String>>, AnyError> {
+    instants
+        .iter()
+        .map(|at| {
+            Ok(ScheduleResolution::current_on_call_user(
+                layers,
+                &[],
+                None,
+                t(at)?,
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn the_first_turn_runs_from_the_layers_start_to_its_hand_off() -> TestResult {
+    // A hand-off days after the layer starts: Node's first turn runs from
+    // the layer's start to the hand-off (moveHandsOffTimeAfterCurrentEventStartTime
+    // never steps back), and the turns go on from there.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    layer.config.hand_off_time = t("2026-06-05T09:00:00Z")?;
+    let instants = [
+        "2026-06-02T12:00:00Z",
+        "2026-06-03T12:00:00Z",
+        "2026-06-04T12:00:00Z",
+        "2026-06-05T08:59:59Z",
+        "2026-06-05T09:00:00Z",
+        "2026-06-05T12:00:00Z",
+        "2026-06-06T12:00:00Z",
+    ];
+    let expected: Vec<Option<String>> = [A, A, A, A, B, B, C]
+        .iter()
+        .map(|user| Some((*user).to_string()))
+        .collect();
+    assert_eq!(
+        on_call_at(std::slice::from_ref(&layer), &instants)?,
+        expected
+    );
+
+    // The same with a restriction: its walk from the layer's start takes
+    // the first turn whole.
+    layer.config.restriction_times = daily((8, 0, 0), (18, 0, 0));
+    assert_eq!(on_call_at(&[layer], &instants)?, expected);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// User overrides (UserOverrideUtil.ts)
+// ---------------------------------------------------------------------------
+
+/// `user` away on June 1 from `from` to `until` o'clock (UTC), `to` taking their
+/// turns (`None`: a skip), for `policy` (`None`: every policy).
+fn away(
+    user: &str,
+    to: Option<&str>,
+    from: u32,
+    until: u32,
+    policy: Option<&str>,
+) -> Result<UserOverrideRecord, AnyError> {
+    Ok(UserOverrideRecord {
+        override_user_id: user.to_string(),
+        route_alerts_to_user_id: to.map(str::to_string),
+        on_call_duty_policy_id: policy.map(str::to_string),
+        starts_at: jun1(from, 0, 0)?,
+        ends_at: jun1(until, 0, 0)?,
+    })
+}
+
+/// A, B and C taking week-long turns from June 1: A is on call all of June 1.
+fn week_of_a() -> Result<LayerInput, AnyError> {
+    rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )
+}
+
+/// Who is on call on June 1 at each of `hours` (UTC), for `POLICY`.
+fn on_call_hours(
+    layers: &[LayerInput],
+    overrides: &[UserOverrideRecord],
+    hours: &[u32],
+) -> Result<Vec<Option<String>>, AnyError> {
+    hours
+        .iter()
+        .map(|hour| {
+            Ok(ScheduleResolution::current_on_call_user(
+                layers,
+                overrides,
+                Some(POLICY),
+                jun1(*hour, 30, 0)?,
+            ))
+        })
+        .collect()
+}
+
+fn people(expected: &[&str]) -> Vec<Option<String>> {
+    expected
+        .iter()
+        .map(|user| Some((*user).to_string()))
+        .collect()
+}
+
+#[test]
+fn covers_of_one_person_take_their_turn_in_the_order_node_applies_them() -> TestResult {
+    // applyOverridesToEvents: a policy's own overrides first, then the
+    // others in the order given; the first to claim a stretch keeps it.
+    let layers = [week_of_a()?];
+    let hours = [9, 10, 11, 12, 13, 14, 15, 16];
+
+    // C from 12 to 16 given before B from 10 to 14: C has 12 to 14.
+    let given_first = [
+        away(A, Some(C), 12, 16, None)?,
+        away(A, Some(B), 10, 14, None)?,
+    ];
+    assert_eq!(
+        on_call_hours(&layers, &given_first, &hours)?,
+        people(&[A, B, B, C, C, C, C, A])
+    );
+
+    // B from 10 to 14 given first: B keeps 12 to 14.
+    let given_second = [
+        away(A, Some(B), 10, 14, None)?,
+        away(A, Some(C), 12, 16, None)?,
+    ];
+    assert_eq!(
+        on_call_hours(&layers, &given_second, &hours)?,
+        people(&[A, B, B, B, B, C, C, A])
+    );
+
+    // The policy's own cover goes first, wherever it is given.
+    let policy_last = [
+        away(A, Some(B), 10, 14, None)?,
+        away(A, Some(C), 12, 16, Some(POLICY))?,
+    ];
+    assert_eq!(
+        on_call_hours(&layers, &policy_last, &hours)?,
+        people(&[A, B, B, C, C, C, C, A])
+    );
+    Ok(())
+}
+
+/// A person's letter, for reading a day's timeline.
+fn letter(user: &str) -> &str {
+    [(A, "A"), (B, "B"), (C, "C"), (D, "D")]
+        .iter()
+        .find(|(id, _)| *id == user)
+        .map_or(user, |(_, name)| *name)
+}
+
+/// June 1 from 08:00 to 18:00 for `POLICY`, as `"B 10:00-14:00 skips A (3)"`: who,
+/// from when to when (UTC), and in whose place - for a skip or a cover - with the
+/// override's precedence.
+fn day(layers: &[LayerInput], overrides: &[UserOverrideRecord]) -> Result<Vec<String>, AnyError> {
+    let resolved = ScheduleResolution::resolve(
+        layers,
+        overrides,
+        Some(POLICY),
+        jun1(8, 0, 0)?,
+        jun1(18, 0, 0)?,
+        SimulationCaps::default(),
+    );
+    Ok(resolved
+        .events
+        .iter()
+        .map(|event| {
+            let why = event.override_meta.as_ref().map_or(String::new(), |meta| {
+                let how = if meta.is_skip { "skips" } else { "covers" };
+                format!(
+                    " {how} {} ({})",
+                    letter(&meta.original_user_id),
+                    meta.precedence
+                )
+            });
+            format!(
+                "{} {}-{}{why}",
+                letter(&event.user_id),
+                event.starts_at.format("%H:%M"),
+                event.ends_at.format("%H:%M"),
+            )
+        })
+        .collect())
+}
+
+#[test]
+fn a_cover_cuts_only_its_persons_turn_where_it_starts_and_ends() -> TestResult {
+    // splitEventByOverride: a cover cuts only the turns of the person it covers,
+    // only where it starts and ends, and leaves a stretch an earlier cover took.
+    let layers = [week_of_a()?];
+    // B is not on call on June 1: A's turn is not cut where B's cover runs.
+    assert_eq!(
+        day(&layers, &[away(B, Some(C), 10, 14, None)?])?,
+        vec!["A 08:00-18:00"]
+    );
+    // C's cover starts inside B's, which took 10 to 14 first: B's stretch is whole.
+    assert_eq!(
+        day(
+            &layers,
+            &[
+                away(A, Some(B), 10, 14, None)?,
+                away(A, Some(C), 12, 16, None)?,
+            ]
+        )?,
+        vec![
+            "A 08:00-10:00",
+            "B 10:00-14:00 covers A (2)",
+            "C 14:00-16:00 covers A (2)",
+            "A 16:00-18:00"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cover_meets_a_turn_to_the_second_as_node_compares_them() -> TestResult {
+    // splitEventByOverride compares its bounds with the turn's by the second
+    // (OneUptimeDate.isAfter, isBefore, isOnOrAfter and isOnOrBefore).
+    let layers = [week_of_a()?];
+    let ms = Duration::milliseconds;
+    let cover = |from: DateTime<Utc>, until: DateTime<Utc>| UserOverrideRecord {
+        override_user_id: A.to_string(),
+        route_alerts_to_user_id: Some(B.to_string()),
+        on_call_duty_policy_id: None,
+        starts_at: from,
+        ends_at: until,
+    };
+    // Starting 400 ms into the second the turn starts in: it takes the turn from its start.
+    let late = day(&layers, &[cover(jun1(8, 0, 0)? + ms(400), jun1(10, 0, 0)?)])?;
+    assert_eq!(late, vec!["B 08:00-10:00 covers A (2)", "A 10:00-18:00"]);
+    let resolved = ScheduleResolution::resolve(
+        &layers,
+        &[cover(jun1(8, 0, 0)? + ms(400), jun1(10, 0, 0)?)],
+        Some(POLICY),
+        jun1(8, 0, 0)?,
+        jun1(18, 0, 0)?,
+        SimulationCaps::default(),
+    );
+    assert_eq!(
+        resolved.events.first().map(|event| event.starts_at),
+        Some(jun1(8, 0, 0)?)
+    );
+    // Ending 500 ms into that second: it does not reach the turn at all.
+    assert_eq!(
+        day(&layers, &[cover(jun1(7, 0, 0)?, jun1(8, 0, 0)? + ms(500))])?,
+        vec!["A 08:00-18:00"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_skip_splits_only_the_turn_it_hands_on_as_node_splits_it() -> TestResult {
+    let layers = [week_of_a()?];
+
+    // The turn handed on is one stretch, though others in the layer come and
+    // go, and nobody outside the layer cuts it.
+    let skip = away(A, None, 10, 14, None)?;
+    let handed_on = [
+        "A 08:00-10:00",
+        "B 10:00-14:00 skips A (3)",
+        "A 14:00-18:00",
+    ];
+    assert_eq!(
+        day(&layers, &[skip.clone(), away(C, Some(D), 11, 12, None)?])?,
+        handed_on
+    );
+    assert_eq!(
+        day(&layers, &[skip.clone(), away(D, Some(B), 11, 12, None)?])?,
+        handed_on
+    );
+
+    // The one who takes it is away for an hour: the next one has that hour.
+    assert_eq!(
+        day(&layers, &[skip, away(B, Some(D), 11, 12, None)?])?,
+        [
+            "A 08:00-10:00",
+            "B 10:00-11:00 skips A (3)",
+            "C 11:00-12:00 skips A (3)",
+            "B 12:00-14:00 skips A (3)",
+            "A 14:00-18:00",
+        ]
+    );
+
+    // Two skips of the same person stay two stretches, each its own.
+    assert_eq!(
+        day(
+            &layers,
+            &[
+                away(A, None, 12, 14, None)?,
+                away(A, None, 10, 13, Some(POLICY))?
+            ]
+        )?,
+        [
+            "A 08:00-10:00",
+            "B 10:00-13:00 skips A (1)",
+            "B 13:00-14:00 skips A (3)",
+            "A 14:00-18:00",
+        ]
+    );
+
+    // A cover of higher precedence inside a skip keeps the person's own turn
+    // for the cover to take.
+    assert_eq!(
+        day(
+            &layers,
+            &[
+                away(A, None, 10, 16, None)?,
+                away(A, Some(D), 12, 14, None)?
+            ]
+        )?,
+        [
+            "A 08:00-10:00",
+            "B 10:00-12:00 skips A (3)",
+            "D 12:00-14:00 covers A (2)",
+            "B 14:00-16:00 skips A (3)",
+            "A 16:00-18:00",
+        ]
+    );
+    Ok(())
+}
+
+/// Whom "next in rotation" pages on June 1 at 11:30 (UTC), with `users` taking
+/// week-long turns from June 1 (the first of them on call), for `policy`.
+fn next_up(
+    users: &[&str],
+    overrides: &[UserOverrideRecord],
+    policy: Option<&str>,
+) -> Result<Option<String>, AnyError> {
+    let layer = rotating(
+        "L1",
+        1,
+        users,
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    Ok(ScheduleResolution::next_in_rotation_user(
+        &[layer],
+        overrides,
+        policy,
+        jun1(11, 30, 0)?,
+    ))
+}
+
+fn someone(user: &str) -> Option<String> {
+    Some(user.to_string())
+}
+
+#[test]
+fn next_in_rotation_passes_over_whoever_is_away_or_on_call_already() -> TestResult {
+    // ScheduleResolution.resolveNextInRotation: the first after the turn in
+    // the layer's order who is not away and not on call already.
+    let all = [A, B, C, D];
+    assert_eq!(next_up(&all, &[], Some(POLICY))?, someone(B));
+
+    // B is away with a cover: C.
+    let b_covered = away(B, Some(D), 10, 12, None)?;
+    assert_eq!(
+        next_up(&all, std::slice::from_ref(&b_covered), Some(POLICY))?,
+        someone(C)
+    );
+    // ... only in the policy the override is for.
+    let b_covered_for_policy = away(B, Some(D), 10, 12, Some(POLICY))?;
+    assert_eq!(next_up(&all, &[b_covered_for_policy], None)?, someone(B));
+    // ... even when the time away ends within the second.
+    let mut b_until_just_after = away(B, None, 10, 11, None)?;
+    b_until_just_after.ends_at = jun1(11, 30, 0)? + Duration::milliseconds(500);
+    assert_eq!(
+        next_up(&[A, B, C], &[b_until_just_after], Some(POLICY))?,
+        someone(C)
+    );
+
+    // A is skipped, so B is on call in A's place: the next after A's turn
+    // who is neither of them is C.
+    let a_skipped = away(A, None, 10, 12, None)?;
+    assert_eq!(next_up(&all, &[a_skipped], Some(POLICY))?, someone(C));
+
+    // A is covered: by D, the next is B; by B, it is C.
+    assert_eq!(
+        next_up(&[A, B, C], &[away(A, Some(D), 10, 12, None)?], Some(POLICY))?,
+        someone(B)
+    );
+    assert_eq!(
+        next_up(&[A, B, C], &[away(A, Some(B), 10, 12, None)?], Some(POLICY))?,
+        someone(C)
+    );
+
+    // Nobody else in the layer, or everybody else away: nobody.
+    assert_eq!(next_up(&[A], &[], Some(POLICY))?, None);
+    assert_eq!(
+        next_up(&[A, B], &[away(B, None, 10, 12, None)?], Some(POLICY))?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn an_overrides_ids_are_read_as_node_reads_them_untrimmed() -> TestResult {
+    // UserOverrideUtil.isSkip is `!routeAlertsToUserId` and getPrecedence
+    // `onCallDutyPolicyId ? 0 : 2`: only an empty id is no id.
+    let blank = away(A, Some(" "), 10, 12, Some(" "))?;
+    assert!(!blank.is_skip());
+    assert_eq!(blank.precedence(), 0);
+    let empty = away(A, Some(""), 10, 12, Some(""))?;
+    assert!(empty.is_skip());
+    assert_eq!(empty.precedence(), 3);
+    let none = away(A, None, 10, 12, None)?;
+    assert!(none.is_skip());
+    assert_eq!(none.precedence(), 3);
+    assert_eq!(away(A, None, 10, 12, Some(POLICY))?.precedence(), 1);
+    assert_eq!(away(A, Some(B), 10, 12, None)?.precedence(), 2);
+
+    // A cover to " " is a cover: " " is on call in A's place.
+    let layers = [week_of_a()?];
+    let to_blank = away(A, Some(" "), 10, 12, None)?;
+    assert_eq!(on_call_hours(&layers, &[to_blank], &[11])?, people(&[" "]));
+    Ok(())
+}
+
+#[test]
+fn a_time_the_clocks_skip_is_read_an_hour_later_as_moment_reads_it() -> TestResult {
+    // On March 8, 2026 New York's clocks go from 02:00 to 03:00. moment reads
+    // 02:30 that night as 03:30 (with the offset before the gap): a window
+    // from 02:30 starts at 03:30.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-03-07T05:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    layer.config.timezone = Some("America/New_York".to_string());
+    layer.config.restriction_times = daily((2, 30, 0), (10, 0, 0));
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&layer),
+            "2026-03-08T00:00:00Z",
+            "2026-03-09T00:00:00Z"
+        )?,
+        rows(&[(A, "2026-03-08T07:30:00.000Z", "2026-03-08T14:00:00.000Z")])
+    );
+
+    // A night shift that ends at 02:30 that night ends at 03:30.
+    layer.config.restriction_times = daily((22, 0, 0), (2, 30, 0));
+    assert_eq!(
+        resolve(&[layer], "2026-03-07T12:00:00Z", "2026-03-09T00:00:00Z")?,
+        rows(&[
+            (A, "2026-03-08T03:00:00.000Z", "2026-03-08T04:59:59.999Z"),
+            (A, "2026-03-08T05:00:00.000Z", "2026-03-08T07:30:00.000Z"),
+        ])
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Turns of every length, and the clocks they keep
+// ---------------------------------------------------------------------------
+
+#[test]
+fn days_of_the_week_count_from_monday() {
+    let days = [
+        DayOfWeek::Monday,
+        DayOfWeek::Tuesday,
+        DayOfWeek::Wednesday,
+        DayOfWeek::Thursday,
+        DayOfWeek::Friday,
+        DayOfWeek::Saturday,
+        DayOfWeek::Sunday,
+    ];
+    let offsets: Vec<i64> = days.iter().map(|day| day.days_from_monday()).collect();
+    assert_eq!(offsets, [0, 1, 2, 3, 4, 5, 6]);
+}
+
+fn each(users: &[&str]) -> Vec<Option<String>> {
+    people(users)
+}
+
+#[test]
+fn turns_by_the_hour_month_and_year_hand_off_when_node_hands_them_off() -> TestResult {
+    let hours = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Hour,
+        8,
+    )?;
+    assert_eq!(
+        on_call_at(
+            &[hours],
+            &[
+                "2026-06-01T07:59:59Z",
+                "2026-06-01T08:00:00Z",
+                "2026-06-01T15:00:00Z",
+                "2026-06-01T16:00:30Z",
+                "2026-06-02T00:00:30Z",
+            ]
+        )?,
+        each(&[A, B, B, C, A])
+    );
+
+    // From January 31: February 28, then March 28 - a month from the last
+    // hand-off, as moment adds them.
+    let months = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-01-31T00:00:00Z",
+        RotationUnit::Month,
+        1,
+    )?;
+    assert_eq!(
+        on_call_at(
+            &[months],
+            &[
+                "2026-02-27T12:00:00Z",
+                "2026-02-28T12:00:00Z",
+                "2026-03-27T12:00:00Z",
+                "2026-03-28T12:00:00Z",
+                "2026-04-28T12:00:00Z",
+            ]
+        )?,
+        each(&[A, B, B, C, A])
+    );
+
+    // From February 29, 2024: February 28 in the years with no 29th.
+    let years = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2024-02-29T00:00:00Z",
+        RotationUnit::Year,
+        1,
+    )?;
+    assert_eq!(
+        on_call_at(
+            &[years],
+            &[
+                "2025-02-27T12:00:00Z",
+                "2025-02-28T12:00:00Z",
+                "2026-02-27T12:00:00Z",
+                "2026-02-28T12:00:00Z",
+            ]
+        )?,
+        each(&[A, B, B, A])
+    );
+    Ok(())
+}
+
+#[test]
+fn daily_turns_hand_off_at_the_same_local_hour_across_a_clock_change() -> TestResult {
+    // Noon in New York each day: the day the clocks go back is 25 hours
+    // long, the day they go forward 23.
+    let mut autumn = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-10-31T16:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    autumn.config.timezone = Some("America/New_York".to_string());
+    assert_eq!(
+        on_call_at(&[autumn], &["2026-11-01T16:30:00Z", "2026-11-01T17:00:30Z"])?,
+        each(&[A, B])
+    );
+
+    let mut spring = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-03-07T17:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    spring.config.timezone = Some("America/New_York".to_string());
+    assert_eq!(
+        on_call_at(&[spring], &["2026-03-08T15:59:59Z", "2026-03-08T16:00:30Z"])?,
+        each(&[A, B])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rotation_steps_months_as_moment_adds_them() -> TestResult {
+    let utc_clock = parse_timezone(Some("UTC"));
+    let month = RotationInterval::new(RotationUnit::Month, 1);
+    let step = |from: &str, sign: i32| -> Result<String, AnyError> {
+        Ok(iso(step_rotation(t(from)?, month, utc_clock, sign)))
+    };
+    assert_eq!(step("2028-01-31T00:00:00Z", 1)?, "2028-02-29T00:00:00.000Z");
+    assert_eq!(step("2026-01-31T00:00:00Z", 1)?, "2026-02-28T00:00:00.000Z");
+    assert_eq!(step("2026-03-31T00:00:00Z", 1)?, "2026-04-30T00:00:00.000Z");
+    assert_eq!(step("2026-11-30T00:00:00Z", 1)?, "2026-12-30T00:00:00.000Z");
+    assert_eq!(step("2026-12-31T00:00:00Z", 1)?, "2027-01-31T00:00:00.000Z");
+    assert_eq!(
+        step("2026-03-31T00:00:00Z", -1)?,
+        "2026-02-28T00:00:00.000Z"
+    );
+    // No step at all leaves the time as it is.
+    assert_eq!(step("2026-03-31T09:00:00Z", 0)?, "2026-03-31T09:00:00.000Z");
+
+    let fortnight = RotationInterval::new(RotationUnit::Week, 2);
+    assert_eq!(
+        iso(step_rotation(
+            t("2026-06-01T09:00:00Z")?,
+            fortnight,
+            utc_clock,
+            1
+        )),
+        "2026-06-15T09:00:00.000Z"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_time_the_clocks_repeat_is_its_first_occurrence() -> TestResult {
+    // New York's clocks go back from 02:00 to 01:00 on November 1, 2026:
+    // 01:00 to 01:30 is the first time round, in daylight time.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-10-31T04:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    layer.config.timezone = Some("America/New_York".to_string());
+    layer.config.restriction_times = daily((1, 0, 0), (1, 30, 0));
+    assert_eq!(
+        resolve(&[layer], "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z")?,
+        rows(&[(A, "2026-11-01T05:00:00.000Z", "2026-11-01T05:30:00.000Z")])
+    );
+    Ok(())
+}
+
+/// A time of day, `(hour, minute, second)`.
+type Clock = (u32, u32, u32);
+
+/// On call each week from one day and time to another, on the layer's clock.
+fn weekly(windows: &[(DayOfWeek, Clock, DayOfWeek, Clock)]) -> RestrictionTimes {
+    RestrictionTimes {
+        restriction_type: RestrictionType::Weekly,
+        day_restriction_times: None,
+        weekly_restriction_times: windows
+            .iter()
+            .map(|(start_day, from, end_day, to)| WeeklyRestriction {
+                start_day: *start_day,
+                start_time: WallClockTime::new(from.0, from.1, from.2),
+                end_day: *end_day,
+                end_time: WallClockTime::new(to.0, to.1, to.2),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn a_weekly_restriction_keeps_the_layer_to_its_windows() -> TestResult {
+    // Monday 09:00 to Friday 17:00 in New York.
+    let mut working_week = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T04:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    working_week.config.timezone = Some("America/New_York".to_string());
+    working_week.config.restriction_times =
+        weekly(&[(DayOfWeek::Monday, (9, 0, 0), DayOfWeek::Friday, (17, 0, 0))]);
+    assert_eq!(
+        resolve(
+            &[working_week],
+            "2026-06-01T00:00:00Z",
+            "2026-06-08T00:00:00Z"
+        )?,
+        rows(&[(A, "2026-06-01T13:00:00.000Z", "2026-06-05T21:00:00.000Z")])
+    );
+
+    // Wednesday's working day, and Saturday 10:00 to Sunday 10:00.
+    let mut two = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    two.config.restriction_times = weekly(&[
+        (
+            DayOfWeek::Wednesday,
+            (9, 0, 0),
+            DayOfWeek::Wednesday,
+            (17, 0, 0),
+        ),
+        (
+            DayOfWeek::Saturday,
+            (10, 0, 0),
+            DayOfWeek::Sunday,
+            (10, 0, 0),
+        ),
+    ]);
+    assert_eq!(
+        resolve(&[two], "2026-06-01T00:00:00Z", "2026-06-08T00:00:00Z")?,
+        rows(&[
+            (A, "2026-06-03T09:00:00.000Z", "2026-06-03T17:00:00.000Z"),
+            (A, "2026-06-06T10:00:00.000Z", "2026-06-07T10:00:00.000Z"),
+        ])
+    );
+
+    // From Wednesday 17:00 round the week to Wednesday 09:00.
+    let mut all_but_wednesday = rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Week,
+        1,
+    )?;
+    all_but_wednesday.config.restriction_times = weekly(&[(
+        DayOfWeek::Wednesday,
+        (17, 0, 0),
+        DayOfWeek::Wednesday,
+        (9, 0, 0),
+    )]);
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&all_but_wednesday),
+            "2026-06-01T00:00:00Z",
+            "2026-06-08T00:00:00Z"
+        )?,
+        rows(&[
+            (A, "2026-06-01T00:00:00.000Z", "2026-06-03T09:00:00.000Z"),
+            (A, "2026-06-03T17:00:00.000Z", "2026-06-08T00:00:00.000Z"),
+        ])
+    );
+
+    // A window that ends as it starts holds no time, weekly or daily.
+    all_but_wednesday.config.restriction_times = weekly(&[(
+        DayOfWeek::Wednesday,
+        (9, 0, 0),
+        DayOfWeek::Wednesday,
+        (9, 0, 0),
+    )]);
+    assert_eq!(
+        resolve(
+            std::slice::from_ref(&all_but_wednesday),
+            "2026-06-01T00:00:00Z",
+            "2026-06-08T00:00:00Z"
+        )?,
+        rows(&[])
+    );
+    all_but_wednesday.config.restriction_times = daily((9, 0, 0), (9, 0, 0));
+    assert_eq!(
+        resolve(
+            &[all_but_wednesday],
+            "2026-06-01T00:00:00Z",
+            "2026-06-08T00:00:00Z"
+        )?,
+        rows(&[])
+    );
+    Ok(())
+}
+
+#[test]
+fn working_hours_read_a_restriction_with_no_window_as_open() -> TestResult {
+    let utc_clock = parse_timezone(Some("UTC"));
+    let (from, to) = (jun1(8, 0, 0)?, jun1(18, 0, 0)?);
+    let whole = vec![(from, to)];
+
+    // Nothing to read in no time at all.
+    assert_eq!(
+        apply_restrictions(from, from, &daily((9, 0, 0), (17, 0, 0)), utc_clock),
+        []
+    );
+    // No restriction, a Daily one with no window, a Weekly one with no
+    // windows: open all along.
+    assert_eq!(
+        apply_restrictions(from, to, &RestrictionTimes::default(), utc_clock),
+        whole
+    );
+    let daily_without_window = RestrictionTimes {
+        restriction_type: RestrictionType::Daily,
+        day_restriction_times: None,
+        weekly_restriction_times: Vec::new(),
+    };
+    assert_eq!(
+        apply_restrictions(from, to, &daily_without_window, utc_clock),
+        whole
+    );
+    assert_eq!(apply_restrictions(from, to, &weekly(&[]), utc_clock), whole);
+    Ok(())
+}
+
+#[test]
+fn holidays_are_cut_out_of_the_time_on_call() -> TestResult {
+    let holiday = |from: u32, until: u32| -> Result<HolidayDates, AnyError> {
+        Ok(HolidayDates {
+            name: None,
+            starts_at: jun1(from, 0, 0)?,
+            ends_at: jun1(until, 0, 0)?,
+        })
+    };
+    let stretch = |from: u32, until: u32| -> Result<(DateTime<Utc>, DateTime<Utc>), AnyError> {
+        Ok((jun1(from, 0, 0)?, jun1(until, 0, 0)?))
+    };
+    let on_call = vec![stretch(8, 10)?, stretch(12, 14)?, stretch(16, 18)?];
+    // 09:00 to 13:00 off, 20:00 to 22:00 off, and one that ends before it
+    // starts, which is no time off.
+    let holidays = [holiday(9, 13)?, holiday(20, 22)?, holiday(15, 11)?];
+    assert_eq!(
+        subtract_holidays(on_call.clone(), &holidays),
+        [stretch(8, 9)?, stretch(13, 14)?, stretch(16, 18)?]
+    );
+    assert_eq!(subtract_holidays(Vec::new(), &holidays), []);
+    assert_eq!(subtract_holidays(on_call.clone(), &[]), on_call);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The layer engine's limits (Layer.ts getLayerEventsWithMeta)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_layer_with_nobody_or_no_time_in_the_window_has_no_turns() -> TestResult {
+    let caps = SimulationCaps::default();
+    let mut nobody = week_of_a()?;
+    nobody.users.clear();
+    assert_eq!(
+        LayerUtil::get_layer_events_with_meta(&nobody, jun1(8, 0, 0)?, jun1(18, 0, 0)?, caps),
+        (Vec::new(), false, Vec::new())
+    );
+
+    let layer = week_of_a()?;
+    assert_eq!(
+        LayerUtil::get_layer_events_with_meta(&layer, jun1(18, 0, 0)?, jun1(8, 0, 0)?, caps),
+        (Vec::new(), false, Vec::new())
+    );
+    // A window that ends before the layer starts.
+    assert_eq!(
+        LayerUtil::get_layer_events_with_meta(
+            &layer,
+            t("2026-05-01T00:00:00Z")?,
+            t("2026-05-31T00:00:00Z")?,
+            caps
+        ),
+        (Vec::new(), false, Vec::new())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_layer_stops_at_its_cap_of_turns_in_the_window_and_says_so() -> TestResult {
+    let caps = SimulationCaps {
+        pre_window_cap: 10,
+        in_window_cap: 2,
+    };
+    let (from, to) = (t("2026-06-01T00:00:00Z")?, t("2026-06-06T00:00:00Z")?);
+
+    let daily_turns = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    let (events, truncated, _) =
+        LayerUtil::get_layer_events_with_meta(&daily_turns, from, to, caps);
+    assert!(truncated);
+    assert_eq!(
+        shifts(&events),
+        rows(&[
+            (A, "2026-06-01T00:00:00.000Z", "2026-06-02T00:00:00.000Z"),
+            (B, "2026-06-02T00:00:00.000Z", "2026-06-03T00:00:00.000Z"),
+        ])
+    );
+
+    let mut office_hours = daily_turns;
+    office_hours.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let (events, truncated, _) =
+        LayerUtil::get_layer_events_with_meta(&office_hours, from, to, caps);
+    assert!(truncated);
+    assert_eq!(
+        shifts(&events),
+        rows(&[
+            (A, "2026-06-01T09:00:00.000Z", "2026-06-01T17:00:00.000Z"),
+            (B, "2026-06-02T09:00:00.000Z", "2026-06-02T17:00:00.000Z"),
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_restricted_layer_checkpoints_its_turn_every_256_turns() -> TestResult {
+    // Office hours with a daily turn from January 1: the 256th turn ends as
+    // September 14 starts, with B next.
+    let mut layer = rotating(
+        "L1",
+        1,
+        &[A, B, C],
+        "2026-01-01T00:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    layer.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let (events, truncated, checkpoints) = LayerUtil::get_layer_events_with_meta(
+        &layer,
+        t("2026-09-14T12:00:00Z")?,
+        t("2026-09-14T13:00:00Z")?,
+        SimulationCaps::default(),
+    );
+    assert!(!truncated);
+    assert_eq!(
+        shifts(&events),
+        rows(&[(B, "2026-09-14T12:00:00.000Z", "2026-09-14T13:00:00.000Z")])
+    );
+    assert_eq!(
+        checkpoints,
+        [RotationCheckpoint {
+            period_start: t("2026-09-14T00:00:00Z")?,
+            user_index: 1,
+        }]
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Layers merged by priority (Layer.ts removeOverlappingEvents)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_higher_layer_carves_the_lower_one_with_a_second_either_side() -> TestResult {
+    // The higher layer starts a second into the lower one's turn: nothing of
+    // the lower one is left before it.
+    let mut high = rotating("L1", 1, &[A], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+    high.config.restriction_times = daily((9, 0, 1), (17, 0, 0));
+    let low = rotating("L2", 2, &[C], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+    assert_eq!(
+        resolve(
+            &[high.clone(), low],
+            "2026-06-01T09:00:00Z",
+            "2026-06-01T18:00:00Z"
+        )?,
+        rows(&[
+            (A, "2026-06-01T09:00:01.000Z", "2026-06-01T17:00:00.000Z"),
+            (C, "2026-06-01T17:00:01.000Z", "2026-06-01T18:00:00.000Z"),
+        ])
+    );
+
+    // A lower turn that starts inside the higher layer's time resumes a
+    // second after it; one that ends inside it is cut a second before it.
+    high.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let mut handing_off_at_noon = rotating(
+        "L2",
+        2,
+        &[C, D],
+        "2026-05-31T12:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?;
+    handing_off_at_noon.config.hand_off_time = t("2026-05-31T12:00:00Z")?;
+    assert_eq!(
+        resolve(
+            &[high, handing_off_at_noon],
+            "2026-06-01T00:00:00Z",
+            "2026-06-02T00:00:00Z"
+        )?,
+        rows(&[
+            (C, "2026-06-01T00:00:00.000Z", "2026-06-01T08:59:59.000Z"),
+            (A, "2026-06-01T09:00:00.000Z", "2026-06-01T17:00:00.000Z"),
+            (D, "2026-06-01T17:00:01.000Z", "2026-06-02T00:00:00.000Z"),
+        ])
+    );
+
+    // A lower layer wholly inside the higher one's time is not on call at all.
+    let always = rotating("L1", 1, &[A], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+    let mut late_morning = rotating("L2", 2, &[C], "2026-06-01T00:00:00Z", RotationUnit::Week, 1)?;
+    late_morning.config.restriction_times = daily((10, 0, 0), (12, 0, 0));
+    assert_eq!(
+        resolve(
+            &[always, late_morning],
+            "2026-06-01T08:00:00Z",
+            "2026-06-01T18:00:00Z"
+        )?,
+        rows(&[(A, "2026-06-01T08:00:00.000Z", "2026-06-01T18:00:00.000Z")])
+    );
+    Ok(())
+}
+
+#[test]
+fn the_merge_drops_a_turn_with_no_time_in_it() -> TestResult {
+    let mut events = LayerUtil::get_layer_events_with_meta(
+        &week_of_a()?,
+        jun1(8, 0, 0)?,
+        jun1(18, 0, 0)?,
+        SimulationCaps::default(),
+    )
+    .0;
+    let mut empty = events.clone();
+    for event in &mut empty {
+        event.ends_at = event.starts_at;
+    }
+    events.extend(empty);
+    assert_eq!(
+        shifts(&LayerUtil::merge_layer_events(vec![events])),
+        rows(&[(A, "2026-06-01T08:00:00.000Z", "2026-06-01T18:00:00.000Z")])
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// What the escalation engine asks of a schedule
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_cover_takes_its_stretch_of_the_turn() -> TestResult {
+    assert_eq!(
+        day(&[week_of_a()?], &[away(A, Some(D), 10, 12, None)?])?,
+        [
+            "A 08:00-10:00",
+            "D 10:00-12:00 covers A (2)",
+            "A 12:00-18:00"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn the_next_time_somebody_is_on_call_is_now_or_the_next_shift() -> TestResult {
+    let mut office_hours = week_of_a()?;
+    office_hours.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+    let layers = [office_hours];
+    let next = |at: DateTime<Utc>, lookahead: Duration| {
+        ScheduleResolution::next_active_start_after(&layers, &[], None, at, lookahead)
+    };
+    assert_eq!(
+        next(jun1(10, 0, 0)?, Duration::days(1)),
+        Some(jun1(10, 0, 0)?)
+    );
+    assert_eq!(
+        next(jun1(18, 0, 0)?, Duration::days(1)),
+        Some(t("2026-06-02T09:00:00Z")?)
+    );
+    assert_eq!(next(jun1(18, 0, 0)?, Duration::hours(1)), None);
+
+    // It looks as far as a calendar feed does.
+    assert_eq!(
+        SimulationCaps::calendar_feed(),
+        SimulationCaps {
+            pre_window_cap: 200_000,
+            in_window_cap: 200_000,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn everyone_on_call_in_a_window_is_counted_once() -> TestResult {
+    let layers = [rotating(
+        "L1",
+        1,
+        &[A, B],
+        "2026-06-01T00:00:00Z",
+        RotationUnit::Day,
+        1,
+    )?];
+    let users = ScheduleResolution::distinct_users_in_window(
+        &layers,
+        &[away(A, Some(D), 10, 12, None)?],
+        None,
+        t("2026-06-01T00:00:00Z")?,
+        t("2026-06-04T00:00:00Z")?,
+    );
+    let expected: HashSet<String> = [A, B, D].iter().map(|user| (*user).to_string()).collect();
+    assert_eq!(users, expected);
+    Ok(())
+}

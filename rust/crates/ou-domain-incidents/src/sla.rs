@@ -2,7 +2,7 @@
 //! and internal/public note reminder interval engine (`IncidentSlaStartUtil`, `IncidentSlaDue`,
 //! `IncidentSlaService`).
 
-use crate::state::{IncidentRecord, StateDefinition, StateTimelineRow};
+use crate::state::{is_resolved_among, IncidentRecord, StateDefinition, StateTimelineRow};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -149,6 +149,42 @@ fn diff_minutes_floored(a: DateTime<Utc>, b: DateTime<Utc>) -> i64 {
     secs / 60
 }
 
+/// How much of the time from `start` to `deadline` has passed at `now`, in percent, as
+/// `IncidentSlaDue.getBreachCheck` reckons it: whole minutes over whole minutes, with no
+/// guard for a deadline less than a minute from the start, which gives infinity (at risk
+/// at any threshold) or, at its very start, NaN (never at risk), as JavaScript's division.
+fn percentage_elapsed(start: DateTime<Utc>, deadline: DateTime<Utc>, now: DateTime<Utc>) -> f64 {
+    let total = diff_minutes_floored(deadline, start) as f64;
+    let elapsed = diff_minutes_floored(now, start) as f64;
+    (elapsed / total) * 100.0
+}
+
+/// `ABS(EXTRACT(EPOCH FROM interval))`: an interval's length in seconds, fractions kept.
+fn epoch_seconds(interval: Duration) -> f64 {
+    let interval = interval.abs();
+    interval.num_seconds() as f64 + f64::from(interval.subsec_nanos()) / 1e9
+}
+
+/// `OneUptimeDate.isBefore`: moment's `isBefore(other, "seconds")`, which compares whole
+/// seconds, so half a second past a deadline is still within its second.
+fn is_before(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
+    a.timestamp() < b.timestamp()
+}
+
+/// `OneUptimeDate.isAfter`: moment's `isAfter(other, "seconds")`, in whole seconds.
+fn is_after(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
+    a.timestamp() > b.timestamp()
+}
+
+/// A deadline `minutes` after `start`, for a budget Node reads as set: any but none or 0,
+/// a negative one too, which puts the deadline before the start (`minutes ? addRemoveMinutes(...)
+/// : undefined`, IncidentSlaStartUtil.compute and IncidentSlaService.recalculateDeadlines).
+fn deadline_after(start: DateTime<Utc>, minutes: Option<i64>) -> Option<DateTime<Utc>> {
+    minutes
+        .filter(|&m| m != 0)
+        .map(|m| start + Duration::minutes(m))
+}
+
 /// Pure SLA computation and breach/reminder scanning engine.
 #[derive(Debug, Default)]
 pub struct IncidentSlaEngine;
@@ -164,37 +200,28 @@ impl IncidentSlaEngine {
             .map(|r| r.starts_at)
     }
 
-    /// Computes `resolvedAt` as the latest timeline row in the resolved state or any state
-    /// placed after it (`order >= resolved_state.order`).
+    /// When the incident was last resolved, by its timeline (`IncidentSlaStartUtil.getResolvedAt`):
+    /// the start of the latest row it became resolved with (`ResolvedStateUtil.getResolutionRows`),
+    /// a row in a resolved state by the project's `states` (`is_resolved_among`) whose row before
+    /// it is not. Moving on from one resolved state to another ("Resolved" to "Closed") is no new
+    /// resolve.
     pub fn get_resolved_at(
         timeline: &[StateTimelineRow],
         states: &[StateDefinition],
     ) -> Option<DateTime<Utc>> {
-        let resolved_min_order: Option<i32> = states
-            .iter()
-            .filter(|s| s.is_resolved_state)
-            .filter_map(|s| s.order)
-            .min();
-
         let mut sorted: Vec<&StateTimelineRow> = timeline.iter().collect();
         sorted.sort_by_key(|r| r.starts_at);
 
-        sorted
-            .into_iter()
-            .rfind(|row| {
-                if row.is_resolved_state {
-                    return true;
-                }
-                let Some(min_ord) = resolved_min_order else {
-                    return false;
-                };
-                states
-                    .iter()
-                    .find(|s| s.id.eq_ignore_ascii_case(&row.state_id))
-                    .and_then(|s| s.order)
-                    .is_some_and(|ord| ord >= min_ord)
-            })
-            .map(|r| r.starts_at)
+        let mut was_resolved = false;
+        let mut resolved_at = None;
+        for row in sorted {
+            let is_resolved = is_resolved_among(states, &row.state_id);
+            if is_resolved && !was_resolved {
+                resolved_at = Some(row.starts_at);
+            }
+            was_resolved = is_resolved;
+        }
+        resolved_at
     }
 
     /// Computes initial SLA fields from incident timestamps, rule budgets, and existing timeline
@@ -209,23 +236,19 @@ impl IncidentSlaEngine {
         now: DateTime<Utc>,
     ) -> IncidentSlaStart {
         let sla_started_at = declared_at.unwrap_or(created_at);
-        let response_deadline = response_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| sla_started_at + Duration::minutes(m));
-        let resolution_deadline = resolution_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| sla_started_at + Duration::minutes(m));
+        let response_deadline = deadline_after(sla_started_at, response_time_in_minutes);
+        let resolution_deadline = deadline_after(sla_started_at, resolution_time_in_minutes);
 
         let mut status = IncidentSlaStatus::OnTrack;
 
         if let Some(resolved) = resolved_at {
+            // Never responded to: the response deadline is not held against it.
             let response_met = match (response_deadline, responded_at) {
-                (Some(rd), Some(resp)) => resp < rd,
-                (Some(rd), None) => resolved < rd,
-                (None, _) => true,
+                (Some(rd), Some(resp)) => is_before(resp, rd),
+                _ => true,
             };
             let resolution_met = match resolution_deadline {
-                Some(res_d) => resolved < res_d,
+                Some(res_d) => is_before(resolved, res_d),
                 None => true,
             };
             if response_met && resolution_met {
@@ -237,7 +260,7 @@ impl IncidentSlaEngine {
             }
         } else if responded_at.is_some() {
             if let Some(res_d) = resolution_deadline {
-                if now > res_d {
+                if is_after(now, res_d) {
                     status = IncidentSlaStatus::ResolutionBreached;
                 } else {
                     let total = diff_minutes_floored(res_d, sla_started_at);
@@ -260,6 +283,14 @@ impl IncidentSlaEngine {
     }
 
     /// Evaluates priority-ordered SLA rules and returns the first matching enabled rule.
+    ///
+    /// A rule is matched by its severities, monitors and incident labels only, as the legacy
+    /// part of Node's `IncidentSlaRuleService.doesIncidentMatchLegacyRule` matches them. The
+    /// rest of Node's rule is not ported, as its record here has no field for it: the labels
+    /// of the incident's monitors (`monitorLabels`), the title and description patterns
+    /// (`incidentTitlePattern`, `incidentDescriptionPattern`) and the `criteria` that
+    /// `RuleCriteriaMatcher.matchesWithLegacy` reads first. A rule using any of them matches
+    /// more incidents here than in Node until they are ported.
     pub fn find_matching_rule<'a>(
         rules: &'a [IncidentSlaRuleRecord],
         incident: &IncidentRecord,
@@ -325,12 +356,12 @@ impl IncidentSlaEngine {
         if let Some(resp_deadline) = sla.response_deadline {
             match sla.responded_at {
                 None => {
-                    if resolved_at > resp_deadline {
+                    if is_after(resolved_at, resp_deadline) {
                         final_status = IncidentSlaStatus::ResponseBreached;
                     }
                 }
                 Some(resp) => {
-                    if resp > resp_deadline {
+                    if is_after(resp, resp_deadline) {
                         final_status = IncidentSlaStatus::ResponseBreached;
                     }
                 }
@@ -338,7 +369,7 @@ impl IncidentSlaEngine {
         }
 
         if let Some(res_deadline) = sla.resolution_deadline {
-            if resolved_at > res_deadline {
+            if is_after(resolved_at, res_deadline) {
                 final_status = IncidentSlaStatus::ResolutionBreached;
             }
         }
@@ -358,14 +389,10 @@ impl IncidentSlaEngine {
             return false;
         }
         sla.incident_sla_rule_id = new_rule.id.to_lowercase();
-        sla.response_deadline = new_rule
-            .response_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| sla.sla_started_at + Duration::minutes(m));
-        sla.resolution_deadline = new_rule
-            .resolution_time_in_minutes
-            .filter(|&m| m > 0)
-            .map(|m| sla.sla_started_at + Duration::minutes(m));
+        sla.response_deadline =
+            deadline_after(sla.sla_started_at, new_rule.response_time_in_minutes);
+        sla.resolution_deadline =
+            deadline_after(sla.sla_started_at, new_rule.resolution_time_in_minutes);
         true
     }
 
@@ -389,15 +416,13 @@ impl IncidentSlaEngine {
         // 1. Response deadline
         if let Some(resp_deadline) = sla.response_deadline {
             if sla.responded_at.is_none() && sla.status != IncidentSlaStatus::ResponseBreached {
-                if now > resp_deadline {
+                if is_after(now, resp_deadline) {
                     new_status = Some(IncidentSlaStatus::ResponseBreached);
                     breach_type = Some(IncidentSlaBreachType::Response);
-                } else if sla.status == IncidentSlaStatus::OnTrack {
-                    let total = diff_minutes_floored(resp_deadline, sla.sla_started_at);
-                    let elapsed = diff_minutes_floored(now, sla.sla_started_at);
-                    if total > 0 && (elapsed as f64 / total as f64) * 100.0 >= threshold {
-                        new_status = Some(IncidentSlaStatus::AtRisk);
-                    }
+                } else if sla.status == IncidentSlaStatus::OnTrack
+                    && percentage_elapsed(sla.sla_started_at, resp_deadline, now) >= threshold
+                {
+                    new_status = Some(IncidentSlaStatus::AtRisk);
                 }
             }
         }
@@ -405,34 +430,27 @@ impl IncidentSlaEngine {
         // 2. Resolution deadline (takes precedence over ResponseBreached)
         if let Some(res_deadline) = sla.resolution_deadline {
             if sla.status != IncidentSlaStatus::ResolutionBreached {
-                if now > res_deadline {
+                if is_after(now, res_deadline) {
                     new_status = Some(IncidentSlaStatus::ResolutionBreached);
                     breach_type = Some(IncidentSlaBreachType::Resolution);
                 } else if matches!(
                     sla.status,
                     IncidentSlaStatus::OnTrack | IncidentSlaStatus::AtRisk
                 ) && new_status != Some(IncidentSlaStatus::ResponseBreached)
+                    && percentage_elapsed(sla.sla_started_at, res_deadline, now) >= threshold
+                    && sla.status == IncidentSlaStatus::OnTrack
                 {
-                    let total = diff_minutes_floored(res_deadline, sla.sla_started_at);
-                    let elapsed = diff_minutes_floored(now, sla.sla_started_at);
-                    if total > 0
-                        && (elapsed as f64 / total as f64) * 100.0 >= threshold
-                        && sla.status == IncidentSlaStatus::OnTrack
-                    {
-                        new_status = Some(IncidentSlaStatus::AtRisk);
-                    }
+                    new_status = Some(IncidentSlaStatus::AtRisk);
                 }
             }
         }
 
-        let next = new_status?;
-        if next == sla.status {
-            return None;
-        }
-        Some(IncidentSlaBreachCheck {
-            new_status: next,
-            breach_type,
-        })
+        new_status
+            .filter(|&next| next != sla.status)
+            .map(|next| IncidentSlaBreachCheck {
+                new_status: next,
+                breach_type,
+            })
     }
 
     /// SQL-prefilter equivalent of `IncidentSlaDue.getBreachCheckStatement`:
@@ -470,13 +488,13 @@ impl IncidentSlaEngine {
                     .filter(|&v| v != 0)
                     .unwrap_or(DEFAULT_AT_RISK_THRESHOLD_IN_PERCENTAGE)
                     as f64;
-                let elapsed_sec = (now - sla.sla_started_at).num_seconds().abs() as f64;
+                let elapsed_sec = epoch_seconds(now - sla.sla_started_at);
 
                 let at_risk_of = |deadline: Option<DateTime<Utc>>| -> bool {
                     let Some(d) = deadline else {
                         return false;
                     };
-                    let deadline_sec = (d - sla.sla_started_at).num_seconds().abs() as f64;
+                    let deadline_sec = epoch_seconds(d - sla.sla_started_at);
                     threshold < 0.0 || 100.0 * elapsed_sec >= threshold * (deadline_sec - 60.0)
                 };
 

@@ -11,10 +11,12 @@
 //! 4. Apply named cover overrides *after* merge, splitting matching `original_user_id`
 //!    segments and attaching override metadata.
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Offset, SubsecRound,
+    TimeZone, Utc,
+};
 use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Default pre-window simulation cap (5,000,000 periods).
@@ -192,6 +194,12 @@ impl WeeklyRestriction {
 
 /// Restriction configuration supporting both `restrictionType` and legacy misspelled
 /// `restictionType` on deserialize, and emitting **both** in JSON until June 2027 deprecation.
+///
+/// Its JSON is this crate's own, not the column Node stores: Node wraps it as
+/// `{"_type":"RestrictionTimes","value":{...}}` and holds each time of day as a
+/// `{"_type":"DateTime"}` whose time is read on the layer's clock, which needs the layer's
+/// timezone to read - one this type cannot know when it is read. Reading Node's column is
+/// left to the store that holds the layer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RestrictionTimes {
     /// Restriction type (`None`, `Daily`, `Weekly`).
@@ -287,6 +295,10 @@ pub struct LayerInput {
     /// Layer UUID.
     pub layer_id: String,
     /// Priority (ascending: lower number wins, e.g. `1` beats `2`).
+    ///
+    /// Given by the caller, where Node numbers a schedule's layers by their place in its
+    /// list (1, 2, ...): a caller that passes the layers in their order with their order
+    /// as priority gets Node's answer.
     pub priority: i32,
     /// Ordered user IDs participating in this layer's rotation.
     pub users: Vec<String>,
@@ -313,11 +325,11 @@ pub struct UserOverrideRecord {
 }
 
 impl UserOverrideRecord {
-    /// Returns `true` when this override is a skip (no replacement user).
+    /// Returns `true` when this override is a skip (no replacement user): no id, or an
+    /// empty one, as Node's `UserOverrideUtil.isSkip` (`!routeAlertsToUserId`) reads it.
     pub fn is_skip(&self) -> bool {
         self.route_alerts_to_user_id
             .as_deref()
-            .map(str::trim)
             .is_none_or(str::is_empty)
     }
 
@@ -326,11 +338,12 @@ impl UserOverrideRecord {
     /// - `1`: Policy-scoped skip
     /// - `2`: Global cover
     /// - `3`: Global skip
+    ///
+    /// Policy-scoped when it has a policy id that is not empty, as Node reads it.
     pub fn precedence(&self) -> u8 {
         let is_policy = self
             .on_call_duty_policy_id
             .as_deref()
-            .map(str::trim)
             .is_some_and(|s| !s.is_empty());
         let is_skip = self.is_skip();
         match (is_policy, is_skip) {
@@ -344,6 +357,11 @@ impl UserOverrideRecord {
     /// Checks whether this override applies for `policy_id`:
     /// - Policy-blind callers (`policy_id == None`) apply ONLY global overrides.
     /// - Policy-scoped callers apply matching policy overrides AND global overrides.
+    ///
+    /// Ids - of policies here, of people wherever overrides are matched to turns - are
+    /// compared ignoring ASCII case, where Node compares them as they are: they are UUIDs,
+    /// which Postgres always hands Node in lower case, so this gives Node's answer for every
+    /// id Node sees, and the same answer for one a caller holds in upper case.
     pub fn applies_to_policy(&self, policy_id: Option<&str>) -> bool {
         match (self.on_call_duty_policy_id.as_deref(), policy_id) {
             (None | Some(""), _) => true,
@@ -474,67 +492,118 @@ pub struct ScheduleLayersState {
 pub struct ScheduleLayersSaveUtil;
 
 impl ScheduleLayersSaveUtil {
-    /// Computes a deterministic SHA-256 hex version token over sorted layers & layer users.
+    /// The version of a schedule's layers and the people in them, exactly as Node's
+    /// `ScheduleLayersSaveUtil.getVersion` (Types/OnCallDutyPolicy/ScheduleLayersSave.ts)
+    /// writes it: the dashboard and Terraform send back the version Node gave them, and
+    /// a save is refused unless it is this string.
+    ///
+    /// `1-<layers>-<rows>-<cyrb53(text, 0)>-<cyrb53(text, 7919)>`, the hashes in base 36,
+    /// over the text `id:order` of each layer (by order, then id), `|`, then
+    /// `layerId:order:id:userId` of each row (the order padded to ten places with `0`),
+    /// sorted as text. Every id is read trimmed and lower-cased, as JavaScript does.
     pub fn get_version(state: &ScheduleLayersState) -> String {
-        let mut layers = state.layers.clone();
-        layers.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
-        let mut layer_users = state.layer_users.clone();
-        layer_users.sort_by(|a, b| {
-            a.layer_id
-                .cmp(&b.layer_id)
-                .then(a.order.cmp(&b.order))
-                .then(a.user_id.cmp(&b.user_id))
-                .then(a.id.cmp(&b.id))
-        });
+        let mut layers: Vec<(i32, String)> = state
+            .layers
+            .iter()
+            .map(|layer| (layer.order, normalize_id(&layer.id)))
+            .collect();
+        layers.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| compare_text(&a.1, &b.1)));
+        let layers: Vec<String> = layers
+            .into_iter()
+            .map(|(order, id)| format!("{id}:{order}"))
+            .collect();
 
-        let mut hasher = Sha256::new();
-        for l in &layers {
-            hasher.update(b"L:");
-            hasher.update(l.id.as_bytes());
-            hasher.update(b":");
-            hasher.update(l.order.to_string().as_bytes());
-            hasher.update(b"\n");
-        }
-        for u in &layer_users {
-            hasher.update(b"U:");
-            hasher.update(u.id.as_bytes());
-            hasher.update(b":");
-            hasher.update(u.layer_id.as_bytes());
-            hasher.update(b":");
-            hasher.update(u.user_id.as_bytes());
-            hasher.update(b":");
-            hasher.update(u.order.to_string().as_bytes());
-            hasher.update(b"\n");
-        }
-        hex::encode(hasher.finalize())
+        let mut rows: Vec<String> = state
+            .layer_users
+            .iter()
+            .map(|row| {
+                format!(
+                    "{}:{:0>10}:{}:{}",
+                    normalize_id(&row.layer_id),
+                    row.order,
+                    normalize_id(&row.id),
+                    normalize_id(&row.user_id)
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| compare_text(a, b));
+
+        let text = format!("{}|{}", layers.join(","), rows.join(","));
+        format!(
+            "1-{}-{}-{}-{}",
+            state.layers.len(),
+            state.layer_users.len(),
+            to_base36(cyrb53(&text, 0)),
+            to_base36(cyrb53(&text, 7919))
+        )
     }
 }
 
+/// An id as `normalizeId` reads it: `String.prototype.trim` (which trims a byte-order
+/// mark but not U+0085, unlike `str::trim`), then lower-cased.
+fn normalize_id(id: &str) -> String {
+    id.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+        .to_lowercase()
+}
+
+/// Two texts compared as JavaScript's `<` compares them: by UTF-16 code unit.
+fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// cyrb53 (public domain, bryc) over the UTF-16 code units of `text`, as `hash53` in
+/// ScheduleLayersSave.ts works it out with `Math.imul` and `>>>`.
+fn cyrb53(text: &str, seed: u32) -> u64 {
+    let mut h1: u32 = 0xdead_beef ^ seed;
+    let mut h2: u32 = 0x41c6_ce57 ^ seed;
+    for code in text.encode_utf16() {
+        let code = u32::from(code);
+        h1 = (h1 ^ code).wrapping_mul(2_654_435_761);
+        h2 = (h2 ^ code).wrapping_mul(1_597_334_677);
+    }
+    h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2_246_822_507);
+    h1 ^= (h2 ^ (h2 >> 13)).wrapping_mul(3_266_489_909);
+    h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2_246_822_507);
+    h2 ^= (h1 ^ (h1 >> 13)).wrapping_mul(3_266_489_909);
+    4_294_967_296 * u64::from(2_097_151 & h2) + u64::from(h1)
+}
+
+/// A whole number in base 36, as `Number.prototype.toString(36)` writes it.
+fn to_base36(mut value: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(std::char::from_digit((value % 36) as u32, 36).unwrap_or('0'));
+        value /= 36;
+        if value == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
+}
+
 /// Parses an optional IANA timezone name, defaulting to `Tz::UTC`.
+///
+/// Node reads a layer with no timezone on the server's own clock; OneUptime's servers
+/// run on UTC, so reading it as UTC gives the same times without depending on the host.
 pub fn parse_timezone(tz: Option<&str>) -> Tz {
     tz.and_then(|name| name.trim().parse::<Tz>().ok())
         .unwrap_or(Tz::UTC)
 }
 
-/// Resolves a local `NaiveDateTime` in `tz`, handling DST gaps (spring forward) and
-/// ambiguities (fall back) deterministically.
+/// Resolves a local `NaiveDateTime` in `tz` as moment-timezone does: a time the clocks
+/// repeat (fall back) is its first occurrence, and a time they skip (spring forward) is
+/// read with the offset in force before the skip, so it lands as much later as the skip
+/// is long - 02:30 on the night New York goes from 02:00 to 03:00 is 03:30.
 fn resolve_local_in_tz(tz: Tz, naive: NaiveDateTime) -> DateTime<Utc> {
     match tz.from_local_datetime(&naive) {
         chrono::LocalResult::Single(dt) => dt.with_timezone(&Utc),
         chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
         chrono::LocalResult::None => {
-            // Spring-forward gap: advance by 1 minute until valid (at most 180 min).
-            for mins in 1..=180_i64 {
-                let candidate = naive + Duration::minutes(mins);
-                match tz.from_local_datetime(&candidate) {
-                    chrono::LocalResult::Single(dt) => return dt.with_timezone(&Utc),
-                    chrono::LocalResult::Ambiguous(earliest, _) => {
-                        return earliest.with_timezone(&Utc)
-                    }
-                    chrono::LocalResult::None => {}
-                }
-            }
-            DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc)
+            // No zone skips twice within a day: a day earlier is before the skip.
+            let before = tz
+                .offset_from_utc_datetime(&(naive - Duration::days(1)))
+                .fix();
+            DateTime::<Utc>::from_naive_utc_and_offset(naive - before, Utc)
         }
     }
 }
@@ -551,18 +620,14 @@ fn add_calendar_months(date: NaiveDate, months: i32) -> NaiveDate {
     NaiveDate::from_ymd_opt(new_year, new_month, clamped_day).unwrap_or(date)
 }
 
-/// Returns the number of days in `(year, month)`.
+/// Returns the number of days in `(year, month)` of the Gregorian calendar.
 fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    let first_this = NaiveDate::from_ymd_opt(year, month, 1);
-    let first_next = NaiveDate::from_ymd_opt(next_year, next_month, 1);
-    match (first_this, first_next) {
-        (Some(a), Some(b)) => (b - a).num_days().max(28) as u32,
-        _ => 30,
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
 }
 
@@ -672,8 +737,14 @@ pub fn align_to_rotation_grid(
     }
 }
 
-/// Counts elapsed rotation periods between `start` and `target` (`>= 0` if `target >= start`).
-/// Used by O(1) analytical turn formula for `RestrictionType::None`.
+/// Counts the hand-offs of a layer that starts at `layer_start` on or before `target`: the
+/// turns that have passed by then. Used by O(1) analytical turn formula for
+/// `RestrictionType::None`.
+///
+/// As Node's `countElapsedRotationPeriods` (Layer.ts) counts them, from the first hand-off
+/// after the layer starts (`moveHandsOffTimeAfterCurrentEventStartTime`): `hand_off_time`
+/// itself when it is later than `layer_start` - the first turn runs from the layer's start
+/// to it, however long that is - else the first boundary of its grid after `layer_start`.
 pub fn count_elapsed_rotation_periods(
     hand_off_time: DateTime<Utc>,
     interval: RotationInterval,
@@ -681,9 +752,38 @@ pub fn count_elapsed_rotation_periods(
     layer_start: DateTime<Utc>,
     target: DateTime<Utc>,
 ) -> i64 {
-    let (_, _, k_start) = align_to_rotation_grid(hand_off_time, interval, tz, layer_start);
-    let (_, _, k_target) = align_to_rotation_grid(hand_off_time, interval, tz, target);
-    k_target - k_start
+    let first = next_hand_off(hand_off_time, interval, tz, layer_start);
+    if first > target {
+        return 0;
+    }
+    let (_, _, passed) = align_to_rotation_grid(first, interval, tz, target);
+    passed + 1
+}
+
+/// The first hand-off strictly after `at`: `hand_off_time` when it is later, else the
+/// smallest `hand_off_time + k * interval` after `at` (Node's
+/// `moveHandsOffTimeAfterCurrentEventStartTime`, which never steps back).
+fn next_hand_off(
+    hand_off_time: DateTime<Utc>,
+    interval: RotationInterval,
+    tz: Tz,
+    at: DateTime<Utc>,
+) -> DateTime<Utc> {
+    if hand_off_time > at {
+        return hand_off_time;
+    }
+    align_to_rotation_grid(hand_off_time, interval, tz, at).1
+}
+
+/// The turn of a layer `at` falls in, `[start, end)`: before the layer's hand-off, the
+/// first turn, from the layer's start to the hand-off; after it, the turn of the hand-off
+/// grid that holds `at`.
+fn turn_period_at(config: &LayerConfig, tz: Tz, at: DateTime<Utc>) -> UtcInterval {
+    if config.hand_off_time > at {
+        return (config.start_date_time_of_layer, config.hand_off_time);
+    }
+    let (start, end, _) = align_to_rotation_grid(config.hand_off_time, config.rotation, tz, at);
+    (start, end)
 }
 
 /// Merges overlapping or abutting `[start, end)` UTC intervals.
@@ -716,6 +816,11 @@ pub fn merge_intervals(
 ///   supports wrap-around (`start > end`, e.g. Fri 20:00 -> Mon 08:00), emitting head
 ///   tail `[weekStart, endTime]` + main `[startTime, endTime + 7 wall-clock days]`,
 ///   tiled weekly and merged.
+///
+/// This is the hours a restriction holds, as working hours read them: a Daily
+/// restriction with no window of the day reads as no restriction, so a policy whose
+/// hours never open pages straight away, as Node's `WorkingHours.getNextStart` has it.
+/// A layer's turns are cut by [`trim_turn`], as Layer.ts cuts them.
 pub fn apply_restrictions(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -837,6 +942,72 @@ pub fn apply_restrictions(
     }
 }
 
+/// The last moment of a day, as moment's `endOf("day")` gives it.
+const END_OF_DAY: NaiveTime = match NaiveTime::from_hms_milli_opt(23, 59, 59, 999) {
+    Some(time) => time,
+    None => NaiveTime::MIN,
+};
+
+/// A layer's turn `[start, end)` cut to its restriction times, as Node's
+/// `LayerUtil.trimStartAndEndTimesBasedOnRestrictionTimes` (Layer.ts) cuts it, where
+/// working hours read the same restriction otherwise (`apply_restrictions`):
+///
+/// - a Daily restriction with no window of the day leaves nothing: the layer is on call
+///   at no time, and the layers below it take its time;
+/// - an overnight Daily window (it ends before it starts, 23:00 to 11:00) is two shifts
+///   a night: from its start to the end of the day (23:59:59.999), and from the start of
+///   the next day to its end (`getEventsByDailyRestriction`).
+fn trim_turn(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    restrictions: &RestrictionTimes,
+    tz: Tz,
+) -> Vec<UtcInterval> {
+    match (
+        restrictions.restriction_type,
+        restrictions.day_restriction_times,
+    ) {
+        (RestrictionType::Daily, None) => Vec::new(),
+        (RestrictionType::Daily, Some(window)) if window.end_time < window.start_time => {
+            overnight_turn(start, end, window, tz)
+        }
+        _ => apply_restrictions(start, end, restrictions, tz),
+    }
+}
+
+/// An overnight Daily window cut out of `[start, end)` night by night, from the night
+/// before the day `start` falls on, on `tz`'s clock.
+fn overnight_turn(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    window: DailyRestriction,
+    tz: Tz,
+) -> Vec<UtcInterval> {
+    let mut pieces = Vec::new();
+    let mut day = start.with_timezone(&tz).date_naive() - Duration::days(1);
+    let last_day = end.with_timezone(&tz).date_naive();
+    while day <= last_day {
+        let next_day = day + Duration::days(1);
+        let night = (
+            resolve_local_in_tz(tz, day.and_time(window.start_time.to_naive_time())),
+            resolve_local_in_tz(tz, day.and_time(END_OF_DAY)),
+        );
+        let morning = (
+            resolve_local_in_tz(tz, next_day.and_time(NaiveTime::MIN)),
+            resolve_local_in_tz(tz, next_day.and_time(window.end_time.to_naive_time())),
+        );
+        for (piece_start, piece_end) in [night, morning] {
+            let piece_start = piece_start.max(start);
+            let piece_end = piece_end.min(end);
+            if piece_end > piece_start {
+                pieces.push((piece_start, piece_end));
+            }
+        }
+        day = next_day;
+    }
+    pieces
+}
+
 /// Subtracts `holidays` from `intervals`. Holidays are cut *after* restriction trimming
 /// and do NOT suppress rotation advancement.
 pub fn subtract_holidays(
@@ -890,6 +1061,15 @@ impl LayerUtil {
     ///   with checkpoints every `CHECKPOINT_EVERY_TURNS` turns. Fully-restricted periods
     ///   do NOT advance `current_user_index`, whereas holidays cut afterwards DO advance it.
     /// - On pre-window cap exhaustion, returns `([], truncated: true)` (never emits wrong user).
+    ///
+    /// Turns meet at the hand-off: one ends at it, the next starts at it. Node's listing
+    /// starts every turn after the first a second after the hand-off (Layer.ts) and stamps
+    /// it with that second, but its own lookups of who is on call never see that second as
+    /// a gap - a lookup's window starts at the moment asked about, where the turn in force
+    /// starts at once - so here the turns meet, and a timeline agrees with the lookups.
+    /// `rotation_period_starts_at_ms` is the turn's own start (the layer's start for its
+    /// first turn), where Node stamps a turn a second after its hand-off and the first turn
+    /// of a layer with no restriction with the start of the listing.
     pub fn get_layer_events_with_meta(
         layer: &LayerInput,
         window_start: DateTime<Utc>,
@@ -918,12 +1098,8 @@ impl LayerUtil {
                 effective_start,
             );
             let mut turn_idx = elapsed.rem_euclid(user_count as i64) as usize;
-            let (mut period_start, mut period_end, _) = align_to_rotation_grid(
-                layer.config.hand_off_time,
-                layer.config.rotation,
-                tz,
-                effective_start,
-            );
+            let (mut period_start, mut period_end) =
+                turn_period_at(&layer.config, tz, effective_start);
             let mut events = Vec::new();
             let mut iterations = 0_usize;
 
@@ -935,20 +1111,18 @@ impl LayerUtil {
 
                 let seg_s = period_start.max(effective_start);
                 let seg_e = period_end.min(window_end);
-                if seg_e > seg_s {
-                    let slices = subtract_holidays(vec![(seg_s, seg_e)], &layer.holidays);
-                    for (s, e) in slices {
-                        events.push(ScheduleEvent {
-                            user_id: layer.users[turn_idx].clone(),
-                            starts_at: s,
-                            ends_at: e,
-                            priority: layer.priority,
-                            layer_id: layer.layer_id.clone(),
-                            rotation_turn_index: turn_idx,
-                            rotation_period_starts_at_ms: period_start.timestamp_millis(),
-                            override_meta: None,
-                        });
-                    }
+                let slices = subtract_holidays(vec![(seg_s, seg_e)], &layer.holidays);
+                for (s, e) in slices.into_iter().filter(|(s, e)| e > s) {
+                    events.push(ScheduleEvent {
+                        user_id: layer.users[turn_idx].clone(),
+                        starts_at: s,
+                        ends_at: e,
+                        priority: layer.priority,
+                        layer_id: layer.layer_id.clone(),
+                        rotation_turn_index: turn_idx,
+                        rotation_period_starts_at_ms: period_start.timestamp_millis(),
+                        override_meta: None,
+                    });
                 }
 
                 turn_idx = (turn_idx + 1) % user_count;
@@ -959,12 +1133,8 @@ impl LayerUtil {
         }
 
         // Restricted path (Daily / Weekly): simulate from `start_date_time_of_layer`.
-        let (mut period_start, mut period_end, _) = align_to_rotation_grid(
-            layer.config.hand_off_time,
-            layer.config.rotation,
-            tz,
-            layer.config.start_date_time_of_layer,
-        );
+        let (mut period_start, mut period_end) =
+            turn_period_at(&layer.config, tz, layer.config.start_date_time_of_layer);
         let mut turn_idx: usize = 0;
         let mut pre_iterations: usize = 0;
         let mut in_iterations: usize = 0;
@@ -973,7 +1143,7 @@ impl LayerUtil {
 
         while period_start < window_end {
             let active_in_period_start = period_start.max(layer.config.start_date_time_of_layer);
-            let restricted_slices = apply_restrictions(
+            let restricted_slices = trim_turn(
                 active_in_period_start,
                 period_end,
                 &layer.config.restriction_times,
@@ -1093,10 +1263,7 @@ impl LayerUtil {
                         }
                     }
                     // Resume 1 second after higher-priority interval ends.
-                    let after = ce + Duration::seconds(1);
-                    if after > current_start {
-                        current_start = after;
-                    }
+                    current_start = current_start.max(ce + Duration::seconds(1));
                     scan += 1;
                 }
 
@@ -1128,164 +1295,286 @@ impl LayerUtil {
 pub struct UserOverrideUtil;
 
 impl UserOverrideUtil {
-    /// Returns the winning override for `(user_id, instant)` among `applicable` overrides
-    /// according to `UserOverrideRecord::precedence` (lower wins).
-    fn best_override_at<'a>(
-        applicable: &'a [UserOverrideRecord],
-        user_id: &str,
-        instant: DateTime<Utc>,
-    ) -> Option<&'a UserOverrideRecord> {
-        applicable
+    /// The overrides that apply for `policy_id` - with somebody away, for a stretch of
+    /// time - in the order Node weighs them: by `UserOverrideRecord::precedence`, then in
+    /// the order given (`getApplicableOverrides`, which puts a policy's own first, and
+    /// `buildAwayIndex`, which takes skips by precedence). The first to claim a stretch of
+    /// a person's turn keeps it, as `applyOverridesToEvents` applies them one by one.
+    fn applicable_overrides(
+        overrides: &[UserOverrideRecord],
+        policy_id: Option<&str>,
+    ) -> Vec<UserOverrideRecord> {
+        let mut applicable: Vec<UserOverrideRecord> = overrides
             .iter()
             .filter(|ov| {
-                ov.override_user_id.eq_ignore_ascii_case(user_id)
-                    && ov.starts_at <= instant
-                    && instant < ov.ends_at
+                !ov.override_user_id.is_empty()
+                    && ov.ends_at > ov.starts_at
+                    && ov.applies_to_policy(policy_id)
             })
-            .min_by_key(|ov| (ov.precedence(), ov.starts_at))
+            .cloned()
+            .collect();
+        applicable.sort_by_key(UserOverrideRecord::precedence);
+        applicable
     }
 
-    /// Collects sorted split boundary points inside `(start, end)` from `overrides`.
-    fn split_points(
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
-        overrides: &[UserOverrideRecord],
-    ) -> Vec<DateTime<Utc>> {
-        let mut pts = vec![start, end];
-        for ov in overrides {
-            if ov.starts_at > start && ov.starts_at < end {
-                pts.push(ov.starts_at);
+    /// The stretches each skip in `applicable` has a person's turn handed on, in the order
+    /// Node weighs them: a skip less the stretches an override of higher precedence for the
+    /// same person names a cover for (`buildAwayIndex`).
+    fn effective_skips(
+        applicable: &[UserOverrideRecord],
+    ) -> Vec<(UtcInterval, &UserOverrideRecord)> {
+        let mut skips = Vec::new();
+        for skip in applicable.iter().filter(|ov| ov.is_skip()) {
+            let mut remaining = vec![(skip.starts_at, skip.ends_at)];
+            for cover in applicable.iter().filter(|ov| {
+                !ov.is_skip()
+                    && ov.precedence() < skip.precedence()
+                    && ov
+                        .override_user_id
+                        .eq_ignore_ascii_case(&skip.override_user_id)
+            }) {
+                remaining = remaining
+                    .into_iter()
+                    .flat_map(|(s, e)| {
+                        [(s, e.min(cover.starts_at)), (s.max(cover.ends_at), e)]
+                            .into_iter()
+                            .filter(|(piece_s, piece_e)| piece_e > piece_s)
+                    })
+                    .collect();
             }
-            if ov.ends_at > start && ov.ends_at < end {
-                pts.push(ov.ends_at);
+            skips.extend(remaining.into_iter().map(|range| (range, skip)));
+        }
+        skips
+    }
+
+    /// Who has a turn handed on, `[start, end)`: the first after `turn_index` in the
+    /// layer's turn order, wrapping round, who is away at no moment of it - with a cover
+    /// or skipped - and is none of `exclude` (`getNextAvailable`).
+    fn next_available(
+        layer_users: &[String],
+        turn_index: usize,
+        (start, end): UtcInterval,
+        applicable: &[UserOverrideRecord],
+        exclude: &[&str],
+    ) -> Option<String> {
+        let n = layer_users.len();
+        (1..n)
+            .map(|step| &layer_users[(turn_index + step) % n])
+            .find(|candidate| {
+                !exclude
+                    .iter()
+                    .any(|user| user.eq_ignore_ascii_case(candidate))
+                    && !applicable.iter().any(|ov| {
+                        ov.override_user_id.eq_ignore_ascii_case(candidate)
+                            && ov.starts_at < end
+                            && ov.ends_at > start
+                    })
+            })
+            .cloned()
+    }
+
+    /// One turn through the skip pass (`skipEvent`): itself, or - while its person is
+    /// skipped - the stretches it splits into where the skip, or somebody else in the
+    /// layer's time away, starts or ends, joined again where they touch and say the same
+    /// (`joinTouchingPieces`): the same person, for the same skip.
+    fn skip_event(
+        event: ScheduleEvent,
+        layer_users: &[String],
+        applicable: &[UserOverrideRecord],
+        skips: &[(UtcInterval, &UserOverrideRecord)],
+    ) -> Vec<ScheduleEvent> {
+        let mine: Vec<(UtcInterval, &UserOverrideRecord)> = skips
+            .iter()
+            .filter(|((s, e), skip)| {
+                skip.override_user_id.eq_ignore_ascii_case(&event.user_id)
+                    && *s < event.ends_at
+                    && *e > event.starts_at
+            })
+            .copied()
+            .collect();
+        if mine.is_empty() {
+            return vec![event];
+        }
+
+        let mut cuts = vec![event.starts_at, event.ends_at];
+        let layer_away = applicable.iter().filter(|ov| {
+            layer_users
+                .iter()
+                .any(|user| user.eq_ignore_ascii_case(&ov.override_user_id))
+        });
+        let ranges = mine
+            .iter()
+            .map(|(range, _)| *range)
+            .chain(layer_away.map(|ov| (ov.starts_at, ov.ends_at)));
+        for (s, e) in ranges {
+            cuts.extend(
+                [s, e]
+                    .into_iter()
+                    .filter(|at| event.starts_at < *at && *at < event.ends_at),
+            );
+        }
+        cuts.sort();
+        cuts.dedup();
+
+        let mut pieces: Vec<(ScheduleEvent, Option<&UserOverrideRecord>)> = Vec::new();
+        for pair in cuts.windows(2) {
+            let (s, e) = (pair[0], pair[1]);
+            let mut piece = event.clone();
+            piece.starts_at = s;
+            piece.ends_at = e;
+            let skip = mine
+                .iter()
+                .find(|((skip_s, skip_e), _)| *skip_s < e && *skip_e > s)
+                .map(|(_, skip)| *skip);
+            if let Some(skip) = skip {
+                let Some(taker) = Self::next_available(
+                    layer_users,
+                    event.rotation_turn_index,
+                    (s, e),
+                    applicable,
+                    &[],
+                ) else {
+                    // Nobody left in the layer: it has nobody on call for this stretch.
+                    continue;
+                };
+                piece.user_id = taker;
+                piece.override_meta = Some(OverrideMeta {
+                    original_user_id: event.user_id.clone(),
+                    is_skip: true,
+                    precedence: skip.precedence(),
+                });
+            }
+            let same_as_last = pieces.last_mut().filter(|(last, last_skip)| {
+                last.ends_at == s
+                    && last.user_id == piece.user_id
+                    && last_skip.map(skip_identity) == skip.map(skip_identity)
+            });
+            match same_as_last {
+                Some((last, _)) => last.ends_at = e,
+                None => pieces.push((piece, skip)),
             }
         }
-        pts.sort();
-        pts.dedup();
-        pts
+        pieces.into_iter().map(|(piece, _)| piece).collect()
     }
 
     /// Step 2 of 4: Applies skip overrides *per layer before merge*.
     ///
-    /// A skip override (`route_alerts_to_user_id == None`) hands the skipped slice to the
-    /// next user in `layer_users` after `event.rotation_turn_index` who is NOT away
-    /// (neither covered nor skipped) at that slice. If everyone in the layer is away,
-    /// the slice is dropped so lower-priority layers can cover it. The base rotation index
-    /// never shifts.
+    /// A skip override (`route_alerts_to_user_id == None`) hands the skipped stretch of a
+    /// turn to the next user in `layer_users` after `event.rotation_turn_index` who is NOT
+    /// away (neither covered nor skipped) then. If everyone in the layer is away, the
+    /// stretch is dropped so lower-priority layers can cover it. The base rotation index
+    /// never shifts. Only the skipped person's turns are split, as Node's
+    /// `applySkipsToLayerEvents` splits them.
     pub fn apply_skips_to_layer_events(
         events: Vec<ScheduleEvent>,
         layer_users: &[String],
         overrides: &[UserOverrideRecord],
         policy_id: Option<&str>,
     ) -> Vec<ScheduleEvent> {
-        let applicable: Vec<UserOverrideRecord> = overrides
-            .iter()
-            .filter(|ov| ov.ends_at > ov.starts_at && ov.applies_to_policy(policy_id))
-            .cloned()
-            .collect();
-        if applicable.is_empty() || layer_users.is_empty() {
-            return events;
-        }
-
-        let mut out = Vec::with_capacity(events.len());
-        let n = layer_users.len();
-
-        for ev in events {
-            let pts = Self::split_points(ev.starts_at, ev.ends_at, &applicable);
-            for pair in pts.windows(2) {
-                let s = pair[0];
-                let e = pair[1];
-                if e <= s {
-                    continue;
-                }
-                let best = Self::best_override_at(&applicable, &ev.user_id, s);
-                match best {
-                    // Only rewrite on skip here; named covers run in Step 4 after merge.
-                    Some(ov) if ov.is_skip() => {
-                        let mut replacement: Option<String> = None;
-                        for offset in 1..n {
-                            let cand = &layer_users[(ev.rotation_turn_index + offset) % n];
-                            // Candidate is available iff they have NO active override (neither skip nor cover).
-                            if Self::best_override_at(&applicable, cand, s).is_none() {
-                                replacement = Some(cand.clone());
-                                break;
-                            }
-                        }
-                        if let Some(next_user) = replacement {
-                            let mut piece = ev.clone();
-                            piece.starts_at = s;
-                            piece.ends_at = e;
-                            piece.user_id = next_user;
-                            piece.override_meta = Some(OverrideMeta {
-                                original_user_id: ev.user_id.clone(),
-                                is_skip: true,
-                                precedence: ov.precedence(),
-                            });
-                            out.push(piece);
-                        }
-                        // Else: everyone in layer is away -> drop slice so lower layers take over.
-                    }
-                    _ => {
-                        let mut piece = ev.clone();
-                        piece.starts_at = s;
-                        piece.ends_at = e;
-                        out.push(piece);
-                    }
-                }
-            }
-        }
-        out
+        let applicable = Self::applicable_overrides(overrides, policy_id);
+        let skips = Self::effective_skips(&applicable);
+        events
+            .into_iter()
+            .flat_map(|event| Self::skip_event(event, layer_users, &applicable, &skips))
+            .collect()
     }
 
-    /// Step 4 of 4: Applies named cover overrides *after* priority merge.
+    /// Step 4 of 4: Applies named cover overrides *after* priority merge, as Node's
+    /// `applyOverridesToEvents` does: each cover in turn, in the order
+    /// [`Self::applicable_overrides`] gives them, cuts the turns of the person it covers
+    /// (`splitEventByOverride`). The first cover to claim a stretch of a person's turn keeps
+    /// it, and a stretch an override already changed - a turn handed on by a skip, or taken
+    /// by an earlier cover - is left whole (overrides are not transitive).
     pub fn apply_overrides_to_events(
         events: Vec<ScheduleEvent>,
         overrides: &[UserOverrideRecord],
         policy_id: Option<&str>,
     ) -> Vec<ScheduleEvent> {
-        let applicable: Vec<UserOverrideRecord> = overrides
-            .iter()
-            .filter(|ov| {
-                ov.ends_at > ov.starts_at && !ov.is_skip() && ov.applies_to_policy(policy_id)
-            })
-            .cloned()
-            .collect();
-        if applicable.is_empty() {
-            return events;
+        let applicable = Self::applicable_overrides(overrides, policy_id);
+        // A skip names nobody to hand a turn to (`isSkip`): it was applied before the merge.
+        let covers = applicable.iter().filter_map(|ov| {
+            ov.route_alerts_to_user_id
+                .as_deref()
+                .filter(|cover_user| !cover_user.is_empty())
+                .map(|cover_user| (ov, cover_user))
+        });
+        let mut working = events;
+        for (ov, cover_user) in covers {
+            working = working
+                .into_iter()
+                .flat_map(|event| Self::split_event_by_override(event, ov, cover_user))
+                .collect();
         }
-
-        let mut out = Vec::with_capacity(events.len());
-        for ev in events {
-            let pts = Self::split_points(ev.starts_at, ev.ends_at, &applicable);
-            for pair in pts.windows(2) {
-                let s = pair[0];
-                let e = pair[1];
-                if e <= s {
-                    continue;
-                }
-                if let Some(ov) = Self::best_override_at(&applicable, &ev.user_id, s) {
-                    if let Some(cover_user) = ov.route_alerts_to_user_id.as_ref() {
-                        let mut piece = ev.clone();
-                        piece.starts_at = s;
-                        piece.ends_at = e;
-                        piece.override_meta = Some(OverrideMeta {
-                            original_user_id: ev.user_id.clone(),
-                            is_skip: false,
-                            precedence: ov.precedence(),
-                        });
-                        piece.user_id = cover_user.clone();
-                        out.push(piece);
-                        continue;
-                    }
-                }
-                let mut piece = ev.clone();
-                piece.starts_at = s;
-                piece.ends_at = e;
-                out.push(piece);
-            }
-        }
-        out
+        working
     }
+
+    /// One turn cut by one cover, as Node's `splitEventByOverride` cuts it: a turn of
+    /// somebody else, or one an override already changed, is left whole; otherwise the
+    /// stretch the cover overlaps goes to `cover_user`, and the turn's person keeps what is
+    /// before and after it. The bounds are compared by the second, as `OneUptimeDate`'s
+    /// `isAfter`, `isBefore`, `isOnOrAfter` and `isOnOrBefore` compare them, so a cover
+    /// within the second a turn starts takes the turn from its start, and one that ends
+    /// within that second does not reach it.
+    fn split_event_by_override(
+        event: ScheduleEvent,
+        ov: &UserOverrideRecord,
+        cover_user: &str,
+    ) -> Vec<ScheduleEvent> {
+        let second = |at: DateTime<Utc>| at.timestamp();
+        if event.override_meta.is_some()
+            || !event.user_id.eq_ignore_ascii_case(&ov.override_user_id)
+            || second(ov.starts_at) >= second(event.ends_at)
+            || second(ov.ends_at) <= second(event.starts_at)
+        {
+            return vec![event];
+        }
+        let cover_start = if second(ov.starts_at) > second(event.starts_at) {
+            ov.starts_at
+        } else {
+            event.starts_at
+        };
+        let cover_end = if second(ov.ends_at) < second(event.ends_at) {
+            ov.ends_at
+        } else {
+            event.ends_at
+        };
+        let mut pieces = Vec::with_capacity(3);
+        if second(event.starts_at) < second(cover_start) {
+            pieces.push(ScheduleEvent {
+                ends_at: cover_start,
+                ..event.clone()
+            });
+        }
+        pieces.push(ScheduleEvent {
+            user_id: cover_user.to_string(),
+            starts_at: cover_start,
+            ends_at: cover_end,
+            override_meta: Some(OverrideMeta {
+                original_user_id: event.user_id.clone(),
+                is_skip: false,
+                precedence: ov.precedence(),
+            }),
+            ..event.clone()
+        });
+        if second(event.ends_at) > second(cover_end) {
+            pieces.push(ScheduleEvent {
+                starts_at: cover_end,
+                ..event
+            });
+        }
+        pieces
+    }
+}
+
+/// What makes two stretches handed on the same skip, as Node's `getSkipIdentity` tells
+/// them apart: whose skip, from when to when, for which policy.
+fn skip_identity(skip: &UserOverrideRecord) -> (&str, DateTime<Utc>, DateTime<Utc>, &str) {
+    (
+        skip.override_user_id.as_str(),
+        skip.starts_at,
+        skip.ends_at,
+        skip.on_call_duty_policy_id.as_deref().unwrap_or_default(),
+    )
 }
 
 /// Complete 4-step on-call schedule resolution pipeline (`ScheduleResolution`).
@@ -1355,35 +1644,47 @@ impl ScheduleResolution {
             .map(|ev| ev.user_id)
     }
 
-    /// Resolves the "next in rotation" backup user at timestamp `at` for a schedule.
+    /// Resolves the "next in rotation" backup user at timestamp `at` for a schedule, as
+    /// Node's `ScheduleResolution.resolveNextInRotation` finds them: whoever is on call at
+    /// `at`, from the layer that has them, then the first after that layer's turn in its
+    /// turn order, wrapping round, who is away at no moment of `[at, at + 1s)` - with a
+    /// cover or skipped - and is neither on call already nor the one whose turn it is
+    /// (`UserOverrideUtil.getNextInRotation`). `None` when nobody is on call, or nobody else
+    /// in the layer can be paged.
     pub fn next_in_rotation_user(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],
         policy_id: Option<&str>,
         at: DateTime<Utc>,
     ) -> Option<String> {
+        let moment = (at, at + Duration::seconds(1));
         let res = Self::resolve(
             layers,
             overrides,
             policy_id,
-            at,
-            at + Duration::seconds(1),
+            moment.0,
+            moment.1,
             SimulationCaps::default(),
         );
-        let active = res
-            .events
-            .into_iter()
-            .find(|ev| ev.starts_at <= at && at < ev.ends_at)?;
-        let layer = layers.iter().find(|l| l.layer_id == active.layer_id)?;
-        if layer.users.len() < 2 {
-            return None;
-        }
-        let next_idx = (active.rotation_turn_index + 1) % layer.users.len();
-        let cand = layer.users[next_idx].clone();
-        if cand.eq_ignore_ascii_case(&active.user_id) {
-            return None;
-        }
-        Some(cand)
+        let covers_at = |ev: &ScheduleEvent| ev.starts_at <= at && at < ev.ends_at;
+        let on_call = res.events.into_iter().find(covers_at)?;
+        let layer = layers.iter().find(|l| l.layer_id == on_call.layer_id)?;
+        // The turn in the rotation at the moment, before anybody was skipped or covered.
+        let (turns, _, _) = LayerUtil::get_layer_events_with_meta(
+            layer,
+            moment.0,
+            moment.1,
+            SimulationCaps::default(),
+        );
+        let turn = turns.into_iter().find(covers_at)?;
+        let applicable = UserOverrideUtil::applicable_overrides(overrides, policy_id);
+        UserOverrideUtil::next_available(
+            &layer.users,
+            turn.rotation_turn_index,
+            moment,
+            &applicable,
+            &[&on_call.user_id, &turn.user_id],
+        )
     }
 
     /// Computes the next active start timestamp after `at` (used for off-hours hold).
@@ -1410,6 +1711,21 @@ impl ScheduleResolution {
     }
 
     /// Aggregates total on-call minutes per user across `stints` clipped to `[starts_at, ends_at]`.
+    ///
+    /// Whole minutes as Node's `getMinutesOnCallInRange` (OnCallTimeInRange.ts) counts
+    /// them: each stint cut to the range - one still going on counted up to `now`, one that
+    /// ended counted to its end - a person's stretches merged where they overlap or touch,
+    /// each rounded down to the minute, then added up. Times are read to the millisecond, as
+    /// the JavaScript dates Node reads them into hold them.
+    ///
+    /// The stints counted are the logs Node's `OnCallTimeByUserQuery` reads: started before
+    /// the range ends, and ended after it starts or still going on. Everyone with one is in
+    /// the answer, with no whole minute or none yet too; a stint with no person counts for
+    /// nothing (`OnCallTimeByUserTally.add`).
+    ///
+    /// A person is keyed by their id lower-cased, where Node keys by the id as read: Postgres
+    /// writes uuids lower-cased, so the two agree on every id Node can read, and a Rust store
+    /// that keeps the case a caller sent still counts one person's stints together.
     pub fn minutes_by_user(
         stints: &[TimeLogStint],
         starts_at: DateTime<Utc>,
@@ -1417,25 +1733,24 @@ impl ScheduleResolution {
         now: DateTime<Utc>,
     ) -> HashMap<String, i64> {
         let mut totals: HashMap<String, i64> = HashMap::new();
-        let clamp_end = ends_at.min(now);
-        if clamp_end <= starts_at {
-            return totals;
-        }
         let mut by_user: HashMap<String, Vec<UtcInterval>> = HashMap::new();
         for (uid, s, e) in stints {
-            let eff_e = e.unwrap_or(now).min(clamp_end);
-            let eff_s = (*s).max(starts_at);
+            if uid.is_empty() || *s >= ends_at || e.is_some_and(|e| e <= starts_at) {
+                continue;
+            }
+            let stretches = by_user.entry(uid.to_lowercase()).or_default();
+            let eff_e = e.unwrap_or(now).min(ends_at).trunc_subsecs(3);
+            let eff_s = (*s).max(starts_at).trunc_subsecs(3);
             if eff_e > eff_s {
-                by_user
-                    .entry(uid.to_lowercase())
-                    .or_default()
-                    .push((eff_s, eff_e));
+                stretches.push((eff_s, eff_e));
             }
         }
         for (uid, ivals) in by_user {
-            let merged = merge_intervals(ivals);
-            let secs: i64 = merged.into_iter().map(|(s, e)| (e - s).num_seconds()).sum();
-            totals.insert(uid, secs / 60);
+            let minutes: i64 = merge_intervals(ivals)
+                .into_iter()
+                .map(|(s, e)| (e - s).num_milliseconds() / 60_000)
+                .sum();
+            totals.insert(uid, minutes);
         }
         totals
     }

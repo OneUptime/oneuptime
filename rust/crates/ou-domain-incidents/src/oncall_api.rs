@@ -24,54 +24,149 @@
 //!   - `GET /on-call-test-page/result/:executionLogId`
 //! - `UserOnCallLogTimelineAPI` (`/user-notification-log-timeline`):
 //!   - `POST .../call/gather-input/:itemId` (Twilio DTMF keypad `1` ack / `2` escalate)
-//!   - `GET .../acknowledge-page/:itemId`, `GET|POST .../acknowledge/:itemId`
+//!   - `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId` (the page, which
+//!     acknowledges nothing), `POST .../acknowledge/:itemId`
 //!   - `GET .../pass-on-page/:itemId`, `POST .../pass-on/:itemId`
 //! - `PagingLadderAPI`: `POST /paging-ladder/{apply-default,apply}`
 //! - `HolidayCalendarAPI`: `POST /holiday-calendar/:id/read-now`
 
 use crate::escalation::{
-    ExecutionLogRecord, OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
-    UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+    ExecutionLogRecord, OnCallDutyPolicyStatus, PassOnOutcome, PassOnRefusal,
+    StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
+    UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use crate::schedule_math::{
     ScheduleLayersSaveUtil, ScheduleResolution, SimulationCaps, UserOverrideRecord,
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
-    assert_authenticated_user, assert_credential_can_write, authenticate_http, has_project_access,
-    holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of, DomainError,
-    FireDrillRecord, IncidentsDomainState, PagingLadderStep, StoredScheduleLayer,
+    assert_credential_can_write, authenticate_http, holds_any_permission, json_no_cache,
+    parse_uuid, schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
+    OnCallPolicyRecord, PagingLadderStep, StoredScheduleLayer,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_db_pg::InteractionProps;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const ONCALL_READ_PERMS: &[&str] = &[
+/// Who may read the project's on-call time logs: the read permissions of
+/// `OnCallDutyPolicyTimeLog` (`Models/DatabaseModels/OnCallDutyPolicyTimeLog.ts`), which
+/// `OnCallDutyPolicyTimeLogAPI.ts` asks with `assertCanReadTable`.
+const TIME_LOG_READ_PERMS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "ProjectMember",
-    "ReadOnCallDutyPolicy",
-    "ReadProjectOnCallDutyPolicy",
+    "Viewer",
+    "OnCallAdmin",
+    "OnCallMember",
+    "OnCallViewer",
+    "ReadOnCallDutyPolicyTimeLog",
 ];
 
-const ONCALL_WRITE_PERMS: &[&str] = &[
+/// Who may change a schedule's layers: the edit permissions of `OnCallDutyPolicyScheduleLayer`
+/// (`Models/DatabaseModels/OnCallDutyPolicyScheduleLayer.ts`). Node asks each change of a save
+/// its own permission - a layer deleted its delete, a person added their create
+/// (`ScheduleLayersSave.checkPermissions`); a save here replaces the layers whole, so it asks
+/// the layers' edit permission of all of it.
+const SCHEDULE_LAYER_EDIT_PERMS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
-    "EditOnCallDutyPolicy",
-    "EditProjectOnCallDutyPolicy",
-    "EditOnCallDutyPolicySchedule",
+    "ProjectMember",
+    "OnCallAdmin",
+    "OnCallMember",
     "EditOnCallDutyPolicyScheduleLayer",
 ];
 
+/// Who may act on another member: send them a test page or a setup reminder
+/// (`OnCallTestPageService.ts`, `ON_CALL_TEST_PAGE_FOR_MEMBER_PERMISSIONS`, which is
+/// `OnCallReadinessAPI.ts`'s `SETUP_REMINDER_PERMISSIONS`).
+const ACT_ON_MEMBER_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "OnCallAdmin",
+    "EditProjectOnCallDutyPolicy",
+];
+
+/// Who may test an on-call policy: who may edit it, the update permissions of
+/// `OnCallDutyPolicy` (`TestSendAccess.assertMaySendTestOfSetting`).
+const POLICY_EDIT_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "OnCallAdmin",
+    "OnCallMember",
+    "EditProjectOnCallDutyPolicy",
+];
+
+/// Who may change another member's paging ladder (`PagingLadderDefault.ts`,
+/// `PAGING_LADDER_ADMIN_PERMISSIONS`).
+const PAGING_LADDER_ADMIN_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "EditProjectUserNotificationRule",
+];
+
+/// Who may update a holiday calendar, and so read it now: its update permissions
+/// (`Models/DatabaseModels/HolidayCalendar.ts`), which `findOneUpdatableById` asks.
+const HOLIDAY_CALENDAR_UPDATE_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "OnCallAdmin",
+    "OnCallMember",
+    "EditProjectOnCallDutyPolicySchedule",
+];
+
+/// `OnCallTestPageAPI.ts`, `ON_CALL_TEST_POLICY_NOT_ALLOWED_MESSAGE`.
+const TEST_POLICY_NOT_ALLOWED: &str =
+    "You can test an on-call policy you can edit. Ask a Project Admin, or an owner of the policy.";
+
+/// `OnCallFireDrill.ts`, `ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE`.
+const FIRE_DRILL_NOT_ALLOWED: &str = "A fire drill tests every on-call policy this failure pages, so it needs you to be able to test each of them: that is, to edit them. Ask a Project Admin, or the policies' owners.";
+
+/// `PagingLadderService.ts`, `PAGING_LADDER_NOT_ALLOWED_MESSAGE`.
+const PAGING_LADDER_NOT_ALLOWED: &str = "You can change your own ladder. To change a member's, ask a Project Admin, or someone who may edit members' notification rules.";
+
+/// `HolidayCalendarAPI.ts`, `HOLIDAY_CALENDAR_NOT_FOUND_MESSAGE`: a calendar the caller may
+/// not update is answered as missing.
+const HOLIDAY_CALENDAR_NOT_FOUND: &str =
+    "Holiday calendar not found, or you do not have access to it.";
+
+/// Who may read an override, and so find it to end it: the read permissions of
+/// `OnCallDutyPolicyUserOverride` (`Models/DatabaseModels/OnCallDutyPolicyUserOverride.ts`).
+const OVERRIDE_READ_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "OnCallAdmin",
+    "OnCallMember",
+    "OnCallViewer",
+    "ReadOnCallDutyPolicyUserOverride",
+];
+
+/// Who may change an override, and so end it: its update permissions, but
+/// `ManageTeamOnCallDutyPolicyUserOverride`, which reaches only the overrides of policies the
+/// holder's team owns (`@OwnedThrough`), a scope this port does not read.
+const OVERRIDE_UPDATE_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "OnCallAdmin",
+    "OnCallMember",
+    "EditOnCallDutyPolicyUserOverride",
+];
+
+/// Who may add an override for somebody else (`add-access`'s own answer, which Node words as
+/// the policies the caller may add one on).
 const OVERRIDE_WRITE_PERMS: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
@@ -79,7 +174,32 @@ const OVERRIDE_WRITE_PERMS: &[&str] = &[
     "EditOnCallDutyPolicyUserOverride",
 ];
 
+/// Who may read a test page's result besides who sent it and who it paged: who may read the
+/// project's on-call execution logs (`OnCallTestPageService.ts`,
+/// `ON_CALL_TEST_PAGE_RESULT_READ_PERMISSIONS`).
+const TEST_PAGE_RESULT_READ_PERMS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "OnCallAdmin",
+    "OnCallMember",
+    "OnCallViewer",
+    "ReadProjectOnCallDutyPolicyExecutionLog",
+];
+
+/// The refusal of a caller who may not do something in the project, in the words every
+/// route's is (`CommonAPI.assertResourceBelongsToProject`), so it tells nothing apart.
+const NOT_AUTHORIZED: &str = "You are not authorized to access this project's data.";
+
+/// `HOLIDAY_CALENDAR_READ_NOW_COOLDOWN_IN_SECONDS`: a calendar is read at most this often.
 const HOLIDAY_READ_COOLDOWN_SECS: i64 = 30;
+/// `HOLIDAY_CALENDAR_READ_TOO_SOON_MESSAGE`.
+const HOLIDAY_READ_TOO_SOON: &str =
+    "This calendar was read a moment ago. Try again in a few seconds.";
+/// `HOLIDAY_CALENDAR_NO_LINK_MESSAGE`.
+const HOLIDAY_CALENDAR_NO_LINK: &str =
+    "This calendar has no link to read. Add one, or type its holidays in.";
 const SETUP_REMINDER_COOLDOWN_SECS: i64 = 3600;
 
 /// Mounts all Wave 4 On-Call custom routes.
@@ -172,9 +292,12 @@ pub fn router() -> Router<Arc<IncidentsDomainState>> {
             "/user-notification-log-timeline/acknowledge-page/{itemId}",
             get(timeline_acknowledge_page),
         )
+        // Opened rather than sent - an old page's button, or a mail scanner following the
+        // links - the acknowledge link acknowledges nothing: it shows the page whose button
+        // does (`UserOnCallLogTimelineAPI`).
         .route(
             "/user-notification-log-timeline/acknowledge/{itemId}",
-            get(timeline_acknowledge).post(timeline_acknowledge),
+            get(timeline_acknowledge_page).post(timeline_acknowledge),
         )
         .route(
             "/user-notification-log-timeline/pass-on-page/{itemId}",
@@ -235,6 +358,14 @@ fn twiml_response(xml: String) -> Response {
 // 1. OnCallDutyPolicyAPI
 // ============================================================================
 
+/// The escalation rules the caller is on duty for now, in the tenant project.
+///
+/// Not yet Node's answer: `OnCallDutyPolicyAPI` answers the rule-user, rule-team and
+/// rule-schedule rows naming the caller (`escalationRulesByUser`, `...ByTeam`,
+/// `...BySchedule`), with the `is-multi-tenant-query` header for every project they may
+/// open. This store keeps a rule's people, teams and schedules as lists, not rows, so the
+/// route answers each policy with the rules whose targets now include the caller, a port
+/// left to do.
 async fn current_on_duty_escalation_policies(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -291,9 +422,15 @@ async fn current_on_duty_escalation_policies(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SaveLayersRequest {
-    version: String,
+    /// The version of the layers the changes were made to (`ScheduleLayersSaveRequest`'s
+    /// `basedOnVersion`). `version`, which this route read before, is read as it too.
+    #[serde(default, alias = "version")]
+    based_on_version: Option<String>,
     layers: Vec<StoredScheduleLayer>,
 }
+
+/// `ScheduleLayersSave.CONFLICT_MESSAGE`: the layers changed after the caller read them.
+const LAYERS_CONFLICT: &str = "Someone else changed the layers of this schedule after you opened it, so your changes were not saved. Reload to see their changes, then make yours again.";
 
 async fn get_schedule_layers(
     State(state): State<Arc<IncidentsDomainState>>,
@@ -329,11 +466,16 @@ async fn save_schedule_layers(
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to edit schedule layers.".to_string(),
-        ));
-    }
+    // `ScheduleLayersSaveUtil.parseRequest`: a version, of at most 200 characters.
+    let based_on_version = body
+        .based_on_version
+        .filter(|version| !version.trim().is_empty() && version.len() <= 200)
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Send basedOnVersion: the version of the layers your changes were made to. Read the layers again and send the version they are at."
+                    .to_string(),
+            )
+        })?;
     let sched_id = parse_uuid(&id, "Invalid schedule ID.")?;
     let existing = state
         .oncall_store
@@ -342,15 +484,21 @@ async fn save_schedule_layers(
         .filter(|s| s.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("On-call schedule not found.".to_string()))?;
 
-    if body.version.trim().is_empty() {
-        return Err(DomainError::BadData(
-            "Schedule layers version is required.".to_string(),
+    // A save made to layers that changed since is refused before what it changes is asked
+    // of the caller (`ScheduleLayersSave.save`: assertVersion, then checkPermissions).
+    if ScheduleLayersSaveUtil::get_version(&schedule_layers_state_of(&existing)) != based_on_version
+    {
+        return Err(DomainError::Conflict(LAYERS_CONFLICT.to_string()));
+    }
+    if !holds_any_permission(&props, &project_id, SCHEDULE_LAYER_EDIT_PERMS) {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to edit schedule layers.".to_string(),
         ));
     }
 
     let updated_state = state
         .oncall_store
-        .compare_and_save_schedule_layers(&existing.id, body.version.trim(), body.layers)
+        .compare_and_save_schedule_layers(&existing.id, &based_on_version, body.layers)
         .await?;
     let new_version = ScheduleLayersSaveUtil::get_version(&updated_state);
 
@@ -366,13 +514,30 @@ async fn save_schedule_layers(
 // 3. OnCallDutyPolicyTimeLogAPI (`minutes-by-user`)
 // ============================================================================
 
+/// The range `readOnCallTimeByUserRequest` reads: when it starts and when it ends, each a
+/// moment in ISO 8601. Read here as RFC 3339, which Node's reader takes too; it also takes a
+/// time without seconds, or an offset without its colon, which are refused here.
+///
+/// `onCallDutyPolicyId`, which Node has no word for and so never sends, counts only that
+/// policy's logs: a filter of this port's own callers, kept for them.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MinutesByUserRequest {
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
+    #[serde(default)]
+    starts_at: Option<serde_json::Value>,
+    #[serde(default)]
+    ends_at: Option<serde_json::Value>,
     #[serde(default)]
     on_call_duty_policy_id: Option<String>,
+}
+
+/// A moment of the range, as `readOnCallTimeByUserRequest` reads one: none when it is not
+/// a date with its time and offset.
+fn range_moment(value: Option<&serde_json::Value>) -> Option<DateTime<Utc>> {
+    let text = value?.as_str()?;
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
 }
 
 async fn time_log_minutes_by_user(
@@ -381,66 +546,104 @@ async fn time_log_minutes_by_user(
     Json(body): Json<MinutesByUserRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_READ_PERMS) {
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    if !holds_any_permission(&props, &project_id, TIME_LOG_READ_PERMS) {
         return Err(DomainError::NotAuthorized(
-            "You do not have permission to view on-call time logs.".to_string(),
+            "You do not have permission to read this project's on-call time logs.".to_string(),
         ));
     }
-    if body.ends_at <= body.starts_at {
+    let (Some(starts_at), Some(ends_at)) = (
+        range_moment(body.starts_at.as_ref()),
+        range_moment(body.ends_at.as_ref()),
+    ) else {
         return Err(DomainError::BadData(
-            "endsAt must be after startsAt.".to_string(),
+            "The request must say when the range starts and when it ends, as dates.".to_string(),
         ));
-    }
+    };
 
     let policy_filter = match body.on_call_duty_policy_id.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(parse_uuid(raw, "Invalid policy ID.")?),
         _ => None,
     };
 
-    let logs = state.oncall_store.list_time_logs(&project_id).await?;
-    let stints: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = logs
+    // The logs `OnCallTimeByUserQuery` reads: of a person, started before the range ends,
+    // and ended after it starts or still going on.
+    let logs: Vec<_> = state
+        .oncall_store
+        .list_time_logs(&project_id)
+        .await?
         .into_iter()
-        .filter(|l| match policy_filter.as_deref() {
-            Some(pid) => l
-                .on_call_duty_policy_id
-                .as_deref()
-                .is_some_and(|p| p.eq_ignore_ascii_case(pid)),
-            None => true,
+        .filter(|l| {
+            policy_filter.as_deref().is_none_or(|pid| {
+                l.on_call_duty_policy_id
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(pid))
+            }) && !l.user_id.is_empty()
+                && l.starts_at < ends_at
+                && l.ends_at.is_none_or(|end| end > starts_at)
         })
-        .map(|l| (l.user_id, l.starts_at, l.ends_at))
         .collect();
+    let stints: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = logs
+        .iter()
+        .map(|l| (l.user_id.clone(), l.starts_at, l.ends_at))
+        .collect();
+    let minutes_map =
+        ScheduleResolution::minutes_by_user(&stints, starts_at, ends_at, state.clock.now());
 
-    let minutes_map = ScheduleResolution::minutes_by_user(
-        &stints,
-        body.starts_at,
-        body.ends_at,
-        state.clock.now(),
-    );
+    // Everybody with a log is listed, as the page listed them (`OnCallTimeByUserTally`): it
+    // read the stints the earliest start first, then by id, and listed each person as it
+    // first met them.
+    let mut stints_in_order: Vec<((i64, String), String)> = logs
+        .iter()
+        .map(|l| {
+            let at = (l.starts_at.timestamp_millis(), l.id.to_lowercase());
+            (at, l.user_id.to_lowercase())
+        })
+        .collect();
+    stints_in_order.sort();
+    let mut listed: HashSet<String> = HashSet::new();
 
-    Ok(json_no_cache(&json!({
-        "minutesByUser": minutes_map,
-    })))
+    // Node joins in the User - its name, email and picture - which this crate has no table
+    // of: the person is named by their id.
+    let users: Vec<serde_json::Value> = stints_in_order
+        .into_iter()
+        .filter_map(|(_, user_id)| listed.insert(user_id.clone()).then_some(user_id))
+        .map(|user_id| {
+            json!({
+                "userId": user_id,
+                "minutes": minutes_map.get(&user_id).copied().unwrap_or(0),
+                "user": { "_id": user_id },
+            })
+        })
+        .collect();
+    Ok(json_no_cache(&json!({ "users": users })))
 }
 
 // ============================================================================
 // 4. OnCallDutyPolicyUserOverrideAPI (`add-access`, `end-now`)
 // ============================================================================
 
+/// `POST /on-call-duty-policy-user-override/add-access`: whom the caller may add overrides
+/// for. Any signed-in principal of the project is asked, an API key as a member is
+/// (`OnCallDutyPolicyUserOverrideAPI.ts`: `requireUserAuthentication`, `assertTenantScoped`);
+/// a key has no self to add one for.
 async fn override_add_access(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let project_id = assert_authenticated_project_principal(&props)?;
     let can_add_for_others = holds_any_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
     Ok(json_no_cache(&json!({
-        "canAddForSelf": true,
+        "canAddForSelf": props.user_id.is_some(),
         "canAddForOthers": can_add_for_others,
-        "userId": user_id,
+        "userId": props.user_id,
     })))
 }
 
+/// `POST /on-call-duty-policy-user-override/:id/end-now`: ends an override under way at the
+/// server's own now, as `OnCallDutyPolicyUserOverrideService.endNow` does, and answers
+/// `{_id, endsAt}`.
 async fn override_end_now(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
@@ -455,37 +658,57 @@ async fn override_end_now(
         .oncall_store
         .get_override(&override_id)
         .await?
-        .filter(|o| o.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("On-call override not found.".to_string()))?;
+        .filter(|o| {
+            o.project_id.eq_ignore_ascii_case(&project_id)
+                && holds_any_permission(&props, &project_id, OVERRIDE_READ_PERMS)
+        })
+        .ok_or_else(|| {
+            DomainError::NotFound(
+                "This user override was not found. It may have been deleted: read the overrides again."
+                    .to_string(),
+            )
+        })?;
 
-    let caller_is_self = props
-        .user_id
-        .as_deref()
-        .is_some_and(|u| u.eq_ignore_ascii_case(&ov.record.override_user_id));
-    if !caller_is_self && !holds_any_permission(&props, &project_id, OVERRIDE_WRITE_PERMS) {
+    let ends_at = end_now(ov.record.starts_at, ov.record.ends_at, state.clock.now())?;
+    if !holds_any_permission(&props, &project_id, OVERRIDE_UPDATE_PERMS) {
         return Err(DomainError::NotAuthorized(
             "You do not have permission to end this override.".to_string(),
         ));
     }
-
-    let now = state.clock.now();
-    if ov.record.ends_at <= now {
-        return Err(DomainError::BadData(
-            "Override has already ended.".to_string(),
-        ));
-    }
-    if ov.record.starts_at > now {
-        return Err(DomainError::BadData(
-            "Override has not started yet; delete it instead of ending now.".to_string(),
-        ));
-    }
-
-    ov.record.ends_at = now;
+    ov.record.ends_at = ends_at;
     state.oncall_store.upsert_override(ov.clone()).await?;
     Ok(json_no_cache(&json!({
-        "override": ov,
-        "endedAt": now,
+        "_id": ov.id,
+        "endsAt": ends_at,
     })))
+}
+
+/// The end End Now gives an override saved as `starts_at`..`ends_at`, at `now`
+/// (`UserOverrideEdit.getEndNow`): the start of the current minute, as a picker holds it -
+/// or now itself for one that started within this minute. One that has ended, has not
+/// started, or ends within this minute anyway is refused (`getEndNowRefusal`).
+fn end_now(
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>, DomainError> {
+    let refusal = if ends_at <= now {
+        "This override has already ended, so it can't be changed. Add a new override instead."
+    } else if starts_at > now {
+        "This override hasn't started yet, so there is nothing to end. To call it off, delete it."
+    } else if start_of_minute(ends_at) == start_of_minute(now) {
+        "This override ends within the minute, so there is nothing left to end."
+    } else {
+        let minute = start_of_minute(now);
+        return Ok(if minute > starts_at { minute } else { now });
+    };
+    Err(DomainError::BadData(refusal.to_string()))
+}
+
+/// The start of the minute `at` is in.
+fn start_of_minute(at: DateTime<Utc>) -> DateTime<Utc> {
+    at - Duration::seconds(i64::from(at.second()))
+        - Duration::nanoseconds(i64::from(at.nanosecond()))
 }
 
 // ============================================================================
@@ -495,142 +718,193 @@ async fn override_end_now(
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct PassOnRequest {
+    /// The level to page instead of the next. Node's body maps each run to its level
+    /// (`escalateTo`); this names one level, for the run `executionLogId` names or for each.
     #[serde(default)]
     target_escalation_rule_id: Option<String>,
     #[serde(default)]
     execution_log_id: Option<String>,
 }
 
-async fn find_active_execution_for_record(
+/// The runs about a record that may still have a page of the caller's, newest first: the
+/// record's runs still paging, and the runs of the caller's own pages still going out
+/// (`OnCallPagePassOn.getRunIdsForRecord`).
+async fn runs_paging_caller(
     state: &IncidentsDomainState,
     project_id: &str,
     record_kind: TriggeredRecordKind,
     record_id: &str,
-    explicit_exec_id: Option<&str>,
-) -> Result<ExecutionLogRecord, DomainError> {
-    if let Some(eid) = explicit_exec_id {
-        let parsed = parse_uuid(eid, "Invalid execution log ID.")?;
-        return state
-            .oncall_store
-            .get_execution_log(&parsed)
-            .await?
-            .filter(|e| {
-                e.project_id.eq_ignore_ascii_case(project_id)
-                    && e.record_kind == record_kind
-                    && e.record_id.eq_ignore_ascii_case(record_id)
-            })
-            .ok_or_else(|| {
-                DomainError::NotFound("Active on-call execution not found.".to_string())
-            });
-    }
-    let logs = state.oncall_store.list_execution_logs(project_id).await?;
-    logs.into_iter()
-        .find(|e| {
-            e.record_kind == record_kind
-                && e.record_id.eq_ignore_ascii_case(record_id)
-                && !e.status.is_terminal()
+    user_id: &str,
+) -> Result<Vec<String>, DomainError> {
+    let mut run_ids: Vec<String> = state
+        .oncall_store
+        .list_execution_logs(project_id)
+        .await?
+        .into_iter()
+        .filter(|run| {
+            run.record_kind == record_kind
+                && run.record_id.eq_ignore_ascii_case(record_id)
+                && run.status.is_paging()
         })
-        .ok_or_else(|| DomainError::NotFound("Active on-call execution not found.".to_string()))
+        .map(|run| run.id)
+        .collect();
+    for page in state
+        .oncall_store
+        .list_user_on_call_logs(project_id)
+        .await?
+    {
+        if page.user_id.eq_ignore_ascii_case(user_id)
+            && page.record_kind == record_kind
+            && page.record_id.eq_ignore_ascii_case(record_id)
+            && page.status.is_sending()
+            && !run_ids.contains(&page.execution_log_id)
+        {
+            run_ids.push(page.execution_log_id);
+        }
+    }
+    Ok(run_ids)
 }
 
+/// The signed-in member asking about their pages, and the record the route names, read as
+/// `OnCallPagePassOnAPI.readRecord` reads it.
+async fn page_caller(
+    state: &IncidentsDomainState,
+    headers: &HeaderMap,
+    record_type: &str,
+    record_id: &str,
+) -> Result<(String, String, TriggeredRecordKind, String), DomainError> {
+    let props = resolve_auth(state, headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let kind = TriggeredRecordKind::from_route_slug(record_type)?;
+    let rid = parse_uuid(record_id, "The record id is not a valid id.")?;
+    Ok((project_id, user_id, kind, rid))
+}
+
+/// `GET /on-call-page/pass-on/:recordType/:recordId`: the caller's own pages about the
+/// record that they can pass on, each with what passing it on would do; none when they are
+/// not paged about it.
 async fn get_pass_on_options(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, _user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
-
-    let exec = find_active_execution_for_record(&state, &project_id, kind, &rid, None).await?;
-    let rules = state
-        .oncall_store
-        .list_escalation_rules(&exec.on_call_duty_policy_id)
-        .await?;
-    let upcoming: Vec<Value> = rules
-        .into_iter()
-        .filter(|r| r.order > exec.last_executed_escalation_rule_order)
-        .map(|r| {
-            json!({
-                "id": r.id,
-                "name": r.name,
-                "order": r.order,
-            })
-        })
-        .collect();
-
-    Ok(json_no_cache(&json!({
-        "executionLogId": exec.id,
-        "recordType": kind.as_slug(),
-        "recordId": rid,
-        "currentRuleOrder": exec.last_executed_escalation_rule_order,
-        "availableLevels": upcoming,
-    })))
+    let (project_id, user_id, kind, rid) =
+        page_caller(&state, &headers, &record_type, &record_id).await?;
+    let mut pages = Vec::new();
+    for run_id in runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await? {
+        if let Some(preview) = state
+            .escalation_engine
+            .pass_on_preview(&run_id, &user_id)
+            .await?
+        {
+            pages.push(json!({ "executionLogId": run_id, "preview": preview }));
+        }
+    }
+    Ok(json_no_cache(&json!({ "pages": pages })))
 }
 
+/// `POST /on-call-page/pass-on/:recordType/:recordId`: passes on the caller's own pages about
+/// the record and says what came of each - none at all is one answer, not paged
+/// (`OnCallPagePassOn.passOnForRecord`).
 async fn post_pass_on(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Option<Json<PassOnRequest>>,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
+    let (project_id, user_id, kind, rid) =
+        page_caller(&state, &headers, &record_type, &record_id).await?;
     let req = body.map(|b| b.0).unwrap_or_default();
+    let mut run_ids = runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await?;
+    if let Some(raw) = req.execution_log_id.as_deref() {
+        let named = parse_uuid(raw, "Invalid execution log ID.")?;
+        run_ids.retain(|id| id.eq_ignore_ascii_case(&named));
+    }
 
-    let exec = find_active_execution_for_record(
-        &state,
-        &project_id,
-        kind,
-        &rid,
-        req.execution_log_id.as_deref(),
-    )
-    .await?;
-
-    let outcome = state
-        .escalation_engine
-        .pass_on_execution(&exec.id, &user_id, req.target_escalation_rule_id.as_deref())
-        .await?;
-    Ok(json_no_cache(&outcome))
+    let mut answers = Vec::new();
+    let mut refusals = Vec::new();
+    for run_id in run_ids {
+        let answer = state
+            .escalation_engine
+            .pass_on_execution(&run_id, &user_id, req.target_escalation_rule_id.as_deref())
+            .await?;
+        if answer.passed_on {
+            answers.push(answer);
+        } else if answer.refusal != Some(PassOnRefusal::NotPaged) {
+            refusals.push(answer);
+        }
+    }
+    // A level picked that was not there is told beside what was passed on; with nothing
+    // passed on, the most telling reason is told once.
+    let (not_available, others): (Vec<_>, Vec<_>) = refusals
+        .into_iter()
+        .partition(|answer| answer.refusal == Some(PassOnRefusal::LevelNotAvailable));
+    if answers.is_empty() {
+        answers.extend(
+            not_available
+                .into_iter()
+                .chain(others)
+                .next()
+                .or_else(|| Some(PassOnOutcome::refused(None, PassOnRefusal::NotPaged))),
+        );
+    } else {
+        answers.extend(not_available);
+    }
+    Ok(json_no_cache(&json!({ "answers": answers })))
 }
 
+/// `POST /on-call-page/acknowledge/:recordType/:recordId`: acknowledges the caller's own open
+/// pages about the record, and answers how many: `{acknowledged: N}`, 0 when there was none
+/// (`OnCallAcknowledgementTimeout.acknowledgePagesAgainForRecord`, whose pages again are the
+/// pages this port has: a page whose run has not been acknowledged is open until answered).
 async fn post_acknowledge_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
-
-    let exec = find_active_execution_for_record(&state, &project_id, kind, &rid, None).await?;
-    let updated = state
-        .escalation_engine
-        .acknowledge_execution(&exec.id, &user_id)
-        .await?;
-
-    Ok(json_no_cache(&json!({
-        "acknowledged": true,
-        "executionLogId": updated.id,
-        "status": updated.status,
-        "acknowledgedByUserId": updated.acknowledged_by_user_id,
-        "acknowledgedAt": updated.acknowledged_at,
-    })))
+    let (project_id, user_id, kind, rid) =
+        page_caller(&state, &headers, &record_type, &record_id).await?;
+    let open_pages: Vec<UserOnCallLogRecord> = state
+        .oncall_store
+        .list_user_on_call_logs(&project_id)
+        .await?
+        .into_iter()
+        .filter(|page| {
+            page.user_id.eq_ignore_ascii_case(&user_id)
+                && page.record_kind == kind
+                && page.record_id.eq_ignore_ascii_case(&rid)
+                && matches!(
+                    page.status,
+                    UserNotificationExecutionStatus::Scheduled
+                        | UserNotificationExecutionStatus::Started
+                        | UserNotificationExecutionStatus::Executing
+                )
+        })
+        .collect();
+    for page in &open_pages {
+        state
+            .escalation_engine
+            .acknowledge_execution(&page.execution_log_id, &user_id)
+            .await?;
+    }
+    Ok(json_no_cache(&json!({ "acknowledged": open_pages.len() })))
 }
 
+/// Whether the caller marked their pages about a record seen.
+///
+/// Not yet Node's routes: `OnCallObserverPageSeen` answers only pages of runs that page as
+/// observers (`isObserverPage`) - the GET each open one (`{pages: [{executionLogId,
+/// policyName}]}`), the POST how many runs it answered (`{seen: n}`), each page answered as
+/// its link answers it. This port has no observer runs yet, so these mark and read the
+/// caller's pages about the record, and never acknowledge anything: a port left to do with
+/// observer paging.
 async fn get_seen_status(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
+    let (project_id, user_id, kind, rid) =
+        page_caller(&state, &headers, &record_type, &record_id).await?;
 
     let logs = state
         .oncall_store
@@ -661,10 +935,8 @@ async fn post_mark_seen(
     Path((record_type, record_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
-    let kind = TriggeredRecordKind::from_route_slug(&record_type)?;
-    let rid = parse_uuid(&record_id, "Invalid record ID.")?;
+    let (project_id, user_id, kind, rid) =
+        page_caller(&state, &headers, &record_type, &record_id).await?;
 
     let outcome = state
         .escalation_engine
@@ -676,6 +948,12 @@ async fn post_mark_seen(
 // ============================================================================
 // 6. OnCallReadinessAPI
 // ============================================================================
+//
+// Not yet Node's answers: `OnCallReadinessAPI` answers paged summaries (`limit`, `skip`,
+// whole-scope counts, the most broken first) and sends setup reminders to a list of
+// `userIds`, answering each person's result - one reminded in the last day is skipped, not
+// refused. These routes answer one person, or every person in one page sorted by id, and
+// remind one person at most once an hour: a port left to do.
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -719,7 +997,7 @@ async fn readiness_policy(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let pid = parse_uuid(&policy_id, "Invalid policy ID.")?;
     let pol = state
         .oncall_store
@@ -782,7 +1060,7 @@ async fn readiness_project(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let mut users: Vec<ReadinessUserSummary> = state
         .oncall_store
         .list_user_readiness(&project_id)
@@ -806,7 +1084,7 @@ async fn readiness_user(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let prof = state
         .oncall_store
@@ -829,10 +1107,8 @@ async fn readiness_send_setup_reminder(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to send on-call setup reminders.".to_string(),
-        ));
+    if !holds_any_permission(&props, &project_id, ACT_ON_MEMBER_PERMS) {
+        return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
     }
     let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
     let mut prof = state
@@ -842,12 +1118,13 @@ async fn readiness_send_setup_reminder(
         .ok_or_else(|| DomainError::NotFound("User readiness profile not found.".to_string()))?;
 
     let now = state.clock.now();
-    if let Some(last_sent) = prof.last_setup_reminder_sent_at {
-        if (now - last_sent).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS {
-            return Err(DomainError::TooManyRequests(
-                "A setup reminder was already sent to this user recently.".to_string(),
-            ));
-        }
+    if prof
+        .last_setup_reminder_sent_at
+        .is_some_and(|last_sent| (now - last_sent).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS)
+    {
+        return Err(DomainError::TooManyRequests(
+            "A setup reminder was already sent to this user recently.".to_string(),
+        ));
     }
 
     state
@@ -868,6 +1145,11 @@ async fn readiness_send_setup_reminder(
 // ============================================================================
 // 7. OnCallScheduleTimelineAPI
 // ============================================================================
+//
+// Not yet Node's route: `GET /on-call-schedule-timeline?from=&to=[&teamId=]` answers every
+// schedule the caller may read, with each one's shifts, teams and on-call hours over a
+// clamped window. This one answers one schedule's resolved events over the range asked: a
+// port left to do.
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -885,7 +1167,7 @@ async fn get_schedule_timeline(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let sched_id = parse_uuid(&q.schedule_id, "Invalid schedule ID.")?;
     if q.ends_at <= q.starts_at {
         return Err(DomainError::BadData(
@@ -964,6 +1246,36 @@ struct FireDrillRequest {
     on_call_duty_policy_ids: Vec<String>,
 }
 
+/// Whether the caller may act on a member other than themselves - send them a test page, or
+/// read what one would send them (`OnCallTestPageService.assertMaySendToMember`).
+fn assert_may_act_on_member(props: &InteractionProps, project_id: &str) -> Result<(), DomainError> {
+    if holds_any_permission(props, project_id, ACT_ON_MEMBER_PERMS) {
+        return Ok(());
+    }
+    Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()))
+}
+
+/// The policy a test is of, for a caller who may test it: who may edit it, asked before the
+/// policy is read, and a policy of the caller's own project - one of another project and none
+/// at all are answered alike (`TestSendAccess.assertMaySendTestOfSetting`).
+async fn policy_to_test(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    policy_id: &str,
+    refusal: &str,
+) -> Result<OnCallPolicyRecord, DomainError> {
+    if !holds_any_permission(props, project_id, POLICY_EDIT_PERMS) {
+        return Err(DomainError::NotAuthorized(refusal.to_string()));
+    }
+    state
+        .oncall_store
+        .get_policy(policy_id)
+        .await?
+        .filter(|p| p.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()))
+}
+
 async fn test_page_preview(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -971,16 +1283,13 @@ async fn test_page_preview(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let now = state.clock.now();
 
     if let Some(pid_raw) = body.on_call_duty_policy_id.as_deref() {
         let pid = parse_uuid(pid_raw, "Invalid policy ID.")?;
-        let pol = state
-            .oncall_store
-            .get_policy(&pid)
-            .await?
-            .filter(|p| p.project_id.eq_ignore_ascii_case(&project_id))
-            .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
+        let pol =
+            policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
         let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
         let overrides: Vec<UserOverrideRecord> = state
             .oncall_store
@@ -1012,8 +1321,11 @@ async fn test_page_preview(
 
     let uid = match body.user_id.as_deref() {
         Some(raw) => parse_uuid(raw, "Invalid user ID.")?,
-        None => caller_id,
+        None => caller_id.clone(),
     };
+    if uid != caller_id {
+        assert_may_act_on_member(&props, &project_id)?;
+    }
     let methods = state
         .oncall_store
         .get_user_readiness(&project_id, &uid)
@@ -1034,13 +1346,10 @@ async fn test_page_person(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
-    if !target_uid.eq_ignore_ascii_case(&caller_id)
-        && !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS)
-    {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to send a test page to another user.".to_string(),
-        ));
+    if target_uid != caller_id {
+        assert_may_act_on_member(&props, &project_id)?;
     }
 
     let now = state.clock.now();
@@ -1063,6 +1372,7 @@ async fn test_page_person(
         last_executed_escalation_rule_order: 1,
         last_executed_escalation_rule_id: None,
         last_escalation_rule_executed_at: Some(now),
+        execute_next_escalation_rule_in_minutes: 0,
         executed_policy_repeats: 0,
         user_notification_event_count: 1,
         wait_until: None,
@@ -1071,6 +1381,7 @@ async fn test_page_person(
         created_at: now,
         passed_on_user_ids: Vec::new(),
         is_test_page: true,
+        started_by_user_id: Some(caller_id.clone()),
     };
     state.oncall_store.upsert_execution_log(exec_log).await?;
 
@@ -1087,6 +1398,7 @@ async fn test_page_person(
             status: UserNotificationExecutionStatus::Executing,
             merged_into_user_on_call_log_id: None,
             seen_at: None,
+            acknowledged_at: None,
             created_at: now,
             updated_at: now,
         })
@@ -1121,24 +1433,32 @@ async fn test_page_person(
     })))
 }
 
+/// Records who started a test run by hand, for who may read its result.
+async fn record_sender(
+    state: &IncidentsDomainState,
+    mut run: ExecutionLogRecord,
+    user_id: &str,
+) -> Result<ExecutionLogRecord, DomainError> {
+    run.started_by_user_id = Some(user_id.to_string());
+    state.oncall_store.upsert_execution_log(run.clone()).await?;
+    Ok(run)
+}
+
 async fn test_page_policy(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
     Json(body): Json<PagePolicyRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to test page an on-call policy.".to_string(),
-        ));
-    }
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let pid = parse_uuid(&body.on_call_duty_policy_id, "Invalid policy ID.")?;
+    let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
     let (log, outcome) = state
         .escalation_engine
         .start_execution(StartExecutionRequest {
             project_id,
-            on_call_duty_policy_id: pid,
+            on_call_duty_policy_id: pol.id,
             record_kind: TriggeredRecordKind::TestPage,
             record_id: Uuid::new_v4().to_string(),
             trigger_title: body
@@ -1147,6 +1467,7 @@ async fn test_page_policy(
             is_test_page: true,
         })
         .await?;
+    let log = record_sender(&state, log, &caller_id).await?;
 
     Ok(json_no_cache(&json!({
         "executionLogId": log.id,
@@ -1162,6 +1483,7 @@ async fn fire_drill_preview(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
     let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
     let now = state.clock.now();
@@ -1213,27 +1535,31 @@ async fn fire_drill_start(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to start a fire drill.".to_string(),
-        ));
-    }
+    assert_credential_can_write(&props)?;
     let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
     let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
-    let mut exec_ids = Vec::new();
+    // Every policy may be tested before any is: a drill never pages some of its policies and
+    // is refused the rest.
+    let mut policies = Vec::new();
     for raw_pid in &body.on_call_duty_policy_ids {
         let pid = parse_uuid(raw_pid, "Invalid policy ID.")?;
+        policies
+            .push(policy_to_test(&state, &props, &project_id, &pid, FIRE_DRILL_NOT_ALLOWED).await?);
+    }
+    let mut exec_ids = Vec::new();
+    for pol in policies {
         let (log, _) = state
             .escalation_engine
             .start_execution(StartExecutionRequest {
                 project_id: project_id.clone(),
-                on_call_duty_policy_id: pid,
+                on_call_duty_policy_id: pol.id,
                 record_kind: TriggeredRecordKind::TestPage,
                 record_id: mid.clone(),
                 trigger_title: format!("Fire Drill ({event_key})"),
                 is_test_page: true,
             })
             .await?;
+        let log = record_sender(&state, log, &caller_id).await?;
         exec_ids.push(log.id);
     }
 
@@ -1256,7 +1582,7 @@ async fn fire_drill_last(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
+    let (project_id, _) = assert_authenticated_project_member(&props)?;
     let mid = parse_uuid(&monitor_id, "Invalid monitor ID.")?;
     let last = state
         .oncall_store
@@ -1265,60 +1591,128 @@ async fn fire_drill_last(
     Ok(json_no_cache(&json!({ "fireDrill": last })))
 }
 
+/// What a message that is not the caller's own of a test page is answered with
+/// (`OnCallTestPageService.ts`, `ON_CALL_TEST_PAGE_MESSAGE_NOT_FOUND_MESSAGE`): somebody
+/// else's message, another project's, a real page's and none at all alike, so nobody learns
+/// of a message that is not theirs.
+const TEST_PAGE_MESSAGE_NOT_FOUND: &str = "This test page was not found. It may have been sent to you in another project, or to somebody else.";
+
+/// The signed-in person's own message of a test page, in the project the request names, and
+/// its run (`OnCallTestPageService.readOwnTestPageMessage`).
+async fn read_own_test_page_message(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    user_id: &str,
+    raw_id: &str,
+) -> Result<(UserOnCallLogTimelineRecord, ExecutionLogRecord), DomainError> {
+    let id = parse_uuid(raw_id, "userOnCallLogTimelineId is required.")?;
+    let not_found = || DomainError::BadData(TEST_PAGE_MESSAGE_NOT_FOUND.to_string());
+    let message = state
+        .oncall_store
+        .get_user_on_call_log_timeline(&id)
+        .await?
+        .filter(|message| {
+            message.project_id.eq_ignore_ascii_case(project_id)
+                && message.user_id.eq_ignore_ascii_case(user_id)
+        })
+        .ok_or_else(not_found)?;
+    let run = state
+        .oncall_store
+        .get_execution_log(&message.execution_log_id)
+        .await?
+        .filter(|run| run.is_test_page)
+        .ok_or_else(not_found)?;
+    Ok((message, run))
+}
+
+/// Whether the person acknowledged the test page already, from this message or another of
+/// theirs (`OnCallTestPageAcknowledge.isAnswered`).
+async fn is_test_page_answered(
+    state: &IncidentsDomainState,
+    message: &UserOnCallLogTimelineRecord,
+) -> Result<bool, DomainError> {
+    Ok(state
+        .oncall_store
+        .list_user_on_call_log_timelines(&message.project_id)
+        .await?
+        .iter()
+        .any(|m| {
+            m.execution_log_id == message.execution_log_id
+                && m.user_id == message.user_id
+                && m.acknowledged_at.is_some()
+        }))
+}
+
+/// `GET /on-call-test-page/acknowledge/:id`: whether the signed-in person acknowledged their
+/// own test page already, as the On-Call app's test page screen asks when it opens.
 async fn test_page_acknowledge_get(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid timeline item ID.")?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Test page item not found.".to_string()))?;
-    Ok(html_response(
-        StatusCode::OK,
-        format!(
-            "<!doctype html><html><body><h1>Acknowledge Test Page</h1><p>Item {}</p><form method=\"POST\"><button type=\"submit\">Acknowledge</button></form></body></html>",
-            item.id
-        ),
-    ))
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let (message, _run) =
+        read_own_test_page_message(&state, &project_id, &user_id, &item_id).await?;
+    let is_acknowledged = is_test_page_answered(&state, &message).await?;
+    Ok(json_no_cache(&json!({ "isAcknowledged": is_acknowledged })))
 }
 
+/// `POST /on-call-test-page/acknowledge/:id`: acknowledges the signed-in person's own test
+/// page, on a credential that may make changes (`TestSendAccess.getCaller`), and answers
+/// `{ answer }` as `OnCallTestPageAcknowledge` does.
 async fn test_page_acknowledge_post(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid timeline item ID.")?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Test page item not found.".to_string()))?;
-    let updated = state
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
+    let (message, run) =
+        read_own_test_page_message(&state, &project_id, &user_id, &item_id).await?;
+    if is_test_page_answered(&state, &message).await? {
+        return Ok(json_no_cache(&json!({ "answer": "AlreadyAcknowledged" })));
+    }
+    state
         .escalation_engine
-        .acknowledge_execution(&item.execution_log_id, &item.user_id)
+        .acknowledge_execution(&run.id, &user_id)
         .await?;
-    Ok(json_no_cache(&json!({
-        "acknowledged": true,
-        "executionLogId": updated.id,
-        "acknowledgedAt": updated.acknowledged_at,
-    })))
+    Ok(json_no_cache(&json!({ "answer": "Acknowledged" })))
 }
 
+/// `GET /on-call-test-page/result/:executionLogId`: what became of a test page, for a
+/// signed-in member (`OnCallTestPageAPI.ts`). A run that is not a test page of the caller's
+/// project is no test page at all (`OnCallTestPageService.getResult`); it is read by who sent
+/// it, who it paged, and who may read the project's execution logs
+/// (`OnCallTestPageService.assertMayReadResult`).
 async fn test_page_result(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(execution_log_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    let eid = parse_uuid(&execution_log_id, "Invalid execution log ID.")?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let eid = parse_uuid(&execution_log_id, "executionLogId is required.")?;
     let log = state
         .oncall_store
         .get_execution_log(&eid)
         .await?
-        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
+        .filter(|e| e.project_id.eq_ignore_ascii_case(&project_id) && e.is_test_page)
+        .ok_or_else(|| DomainError::BadData("Test page not found.".to_string()))?;
+    let sent_it = log.started_by_user_id.as_deref() == Some(user_id.as_str());
+    let was_paged = state
+        .oncall_store
+        .list_user_on_call_logs(&project_id)
+        .await?
+        .iter()
+        .any(|page| page.execution_log_id == log.id && page.user_id == user_id);
+    if !sent_it
+        && !was_paged
+        && !holds_any_permission(&props, &project_id, TEST_PAGE_RESULT_READ_PERMS)
+    {
+        return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
+    }
     let timelines = state
         .oncall_store
         .list_execution_log_timelines(&log.id)
@@ -1482,6 +1876,7 @@ async fn paging_ladder_apply_default(
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     let default_steps = state
         .oncall_store
         .get_default_paging_ladder(&project_id)
@@ -1524,36 +1919,27 @@ async fn paging_ladder_apply(
     Json(body): Json<PagingLadderApplyRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let caller_id = assert_authenticated_user(
-        &props,
-        "Applying a paging ladder requires a signed-in user session.",
-    )?;
-    let project_id = assert_authenticated_project_principal(&props)?;
-    if !has_project_access(&props, &project_id) {
-        return Err(DomainError::NotAuthorized(
-            "You do not belong to this project.".to_string(),
-        ));
-    }
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
     if body.steps.is_empty() {
         return Err(DomainError::BadData(
             "Paging ladder must include at least one step.".to_string(),
         ));
     }
     let target_uid = match body.user_id.as_deref() {
-        Some(raw) => {
-            let parsed = parse_uuid(raw, "Invalid user ID.")?;
-            if !parsed.eq_ignore_ascii_case(&caller_id)
-                && !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS)
-            {
-                return Err(DomainError::NotAuthorized(
-                    "You do not have permission to change another user's paging ladder."
-                        .to_string(),
-                ));
-            }
-            parsed
-        }
-        None => caller_id,
+        Some(raw) => parse_uuid(
+            raw,
+            "The member to save a ladder for is not one OneUptime knows. Open their page under Users, then save again.",
+        )?,
+        None => caller_id.clone(),
     };
+    if target_uid != caller_id
+        && !holds_any_permission(&props, &project_id, PAGING_LADDER_ADMIN_PERMS)
+    {
+        return Err(DomainError::NotAuthorized(
+            PAGING_LADDER_NOT_ALLOWED.to_string(),
+        ));
+    }
 
     state
         .oncall_store
@@ -1578,70 +1964,70 @@ async fn holiday_calendar_read_now(
     let props = resolve_auth(&state, &headers).await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
-    if !holds_any_permission(&props, &project_id, ONCALL_WRITE_PERMS) {
-        return Err(DomainError::NotAuthorized(
-            "You do not have permission to refresh holiday calendars.".to_string(),
-        ));
-    }
-    let cal_id = parse_uuid(&id, "Invalid holiday calendar ID.")?;
+    let cal_id = parse_uuid(&id, HOLIDAY_CALENDAR_NOT_FOUND)?;
     let mut cal = state
         .oncall_store
         .get_holiday_calendar(&cal_id)
         .await?
-        .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Holiday calendar not found.".to_string()))?;
+        .filter(|c| {
+            c.project_id.eq_ignore_ascii_case(&project_id)
+                && holds_any_permission(&props, &project_id, HOLIDAY_CALENDAR_UPDATE_PERMS)
+        })
+        .ok_or_else(|| DomainError::NotFound(HOLIDAY_CALENDAR_NOT_FOUND.to_string()))?;
 
+    // `HolidayCalendarRefresher.readNow`: a calendar with a link, not read a moment ago.
+    if cal
+        .calendar_host
+        .as_deref()
+        .is_none_or(|host| host.trim().is_empty())
+    {
+        return Err(DomainError::BadData(HOLIDAY_CALENDAR_NO_LINK.to_string()));
+    }
     let now = state.clock.now();
-    if let Some(last_attempt) = cal.last_read_attempt_at {
-        if (now - last_attempt).num_seconds() < HOLIDAY_READ_COOLDOWN_SECS {
-            return Err(DomainError::TooManyRequests(
-                "Please wait 30 seconds before reading this holiday calendar again.".to_string(),
-            ));
-        }
+    if cal
+        .last_read_attempt_at
+        .is_some_and(|last| (now - last).num_seconds() < HOLIDAY_READ_COOLDOWN_SECS)
+    {
+        return Err(DomainError::BadData(HOLIDAY_READ_TOO_SOON.to_string()));
     }
 
-    let _url = cal
-        .calendar_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            DomainError::BadData(
-                "This holiday calendar has no external URL configured.".to_string(),
-            )
-        })?;
-
+    // `readCalendar`: what the read found is written on the calendar - a failed read too,
+    // read again in an hour (`HOLIDAY_CALENDAR_RETRY_AFTER_FAILURE_IN_MINUTES`) - and the
+    // answer is the calendar's status either way. A failure is kept in the dispatcher's
+    // words, with no status: it reports neither Node's error code nor the link's status.
     cal.last_read_attempt_at = Some(now);
     match state
         .notification_dispatcher
         .refresh_holiday_calendar(&cal)
         .await
     {
-        Ok((holidays, http_status)) => {
+        Ok((holidays, _)) => {
             cal.holidays = holidays;
             cal.last_read_at = Some(now);
             cal.last_read_error = None;
-            cal.last_read_http_status = Some(http_status);
+            cal.last_read_http_status = None;
             cal.next_read_at = Some(now + Duration::hours(24));
-            state
-                .oncall_store
-                .upsert_holiday_calendar(cal.clone())
-                .await?;
-            Ok(json_no_cache(&json!({
-                "holidayCalendarId": cal.id,
-                "holidayCount": cal.holidays.len(),
-                "lastReadAt": cal.last_read_at,
-                "httpStatus": http_status,
-                "status": "ok",
-            })))
         }
         Err(err) => {
             cal.last_read_error = Some(err.to_string());
-            cal.last_read_http_status = Some(502);
-            state.oncall_store.upsert_holiday_calendar(cal).await?;
-            Err(err)
+            cal.last_read_http_status = None;
+            cal.next_read_at = Some(now + Duration::minutes(60));
         }
     }
+    state
+        .oncall_store
+        .upsert_holiday_calendar(cal.clone())
+        .await?;
+    Ok(json_no_cache(&json!({
+        "_id": cal.id,
+        "name": cal.name,
+        "calendarHost": cal.calendar_host,
+        "lastReadAt": cal.last_read_at,
+        "lastReadAttemptAt": cal.last_read_attempt_at,
+        "lastReadError": cal.last_read_error,
+        "lastReadHttpStatus": cal.last_read_http_status,
+        "nextReadAt": cal.next_read_at,
+    })))
 }
 
 /// Helper summarizing mobile on-call endpoint contract coverage for integration checks.
