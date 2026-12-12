@@ -392,28 +392,21 @@ async fn handle_channel_verify(
         return Err(DomainError::BadData(CHANNEL_EXPIRED_MESSAGE.to_string()));
     }
 
-    let Some(expected_digest) = channel.verification_code_digest.as_deref() else {
-        return Err(DomainError::BadData(
-            CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
-        ));
-    };
-
+    // Every guess takes its attempt slot before anybody learns whether it was
+    // right, so guesses that raced past the gate above together still hold
+    // distinct slots and only the first `max_attempts` of them are compared.
+    // The store burns the code on the slot that reaches the limit.
+    let slot = state
+        .store
+        .atomic_record_failed_verification_attempt(kind, &channel.id, max_attempts)
+        .await?;
     let candidate_digest =
         compute_verification_code_digest(&state.config.encryption_secret, kind, &channel.id, code);
-    if !timing_safe_equal(&candidate_digest, expected_digest) {
-        let outcome = state
-            .store
-            .atomic_record_failed_verification_attempt(kind, &channel.id, max_attempts)
-            .await?;
-        if outcome.challenge_burned {
-            return Err(DomainError::BadData(
-                CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
-            ));
-        }
-        return Err(DomainError::BadData(
-            CHANNEL_INCORRECT_CODE_MESSAGE.to_string(),
-        ));
-    }
+    let code_matches = channel
+        .verification_code_digest
+        .as_deref()
+        .is_some_and(|expected| timing_safe_equal(&candidate_digest, expected));
+    judge_attempt(slot.failed_attempts, max_attempts, code_matches)?;
 
     channel.is_verified = true;
     channel.verification_code_digest = None;
@@ -429,6 +422,25 @@ async fn handle_channel_verify(
         "itemId": channel.id,
         "projectId": channel.project_id,
     })))
+}
+
+/// The answer to a guess holding attempt slot `attempt` of a code's
+/// `max_attempts` (Node's `ChannelVerification.verifyCode`): a slot past the
+/// budget is refused whatever was guessed - only guesses that raced past the
+/// attempt gate together get one - and within the budget a wrong code is
+/// answered as wrong, the one that spent the last attempt included.
+fn judge_attempt(attempt: u32, max_attempts: u32, code_matches: bool) -> Result<(), DomainError> {
+    if attempt > max_attempts {
+        return Err(DomainError::BadData(
+            CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
+        ));
+    }
+    if !code_matches {
+        return Err(DomainError::BadData(
+            CHANNEL_INCORRECT_CODE_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 async fn handle_channel_resend(
@@ -1867,4 +1879,32 @@ async fn push_unverify(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     push_set_verified(st, id, headers, qp, false).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(result: Result<(), DomainError>) -> Result<(), String> {
+        result.map_err(|e| e.to_string())
+    }
+
+    /// Guesses that raced past the attempt gate together hold distinct slots;
+    /// one past the budget is refused even when it guessed right.
+    #[test]
+    fn a_slot_past_the_budget_is_refused_even_for_the_right_code() {
+        assert_eq!(
+            answer(judge_attempt(6, 5, true)),
+            Err(CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE.to_string())
+        );
+    }
+
+    #[test]
+    fn the_last_slot_is_still_compared() {
+        assert_eq!(answer(judge_attempt(5, 5, true)), Ok(()));
+        assert_eq!(
+            answer(judge_attempt(5, 5, false)),
+            Err(CHANNEL_INCORRECT_CODE_MESSAGE.to_string())
+        );
+    }
 }

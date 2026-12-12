@@ -399,3 +399,68 @@ async fn resend_says_what_the_request_is_missing() -> TestResult {
         .assert_error(StatusCode::UNAUTHORIZED, "Authentication required.");
     Ok(())
 }
+
+/// Node allows exactly five wrong guesses, each answered as a wrong code -
+/// the one that spends the last attempt and burns the code included - and
+/// only the next guess hears that the attempts are used up.
+#[tokio::test]
+async fn five_wrong_guesses_are_each_answered_as_wrong_and_burn_the_code() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Sms;
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, ROW, OWNER, CODE));
+
+    for _ in 0..5 {
+        verify(&fx, kind, ROW, "000000")
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_INCORRECT_CODE_MESSAGE);
+    }
+    let burned = row(&fx, kind, ROW).await?;
+    assert_eq!(burned.verification_failed_attempts, 5);
+    assert_eq!(burned.verification_code_digest, None);
+    assert_eq!(burned.verification_code_expires_at_ms, None);
+
+    for guess in ["000000", CODE] {
+        verify(&fx, kind, ROW, guess)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_TOO_MANY_ATTEMPTS_MESSAGE);
+    }
+    let after = row(&fx, kind, ROW).await?;
+    assert!(!after.is_verified);
+    assert_eq!(after.verification_failed_attempts, 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_right_code_on_the_last_attempt_still_verifies() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Email;
+    fx.store
+        .insert_notification_channel(live_row(&fx, kind, ROW, OWNER, CODE));
+    for _ in 0..4 {
+        verify(&fx, kind, ROW, "999999")
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, CHANNEL_INCORRECT_CODE_MESSAGE);
+    }
+    verify(&fx, kind, ROW, CODE).await?.assert_ok();
+    let verified = row(&fx, kind, ROW).await?;
+    assert!(verified.is_verified);
+    assert_eq!(verified.verification_failed_attempts, 0);
+    Ok(())
+}
+
+/// A row with an expiry but no code on it has nothing any guess can match:
+/// the guess is counted and answered as wrong.
+#[tokio::test]
+async fn a_row_with_no_code_on_it_answers_every_guess_as_wrong() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Call;
+    let mut no_code = live_row(&fx, kind, ROW, OWNER, CODE);
+    no_code.verification_code_digest = None;
+    fx.store.insert_notification_channel(no_code);
+    verify(&fx, kind, ROW, CODE)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CHANNEL_INCORRECT_CODE_MESSAGE);
+    assert_eq!(row(&fx, kind, ROW).await?.verification_failed_attempts, 1);
+    Ok(())
+}
