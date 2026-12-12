@@ -7,6 +7,10 @@ use crate::client::{AdminDoctorHealthResponse, ApiClient};
 use crate::config::{
     mask_api_key, validate_instance_url, CliContext, ConfigManager, CredentialFlags,
 };
+use crate::dsym::{
+    build_dsym_uploads, describe_dsym_upload, describe_dsym_upload_refusal, describe_left_out,
+    read_dsym_files, DSYM_UPLOAD_LIMITS,
+};
 use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
 use crate::resources::{
@@ -16,10 +20,9 @@ use crate::resources::{
     ResourceDescriptor, ResourceModelType,
 };
 use crate::telemetry::{
-    build_change_event, chunk_dsym_batches, discover_dsym_binaries, dsym_upload_retry_wait_seconds,
-    encode_apple_symbols, evaluate_server_health_verdict, generate_completion_script,
-    normalize_log_severity, parse_key_value_attributes, parse_since, trim_dbt_manifest,
-    trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
+    build_change_event, dsym_upload_retry_wait_seconds, evaluate_server_health_verdict,
+    generate_completion_script, normalize_log_severity, parse_key_value_attributes, parse_since,
+    trim_dbt_manifest, trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
 };
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
@@ -1575,77 +1578,70 @@ async fn cmd_dsym(
         app,
         ingestion_key,
     } = action;
-    let binaries = discover_dsym_binaries(&paths)?;
-    if binaries.is_empty() {
-        return Err(CliError::new("No dSYM binaries found in the given paths."));
-    }
-
+    // In `DsymCommands.ts`'s order: where to send them, the key, then what to send.
     let base_url = runtime
         .config
         .resolve_instance_url(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
     let key = ConfigManager::resolve_ingestion_key(ingestion_key.as_deref(), &runtime.env)
         .map_err(CliError::new)?;
-
-    let mut symbol_files = Vec::new();
-    for bin_path in binaries {
-        let bytes = fs::read(&bin_path)
-            .map_err(|e| CliError::new(format!("Failed reading {}: {e}", bin_path.display())))?;
-        let binary_name = bin_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("binary")
-            .to_string();
-        let debug_id = uuid::Uuid::new_v4().to_string().to_ascii_uppercase();
-        let encoded = encode_apple_symbols(bytes.len() as u64, &[(0, &binary_name)]);
-        symbol_files.push(json!({
-            "debugId": debug_id,
-            "binaryName": binary_name,
-            "arch": "arm64",
-            "symbols": encoded,
-        }));
+    let read = read_dsym_files(&paths)?;
+    if !read.without_symbols.is_empty() {
+        runtime
+            .live_stderr
+            .print(&describe_left_out(&read.without_symbols));
     }
 
-    let batches = chunk_dsym_batches(symbol_files);
     let mut stored = Vec::new();
-    for batch in batches {
-        let mut body = json!({ "symbolFiles": batch });
-        if let Some(ref a) = app {
-            body["appName"] = Value::String(a.clone());
+    for symbol_files in build_dsym_uploads(&read.files, DSYM_UPLOAD_LIMITS) {
+        let mut body = json!({ "symbolFiles": symbol_files });
+        if let Some(app_name) = app.as_deref().filter(|name| !name.is_empty()) {
+            body["appName"] = Value::String(app_name.to_string());
         }
-        let mut attempt = 0usize;
-        loop {
-            attempt += 1;
-            match ApiClient::post_ingest(&base_url, &key, "/dsyms/v1/upload", body.clone()).await {
-                Ok(resp) => {
-                    if let Some(arr) = resp.body.get("dsyms").and_then(Value::as_array) {
-                        stored.extend(arr.iter().cloned());
+        let mut waited_seconds = 0;
+        for attempt in 1.. {
+            let err =
+                match ApiClient::post_ingest(&base_url, &key, "/dsyms/v1/upload", body.clone())
+                    .await
+                {
+                    Ok(resp) => {
+                        if let Some(answered) = resp.body.get("dsyms").and_then(Value::as_array) {
+                            stored.extend(answered.iter().cloned());
+                        }
+                        break;
                     }
-                    break;
+                    Err(err) => err,
+                };
+            // An error the server never answered has no status, and is not sent again.
+            let status = err.resolved_status();
+            let retry_after = err.retry_after.as_deref();
+            let Some(wait) = dsym_upload_retry_wait_seconds(
+                status.unwrap_or_default(),
+                retry_after,
+                attempt,
+                Utc::now(),
+            ) else {
+                // OneUptime refused it after a wait: say how often, and what to do next.
+                if attempt == 1 || status.is_none() {
+                    return Err(err);
                 }
-                Err(err) => {
-                    // An error the server never answered has no status, and is not sent again.
-                    let status = err.resolved_status().unwrap_or_default();
-                    let retry_after = err.retry_after.as_deref();
-                    let Some(wait) =
-                        dsym_upload_retry_wait_seconds(status, retry_after, attempt, Utc::now())
-                    else {
-                        return Err(err.with_context(ErrorContext {
-                            custom_hint: Some(format!(
-                                "{} dSYM(s) uploaded before failure; re-run to upload remaining files.",
-                                stored.len()
-                            )),
-                            ..Default::default()
-                        }));
-                    };
-                    // Said before the wait, as `DsymCommands.ts` says it, not after the upload.
-                    runtime.live_stderr.print(&format!(
-                        "OneUptime is busy ({status}): sending the upload again in {wait} seconds, attempt {} of {DSYM_UPLOAD_MAX_ATTEMPTS}.",
-                        attempt + 1
-                    ));
-                    tokio::time::sleep(runtime.retry_wait_unit * wait as u32).await;
-                }
-            }
+                return Err(err.with_context(ErrorContext {
+                    custom_hint: Some(describe_dsym_upload_refusal(
+                        attempt,
+                        waited_seconds,
+                        &stored,
+                    )),
+                    ..Default::default()
+                }));
+            };
+            // Said before the wait, as `DsymCommands.ts` says it, not after the upload.
+            runtime.live_stderr.print(&format!(
+                "OneUptime is busy ({}): sending the upload again in {wait} seconds, attempt {} of {DSYM_UPLOAD_MAX_ATTEMPTS}.",
+                status.unwrap_or_default(),
+                attempt + 1
+            ));
+            tokio::time::sleep(runtime.retry_wait_unit * wait as u32).await;
+            waited_seconds += wait;
         }
     }
 
@@ -1655,10 +1651,7 @@ async fn cmd_dsym(
             CliExitCode::Success,
         ));
     }
-    Ok((
-        format!("Uploaded {} dSYM(s).", stored.len()),
-        CliExitCode::Success,
-    ))
+    Ok((describe_dsym_upload(&stored), CliExitCode::Success))
 }
 
 async fn cmd_data_checks(
@@ -3055,6 +3048,8 @@ fn kebab_to_camel(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsym::fixtures::{MachO, APP_UUID, FRAMEWORK_UUID};
+    use crate::telemetry::MAX_DSYM_FILES_PER_UPLOAD;
     use axum::{
         body::Bytes,
         extract::{Path, State},
@@ -3188,7 +3183,10 @@ mod tests {
             )
             .route(
                 "/dsyms/v1/upload",
-                post(|| async { (StatusCode::OK, Json(json!({ "dsyms": [{ "binaryName": "App" }] }))) }),
+                post(|| async {
+                    let stored = json!({ "debugId": APP_UUID, "architecture": "arm64", "binaryName": "App.bin" });
+                    (StatusCode::OK, Json(json!({ "dsyms": [stored] })))
+                }),
             )
             .route(
                 "/api/data-observability/checks/apply",
@@ -3496,7 +3494,7 @@ mod tests {
         assert_eq!(dbt.stdout, "Uploaded dbt project warehouse.");
 
         let dsym_file = dir.path().join("App.bin");
-        fs::write(&dsym_file, b"binary-bytes")?;
+        fs::write(&dsym_file, MachO::app().build())?;
         let dsym = run_cli(
             &args(&[
                 "oneuptime",
@@ -3509,7 +3507,10 @@ mod tests {
             &rt,
         )
         .await;
-        assert_eq!(dsym.stdout, "Uploaded 1 dSYM(s).");
+        assert_eq!(
+            dsym.stdout,
+            format!("Uploaded 1 dSYM: App.bin (arm64, {APP_UUID}).")
+        );
 
         let checks_file = dir.path().join("checks.yaml");
         fs::write(&checks_file, "checks: []\n")?;
@@ -3894,7 +3895,7 @@ mod tests {
 
         // dsym JSON output
         let bin_file = dir.path().join("App2.bin");
-        fs::write(&bin_file, b"bytes")?;
+        fs::write(&bin_file, MachO::app().build())?;
         let dsym_j = run_cli(
             &args(&[
                 "oneuptime",
@@ -4412,7 +4413,7 @@ mod tests {
 
         // dSYM 429 retry succeeds on attempt 2
         let bin = dir.path().join("Retry.bin");
-        fs::write(&bin, b"abc")?;
+        fs::write(&bin, MachO::app().build())?;
         let dsym = run_cli(
             &args(&["oneuptime", "dsym", "upload", bin.to_str().ok_or("utf8")?]),
             &rt,
@@ -5523,15 +5524,24 @@ mod tests {
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
         let empty = dir.path().join("empty");
         fs::create_dir_all(&empty)?;
+        let empty = empty.to_str().ok_or("temp dir path is not UTF-8")?;
         assert_fails(
             &rt,
-            &[
-                "dsym",
-                "upload",
-                empty.to_str().ok_or("temp dir path is not UTF-8")?,
-            ],
+            &["dsym", "upload", empty],
             CliExitCode::GeneralError,
-            "Error: No dSYM binaries found in the given paths.",
+            &format!(
+                "Error: There is no dSYM in {empty}: no binary with a UUID and function symbols."
+            ),
+        )
+        .await;
+        let notes = dir.path().join("notes.txt");
+        fs::write(&notes, "not a binary")?;
+        let notes = notes.to_str().ok_or("temp dir path is not UTF-8")?;
+        assert_fails(
+            &rt,
+            &["dsym", "upload", notes],
+            CliExitCode::GeneralError,
+            &format!("Error: {notes} is neither a dSYM's DWARF file nor a zip of dSYMs."),
         )
         .await;
 
@@ -5547,14 +5557,115 @@ mod tests {
         Ok(())
     }
 
-    /// A temp dir holding one binary, `MyApp`, for `oneuptime dsym upload`.
-    fn dsym_binary(dir: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
-        let binary = dir.join("MyApp");
-        fs::write(&binary, [0xCF_u8, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01])?;
-        Ok(binary
+    /// Writes `bytes` as the DWARF file of a bundle `<name>.dSYM` in `dir`; returns the bundle.
+    fn dsym_bundle(
+        dir: &std::path::Path,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let bundle = dir.join(format!("{name}.dSYM"));
+        let dwarf = bundle.join("Contents/Resources/DWARF");
+        fs::create_dir_all(&dwarf)?;
+        fs::write(dwarf.join(name), bytes)?;
+        Ok(bundle
             .to_str()
             .ok_or("temp dir path is not UTF-8")?
             .to_string())
+    }
+
+    /// A temp dir holding one binary, `MyApp`, for `oneuptime dsym upload`.
+    fn dsym_binary(dir: &std::path::Path) -> Result<String, Box<dyn std::error::Error>> {
+        dsym_bundle(dir, "MyApp", &MachO::app().build())
+    }
+
+    /// What OneUptime answers of the app's binary once it has stored it.
+    fn stored_app() -> Value {
+        json!({ "debugId": APP_UUID, "architecture": "arm64", "binaryName": "MyApp" })
+    }
+
+    /// REGRESSION: an upload sent a random debugId, "arch" for "architecture" and one made-up
+    /// symbol a file, so OneUptime named no frame by it and refused it: a symbol file needs
+    /// its architecture.
+    #[tokio::test]
+    async fn dsym_upload_sends_each_binarys_uuid_architecture_and_functions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/dsyms/v1/upload",
+            vec![Reply::ok(json!({ "dsyms": [stored_app()] }))],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        let binary = dsym_binary(dir.path())?;
+
+        for app in ["MyApp-iOS", ""] {
+            let out = run_cli(
+                &args(&["oneuptime", "dsym", "upload", &binary, "--app", app]),
+                &rt,
+            )
+            .await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            assert_eq!(
+                out.stdout,
+                format!("Uploaded 1 dSYM: MyApp (arm64, {APP_UUID}).")
+            );
+        }
+        let file = json!({
+            "debugId": APP_UUID,
+            "architecture": "arm64",
+            "binaryName": "MyApp",
+            "symbols": "oneuptime-apple-symbols 1\n4100\n4000 main\n20 helper\n20 $s5MyApp4mainyyF",
+        });
+        assert_eq!(
+            fake.bodies(Method::POST, "/dsyms/v1/upload").await,
+            [
+                json!({ "appName": "MyApp-iOS", "symbolFiles": [file.clone()] }),
+                // An empty --app is no app, as in Node.
+                json!({ "symbolFiles": [file] }),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dsym_upload_leaves_out_a_stripped_binary_saying_so(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/dsyms/v1/upload",
+            vec![Reply::ok(json!({ "dsyms": [stored_app()] }))],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let mut rt = env_runtime(dir.path(), &base_url)?;
+        let (live_stderr, live_lines) = LiveStderr::kept();
+        rt.live_stderr = live_stderr;
+        let app = dsym_binary(dir.path())?;
+        let mut stripped = MachO::with_uuid(FRAMEWORK_UUID);
+        stripped.symbols = None;
+        let kit = dsym_bundle(dir.path(), "CartKit", &stripped.build())?;
+
+        let out = run_cli(&args(&["oneuptime", "dsym", "upload", &app, &kit]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+        assert_eq!(
+            kept_lines(&live_lines),
+            [format!("Left out CartKit (arm64, {FRAMEWORK_UUID}), with no function symbols: a binary stripped before its dSYM is made leaves none.")]
+        );
+        let bodies = fake.bodies(Method::POST, "/dsyms/v1/upload").await;
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0]["symbolFiles"].as_array().map(Vec::len), Some(1));
+        assert_eq!(bodies[0]["symbolFiles"][0]["binaryName"], json!("MyApp"));
+
+        // Alone, a stripped binary is nothing to upload.
+        let out = run_cli(&args(&["oneuptime", "dsym", "upload", &kit]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        assert_eq!(
+            out.stderr,
+            format!("Error: There are no function symbols in CartKit (arm64, {FRAMEWORK_UUID}): a binary stripped before its dSYM is made leaves none.")
+        );
+        assert_eq!(fake.bodies(Method::POST, "/dsyms/v1/upload").await.len(), 1);
+        Ok(())
     }
 
     #[tokio::test]
@@ -5572,7 +5683,7 @@ mod tests {
 
         let out = run_cli(&args(&["oneuptime", "dsym", "upload", &binary]), &rt).await;
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(out.stdout, "Uploaded 0 dSYM(s).");
+        assert_eq!(out.stdout, "Uploaded no dSYM.");
         let bodies = fake.bodies(Method::POST, "/dsyms/v1/upload").await;
         assert_eq!(bodies.len(), 1);
         assert_eq!(bodies[0]["symbolFiles"][0]["binaryName"], json!("MyApp"));
@@ -5582,8 +5693,10 @@ mod tests {
         Ok(())
     }
 
+    /// A refusal at the first attempt is OneUptime's message alone, as in Node: there is no
+    /// wait to tell of.
     #[tokio::test]
-    async fn dsym_upload_failure_says_how_much_was_uploaded(
+    async fn dsym_upload_refused_at_once_says_what_oneuptime_said(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_fake(vec![(
             Method::POST,
@@ -5600,10 +5713,7 @@ mod tests {
 
         let out = run_cli(&args(&["oneuptime", "dsym", "upload", &binary]), &rt).await;
         assert_eq!(out.exit_code, CliExitCode::GeneralError);
-        assert_eq!(
-            out.stderr,
-            "API error (500): Symbol store offline\nHint: 0 dSYM(s) uploaded before failure; re-run to upload remaining files."
-        );
+        assert_eq!(out.stderr, "API error (500): Symbol store offline");
         // A 500 is not retried.
         assert_eq!(fake.bodies(Method::POST, "/dsyms/v1/upload").await.len(), 1);
         Ok(())
@@ -5628,7 +5738,7 @@ mod tests {
         if let Some(value) = retry_after {
             refusal = refusal.with_header("retry-after", value);
         }
-        let stored = Reply::ok(json!({ "dsyms": [{ "debugId": "D1", "binaryName": "MyApp" }] }));
+        let stored = Reply::ok(json!({ "dsyms": [stored_app()] }));
         let (base_url, fake) = spawn_fake(vec![(
             Method::POST,
             "/dsyms/v1/upload",
@@ -5658,7 +5768,10 @@ mod tests {
         for (retry_after, seconds) in [(Some("5"), 5), (Some("0"), 1), (Some("120"), 60)] {
             let (out, live, waited) = upload_refused_once(retry_after).await?;
             assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-            assert_eq!(out.stdout, "Uploaded 1 dSYM(s).");
+            assert_eq!(
+                out.stdout,
+                format!("Uploaded 1 dSYM: MyApp (arm64, {APP_UUID}).")
+            );
             // Nothing is left to print at the end: the warning was printed before the wait.
             assert_eq!(out.stderr, "");
             assert_eq!(
@@ -5716,7 +5829,7 @@ mod tests {
         assert_eq!(out.exit_code, CliExitCode::GeneralError);
         assert_eq!(
             out.stderr,
-            "API error (503): Too many uploads\nHint: 0 dSYM(s) uploaded before failure; re-run to upload remaining files."
+            "API error (503): Too many uploads\nHint: OneUptime refused it 5 times, over 12 seconds. Run the upload again in a few minutes."
         );
         let warnings: Vec<String> = (2..=DSYM_UPLOAD_MAX_ATTEMPTS)
             .map(|attempt| {
@@ -5730,6 +5843,55 @@ mod tests {
             fake.bodies(Method::POST, "/dsyms/v1/upload").await.len(),
             DSYM_UPLOAD_MAX_ATTEMPTS
         );
+        Ok(())
+    }
+
+    /// When a request before the refused one was stored, the hint says what was uploaded and
+    /// that the rest was refused (`describeDsymUploadRefusal`).
+    #[tokio::test]
+    async fn dsym_upload_refused_after_a_stored_request_says_what_was_uploaded(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let first = json!({ "debugId": APP_UUID, "architecture": "arm64", "binaryName": "B000" });
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/dsyms/v1/upload",
+            vec![
+                Reply::ok(json!({ "dsyms": [first] })),
+                Reply::status(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!({ "error": "Too many uploads" }),
+                )
+                .with_header("retry-after", "2"),
+            ],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        // One more binary than a request carries: two requests.
+        let dsyms = dir.path().join("dSYMs");
+        for index in 0..=MAX_DSYM_FILES_PER_UPLOAD {
+            let uuid = format!("{index:08X}-0000-4000-8000-000000000000");
+            dsym_bundle(
+                &dsyms,
+                &format!("B{index:03}"),
+                &MachO::with_uuid(&uuid).build(),
+            )?;
+        }
+        let dsyms = dsyms.to_str().ok_or("temp dir path is not UTF-8")?;
+
+        let out = run_cli(&args(&["oneuptime", "dsym", "upload", dsyms]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        assert_eq!(
+            out.stderr,
+            format!("API error (429): Too many uploads\nHint: Uploaded 1 dSYM: B000 (arm64, {APP_UUID}). OneUptime refused the rest 5 times, over 8 seconds. Run the upload again in a few minutes.")
+        );
+        let sent: Vec<usize> = fake
+            .bodies(Method::POST, "/dsyms/v1/upload")
+            .await
+            .iter()
+            .map(|body| body["symbolFiles"].as_array().map_or(0, Vec::len))
+            .collect();
+        assert_eq!(sent, [MAX_DSYM_FILES_PER_UPLOAD, 1, 1, 1, 1, 1]);
         Ok(())
     }
 

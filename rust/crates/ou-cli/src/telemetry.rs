@@ -5,8 +5,6 @@ use crate::error::CliError;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
-use std::path::{Path, PathBuf};
 
 /// Maximum dSYM batch payload size (32 MiB).
 pub const MAX_DSYM_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
@@ -414,123 +412,6 @@ pub fn trim_dbt_run_results(run_results: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Encodes Apple symbol entries into the `oneuptime-apple-symbols 1` compact delta wire format.
-pub fn encode_apple_symbols(text_end_offset: u64, symbols: &[(u64, &str)]) -> String {
-    let mut out = String::new();
-    out.push_str("oneuptime-apple-symbols 1\n");
-    out.push_str(&format!("{text_end_offset:x}\n"));
-    let mut prev = 0u64;
-    for (addr, name) in symbols.iter().take(2_000_000) {
-        let delta = addr.saturating_sub(prev);
-        prev = *addr;
-        let capped: String = name.chars().take(4096).collect();
-        out.push_str(&format!("{delta:x} {capped}\n"));
-    }
-    out
-}
-
-/// How far below a given folder dSYM discovery looks, and how many files and folders it goes
-/// through before refusing (`DSYM_WALK_LIMITS` in `DsymFiles.ts`).
-#[derive(Debug, Clone, Copy)]
-struct DsymWalkLimits {
-    max_depth: usize,
-    max_entries: usize,
-}
-
-const DSYM_WALK_LIMITS: DsymWalkLimits = DsymWalkLimits {
-    max_depth: 12,
-    max_entries: 100_000,
-};
-
-/// Finds the DWARF files to upload. A file given is taken as it is; a folder (a folder of dSYMs,
-/// an Xcode archive or a `.dSYM` bundle) is searched like `findDwarfFiles` in `DsymFiles.ts`:
-/// only files directly in `<name>.dSYM/Contents/Resources/DWARF/` count (not hidden, not under
-/// `__MACOSX`), in name order; links to folders are not followed and folders below the one given
-/// that cannot be read are passed over.
-pub fn discover_dsym_binaries(paths: &[String]) -> Result<Vec<PathBuf>, CliError> {
-    discover_dsym_binaries_within(paths, DSYM_WALK_LIMITS)
-}
-
-fn discover_dsym_binaries_within(
-    paths: &[String],
-    limits: DsymWalkLimits,
-) -> Result<Vec<PathBuf>, CliError> {
-    let mut out = Vec::new();
-    for p in paths {
-        let root = fs::canonicalize(p)
-            .map_err(|_| CliError::new(format!("Path does not exist: \"{p}\".")))?;
-        if root.is_file() {
-            out.push(PathBuf::from(p));
-            continue;
-        }
-        let entries = fs::read_dir(&root).map_err(|e| {
-            CliError::new(format!("Failed reading directory {}: {e}", root.display()))
-        })?;
-        let mut walk = DsymWalk {
-            given: p,
-            limits,
-            seen: 0,
-            found: &mut out,
-        };
-        walk.folder(entries, 0)?;
-    }
-    Ok(out)
-}
-
-/// One search of a folder given to `dsym upload`.
-struct DsymWalk<'a> {
-    given: &'a str,
-    limits: DsymWalkLimits,
-    seen: usize,
-    found: &'a mut Vec<PathBuf>,
-}
-
-impl DsymWalk<'_> {
-    /// Goes through a folder `depth` levels below the one given, in name order.
-    fn folder(&mut self, entries: fs::ReadDir, depth: usize) -> Result<(), CliError> {
-        let mut entries: Vec<fs::DirEntry> = entries.flatten().collect();
-        entries.sort_by_key(fs::DirEntry::file_name);
-        for entry in entries {
-            self.seen += 1;
-            if self.seen > self.limits.max_entries {
-                return Err(CliError::new(format!(
-                    "{} holds more than {} files and folders: point at a folder of dSYMs, an Xcode archive or a zip of dSYMs instead.",
-                    self.given, self.limits.max_entries
-                )));
-            }
-            let path = entry.path();
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                // Folders too deep, or that cannot be read, are passed over.
-                let readable = (depth < self.limits.max_depth)
-                    .then(|| fs::read_dir(&path).ok())
-                    .flatten();
-                if let Some(sub) = readable {
-                    self.folder(sub, depth + 1)?;
-                }
-            } else if is_dwarf_path(&path) && path.is_file() {
-                self.found.push(path);
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Whether `path` is a bundle's DWARF file: directly in `<name>.dSYM/Contents/Resources/DWARF/`,
-/// not hidden (the `._` files and `.DS_Store` macOS leaves) and not under a zip's `__MACOSX`.
-fn is_dwarf_path(path: &Path) -> bool {
-    let parts: Vec<_> = path.iter().map(|p| p.to_string_lossy()).collect();
-    matches!(
-        parts.as_slice(),
-        [.., bundle, contents, resources, dwarf, file]
-            if bundle.len() > ".dSYM".len()
-                && bundle.ends_with(".dSYM")
-                && contents == "Contents"
-                && resources == "Resources"
-                && dwarf == "DWARF"
-                && !file.starts_with('.')
-    ) && !parts.iter().any(|p| p == "__MACOSX")
-}
-
 /// Evaluates the server health verdict from `GET /api/admin/health/doctor?live=true`.
 pub fn evaluate_server_health_verdict(payload: &Value) -> (&'static str, String) {
     let Some(obj) = payload.as_object() else {
@@ -615,31 +496,6 @@ pub fn generate_completion_script(
     Ok((normalized, script))
 }
 
-/// Chunks dSYM symbol file JSON values by `MAX_DSYM_FILES_PER_UPLOAD` and `MAX_DSYM_UPLOAD_BYTES`.
-pub fn chunk_dsym_batches(files: Vec<Value>) -> Vec<Vec<Value>> {
-    let mut batches = Vec::new();
-    let mut current = Vec::new();
-    let mut current_bytes = 0usize;
-
-    for file in files {
-        let size = file.to_string().len();
-        if !current.is_empty()
-            && (current.len() >= MAX_DSYM_FILES_PER_UPLOAD
-                || current_bytes + size > MAX_DSYM_UPLOAD_BYTES)
-        {
-            batches.push(current);
-            current = Vec::new();
-            current_bytes = 0;
-        }
-        current_bytes += size;
-        current.push(file);
-    }
-    if !current.is_empty() {
-        batches.push(current);
-    }
-    batches
-}
-
 /// Builds a deploy / change-event payload matching `DeployCommands.ts`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_change_event(
@@ -705,7 +561,6 @@ pub fn build_change_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -866,210 +721,6 @@ mod tests {
             trim_dbt_run_results(&json!({})),
             json!({"metadata": {}, "args": {}, "results": []})
         );
-    }
-
-    /// Writes a file at `relative` below `root`, creating its folders.
-    fn put(root: &Path, relative: &str) -> std::io::Result<PathBuf> {
-        let path = root.join(relative);
-        fs::create_dir_all(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
-        fs::write(&path, b"contents")?;
-        Ok(path)
-    }
-
-    fn discover(path: &Path) -> Result<Vec<PathBuf>, CliError> {
-        discover_dsym_binaries(&[path.to_string_lossy().into_owned()])
-    }
-
-    #[test]
-    fn dsym_discovery_takes_only_the_dwarf_files_of_bundles() -> TestResult {
-        let dir = tempdir()?;
-        let root = fs::canonicalize(dir.path())?;
-        for not_dwarf in [
-            "MyApp.xcarchive/Info.plist",
-            "MyApp.xcarchive/Products/Applications/MyApp.app/MyApp",
-            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Info.plist",
-            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/._MyApp",
-            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/.DS_Store",
-            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/nested/MyApp",
-            "MyApp.xcarchive/dSYMs/.dSYM/Contents/Resources/DWARF/Nameless",
-            "__MACOSX/MyApp.app.dSYM/Contents/Resources/DWARF/MyApp",
-        ] {
-            put(&root, not_dwarf)?;
-        }
-        let widget = put(
-            &root,
-            "MyApp.xcarchive/dSYMs/Widget.appex.dSYM/Contents/Resources/DWARF/Widget",
-        )?;
-        let app = put(
-            &root,
-            "MyApp.xcarchive/dSYMs/MyApp.app.dSYM/Contents/Resources/DWARF/MyApp",
-        )?;
-        let tool = put(
-            &root,
-            ".build/debug/Tool.dSYM/Contents/Resources/DWARF/Tool",
-        )?;
-        assert_eq!(discover(&root)?, vec![tool, app, widget]);
-        Ok(())
-    }
-
-    #[test]
-    fn dsym_discovery_takes_a_bundle_its_dwarf_folder_or_a_file_directly() -> TestResult {
-        let dir = tempdir()?;
-        let root = fs::canonicalize(dir.path())?;
-        let app = put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
-        assert_eq!(discover(&root.join("App.dSYM"))?, vec![app.clone()]);
-        assert_eq!(
-            discover(&root.join("App.dSYM/Contents/Resources/DWARF"))?,
-            vec![app]
-        );
-        let binary = put(&root, "App.bin")?;
-        assert_eq!(discover(&binary)?, vec![binary]);
-        Ok(())
-    }
-
-    #[test]
-    fn dsym_discovery_of_a_missing_path_names_it() -> TestResult {
-        let err = discover(Path::new("/nonexistent/dsym/path"))
-            .err()
-            .ok_or("a missing path must fail")?;
-        assert_eq!(
-            err.message,
-            "Path does not exist: \"/nonexistent/dsym/path\"."
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dsym_discovery_reports_a_given_path_it_cannot_list() -> TestResult {
-        let err = discover(Path::new("/dev/null"))
-            .err()
-            .ok_or("a device is not a folder")?;
-        assert!(
-            err.message
-                .starts_with("Failed reading directory /dev/null: "),
-            "{}",
-            err.message
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dsym_discovery_passes_over_dangling_links_and_does_not_follow_folder_links() -> TestResult {
-        use std::os::unix::fs::symlink;
-        let dir = tempdir()?;
-        let root = fs::canonicalize(dir.path())?;
-        let app = put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
-        symlink(root.join("missing"), root.join("broken"))?;
-        symlink(root.join("App.dSYM"), root.join("Linked.dSYM"))?;
-        let shared = root.join("Shared.dSYM/Contents/Resources/DWARF");
-        fs::create_dir_all(&shared)?;
-        symlink(&app, shared.join("Shared"))?;
-        assert_eq!(discover(&root)?, vec![app, shared.join("Shared")]);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dsym_discovery_passes_over_folders_it_cannot_read() -> TestResult {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempdir()?;
-        let root = fs::canonicalize(dir.path())?;
-        let app = put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
-        let locked = root.join("locked");
-        fs::create_dir(&locked)?;
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
-        let found = discover(&root);
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
-        assert_eq!(found?, vec![app]);
-        Ok(())
-    }
-
-    #[test]
-    fn dsym_discovery_does_not_look_below_the_depth_limit() -> TestResult {
-        let dir = tempdir()?;
-        let root = fs::canonicalize(dir.path())?;
-        let app = put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
-        let given = [root.to_string_lossy().into_owned()];
-        // The DWARF folder is four levels below the folder given.
-        let shallow = DsymWalkLimits {
-            max_depth: 3,
-            max_entries: 100,
-        };
-        assert_eq!(
-            discover_dsym_binaries_within(&given, shallow)?,
-            Vec::<PathBuf>::new()
-        );
-        let deep_enough = DsymWalkLimits {
-            max_depth: 4,
-            max_entries: 100,
-        };
-        assert_eq!(
-            discover_dsym_binaries_within(&given, deep_enough)?,
-            vec![app]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn dsym_discovery_refuses_a_folder_with_too_many_entries() -> TestResult {
-        let dir = tempdir()?;
-        let root = fs::canonicalize(dir.path())?;
-        put(&root, "App.dSYM/Contents/Resources/DWARF/App")?;
-        let given = [root.to_string_lossy().into_owned()];
-        // App.dSYM, Contents, Resources, DWARF and App: five entries.
-        let four = DsymWalkLimits {
-            max_depth: 12,
-            max_entries: 4,
-        };
-        let err = discover_dsym_binaries_within(&given, four)
-            .err()
-            .ok_or("five entries are more than four")?;
-        assert_eq!(
-            err.message,
-            format!(
-                "{} holds more than 4 files and folders: point at a folder of dSYMs, an Xcode archive or a zip of dSYMs instead.",
-                given[0]
-            )
-        );
-        let five = DsymWalkLimits {
-            max_depth: 12,
-            max_entries: 5,
-        };
-        assert_eq!(discover_dsym_binaries_within(&given, five)?.len(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn dsym_batches_hold_at_most_one_hundred_files() {
-        let files: Vec<Value> = (0..101).map(|i| json!({ "id": i })).collect();
-        let batches = chunk_dsym_batches(files);
-        assert_eq!(
-            batches.iter().map(Vec::len).collect::<Vec<_>>(),
-            vec![100, 1]
-        );
-        assert_eq!(
-            batches.get(1).and_then(|batch| batch.first()),
-            Some(&json!({ "id": 100 }))
-        );
-    }
-
-    #[test]
-    fn dsym_batches_stay_under_the_upload_size_limit() {
-        let half = "x".repeat(MAX_DSYM_UPLOAD_BYTES / 2);
-        let files = vec![
-            json!({ "symbols": half }),
-            json!({ "symbols": half }),
-            json!({ "symbols": "small" }),
-        ];
-        let sizes: Vec<usize> = chunk_dsym_batches(files).iter().map(Vec::len).collect();
-        assert_eq!(sizes, vec![1, 2]);
-    }
-
-    #[test]
-    fn dsym_batches_of_nothing_are_empty() {
-        assert!(chunk_dsym_batches(Vec::new()).is_empty());
     }
 
     #[test]
@@ -1445,28 +1096,6 @@ mod tests {
             trimmed_r["results"][0]["message"].as_str().map(str::len),
             Some(2000)
         );
-
-        // dSYM symbol encoding, discovery, and chunking
-        let encoded = encode_apple_symbols(0x2000, &[(0x1000, "_main"), (0x1040, "_helper")]);
-        assert!(encoded.starts_with("oneuptime-apple-symbols 1\n2000\n1000 _main\n40 _helper\n"));
-
-        let dir = tempdir()?;
-        let dwarf = dir
-            .path()
-            .join("App.dSYM")
-            .join("Contents")
-            .join("Resources")
-            .join("DWARF");
-        fs::create_dir_all(&dwarf)?;
-        fs::write(dwarf.join("App"), b"macho")?;
-        fs::create_dir_all(dir.path().join("__MACOSX"))?;
-        fs::write(dir.path().join("__MACOSX").join("junk"), b"x")?;
-        let found = discover_dsym_binaries(&[dir.path().to_string_lossy().to_string()])?;
-        assert_eq!(found.len(), 1);
-        assert!(discover_dsym_binaries(&["/nonexistent/dsym/path".into()]).is_err());
-
-        let batches = chunk_dsym_batches(vec![json!({"id": 1}), json!({"id": 2})]);
-        assert_eq!(batches.len(), 1);
 
         // Health verdict
         assert_eq!(evaluate_server_health_verdict(&Value::Null).0, "warn");
