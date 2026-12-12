@@ -1442,6 +1442,26 @@ async fn the_customer_balance_is_answered_in_dollars() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_project_without_a_stripe_customer_has_no_balance_to_read() -> TestResult {
+    // Node: BadDataException("Payment Provider customer not found"), not a zero balance.
+    let app = build_billing_router(billing_state(true, Ok(500)));
+    let (status, body) = send(
+        &app,
+        get(
+            "/billing/customer-balance",
+            &[("x-master-admin", "true"), ("projectid", "proj-card")],
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"error": "Payment Provider customer not found"})
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_stripe_failure_reading_the_balance_is_a_bad_gateway() -> TestResult {
     let app = build_billing_router(billing_state(
         true,

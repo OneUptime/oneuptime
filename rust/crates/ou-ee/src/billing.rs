@@ -928,7 +928,11 @@ async fn customer_balance_handler(
     };
     let customer_id = state.project_customers.read().get(pid).cloned();
     let Some(cid) = customer_id else {
-        return (StatusCode::OK, Json(serde_json::json!({ "balance": 0 }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Payment Provider customer not found" })),
+        )
+            .into_response();
     };
     match state.provider.get_customer_balance(&cid).await {
         // Stripe counts cents; the route answers dollars, as Node's getCustomerBalance does.
