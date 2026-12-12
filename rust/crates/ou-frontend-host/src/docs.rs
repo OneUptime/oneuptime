@@ -2910,25 +2910,20 @@ fn js_number(text: &str) -> f64 {
 /// `req.query`: `q` only when it is one string (a repeated key is an array, which is no
 /// query), and `limit` as `Number(limit)`, kept only when finite and above 0, then cut
 /// to DocsSearch.rank's `min(30, max(1, floor(limit)))`.
+/// The value of `key` in a request's query when it is there once: Express's
+/// `req.query[key]`, which is a string only then (twice, it is an array).
+fn single_query_value(uri: &Uri, key: &str) -> Option<String> {
+    let mut values = url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .filter(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned());
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
+}
+
 fn read_search_params(uri: &Uri) -> (String, Option<usize>) {
-    let mut queries: Vec<String> = Vec::new();
-    let mut limits: Vec<String> = Vec::new();
-    for (key, value) in url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
-        match key.as_ref() {
-            "q" => queries.push(value.into_owned()),
-            "limit" => limits.push(value.into_owned()),
-            _ => {}
-        }
-    }
-    let query = match queries.as_slice() {
-        [only] => only.clone(),
-        _ => String::new(),
-    };
+    let query = single_query_value(uri, "q").unwrap_or_default();
     // `Number(["1", "2"])` is `Number("1,2")`: NaN.
-    let limit = match limits.as_slice() {
-        [only] => js_number(only),
-        _ => f64::NAN,
-    };
+    let limit = single_query_value(uri, "limit").map_or(f64::NAN, |only| js_number(&only));
     let limit = (limit.is_finite() && limit > 0.0)
         .then(|| limit.floor().clamp(1.0, DOCS_SEARCH_MAX_LIMIT as f64) as usize);
     (query, limit)
@@ -3135,53 +3130,76 @@ async fn docs_post_found_nothing(
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// DocsStaticAssets.ts getDocsStaticCacheControl: a year, immutable, for a file of `css/`,
+/// `fonts/`, `images/` or `js/` asked for by its current content (`?v=`, the first twelve
+/// hex digits of its SHA-256); a day for a picture (`images/`) at its plain address; else
+/// serve-static's own `public, max-age=0`.
+fn docs_static_cache_control(file: &Path, folder: &str, version: Option<&str>) -> &'static str {
+    use sha2::{Digest, Sha256};
+    if !["css", "fonts", "images", "js"].contains(&folder) {
+        return "public, max-age=0";
+    }
+    let is_current = version.is_some_and(|v| {
+        v.len() == 12
+            && std::fs::read(file)
+                .is_ok_and(|bytes| hex::encode(Sha256::digest(&bytes)).starts_with(v))
+    });
+    match (is_current, folder) {
+        (true, _) => "public, max-age=31536000, immutable",
+        (false, "images") => "public, max-age=86400",
+        (false, _) => "public, max-age=0",
+    }
+}
+
+/// The docs' own files (`/docs/static`), as Index.ts serves them: each script, stylesheet
+/// and drawing as the image compressed it to a browser that takes it, the rest as it is,
+/// with DocsStaticAssets.ts's Cache-Control, the installers (`.ps1`, `.sh`) as text; a
+/// dotfile, a path that steps out and a file that is not there are no file.
+///
+/// Not ported yet (a follow-up): serve-static's ETag, Last-Modified, conditional and range
+/// requests, and its redirect of a folder's address to the same with a `/`.
 async fn docs_static_asset(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(rel): AxumPath<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     let Some(ref root) = engine.content.static_root else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let segments: Vec<&str> = rel.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if rel.contains('\0') || segments.iter().any(|s| s.starts_with('.')) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let file = segments.iter().fold(root.clone(), |path, s| path.join(s));
+    let folder = segments.first().copied().unwrap_or("");
+    let version = single_query_value(&uri, "v");
+    let cache_control = docs_static_cache_control(&file, folder, version.as_deref());
     let accept_encoding = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok());
-    let is_image = matches!(
-        Path::new(&rel)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "ico")
-    );
-    let cache_control = if is_image {
-        "public, max-age=86400"
-    } else {
-        "public, max-age=31536000, immutable"
+    let mut response = match serve_precompressed_file(root, &rel, accept_encoding, cache_control) {
+        Some(compressible) => compressible,
+        None => match std::fs::read(&file) {
+            Ok(data) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type_for_path(&file)),
+                    (header::CACHE_CONTROL, cache_control),
+                ],
+                data,
+            )
+                .into_response(),
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        },
     };
-    if let Some(resp) = serve_precompressed_file(root, &rel, accept_encoding, cache_control) {
-        return resp;
+    if rel.ends_with(".ps1") || rel.ends_with(".sh") {
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
     }
-    // Non-compressible static asset (e.g. PNG screenshot)
-    if rel.contains('\0') || rel.split(['/', '\\']).any(|s| s.starts_with('.')) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let full = root.join(&rel);
-    if !full.starts_with(root) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    match std::fs::read(&full) {
-        Ok(data) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, content_type_for_path(&full)),
-                (header::CACHE_CONTROL, cache_control),
-            ],
-            data,
-        )
-            .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+    response
 }
 
 async fn docs_as_markdown_dispatch(

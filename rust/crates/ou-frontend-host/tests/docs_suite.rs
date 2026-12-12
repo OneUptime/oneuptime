@@ -1442,3 +1442,85 @@ async fn placeholders_are_filled_as_placeholders_ts_fills_them() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_docs_files_are_kept_as_docs_static_assets_ts_says() -> TestResult {
+    use sha2::{Digest, Sha256};
+    // DocsStaticAssets.ts: a file of css/, fonts/, images/ or js/ asked for by its
+    // current content (?v=, twelve hex digits of its SHA-256) is kept a year; a
+    // picture at its plain address a day; anything else as serve-static keeps it,
+    // max-age=0. The installers are sent as text. A dotfile is never served.
+    let dir = tempfile::tempdir()?;
+    for folder in ["css", "images", "scripts", ".hidden"] {
+        std::fs::create_dir_all(dir.path().join(folder))?;
+    }
+    let css = b"body { color: #111; }";
+    std::fs::write(dir.path().join("css/docs.css"), css)?;
+    std::fs::write(dir.path().join("images/shot.png"), b"PNG")?;
+    std::fs::write(dir.path().join("scripts/install.sh"), b"echo hi")?;
+    std::fs::write(dir.path().join(".hidden/x.png"), b"x")?;
+    let version = |bytes: &[u8]| hex::encode(Sha256::digest(bytes))[..12].to_string();
+    let app = router(DocsEngine::new(
+        "https://oneuptime.test",
+        nav(),
+        DocsContentStore {
+            content_root: None,
+            static_root: Some(dir.path().to_path_buf()),
+            memory_pages: HashMap::new(),
+        },
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        HashMap::new(),
+    ));
+    let cache = |answer: &Answer| answer.header("cache-control").map(str::to_string);
+    let year = Some("public, max-age=31536000, immutable".to_string());
+    let day = Some("public, max-age=86400".to_string());
+    let none = Some("public, max-age=0".to_string());
+
+    let plain_css = get(&app, "/docs/static/css/docs.css").await?;
+    assert_eq!(plain_css.status, StatusCode::OK);
+    assert_eq!(plain_css.body, "body { color: #111; }");
+    assert_eq!(cache(&plain_css), none);
+    let current = format!("/docs/static/css/docs.css?v={}", version(css));
+    assert_eq!(cache(&get(&app, &current).await?), year);
+    let stale = get(&app, "/docs/static/css/docs.css?v=0123456789ab").await?;
+    assert_eq!(cache(&stale), none);
+    let twice = format!("{current}&v={}", version(css));
+    assert_eq!(cache(&get(&app, &twice).await?), none);
+    let doubled = get(&app, "/docs/static//css/docs.css").await?;
+    assert_eq!(doubled.status, StatusCode::OK);
+
+    let png = get(&app, "/docs/static/images/shot.png").await?;
+    assert_eq!(png.status, StatusCode::OK);
+    assert_eq!(png.header("content-type"), Some("image/png"));
+    assert_eq!(cache(&png), day);
+    let png_current = format!("/docs/static/images/shot.png?v={}", version(b"PNG"));
+    assert_eq!(cache(&get(&app, &png_current).await?), year);
+
+    let script = get(&app, "/docs/static/scripts/install.sh").await?;
+    assert_eq!(script.status, StatusCode::OK);
+    assert_eq!(
+        script.header("content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(cache(&script), none);
+
+    for path in [
+        "/docs/static/.hidden/x.png",
+        "/docs/static/images/missing.png",
+        "/docs/static//etc/hostname",
+    ] {
+        assert_eq!(
+            get(&app, path).await?.status,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    // An engine without a static folder serves none.
+    let bare = router(engine_with(nav(), &[]));
+    assert_eq!(
+        get(&bare, "/docs/static/css/docs.css").await?.status,
+        StatusCode::NOT_FOUND
+    );
+    Ok(())
+}
