@@ -379,23 +379,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schema_ir_contains_all_postgres_and_clickhouse_models(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn summary_counts_every_postgres_and_clickhouse_model() {
         let summary = schema_summary();
-        let _ = format!("{summary:?}");
         assert_eq!(summary.schema_version, 1);
         assert_eq!(summary.sha256.len(), 64);
+        assert!(summary.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(summary.postgres_table_count >= 705);
         assert!(summary.postgres_column_count > 10_000);
         assert!(summary.postgres_relation_count > 2_000);
         assert!(summary.postgres_index_count > 2_000);
         assert!(summary.clickhouse_table_count >= 35);
         assert!(summary.clickhouse_exported_count >= 30);
+        assert!(summary.clickhouse_exported_count < summary.clickhouse_table_count);
 
         assert_eq!(pg_tables().len(), summary.postgres_table_count);
         assert_eq!(ch_tables().len(), summary.clickhouse_table_count);
+    }
 
-        // Verify representative Postgres models: Project, Incident, Monitor
+    #[test]
+    fn postgres_tables_are_found_by_name_and_crud_path() -> Result<(), Box<dyn std::error::Error>> {
         let project = find_pg_table("Project").ok_or("missing Project")?;
         assert_eq!(project.crud_api_path, Some("/project"));
         assert_eq!(project.tenant_column, Some("_id"));
@@ -405,6 +407,15 @@ mod tests {
         assert!(find_pg_table("NoSuchTable").is_none());
         assert!(find_pg_table_by_crud_path("/no-such-path").is_none());
 
+        let monitor = find_pg_table("Monitor").ok_or("missing Monitor")?;
+        assert_eq!(monitor.crud_api_path, Some("/monitor"));
+        assert!(monitor.slugify_column.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_table_carries_permissions_relations_indexes_and_columns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let incident = find_pg_table("Incident").ok_or("missing Incident")?;
         assert_eq!(incident.crud_api_path, Some("/incident"));
         assert_eq!(incident.tenant_column, Some("projectId"));
@@ -427,12 +438,12 @@ mod tests {
         assert!(!title_col.read_permissions().is_empty());
         assert!(!title_col.update_permissions().is_empty());
         assert!(incident.find_column("nonexistentColumn").is_none());
+        Ok(())
+    }
 
-        let monitor = find_pg_table("Monitor").ok_or("missing Monitor")?;
-        assert_eq!(monitor.crud_api_path, Some("/monitor"));
-        assert!(monitor.slugify_column.is_some());
-
-        // Verify representative ClickHouse models: LogItemV3, MetricItemV3
+    #[test]
+    fn clickhouse_tables_are_found_by_name_and_crud_path() -> Result<(), Box<dyn std::error::Error>>
+    {
         let logs = find_ch_table("LogItemV3").ok_or("missing LogItemV3")?;
         assert_eq!(logs.table_engine, "MergeTree");
         assert_eq!(logs.crud_api_path, Some("/logs"));
@@ -442,7 +453,7 @@ mod tests {
         assert!(!logs.primary_keys().is_empty());
         assert!(!logs.sort_keys().is_empty());
         assert!(!logs.projections().is_empty());
-        let _ = logs.materialized_views();
+        assert!(logs.materialized_views().is_empty());
         assert_eq!(find_ch_table_by_crud_path("/logs"), Some(logs));
         assert!(find_ch_table("MissingChTable").is_none());
         assert!(find_ch_table_by_crud_path("/missing-ch").is_none());
@@ -455,34 +466,26 @@ mod tests {
         assert_eq!(metrics.crud_api_path, Some("/metrics"));
         assert!(metrics.find_column("value").is_some());
 
-        // Regression test: every Postgres and ClickHouse table and column must be
-        // reachable via binary-search lookup regardless of mixed-case names (e.g. AIAgent).
+        let baseline = find_ch_table("LogCountBaseline").ok_or("missing LogCountBaseline")?;
+        assert_eq!(baseline.materialized_views(), ["LogCountBaseline_mv"]);
+        Ok(())
+    }
+
+    // Regression test: every Postgres and ClickHouse table and column must be
+    // reachable via binary-search lookup regardless of mixed-case names (e.g. AIAgent).
+    #[test]
+    fn every_table_and_column_is_found_by_its_own_name() {
         for table in pg_tables() {
-            let found = find_pg_table(table.table_name)
-                .ok_or_else(|| format!("binary_search missed pg table {}", table.table_name))?;
-            assert_eq!(found.table_name, table.table_name);
+            assert_eq!(find_pg_table(table.table_name), Some(table));
             for col in table.columns() {
-                let found_col = table.find_column(col.name).ok_or_else(|| {
-                    format!(
-                        "binary_search missed pg column {}.{}",
-                        table.table_name, col.name
-                    )
-                })?;
-                assert_eq!(found_col.name, col.name);
+                assert_eq!(table.find_column(col.name), Some(col));
             }
         }
         for table in ch_tables() {
-            let found = find_ch_table(table.table_name)
-                .ok_or_else(|| format!("binary_search missed ch table {}", table.table_name))?;
-            assert_eq!(found.table_name, table.table_name);
+            assert_eq!(find_ch_table(table.table_name), Some(table));
             for col in table.columns() {
-                let found_col = table.find_column(col.key).ok_or_else(|| {
-                    format!("lookup missed ch column {}.{}", table.table_name, col.key)
-                })?;
-                assert_eq!(found_col.key, col.key);
+                assert_eq!(table.find_column(col.key), Some(col));
             }
         }
-
-        Ok(())
     }
 }
