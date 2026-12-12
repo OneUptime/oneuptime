@@ -1182,9 +1182,11 @@ impl WorkflowEngine {
     }
 
     /// Records a person's decision on an approval request
-    /// (`WorkflowApprovalStore.recordDecision`) and immediately enqueues a
-    /// zero-delay resume job once it is decided
-    /// (`WorkflowApprovalStore.registerResumer` parity).
+    /// (`WorkflowApprovalStore.recordDecision`) and, once the request is
+    /// decided, queues its run to resume at once, as the resumer Node's
+    /// workflow service registers does. As there, a resume that cannot be
+    /// queued is logged, not returned: the decision stands, and the run
+    /// resumes when its wait ends.
     pub fn decide_approval<'a>(
         &'a self,
         decision: ApprovalDecision<'a>,
@@ -1197,33 +1199,55 @@ impl WorkflowEngine {
         decision: ApprovalDecision<'_>,
     ) -> Result<ApprovalRecord, WorkflowError> {
         let now = Utc::now();
-        let rec = self.approval_store.record_decision(&decision, now)?;
+        let record = self.approval_store.record_decision(&decision, now)?;
         if matches!(
-            rec.status,
+            record.status,
             ApprovalStatus::Approved | ApprovalStatus::Rejected
         ) {
-            self.queue
-                .enqueue(QueuedWorkflowJob {
-                    request: ExecuteWorkflowRequest {
-                        workflow_id: rec.workflow_id.clone(),
-                        workflow_log_id: Some(rec.workflow_log_id.clone()),
-                        data: json!({}),
-                        is_test_run: true,
-                        is_dry_run: false,
-                        call_chain: Vec::new(),
-                        run_only_component_id: None,
-                        pinned_step_outputs: BTreeMap::new(),
-                        resume_state: None,
-                        started_by_user_id: rec.requested_by_user_id.clone(),
-                        caller_run_as: None,
-                        timeout_ms: None,
-                    },
-                    delay_ms: 0,
-                    idempotency_key: Some(format!("approval-{}-{:?}", rec.approval_id, rec.status)),
-                })
-                .await?;
+            if let Err(err) = self.queue_approval_resume(&record, now).await {
+                let log_id = &record.workflow_log_id;
+                tracing::error!("Could not queue the resume of workflow log {log_id}: {err}");
+            }
         }
-        Ok(rec)
+        Ok(record)
+    }
+
+    /// `QueueWorkflow.addResumeJobToQueue`, with the run's own test-run flag
+    /// (Node's resumed run reads it from its log).
+    async fn queue_approval_resume(
+        &self,
+        record: &ApprovalRecord,
+        now: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let log = self.store.get_log(&record.workflow_log_id).await?;
+        let status = match record.status {
+            ApprovalStatus::Rejected => "dismissed",
+            _ => "approved",
+        };
+        self.queue
+            .enqueue(QueuedWorkflowJob {
+                request: ExecuteWorkflowRequest {
+                    workflow_id: record.workflow_id.clone(),
+                    workflow_log_id: Some(record.workflow_log_id.clone()),
+                    data: json!({}),
+                    is_test_run: log.is_some_and(|log| log.is_test_run),
+                    is_dry_run: false,
+                    call_chain: Vec::new(),
+                    run_only_component_id: None,
+                    pinned_step_outputs: BTreeMap::new(),
+                    resume_state: None,
+                    started_by_user_id: None,
+                    caller_run_as: None,
+                    timeout_ms: None,
+                },
+                delay_ms: 0,
+                idempotency_key: Some(format!(
+                    "{}-resume-approval-{status}-{}",
+                    record.workflow_log_id,
+                    now.timestamp_millis()
+                )),
+            })
+            .await
     }
 }
 
