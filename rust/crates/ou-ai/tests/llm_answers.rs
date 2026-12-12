@@ -163,3 +163,73 @@ fn an_ollama_answer_is_read_as_node_reads_it() -> TestResult {
     assert_eq!(answer.model_name.as_deref(), Some("qwen3:8b"));
     Ok(())
 }
+
+fn refusal(llm_type: LlmType, body: &Value) -> Option<String> {
+    read(llm_type, body).err().map(|e| e.to_string())
+}
+
+#[test]
+fn an_anthropic_answer_is_read_as_node_reads_it() -> TestResult {
+    // A refusal is refused, naming its category when it looks like one.
+    let declined = |category: Value| {
+        refusal(
+            LlmType::Anthropic,
+            &json!({"stop_reason": "refusal", "stop_details": {"category": category}, "content": []}),
+        )
+    };
+    assert_eq!(
+        declined(json!("cyber")).as_deref(),
+        Some("Anthropic declined this request: the model's safety classifiers stopped it (cyber). Rephrase the request, or choose a different Claude model for this provider.")
+    );
+    assert_eq!(
+        declined(json!("Not A Category!")).as_deref(),
+        Some("Anthropic declined this request: the model's safety classifiers stopped it. Rephrase the request, or choose a different Claude model for this provider.")
+    );
+
+    // Nothing to read, unless it was cut off.
+    assert_eq!(
+        refusal(
+            LlmType::Anthropic,
+            &json!({"stop_reason": "end_turn", "content": [7, "x"]})
+        )
+        .as_deref(),
+        Some("No response from Anthropic")
+    );
+    assert_eq!(
+        refusal(
+            LlmType::Anthropic,
+            &json!({"stop_reason": "end_turn", "content": [{"type": "text", "text": ""}, ["block"]]})
+        )
+        .as_deref(),
+        Some("No text content in Anthropic response")
+    );
+    let cut_off = read(
+        LlmType::Anthropic,
+        &json!({"stop_reason": "model_context_window_exceeded", "content": [],
+                "usage": {"input_tokens": 5, "cache_read_input_tokens": 0, "output_tokens": 0}}),
+    )?;
+    assert_eq!(cut_off.stop_reason, Some(StopReason::Length));
+    assert_eq!(cut_off.content, "");
+    let usage = cut_off.usage.ok_or("no usage")?;
+    assert_eq!(usage.cached_input_tokens, None);
+    assert_eq!(usage.cache_creation_tokens, None);
+    assert_eq!(usage.prompt_tokens, 5);
+
+    // Redacted thinking is reasoning too; a tool call keeps an empty id and
+    // input when Anthropic sent none.
+    let answer = read(
+        LlmType::Anthropic,
+        &json!({"stop_reason": "tool_use", "content": [
+            {"type": "redacted_thinking", "data": "opaque"},
+            {"type": "tool_use", "name": "query_logs"},
+            {"type": "image"}
+        ]}),
+    )?;
+    assert!(answer.reasoning.is_some());
+    assert_eq!(
+        answer.tool_calls,
+        Some(vec![call("", "query_logs", json!({}), None)])
+    );
+    assert_eq!(answer.stop_reason, Some(StopReason::ToolUse));
+    Ok(())
+}

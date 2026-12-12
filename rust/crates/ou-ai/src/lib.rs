@@ -139,7 +139,9 @@ impl From<GovernanceError> for AiError {
 impl From<LlmError> for AiError {
     fn from(err: LlmError) -> Self {
         match err {
-            LlmError::InvalidConfig(m) | LlmError::SsrfBlocked(m) => Self::BadData(m),
+            LlmError::InvalidConfig(m) | LlmError::SsrfBlocked(m) | LlmError::Unanswered(m) => {
+                Self::BadData(m)
+            }
             other => Self::Internal(other.to_string()),
         }
     }

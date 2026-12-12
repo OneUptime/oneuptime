@@ -403,6 +403,10 @@ pub enum LlmError {
     /// Provider returned an unparseable response payload.
     #[error("invalid LLM provider response: {0}")]
     InvalidResponse(String),
+    /// The provider answered with nothing to use: a refusal, no content, or
+    /// only reasoning. Node refuses these as bad data, in these words.
+    #[error("{0}")]
+    Unanswered(String),
 }
 
 // ============================================================================
@@ -2293,6 +2297,26 @@ pub fn parse_tool_arguments(raw: Option<&Value>) -> (Map<String, Value>, Option<
     }
 }
 
+/// Anthropic's stop reasons for an answer that was cut off.
+const ANTHROPIC_TRUNCATED_STOP_REASONS: [&str; 2] = ["max_tokens", "model_context_window_exceeded"];
+
+/// Node's `describeAnthropicRefusal`: the category is named when it looks
+/// like one (`^[a-z][a-z_]{0,39}$`).
+fn describe_anthropic_refusal(root: &Map<String, Value>) -> String {
+    let category = root
+        .get("stop_details")
+        .and_then(|details| details.get("category"))
+        .and_then(Value::as_str)
+        .filter(|category| {
+            let bytes = category.as_bytes();
+            bytes.len() <= 40
+                && bytes.first().is_some_and(u8::is_ascii_lowercase)
+                && bytes.iter().all(|&b| b.is_ascii_lowercase() || b == b'_')
+        })
+        .map_or_else(String::new, |category| format!(" ({category})"));
+    format!("Anthropic declined this request: the model's safety classifiers stopped it{category}. Rephrase the request, or choose a different Claude model for this provider.")
+}
+
 fn parse_anthropic_response(
     requested_model: &str,
     text: &str,
@@ -2302,6 +2326,14 @@ fn parse_anthropic_response(
         .and_then(|v| v.as_object().cloned())
         .ok_or_else(|| LlmError::InvalidResponse("invalid Anthropic JSON body".to_string()))?;
 
+    let anthropic_stop_reason = root
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if anthropic_stop_reason == "refusal" {
+        return Err(LlmError::Unanswered(describe_anthropic_refusal(&root)));
+    }
+
     let model_name = root
         .get("model")
         .and_then(Value::as_str)
@@ -2309,101 +2341,114 @@ fn parse_anthropic_response(
         .unwrap_or(requested_model)
         .to_string();
 
+    // Node's getAnthropicContentBlocks: the blocks that are objects (an array
+    // is one to JavaScript, with no type).
+    let blocks: Vec<&Value> = root
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|block| block.is_object() || block.is_array())
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_truncated = ANTHROPIC_TRUNCATED_STOP_REASONS.contains(&anthropic_stop_reason);
+    if blocks.is_empty() && !is_truncated {
+        return Err(LlmError::Unanswered(
+            "No response from Anthropic".to_string(),
+        ));
+    }
+
     let mut content_parts = Vec::new();
     let mut thinking_parts = Vec::new();
     let mut tool_calls = Vec::new();
-
-    if let Some(Value::Array(blocks)) = root.get("content") {
-        for block in blocks {
-            let Some(obj) = block.as_object() else {
-                continue;
-            };
-            match obj.get("type").and_then(Value::as_str).unwrap_or("") {
-                "text" => {
-                    if let Some(t) = obj.get("text").and_then(Value::as_str) {
-                        content_parts.push(t.to_string());
-                    }
+    let mut had_thinking = false;
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str).unwrap_or("") {
+            "text" => {
+                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                    content_parts.push(t.to_string());
                 }
-                "thinking" => {
-                    if let Some(t) = obj.get("thinking").and_then(Value::as_str) {
-                        thinking_parts.push(t.to_string());
-                    }
-                }
-                "tool_use" => {
-                    let id = obj
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let name = obj
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let (arguments, arguments_parse_error) = parse_tool_arguments(obj.get("input"));
-                    tool_calls.push(LLMToolCall {
-                        id,
-                        name,
-                        arguments,
-                        arguments_parse_error,
-                    });
-                }
-                _ => {}
             }
+            "thinking" => {
+                had_thinking = true;
+                if let Some(t) = block.get("thinking").and_then(Value::as_str) {
+                    thinking_parts.push(t.to_string());
+                }
+            }
+            "redacted_thinking" => had_thinking = true,
+            "tool_use" => tool_calls.push(LLMToolCall {
+                id: block
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                name: block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                arguments: block
+                    .get("input")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
+                arguments_parse_error: None,
+            }),
+            _ => {}
         }
     }
 
     let joined_text = content_parts.concat();
+    if joined_text.is_empty() && tool_calls.is_empty() && !is_truncated {
+        return Err(LlmError::Unanswered(
+            "No text content in Anthropic response".to_string(),
+        ));
+    }
     let reading = ModelReasoning::read(&joined_text);
     if !reading.reasoning.is_empty() {
         thinking_parts.push(reading.reasoning);
     }
-    let reasoning = if reading.had_reasoning || !thinking_parts.is_empty() {
-        Some(LLMReplyReasoning {
-            started_inside_reasoning: reading.closed_block_it_never_opened,
-            text: join_reasoning(&thinking_parts),
-            ended_inside_reasoning: reading.ended_inside_reasoning,
-        })
-    } else {
-        None
-    };
+    let reasoning = (reading.had_reasoning || had_thinking).then(|| LLMReplyReasoning {
+        started_inside_reasoning: reading.closed_block_it_never_opened,
+        text: join_reasoning(&thinking_parts),
+        ended_inside_reasoning: reading.ended_inside_reasoning,
+    });
 
-    let stop_reason = match root
-        .get("stop_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-    {
-        "max_tokens" => Some(StopReason::Length),
-        "tool_use" => Some(StopReason::ToolUse),
-        _ => Some(StopReason::Stop),
+    let stop_reason = if anthropic_stop_reason == "tool_use" {
+        StopReason::ToolUse
+    } else if is_truncated {
+        StopReason::Length
+    } else {
+        StopReason::Stop
     };
 
     // Anthropic reports input_tokens WITHOUT cached tokens — add cache_read + cache_creation back.
     let usage = root.get("usage").and_then(Value::as_object).map(|u| {
-        let base_in = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-        let cache_read = u.get("cache_read_input_tokens").and_then(Value::as_u64);
-        let cache_create = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+        let count = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let (base_in, cache_read, cache_create) = (
+            count("input_tokens"),
+            count("cache_read_input_tokens"),
+            count("cache_creation_input_tokens"),
+        );
         let prompt_tokens = base_in
-            .saturating_add(cache_read.unwrap_or(0))
-            .saturating_add(cache_create.unwrap_or(0));
-        let completion_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            .saturating_add(cache_read)
+            .saturating_add(cache_create);
+        let completion_tokens = count("output_tokens");
         LLMUsage {
             prompt_tokens,
             completion_tokens,
             total_tokens: prompt_tokens.saturating_add(completion_tokens),
-            cached_input_tokens: cache_read,
-            cache_creation_tokens: cache_create,
+            cached_input_tokens: (cache_read > 0).then_some(cache_read),
+            cache_creation_tokens: (cache_create > 0).then_some(cache_create),
         }
     });
 
     Ok(LLMCompletionResponse {
         content: reading.answer,
-        tool_calls: if tool_calls.is_empty() {
-            None
-        } else {
-            Some(tool_calls)
-        },
-        stop_reason,
+        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
+        stop_reason: Some(stop_reason),
         usage,
         model_name: Some(model_name),
         reasoning,
