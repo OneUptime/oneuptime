@@ -1081,18 +1081,33 @@ async fn azure_webhook_handler(
     if !constant_time_secret_eq(bearer, &state.azure_webhook_bearer) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if body.get("simulateTransientError").and_then(|v| v.as_bool()) == Some(true) {
+    if !is_azure_webhook_call(&body) {
         return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "message": "Please retry." })),
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "message": "Not a Microsoft Marketplace webhook." })),
         )
             .into_response();
     }
+    // A call is acknowledged without being acted on: reconciling it with the SaaS
+    // Fulfillment API and the purchase it names (`AzureMarketplaceInbound.handleWebhook`)
+    // is not ported yet.
     (
         StatusCode::OK,
         Json(serde_json::json!({ "received": true })),
     )
         .into_response()
+}
+
+/// Whether `body` is a Microsoft Marketplace webhook call as Node's
+/// `AzureMarketplaceInbound.parseWebhookBody` reads one: an object whose operation
+/// `id`, `subscriptionId` and `action` are each a non-empty string. Nothing else in
+/// it changes the answer.
+fn is_azure_webhook_call(body: &serde_json::Value) -> bool {
+    ["id", "subscriptionId", "action"].iter().all(|key| {
+        body.get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| !value.is_empty())
+    })
 }
 
 async fn gcp_signup_get_instructions(State(state): State<Arc<CloudMarketplaceState>>) -> Response {

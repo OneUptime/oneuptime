@@ -1380,9 +1380,14 @@ async fn landing_pages_opened_by_hand_say_where_to_start() -> TestResult {
 #[tokio::test]
 async fn azure_and_google_events_need_their_bearer() -> TestResult {
     let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
-    for (uri, bearer) in [
-        ("/marketplace/azure/webhook", "azure-bearer"),
-        ("/marketplace/google-cloud/events", "gcp-bearer"),
+    let azure_call = r#"{"id":"op-1","subscriptionId":"sub-1","action":"Unsubscribe"}"#;
+    for (uri, bearer, event) in [
+        ("/marketplace/azure/webhook", "azure-bearer", azure_call),
+        (
+            "/marketplace/google-cloud/events",
+            "gcp-bearer",
+            r#"{"eventType":"x"}"#,
+        ),
     ] {
         for wrong in ["", "Bearer wrong", "Basic azure-bearer", bearer] {
             let headers: Vec<(&str, &str)> = if wrong.is_empty() {
@@ -1390,39 +1395,18 @@ async fn azure_and_google_events_need_their_bearer() -> TestResult {
             } else {
                 vec![("authorization", wrong)]
             };
-            let (status, _) = send(
-                &app,
-                request(Method::POST, uri, &headers, r#"{"eventType":"x"}"#)?,
-            )
-            .await?;
+            let (status, _) = send(&app, request(Method::POST, uri, &headers, event)?).await?;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} {wrong:?}");
         }
         let good = format!("Bearer {bearer}");
         let (status, body) = send(
             &app,
-            request(
-                Method::POST,
-                uri,
-                &[("authorization", &good)],
-                r#"{"eventType":"x"}"#,
-            )?,
+            request(Method::POST, uri, &[("authorization", &good)], event)?,
         )
         .await?;
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(body, json!({"received": true}));
     }
-    let (status, body) = send(
-        &app,
-        request(
-            Method::POST,
-            "/marketplace/azure/webhook",
-            &[("authorization", "Bearer azure-bearer")],
-            r#"{"simulateTransientError":true}"#,
-        )?,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body, json!({"message": "Please retry."}));
     // A Pub/Sub message that is no marketplace event is acknowledged empty.
     for event in [r#"{"entitlement":{"id":"e1"}}"#, r#"{"other":1}"#] {
         let (status, _) = send(

@@ -415,7 +415,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
         );
     }
 
-    // AWS Events, Azure Landing/Webhook (200 & 503 transient), GCP Signup/Events (200 & 204 non-mkt), Usage
+    // AWS Events, Azure Landing/Webhook (200 & 400 not a webhook call), GCP Signup/Events (200 & 204 non-mkt), Usage
     assert_eq!(
         api.clone()
             .oneshot(
@@ -457,7 +457,7 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
             )
             .await?
             .status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         api.clone()

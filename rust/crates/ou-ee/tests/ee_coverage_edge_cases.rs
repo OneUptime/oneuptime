@@ -653,7 +653,9 @@ async fn marketplace_billing_governance_and_module_edge_branches() -> TestResult
                     .uri("/marketplace/azure/webhook")
                     .header(header::AUTHORIZATION, "Bearer az")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"action":"Renew"}"#))?
+                    .body(Body::from(
+                        r#"{"id":"op-1","subscriptionId":"sub-1","action":"Renew"}"#
+                    ))?
             )
             .await?
             .status(),
