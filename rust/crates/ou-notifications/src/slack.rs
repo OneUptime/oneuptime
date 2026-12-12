@@ -390,7 +390,7 @@ pub struct SlackPostResult {
     pub ts: String,
     /// Target channel ID.
     pub channel: String,
-    /// True if retried without `thread_ts` after `thread_not_found`.
+    /// True if retried without `thread_ts` after `thread_not_found` / `message_not_found`.
     pub retried_without_thread: bool,
     /// True if retried without image blocks after block rejection.
     pub retried_without_images: bool,
@@ -403,6 +403,28 @@ pub struct SlackUploadOutcome {
     pub file_id: Option<String>,
     /// Error code/reason on failure.
     pub error: Option<String>,
+}
+
+/// Escapes `&`, `<` and `>` as Slack reads them in a message's top-level `text`,
+/// so a name such as `<!channel>` notifies nobody (Node `SlackUtil.escapeSlackText`).
+fn escape_slack_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// An incoming webhook's text as `mrkdwn` section blocks of at most 3,000
+/// characters each; an empty text is one empty section, as Node's
+/// `SlackUtil.splitSectionText` answers it.
+fn incoming_webhook_sections(text: &str) -> Vec<Value> {
+    let mut sections = chunk_slack_section_text(text, SLACK_SECTION_TEXT_MAX_LENGTH);
+    if sections.is_empty() {
+        sections.push(String::new());
+    }
+    sections
+        .into_iter()
+        .map(|section| json!({ "type": "section", "text": { "type": "mrkdwn", "text": section } }))
+        .collect()
 }
 
 /// Thin async Slack Web API + Incoming Webhook client with 1h upload cache.
@@ -681,16 +703,18 @@ impl SlackClient {
             .await
             .map_err(|e| SlackError::Transport(e.to_string()))?;
         let status = resp.status();
+        // A non-2xx answer is its HTTP status whatever its body (an HTML page
+        // from a proxy included), as Node reads an `HTTPErrorResponse`.
+        if !status.is_success() {
+            return Err(SlackError::Api {
+                code: format!("HTTP {}", status.as_u16()),
+                message: resp.text().await.unwrap_or_default(),
+            });
+        }
         let body: Value = resp
             .json()
             .await
             .map_err(|e| SlackError::Transport(e.to_string()))?;
-        if !status.is_success() {
-            return Err(SlackError::Api {
-                code: format!("HTTP {}", status.as_u16()),
-                message: body.to_string(),
-            });
-        }
         if body.get("ok").and_then(Value::as_bool) != Some(true) {
             let code = body
                 .get("error")
@@ -705,9 +729,12 @@ impl SlackClient {
         Ok(body)
     }
 
-    /// Posts a Block Kit message via `chat.postMessage` with automatic:
-    /// - `thread_not_found` fallback (re-posts to main channel without `thread_ts`), AND
-    /// - `blocks_without_images` fallback if Slack rejects image blocks (`invalid_blocks` / `msg_blocks_too_long`).
+    /// Posts a Block Kit message via `chat.postMessage` (link previews off, the
+    /// top-level `text` escaped and left out when empty, as Node's
+    /// `SlackUtil.sendPayloadBlocksToChannel` sends it) with automatic:
+    /// - `thread_not_found` / `message_not_found` fallback (re-posts to the main
+    ///   channel without `thread_ts` when the thread's root is gone), AND
+    /// - `blocks_without_images` fallback when Slack refuses an image block (`invalid_blocks`).
     pub async fn chat_post_message(
         &self,
         auth_token: &str,
@@ -727,17 +754,19 @@ impl SlackClient {
             } else {
                 &built.blocks
             };
-            let mut payload = json!({
-                "channel": channel,
-                "text": fallback_text,
-                "blocks": blocks_ref,
-            });
-            if let (Some(obj), Some(ts)) = (payload.as_object_mut(), &active_thread) {
-                obj.insert("thread_ts".to_owned(), Value::String(ts.clone()));
+            let mut payload = Map::new();
+            payload.insert("channel".to_owned(), json!(channel));
+            payload.insert("blocks".to_owned(), json!(blocks_ref));
+            payload.insert("unfurl_links".to_owned(), Value::Bool(false));
+            if !fallback_text.is_empty() {
+                payload.insert("text".to_owned(), json!(escape_slack_text(fallback_text)));
+            }
+            if let Some(ts) = &active_thread {
+                payload.insert("thread_ts".to_owned(), json!(ts));
             }
 
             match self
-                .post_json_api("chat.postMessage", auth_token, &payload)
+                .post_json_api("chat.postMessage", auth_token, &Value::Object(payload))
                 .await
             {
                 Ok(body) => {
@@ -747,9 +776,12 @@ impl SlackClient {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_owned(),
+                        // The channel Slack posted in (a member's DM channel for a
+                        // message sent to a member's ID), else the one asked for.
                         channel: body
                             .get("channel")
                             .and_then(Value::as_str)
+                            .filter(|c| !c.is_empty())
                             .unwrap_or(channel)
                             .to_owned(),
                         retried_without_thread,
@@ -757,17 +789,15 @@ impl SlackClient {
                     });
                 }
                 Err(SlackError::Api { ref code, .. })
-                    if code == "thread_not_found" && active_thread.is_some() =>
+                    if active_thread.is_some()
+                        && matches!(code.as_str(), "thread_not_found" | "message_not_found") =>
                 {
                     active_thread = None;
                     retried_without_thread = true;
                 }
                 Err(SlackError::Api { ref code, .. })
                     if !use_no_images
-                        && matches!(
-                            code.as_str(),
-                            "invalid_blocks" | "invalid_attachments" | "msg_blocks_too_long"
-                        )
+                        && code == "invalid_blocks"
                         && built.blocks != built.blocks_without_images =>
                 {
                     use_no_images = true;
@@ -778,7 +808,8 @@ impl SlackClient {
         }
     }
 
-    /// Updates an existing Slack message via `chat.update`.
+    /// Updates an existing Slack message via `chat.update` (the top-level `text`
+    /// escaped and left out when empty, as Node's `SlackUtil.updateMessage` sends it).
     pub async fn chat_update(
         &self,
         auth_token: &str,
@@ -787,17 +818,20 @@ impl SlackClient {
         text: &str,
         blocks: &[Value],
     ) -> Result<Value, SlackError> {
-        let payload = json!({
-            "channel": channel,
-            "ts": ts,
-            "text": text,
-            "blocks": blocks,
-        });
-        self.post_json_api("chat.update", auth_token, &payload)
+        let mut payload = Map::new();
+        payload.insert("channel".to_owned(), json!(channel));
+        payload.insert("ts".to_owned(), json!(ts));
+        payload.insert("blocks".to_owned(), json!(blocks));
+        if !text.is_empty() {
+            payload.insert("text".to_owned(), json!(escape_slack_text(text)));
+        }
+        self.post_json_api("chat.update", auth_token, &Value::Object(payload))
             .await
     }
 
-    /// Deletes an existing Slack message via `chat.delete`.
+    /// Deletes an existing Slack message via `chat.delete`. A message Slack no
+    /// longer has (`message_not_found`) was deleted already: that answer is
+    /// `Ok` with Slack's body, as Node's `SlackUtil.deleteMessage` takes it.
     pub async fn chat_delete(
         &self,
         auth_token: &str,
@@ -808,11 +842,23 @@ impl SlackClient {
             "channel": channel,
             "ts": ts,
         });
-        self.post_json_api("chat.delete", auth_token, &payload)
+        match self
+            .post_json_api("chat.delete", auth_token, &payload)
             .await
+        {
+            Err(SlackError::Api { code, .. }) if code == "message_not_found" => {
+                Ok(json!({ "ok": false, "error": code }))
+            }
+            other => other,
+        }
     }
 
     /// Sends a Slack Incoming Webhook payload pinned to `https://hooks.slack.com/services/...`.
+    ///
+    /// Without `blocks`, `text` (Slack `mrkdwn`) goes as consecutive `section`
+    /// blocks of at most 3,000 characters and no top-level `text`, as Node's
+    /// `SlackUtil.postToIncomingWebhook` sends it. With `blocks`, they are sent
+    /// as given, with `text` as the notification fallback.
     pub async fn send_incoming_webhook(
         &self,
         webhook_url: &str,
@@ -825,10 +871,10 @@ impl SlackClient {
                     .to_owned(),
             ));
         }
-        let mut payload = json!({ "text": text });
-        if let (Some(obj), Some(b)) = (payload.as_object_mut(), blocks) {
-            obj.insert("blocks".to_owned(), Value::Array(b.to_vec()));
-        }
+        let payload = match blocks {
+            Some(b) => json!({ "text": text, "blocks": b }),
+            None => json!({ "blocks": incoming_webhook_sections(text) }),
+        };
         let resp = self
             .client
             .post(webhook_url)
