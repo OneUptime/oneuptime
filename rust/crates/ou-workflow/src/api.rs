@@ -23,14 +23,13 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
-use ou_http_kit::{
-    encode_cluster_key_header_value, is_shipped_secret_value, verify_sha256_signature,
-    verify_standard_webhook, CLUSTER_KEY_HEADER, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
-};
+use hmac::{Hmac, Mac};
+use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgTableDescriptor};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
@@ -1361,47 +1360,18 @@ async fn handle_huntress_webhook(
         );
     }
 
-    // Verify raw body HMAC before parsing JSON! Supports Standard Webhooks / Svix
-    // (`webhook-id`/`svix-id`, `webhook-timestamp`/`svix-timestamp`, `webhook-signature`/`svix-signature`)
-    // AND direct `x-huntress-signature: sha256=<hex>`.
-    let now_secs = Utc::now().timestamp();
-    let svix_id =
-        node_header_text(&headers, "webhook-id").or_else(|| node_header_text(&headers, "svix-id"));
-    let svix_ts = node_header_text(&headers, "webhook-timestamp")
-        .or_else(|| node_header_text(&headers, "svix-timestamp"));
-    let svix_sig = node_header_text(&headers, "webhook-signature")
-        .or_else(|| node_header_text(&headers, "svix-signature"));
-
-    let (verified, message_id) = match (svix_id, svix_ts, svix_sig) {
-        (Some(id), Some(ts), Some(sig)) => (
-            verify_standard_webhook(
-                signing_secret,
-                &id,
-                &ts,
-                &sig,
-                &raw_body,
-                now_secs,
-                DEFAULT_TIMESTAMP_TOLERANCE_SECS,
-            ),
-            Some(id),
-        ),
-        _ => {
-            let direct_sig = node_header_text(&headers, "x-huntress-signature")
-                .or_else(|| node_header_text(&headers, "x-hub-signature-256"))
-                .unwrap_or_default();
-            (
-                verify_sha256_signature(signing_secret, &raw_body, &direct_sig),
-                None,
-            )
-        }
+    // Verify the raw body's signature before parsing it, as Node's
+    // StandardWebhookSignature.verify does.
+    let raw_text = String::from_utf8_lossy(&raw_body);
+    let message_id = match verify_huntress_signature(
+        signing_secret,
+        &headers,
+        &raw_text,
+        Utc::now().timestamp(),
+    ) {
+        Ok(message_id) => message_id,
+        Err(sentence) => return json_err(StatusCode::UNAUTHORIZED, sentence),
     };
-
-    if !verified {
-        return json_err(
-            StatusCode::UNAUTHORIZED,
-            "Huntress webhook signature verification failed.",
-        );
-    }
 
     // Parse strictly from the verified raw bytes.
     let body: Value = match serde_json::from_slice(&raw_body) {
@@ -1422,16 +1392,14 @@ async fn handle_huntress_webhook(
     }
 
     // Deduplicate Svix retries by message ID.
-    if let Some(msg_id) = message_id {
-        let dedup_key = format!("{}:{msg_id}", wf.id);
-        let is_first = state.seen_huntress_deliveries.lock().insert(dedup_key);
-        if !is_first {
-            return (
-                StatusCode::OK,
-                Json(json!({ "received": true, "duplicate": true })),
-            )
-                .into_response();
-        }
+    let dedup_key = format!("{}:{message_id}", wf.id);
+    let is_first = state.seen_huntress_deliveries.lock().insert(dedup_key);
+    if !is_first {
+        return (
+            StatusCode::OK,
+            Json(json!({ "received": true, "duplicate": true })),
+        )
+            .into_response();
     }
 
     if let Err(e) = state
@@ -1464,6 +1432,116 @@ async fn handle_huntress_webhook(
         Json(json!({ "received": true, "status": "Scheduled" })),
     )
         .into_response()
+}
+
+/// How far from now a Standard Webhooks signature may be dated
+/// (`STANDARD_WEBHOOK_TOLERANCE_IN_SECONDS`).
+const STANDARD_WEBHOOK_TOLERANCE_SECS: i64 = 5 * 60;
+
+/// The longest signature header Node reads (`MAX_HEADER_LENGTH`).
+const STANDARD_WEBHOOK_MAX_HEADER_LENGTH: usize = 4096;
+
+/// Node's `StandardWebhookSignature.verify` of a Huntress request
+/// (Server/Utils/Webhook/StandardWebhookSignature.ts): the id of the message it verified,
+/// or the sentence that says why it is refused. Standard Webhooks only: a request signed
+/// any other way - with no id and no timestamp, which could be replayed for ever - is a
+/// request with no signature.
+fn verify_huntress_signature(
+    secret: &str,
+    headers: &HeaderMap,
+    body: &str,
+    now_secs: i64,
+) -> Result<String, &'static str> {
+    let id = standard_webhook_header(headers, ["svix-id", "webhook-id"]);
+    let timestamp = standard_webhook_header(headers, ["svix-timestamp", "webhook-timestamp"]);
+    let signature = standard_webhook_header(headers, ["svix-signature", "webhook-signature"]);
+    let (Some(id), Some(timestamp), Some(signature)) = (id, timestamp, signature) else {
+        return Err("The request has no webhook signature. Its svix-id, svix-timestamp and svix-signature headers are missing.");
+    };
+    // TIMESTAMP_PATTERN: /^[0-9]{1,15}$/, which any i64 holds.
+    if timestamp.len() > 15 || !timestamp.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("The request's signature timestamp is not a number of seconds.");
+    }
+    let signed_at: i64 = timestamp.parse().unwrap_or_default();
+    if (now_secs - signed_at).abs() > STANDARD_WEBHOOK_TOLERANCE_SECS {
+        return Err("The request was signed more than five minutes from now. Check that this server's clock is right; a replayed request is refused this way too.");
+    }
+    let Some(key) = decode_standard_webhook_secret(secret) else {
+        return Err("The saved signing secret is not a valid webhook secret.");
+    };
+    let expected = {
+        use base64::Engine as _;
+        let message = format!("{id}.{timestamp}.{body}");
+        base64::engine::general_purpose::STANDARD.encode(hmac_sha256(&key, message.as_bytes()))
+    };
+    for part in signature.split(' ') {
+        if let Some(("v1", presented)) = part.split_once(',') {
+            if presented.len() == expected.len()
+                && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
+            {
+                return Ok(id);
+            }
+        }
+    }
+    Err("The request's signature does not match the signing secret. Copy the endpoint's signing secret from Huntress again.")
+}
+
+/// Node's `readHeader`: the first of `names` the request sent, trimmed, that is not empty
+/// and not longer than [`STANDARD_WEBHOOK_MAX_HEADER_LENGTH`].
+fn standard_webhook_header(headers: &HeaderMap, names: [&str; 2]) -> Option<String> {
+    names.iter().find_map(|name| {
+        node_header_text(headers, name).filter(|text| {
+            !text.is_empty() && crate::js::utf16_len(text) <= STANDARD_WEBHOOK_MAX_HEADER_LENGTH
+        })
+    })
+}
+
+/// Node's `StandardWebhookSignature.decodeSecret`: the secret without its `whsec_`
+/// prefix, matching `/^[A-Za-z0-9+/]+={0,2}$/` within 1,024 characters, read as
+/// `Buffer.from(text, "base64")` reads it (padding optional, spare bits dropped), and
+/// 16 to 512 bytes long.
+fn decode_standard_webhook_secret(secret: &str) -> Option<Vec<u8>> {
+    let trimmed = crate::js::js_trim(secret);
+    let encoded = trimmed.strip_prefix("whsec_").unwrap_or(trimmed);
+    let digits = encoded.trim_end_matches('=');
+    let is_base64 = !digits.is_empty()
+        && encoded.len() - digits.len() <= 2
+        && encoded.len() <= 1024
+        && digits
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+    if !is_base64 {
+        return None;
+    }
+    let mut key = Vec::with_capacity(digits.len() * 3 / 4);
+    let (mut bits, mut bit_count) = (0u32, 0u32);
+    for digit in digits.bytes() {
+        let sextet = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        bits = (bits << 6) | u32::from(sextet);
+        bit_count += 6;
+        if bit_count >= 8 {
+            bit_count -= 8;
+            key.push((bits >> bit_count) as u8);
+            bits &= (1 << bit_count) - 1;
+        }
+    }
+    (16..=512).contains(&key.len()).then_some(key)
+}
+
+/// HMAC-SHA256 of `message` under `key` (any key length is one HMAC takes).
+fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
+    Hmac::<Sha256>::new_from_slice(key)
+        .map(|mut mac| {
+            mac.update(message);
+            mac.finalize().into_bytes().to_vec()
+        })
+        .unwrap_or_default()
 }
 
 // ============================================================================

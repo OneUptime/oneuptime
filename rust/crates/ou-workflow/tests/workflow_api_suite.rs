@@ -599,7 +599,8 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
     assert_eq!(read_json(dup_h).await?["duplicate"], json!(true));
     assert!(queue.queued_jobs().is_empty());
 
-    // Direct sha256=<hex> Huntress signature also supported
+    // A bare sha256=<hex> signature (no id, no timestamp) is no Standard Webhooks
+    // signature, which is all Node's Huntress handler takes.
     let mut h_sha = make_wf("wf-h-sha", "huntress-incident-report");
     h_sha.webhook_signing_secret = Some("plain-hmac-secret".to_string());
     store.upsert_workflow(h_sha);
@@ -614,8 +615,8 @@ async fn huntress_hmac_incoming_email_and_basemodel_fanout_and_private_record_re
                 .body(Body::from(raw_payload.as_slice()))?,
         )
         .await?;
-    assert_eq!(ok_sha.status(), StatusCode::OK);
-    let _ = queue.pop_front();
+    assert_eq!(ok_sha.status(), StatusCode::UNAUTHORIZED);
+    assert!(queue.queued_jobs().is_empty());
 
     // 2. POST /workflow/incoming-email/trigger [ClusterKey] masks bearer key in payload!
     store.upsert_workflow(make_wf("wf-mail", "incoming-email"));

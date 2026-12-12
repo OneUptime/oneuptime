@@ -432,3 +432,138 @@ async fn webhook_reads_its_body_as_nodes_parsers_do() -> TestResult {
     assert!(f.queue.queued_jobs().is_empty());
     Ok(())
 }
+
+const HUNTRESS_KEY: [u8; 31] = [
+    0xd7, 0x14, 0x27, 0xa0, 0xae, 0xb3, 0xfe, 0xe9, 0x23, 0x2f, 0x8a, 0xf2, 0x21, 0x1f, 0x9e, 0xe4,
+    0x91, 0xc5, 0xb1, 0x0b, 0xec, 0xb5, 0x56, 0x3b, 0xfc, 0x1e, 0x6f, 0x93, 0x42, 0x7e, 0xcb,
+];
+
+fn huntress_secret() -> String {
+    use base64::Engine as _;
+    format!(
+        "whsec_{}",
+        base64::engine::general_purpose::STANDARD.encode(HUNTRESS_KEY)
+    )
+}
+
+fn svix_signature(
+    id: &str,
+    timestamp: &str,
+    body: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use base64::Engine as _;
+    use hmac::Mac as _;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&HUNTRESS_KEY)?;
+    mac.update(format!("{id}.{timestamp}.{body}").as_bytes());
+    Ok(format!(
+        "v1,{}",
+        base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+    ))
+}
+
+fn huntress_workflow(id: &str) -> WorkflowDefinition {
+    let mut wf = make_wf(id, "huntress-incident-report");
+    wf.webhook_signing_secret = Some(huntress_secret());
+    wf
+}
+
+// Common/Server/Utils/Webhook/StandardWebhookSignature.ts verify, as
+// HuntressWebhookHandler.handle calls it: svix-* headers first, the timestamp
+// as sent, Buffer.from's lenient base64 for the secret, Node's sentences, and
+// no other scheme - a request signed only with x-huntress-signature (no id, no
+// timestamp: it can be replayed for ever) is refused.
+#[tokio::test]
+async fn huntress_requests_are_verified_as_node_verifies_them() -> TestResult {
+    let f = fixture();
+    f.store.upsert_workflow(huntress_workflow("h"));
+    let mut unpadded = huntress_workflow("h-unpadded");
+    unpadded.webhook_signing_secret = Some(huntress_secret().trim_end_matches('=').to_string());
+    f.store.upsert_workflow(unpadded);
+    let mut short = huntress_workflow("h-short");
+    short.webhook_signing_secret = Some("whsec_c2hvcnQ=".to_string());
+    f.store.upsert_workflow(short);
+
+    let body = r#"{"event_type":"incident_report.created","report":{"id":7}}"#;
+    let now = chrono::Utc::now().timestamp().to_string();
+    let signed = svix_signature("msg_1", &now, body)?;
+    let huntress = |uri: &str| post(uri).header(header::CONTENT_TYPE, "application/json");
+
+    // svix-id is read before webhook-id.
+    let svix_first = send(
+        &f.app,
+        huntress("/workflow/huntress/sec-h")
+            .header("svix-id", "msg_1")
+            .header("webhook-id", "msg_other")
+            .header("svix-timestamp", now.as_str())
+            .header("svix-signature", signed.as_str())
+            .body(Body::from(body))?,
+    )
+    .await?;
+    assert_eq!(svix_first.status, StatusCode::OK);
+    assert_eq!(
+        f.queue.pop_front().map(|job| job.request.data),
+        Some(serde_json::from_str(body)?)
+    );
+
+    // The timestamp is signed as it was sent, leading zero and all.
+    let zero_led = format!("0{now}");
+    let answer = send(
+        &f.app,
+        huntress("/workflow/huntress/sec-h-unpadded")
+            .header("webhook-id", "msg_2")
+            .header("webhook-timestamp", zero_led.as_str())
+            .header(
+                "webhook-signature",
+                svix_signature("msg_2", &zero_led, body)?,
+            )
+            .body(Body::from(body))?,
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.json());
+    assert!(f.queue.pop_front().is_some());
+
+    type Refusal<'a> = (&'a str, Vec<(&'a str, String)>, &'a str);
+    let refusals: Vec<Refusal> = vec![
+        (
+            "/workflow/huntress/sec-h",
+            vec![("x-huntress-signature", ou_http_kit::sign_oneuptime_webhook(&huntress_secret(), body.as_bytes()))],
+            "The request has no webhook signature. Its svix-id, svix-timestamp and svix-signature headers are missing.",
+        ),
+        (
+            "/workflow/huntress/sec-h",
+            vec![("svix-id", "msg_3".into()), ("svix-timestamp", format!("+{now}")), ("svix-signature", signed.clone())],
+            "The request's signature timestamp is not a number of seconds.",
+        ),
+        (
+            "/workflow/huntress/sec-h",
+            vec![("svix-id", "msg_3".into()), ("svix-timestamp", "1".repeat(16)), ("svix-signature", signed.clone())],
+            "The request's signature timestamp is not a number of seconds.",
+        ),
+        (
+            "/workflow/huntress/sec-h",
+            vec![("svix-id", "msg_3".into()), ("svix-timestamp", "1000".into()), ("svix-signature", signed.clone())],
+            "The request was signed more than five minutes from now. Check that this server's clock is right; a replayed request is refused this way too.",
+        ),
+        (
+            "/workflow/huntress/sec-h-short",
+            vec![("svix-id", "msg_1".into()), ("svix-timestamp", now.clone()), ("svix-signature", signed.clone())],
+            "The saved signing secret is not a valid webhook secret.",
+        ),
+        (
+            "/workflow/huntress/sec-h",
+            vec![("svix-id", "msg_3".into()), ("svix-timestamp", now.clone()), ("svix-signature", format!("v2,x {signed}x v1"))],
+            "The request's signature does not match the signing secret. Copy the endpoint's signing secret from Huntress again.",
+        ),
+    ];
+    for (uri, headers, sentence) in refusals {
+        let mut request = huntress(uri);
+        for (name, value) in &headers {
+            request = request.header(*name, value.as_str());
+        }
+        let answer = send(&f.app, request.body(Body::from(body))?).await?;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{headers:?}");
+        assert_eq!(answer.message()?, sentence, "{headers:?}");
+    }
+    assert!(f.queue.queued_jobs().is_empty());
+    Ok(())
+}
