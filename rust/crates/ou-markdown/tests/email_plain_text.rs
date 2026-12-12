@@ -2,7 +2,7 @@
 //! `EmailPlainText.fromHtml` (packages/Common/Server/Utils/Mail/EmailPlainText.ts) writes
 //! it. Every expected text here is what Node returns for the same HTML.
 
-use ou_markdown::{EmailPlainText, EMAIL_TRUNCATED_TEXT_NOTE};
+use ou_markdown::{decode_character_references, EmailPlainText, EMAIL_TRUNCATED_TEXT_NOTE};
 
 fn plain(html: &str) -> String {
     EmailPlainText::from_html(html, None)
@@ -399,4 +399,54 @@ fn a_carriage_return_ending_a_preformatted_line_is_kept() {
 fn a_next_line_character_is_no_whitespace_to_trim() {
     // JavaScript's trim() keeps U+0085, which Rust's trim() takes away.
     assert_eq!(plain("<p>\u{85}x</p>"), "\u{85}x");
+}
+
+// ---------------------------------------------------------------------------
+// Character references: Node's `decodeCharacterReferences`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn references_are_decoded_once() {
+    assert_eq!(decode_character_references("&amp;lt;b&gt;"), "&lt;b>");
+}
+
+#[test]
+fn named_references_are_read_in_any_letter_case() {
+    assert_eq!(
+        decode_character_references("&AMP; &Amp; &hellip;"),
+        "& & \u{2026}"
+    );
+}
+
+#[test]
+fn numeric_references_are_read_in_decimal_and_hex() {
+    assert_eq!(
+        decode_character_references("&#65;&#x42;&#X43;&#x1F600;"),
+        "ABC😀"
+    );
+}
+
+#[test]
+fn what_is_no_reference_stays_as_written() {
+    for text in [
+        "&#x; &#; &#12a; &#xG1;",
+        "&#0; &#x110000; &#9999999999; &#xFFFFFFFFF;",
+        "&unknown; &hellipsisxyz; &amp &;",
+    ] {
+        assert_eq!(decode_character_references(text), text);
+    }
+}
+
+#[test]
+fn a_surrogate_pair_written_as_two_references_is_one_character() {
+    assert_eq!(decode_character_references("&#xD83D;&#xDE00;"), "😀");
+    assert_eq!(decode_character_references("&#55357;&#56832;!"), "😀!");
+}
+
+#[test]
+fn a_lone_half_of_a_surrogate_pair_is_a_replacement_character() {
+    // Node's String.fromCodePoint makes the half; it goes out on the wire as U+FFFD.
+    assert_eq!(decode_character_references("&#xD800;x"), "\u{FFFD}x");
+    assert_eq!(decode_character_references("&#xDE00;"), "\u{FFFD}");
+    assert_eq!(decode_character_references("&#xD83D;&amp;"), "\u{FFFD}&");
 }

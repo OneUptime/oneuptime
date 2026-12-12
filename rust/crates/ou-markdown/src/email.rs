@@ -1184,92 +1184,99 @@ impl EmailSize {
 // 5. EmailPlainText (Linear HTML-to-Text Converter)
 // ============================================================================
 
-fn decode_named_entity(name: &str) -> Option<&'static str> {
-    match name.to_ascii_lowercase().as_str() {
-        "amp" => Some("&"),
-        "lt" => Some("<"),
-        "gt" => Some(">"),
-        "quot" => Some("\""),
-        "apos" => Some("'"),
-        "nbsp" => Some(" "),
-        "middot" => Some("\u{00B7}"),
-        "copy" => Some("\u{00A9}"),
-        "reg" => Some("\u{00AE}"),
-        "trade" => Some("\u{2122}"),
-        "hellip" => Some("\u{2026}"),
-        "mdash" => Some("\u{2014}"),
-        "ndash" => Some("\u{2013}"),
-        "bull" => Some("\u{2022}"),
-        "rarr" => Some("\u{2192}"),
-        "larr" => Some("\u{2190}"),
-        "lsquo" => Some("\u{2018}"),
-        "rsquo" => Some("\u{2019}"),
-        "ldquo" => Some("\u{201C}"),
-        "rdquo" => Some("\u{201D}"),
-        "laquo" => Some("\u{00AB}"),
-        "raquo" => Some("\u{00BB}"),
-        "times" => Some("\u{00D7}"),
-        "deg" => Some("\u{00B0}"),
-        "zwnj" => Some("\u{200C}"),
-        "zwj" => Some("\u{200D}"),
-        _ => None,
-    }
+/// The character a named reference stands for (Node's `NAMED_REFERENCES`), in any letter case.
+fn decode_named_entity(name: &str) -> Option<char> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        "middot" => '\u{00B7}',
+        "copy" => '\u{00A9}',
+        "reg" => '\u{00AE}',
+        "trade" => '\u{2122}',
+        "hellip" => '\u{2026}',
+        "mdash" => '\u{2014}',
+        "ndash" => '\u{2013}',
+        "bull" => '\u{2022}',
+        "rarr" => '\u{2192}',
+        "larr" => '\u{2190}',
+        "lsquo" => '\u{2018}',
+        "rsquo" => '\u{2019}',
+        "ldquo" => '\u{201C}',
+        "rdquo" => '\u{201D}',
+        "laquo" => '\u{00AB}',
+        "raquo" => '\u{00BB}',
+        "times" => '\u{00D7}',
+        "deg" => '\u{00B0}',
+        "zwnj" => '\u{200C}',
+        "zwj" => '\u{200D}',
+        _ => return None,
+    })
 }
 
-/// Decodes HTML named and numeric character references once in strictly linear time.
+/// The longest reference read, `&` to `;`: "&#x10FFFF;" and the longest name known.
+const MAX_REFERENCE_LENGTH: usize = 12;
+
+/// The code point the reference at `at` names, and where it ends (just past its `;`). A number
+/// names any code point Unicode has - half of a surrogate pair too - as Node's `characterOf`
+/// reads one.
+fn reference_at(text: &str, at: usize) -> Option<(u32, usize)> {
+    let rest = text.get(at..)?.strip_prefix('&')?;
+    let semi = rest
+        .bytes()
+        .take(MAX_REFERENCE_LENGTH)
+        .position(|b| b == b';')?;
+    let name = &rest[..semi];
+    let end = at + 1 + semi + 1;
+    let Some(number) = name.strip_prefix('#') else {
+        return decode_named_entity(name).map(|c| (u32::from(c), end));
+    };
+    let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16),
+        None => (number, 10),
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    u32::from_str_radix(digits, radix)
+        .ok()
+        .filter(|code_point| (1..=0x10_FFFF).contains(code_point))
+        .map(|code_point| (code_point, end))
+}
+
+/// Decodes HTML named and numeric character references once, as Node's
+/// `decodeCharacterReferences` (packages/Common/Server/Utils/Mail/EmailPlainText.ts) does:
+/// `&amp;lt;` is `&lt;`, never `<`, and names it does not know and numbers that are no
+/// character stay as they are written. A reference to half of a surrogate pair is joined to
+/// the other half when that is the next reference, as JavaScript joins the two, and is U+FFFD -
+/// what a lone half goes out as - on its own. (Node looks names up in a plain object, so
+/// `&constructor;` and `&__proto__;` come out there as what `Object.prototype` holds; they
+/// stay as written here.)
 pub fn decode_character_references(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_owned();
-    }
     let mut out = String::with_capacity(text.len());
-    let mut copied = 0usize;
-    let mut pos = 0usize;
-
-    while let Some(rel) = text[pos..].find('&') {
-        let amp = pos + rel;
-        let Some(semi_rel) = text[amp + 1..].find(';') else {
-            break;
+    let mut copied = 0;
+    let mut search = 0;
+    while let Some(found) = text[search..].find('&') {
+        let at = search + found;
+        let Some((code_point, mut end)) = reference_at(text, at) else {
+            search = at + 1;
+            continue;
         };
-        let semi = amp + 1 + semi_rel;
-        let entity = &text[amp + 1..semi];
-
-        let decoded: Option<String> = if semi - amp <= 12 {
-            if let Some(rest) = entity.strip_prefix('#') {
-                let (is_hex, digits) =
-                    if let Some(h) = rest.strip_prefix('x').or_else(|| rest.strip_prefix('X')) {
-                        (true, h)
-                    } else {
-                        (false, rest)
-                    };
-                if !digits.is_empty()
-                    && ((is_hex && digits.bytes().all(|b| b.is_ascii_hexdigit()))
-                        || (!is_hex && digits.bytes().all(|b| b.is_ascii_digit())))
-                {
-                    u32::from_str_radix(digits, if is_hex { 16 } else { 10 })
-                        .ok()
-                        .filter(|&cp| cp > 0 && cp <= 0x10_FFFF)
-                        .and_then(char::from_u32)
-                        .map(|c| c.to_string())
-                } else {
-                    None
-                }
-            } else {
-                decode_named_entity(entity).map(str::to_owned)
+        let mut decoded = char::from_u32(code_point);
+        if (0xD800..0xDC00).contains(&code_point) {
+            if let Some((low @ 0xDC00..=0xDFFF, low_end)) = reference_at(text, end) {
+                decoded = char::from_u32(0x1_0000 + ((code_point - 0xD800) << 10) + (low - 0xDC00));
+                end = low_end;
             }
-        } else {
-            None
-        };
-
-        if let Some(ch) = decoded {
-            out.push_str(&text[copied..amp]);
-            out.push_str(&ch);
-            copied = semi + 1;
-            pos = copied;
-        } else {
-            pos = amp + 1;
         }
+        out.push_str(&text[copied..at]);
+        out.push(decoded.unwrap_or(char::REPLACEMENT_CHARACTER));
+        copied = end;
+        search = end;
     }
-
     out.push_str(&text[copied..]);
     out
 }
