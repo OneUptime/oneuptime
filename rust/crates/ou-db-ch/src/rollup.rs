@@ -1255,20 +1255,20 @@ impl SpanProjectionRouter {
         };
 
         let plan = MinuteRollupRange::plan(start, end, includes_end);
-        if matches!(plan, RollupWindowPlan::RawOnly) {
+        let Some(window) = MvWindow::of(&plan) else {
             return Ok(SpanQueryPlan {
                 target: SpanProjectionTarget::Raw,
                 compiled: gen.to_count_statement(req)?,
             });
-        }
+        };
 
         let mut non_time_query = req.query.clone();
         non_time_query.remove("startTime");
         let non_time_where = gen.to_where_statement(&non_time_query, None)?;
         let settings = QuerySettings::for_count(false).with_projections(true);
 
-        let (stmt, split_union) = match plan {
-            RollupWindowPlan::Direct { end_op } => {
+        let (stmt, split_union) = match window {
+            MvWindow::Direct { end_op } => {
                 let mut s = Statement::from_sql("SELECT count() AS count FROM ");
                 s.push_identifier(&self.database);
                 s.push_sql(".SpanItemV3 WHERE TRUE");
@@ -1283,7 +1283,7 @@ impl SpanProjectionRouter {
                 s.push_sql(&settings.to_sql_clause());
                 (s, false)
             }
-            RollupWindowPlan::SplitUnion { split, edges } => {
+            MvWindow::SplitUnion { split, edges } => {
                 let mut s =
                     Statement::from_sql("SELECT sum(c) AS count FROM (SELECT count() AS c FROM ");
                 s.push_identifier(&self.database);
@@ -1313,12 +1313,6 @@ impl SpanProjectionRouter {
                 s.push_sql(")");
                 s.push_sql(&settings.to_sql_clause());
                 (s, true)
-            }
-            RollupWindowPlan::RawOnly => {
-                return Ok(SpanQueryPlan {
-                    target: SpanProjectionTarget::Raw,
-                    compiled: gen.to_count_statement(req)?,
-                });
             }
         };
 
@@ -1531,20 +1525,20 @@ impl LogProjectionRouter {
         };
 
         let plan = MinuteRollupRange::plan(start, end, includes_end);
-        if matches!(plan, RollupWindowPlan::RawOnly) {
+        let Some(window) = MvWindow::of(&plan) else {
             return Ok(LogQueryPlan {
                 target: LogProjectionTarget::Raw,
                 compiled: gen.to_count_statement(req)?,
             });
-        }
+        };
 
         let mut non_time_query = req.query.clone();
         non_time_query.remove("time");
         let non_time_where = gen.to_where_statement(&non_time_query, None)?;
         let settings = QuerySettings::for_count(false).with_projections(true);
 
-        let (stmt, split_union) = match plan {
-            RollupWindowPlan::Direct { end_op } => {
+        let (stmt, split_union) = match window {
+            MvWindow::Direct { end_op } => {
                 let mut s = Statement::from_sql("SELECT count() AS count FROM ");
                 s.push_identifier(&self.database);
                 s.push_sql(".LogItemV3 WHERE TRUE");
@@ -1561,7 +1555,7 @@ impl LogProjectionRouter {
                 s.push_sql(&settings.to_sql_clause());
                 (s, false)
             }
-            RollupWindowPlan::SplitUnion { split, edges } => {
+            MvWindow::SplitUnion { split, edges } => {
                 let mut s =
                     Statement::from_sql("SELECT sum(c) AS count FROM (SELECT count() AS c FROM ");
                 s.push_identifier(&self.database);
@@ -1591,12 +1585,6 @@ impl LogProjectionRouter {
                 s.push_sql(")");
                 s.push_sql(&settings.to_sql_clause());
                 (s, true)
-            }
-            RollupWindowPlan::RawOnly => {
-                return Ok(LogQueryPlan {
-                    target: LogProjectionTarget::Raw,
-                    compiled: gen.to_count_statement(req)?,
-                });
             }
         };
 
