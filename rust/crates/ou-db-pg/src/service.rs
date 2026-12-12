@@ -1402,8 +1402,9 @@ impl SqlxPgExecutor {
     }
 }
 
-/// A failure of the database itself (no connection, no transaction): a 500.
-fn database_error(e: sqlx::Error) -> DbError {
+/// A failure of the database itself (no connection, no transaction), or of a step no input
+/// can make fail: a 500.
+fn database_error(e: impl std::fmt::Display) -> DbError {
     DbError::Database(e.to_string())
 }
 
@@ -1447,9 +1448,7 @@ impl PgExecutor for SqlxPgExecutor {
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let val: Value = row
-                .try_get("_row")
-                .map_err(|e| DbError::Database(e.to_string()))?;
+            let val: Value = row.try_get("_row").map_err(database_error)?;
             if let Some(obj) = val.as_object() {
                 out.push(obj.clone());
             }
@@ -1463,9 +1462,7 @@ impl PgExecutor for SqlxPgExecutor {
             .fetch_one(self.pool_for(req.use_read_replica))
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
-        let c: i64 = row
-            .try_get("count")
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        let c: i64 = row.try_get("count").map_err(database_error)?;
         Ok(u64::try_from(c).unwrap_or(0))
     }
 
@@ -1485,11 +1482,13 @@ impl PgExecutor for SqlxPgExecutor {
         let has_more = rows.len() > COUNT_BY_GROUP_MAX_GROUPS;
         let mut groups = Vec::with_capacity(rows.len().min(COUNT_BY_GROUP_MAX_GROUPS));
         for row in rows.into_iter().take(COUNT_BY_GROUP_MAX_GROUPS) {
-            let val: Value = row
-                .try_get("_row")
-                .map_err(|e| DbError::Database(e.to_string()))?;
+            let val: Value = row.try_get("_row").map_err(database_error)?;
             if let Some(mut obj) = val.as_object().cloned() {
-                let count = obj.remove("_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let count = obj
+                    .remove("_count")
+                    .as_ref()
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 let values: BTreeMap<String, Value> = obj.into_iter().collect();
                 groups.push(CountByGroupRow { values, count });
             }
@@ -1498,11 +1497,7 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
-        let mut tx = self
-            .primary
-            .begin()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
         bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
             .execute(&mut *tx)
             .await
@@ -1521,15 +1516,11 @@ impl PgExecutor for SqlxPgExecutor {
                         .bind(dst)
                         .execute(&mut *tx)
                         .await
-                        .map_err(|e| {
-                            PostgresErrorTranslator::translate_sqlx(&e, Some(&m2m.join_table))
-                        })?;
+                        .map_err(join_table_refusal(&m2m.join_table))?;
                 }
             }
         }
-        tx.commit()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        tx.commit().await.map_err(database_error)?;
         Ok(req.row.clone())
     }
 
@@ -1624,11 +1615,7 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
-        let mut tx = self
-            .primary
-            .begin()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        let mut tx = self.primary.begin().await.map_err(database_error)?;
         for stmt in &req.compiled_updates {
             bind_sqlx_params(sqlx::query(&stmt.sql), &stmt.params)
                 .execute(&mut *tx)
@@ -1637,9 +1624,7 @@ impl PgExecutor for SqlxPgExecutor {
                     PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
                 })?;
         }
-        tx.commit()
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        tx.commit().await.map_err(database_error)?;
         Ok(())
     }
 
@@ -1660,12 +1645,8 @@ impl PgExecutor for SqlxPgExecutor {
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let s: Uuid = row
-                .try_get(src_col)
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            let d: Uuid = row
-                .try_get(dst_col)
-                .map_err(|e| DbError::Database(e.to_string()))?;
+            let s: Uuid = row.try_get(src_col).map_err(database_error)?;
+            let d: Uuid = row.try_get(dst_col).map_err(database_error)?;
             out.push((s, d));
         }
         Ok(out)
@@ -1695,7 +1676,7 @@ impl PgExecutor for SqlxPgExecutor {
             .bind(record_ids)
             .fetch_all(&self.primary)
             .await
-            .map_err(|e| DbError::Database(e.to_string()))?
+            .map_err(database_error)?
         {
             if let (Ok(rec), Ok(uid)) = (
                 row.try_get::<Uuid, _>(fk_col),
@@ -1708,7 +1689,7 @@ impl PgExecutor for SqlxPgExecutor {
             .bind(record_ids)
             .fetch_all(&self.primary)
             .await
-            .map_err(|e| DbError::Database(e.to_string()))?
+            .map_err(database_error)?
         {
             if let (Ok(rec), Ok(tid)) = (
                 row.try_get::<Uuid, _>(fk_col),
@@ -1729,10 +1710,8 @@ impl PgExecutor for SqlxPgExecutor {
         )
         .fetch_one(replica)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        let lag: i64 = row
-            .try_get("lag_ms")
-            .map_err(|e| DbError::Database(e.to_string()))?;
+        .map_err(database_error)?;
+        let lag: i64 = row.try_get("lag_ms").map_err(database_error)?;
         Ok(Some(u64::try_from(lag).unwrap_or(u64::MAX)))
     }
 }
@@ -2192,14 +2171,13 @@ fn eval_field_cond(
                                     matched = true;
                                 }
                             }
-                        } else if let Some(fk) = rel.join_column {
-                            if row
-                                .get(fk)
-                                .and_then(|v| extract_uuid(v).ok())
-                                .is_some_and(|u| ids.contains(&u))
-                            {
-                                matched = true;
-                            }
+                        } else if rel
+                            .join_column
+                            .and_then(|fk| row.get(fk))
+                            .and_then(|v| extract_uuid(v).ok())
+                            .is_some_and(|u| ids.contains(&u))
+                        {
+                            matched = true;
                         }
                     }
                 }
@@ -2209,12 +2187,14 @@ fn eval_field_cond(
         }
     }
 
-    if let Some(rel) = find_relation(table, key) {
-        if rel.relation_type == "many-to-many" {
-            let Some(jt) = rel.join_table else {
-                return false;
-            };
-            let Some(rid) = row.get("_id").and_then(|v| extract_uuid(v).ok()) else {
+    // A key naming a relation: a many-to-many one reads its join table, a many-to-one one
+    // its foreign key, and one with neither (none is) reads as the plain key it is.
+    let relation = find_relation(table, key)
+        .map(|rel| (rel.relation_type == "many-to-many", rel.join_column, rel));
+    match relation {
+        Some((true, _, rel)) => {
+            let row_id = row.get("_id").and_then(|v| extract_uuid(v).ok());
+            let (Some(jt), Some(rid)) = (rel.join_table, row_id) else {
                 return false;
             };
             let linked: Vec<Uuid> = state
@@ -2252,7 +2232,8 @@ fn eval_field_cond(
                 return linked.contains(&u);
             }
             return true;
-        } else if let Some(fk) = rel.join_column {
+        }
+        Some((false, Some(fk), rel)) => {
             if cond.is_string()
                 || cond.is_null()
                 || cond.as_object().and_then(|m| m.get("_type")).is_some()
@@ -2278,6 +2259,7 @@ fn eval_field_cond(
                 });
             }
         }
+        _ => {}
     }
 
     eval_scalar_cond(row.get(key), cond)
@@ -2422,11 +2404,12 @@ fn scalar_eq(cell: Option<&Value>, cond: &Value) -> bool {
     let Some(lhs) = cell else {
         return cond.is_null();
     };
-    let rhs = unwrap_typed_wire_scalar(cond).unwrap_or_else(|_| cond.clone());
-    if lhs == &rhs {
+    let unwrapped = unwrap_typed_wire_scalar(cond).ok();
+    let rhs = unwrapped.as_ref().unwrap_or(cond);
+    if lhs == rhs {
         return true;
     }
-    match (lhs, &rhs) {
+    match (lhs, rhs) {
         (Value::String(a), Value::String(b)) => a.eq_ignore_ascii_case(b),
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
         _ => false,
@@ -3136,15 +3119,17 @@ impl PgService {
         }
 
         // Timestamps, version, and UserAttribution stamping
-        let now_str = Utc::now().to_rfc3339();
-        if find_column(table, "createdAt").is_some() && !data.contains_key("createdAt") {
-            data.insert("createdAt".to_string(), Value::String(now_str.clone()));
-        }
-        if find_column(table, "updatedAt").is_some() && !data.contains_key("updatedAt") {
-            data.insert("updatedAt".to_string(), Value::String(now_str));
-        }
-        if find_column(table, "version").is_some() && !data.contains_key("version") {
-            data.insert("version".to_string(), json!(1));
+        let now = Value::String(Utc::now().to_rfc3339());
+        let stamps = [
+            ("createdAt", now.clone()),
+            ("updatedAt", now),
+            ("version", json!(1)),
+        ];
+        let held = stamps
+            .into_iter()
+            .filter(|(column, _)| find_column(table, column).is_some());
+        for (column, value) in held {
+            data.entry(column.to_string()).or_insert(value);
         }
         self.stamp_attribution(table, &mut data, props, true);
 
@@ -3184,7 +3169,7 @@ impl PgService {
         // Emit Audit / Workflow / Realtime
         self.emit_post_write_events(
             table,
-            DatabaseRequestType::Create,
+            (DatabaseRequestType::Create, table.workflow_create),
             &record_id.to_string(),
             &persisted,
             props,
@@ -3669,7 +3654,7 @@ impl PgService {
             }
             self.emit_post_write_events(
                 table,
-                DatabaseRequestType::Update,
+                (DatabaseRequestType::Update, table.workflow_update),
                 &id.to_string(),
                 &patch,
                 props,
@@ -3758,7 +3743,7 @@ impl PgService {
             }
             self.emit_post_write_events(
                 table,
-                DatabaseRequestType::Delete,
+                (DatabaseRequestType::Delete, table.workflow_delete),
                 &id.to_string(),
                 &snapshot,
                 props,
@@ -3814,16 +3799,12 @@ impl PgService {
                 .check_update_permission(table, &Map::new(), &check_patch, props)?;
 
         // Fetch target row to read its scope column values
+        let held = std::iter::once("createdAt")
+            .chain(spec.scope_columns.iter().copied())
+            .filter(|column| find_column(table, column).is_some());
         let mut scope_sel = Map::new();
-        scope_sel.insert("_id".to_string(), Value::Bool(true));
-        scope_sel.insert(spec.column.to_string(), Value::Bool(true));
-        if find_column(table, "createdAt").is_some() {
-            scope_sel.insert("createdAt".to_string(), Value::Bool(true));
-        }
-        for &sc in spec.scope_columns {
-            if find_column(table, sc).is_some() {
-                scope_sel.insert(sc.to_string(), Value::Bool(true));
-            }
+        for column in ["_id", spec.column].into_iter().chain(held) {
+            scope_sel.insert(column.to_string(), Value::Bool(true));
         }
 
         let target_row = self
@@ -3833,14 +3814,17 @@ impl PgService {
 
         // Query all sibling rows in the same list scope
         let mut sibling_query = Map::new();
-        for &sc in spec.scope_columns {
-            if let Some(sv) = target_row.get(sc) {
-                if sv.is_null() {
-                    sibling_query.insert(sc.to_string(), json!({ "_type": "IsNull" }));
-                } else {
-                    sibling_query.insert(sc.to_string(), sv.clone());
-                }
-            }
+        let scope_values = spec
+            .scope_columns
+            .iter()
+            .filter_map(|column| Some((*column, target_row.get(*column)?)));
+        for (column, value) in scope_values {
+            let cond = if value.is_null() {
+                json!({ "_type": "IsNull" })
+            } else {
+                value.clone()
+            };
+            sibling_query.insert(column.to_string(), cond);
         }
 
         let siblings = self
@@ -4004,44 +3988,23 @@ impl PgService {
         is_create: bool,
     ) {
         let (actor_type, actor_id) = props.actor_attribution();
+        let actor_type = Some(actor_type.to_string());
+        let mut stamps = Vec::with_capacity(6);
         if is_create {
-            if find_column(table, "createdByUserId").is_some() {
-                if let Some(uid) = &props.user_id {
-                    data.insert("createdByUserId".to_string(), Value::String(uid.clone()));
-                }
-            }
-            if find_column(table, "createdByActorType").is_some() {
-                data.insert(
-                    "createdByActorType".to_string(),
-                    Value::String(actor_type.to_string()),
-                );
-            }
-            if find_column(table, "createdByActorId").is_some() {
-                if let Some(aid) = &actor_id {
-                    data.insert("createdByActorId".to_string(), Value::String(aid.clone()));
-                }
-            }
+            stamps.extend([
+                ("createdByUserId", props.user_id.clone()),
+                ("createdByActorType", actor_type.clone()),
+                ("createdByActorId", actor_id.clone()),
+            ]);
         }
-        if find_column(table, "lastModifiedByUserId").is_some() {
-            if let Some(uid) = &props.user_id {
-                data.insert(
-                    "lastModifiedByUserId".to_string(),
-                    Value::String(uid.clone()),
-                );
-            }
-        }
-        if find_column(table, "lastModifiedByActorType").is_some() {
-            data.insert(
-                "lastModifiedByActorType".to_string(),
-                Value::String(actor_type.to_string()),
-            );
-        }
-        if find_column(table, "lastModifiedByActorId").is_some() {
-            if let Some(aid) = &actor_id {
-                data.insert(
-                    "lastModifiedByActorId".to_string(),
-                    Value::String(aid.clone()),
-                );
+        stamps.extend([
+            ("lastModifiedByUserId", props.user_id.clone()),
+            ("lastModifiedByActorType", actor_type),
+            ("lastModifiedByActorId", actor_id),
+        ]);
+        for (column, value) in stamps {
+            if let (Some(_), Some(value)) = (find_column(table, column), value) {
+                data.insert(column.to_string(), Value::String(value));
             }
         }
     }
@@ -4075,7 +4038,7 @@ impl PgService {
                         .unwrap_or_else(generate_password_salt);
                     row.insert("passwordSalt".to_string(), Value::String(salt.clone()));
                     hash_password(&raw_str, &salt, &self.config.encryption_secret)
-                        .map_err(|e| DbError::Database(e.to_string()))?
+                        .map_err(database_error)?
                 } else {
                     legacy_hash_bare(&raw_str, &self.config.encryption_secret)
                 };
@@ -4115,26 +4078,27 @@ impl PgService {
         plan: &ColumnWithholdingPlan,
     ) -> Result<(), DbError> {
         let mut labels_by_row: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-        if !plan.columns_kept_to_labels.is_empty() || !plan.columns_blocked_on_labels.is_empty() {
-            if let Some(rel) = table
-                .access_control_column
-                .and_then(|c| find_relation(table, c))
+        let wants_labels =
+            !plan.columns_kept_to_labels.is_empty() || !plan.columns_blocked_on_labels.is_empty();
+        let label_links = table
+            .access_control_column
+            .and_then(|c| find_relation(table, c))
+            .and_then(|rel| Some((rel, rel.join_table?)));
+        if let (true, Some((rel, jt))) = (wants_labels, label_links) {
+            let (src_col, dst_col) = join_table_columns(table, rel);
+            for (src, dst) in self
+                .executor
+                .read_m2m_pairs(jt, &src_col, &dst_col, row_ids)
+                .await?
             {
-                if let Some(jt) = rel.join_table {
-                    let (src_col, dst_col) = join_table_columns(table, rel);
-                    for (src, dst) in self
-                        .executor
-                        .read_m2m_pairs(jt, &src_col, &dst_col, row_ids)
-                        .await?
-                    {
-                        labels_by_row.entry(src).or_default().push(dst);
-                    }
-                }
+                labels_by_row.entry(src).or_default().push(dst);
             }
         }
 
-        let owners_by_row = if !plan.columns_kept_to_owners.is_empty() {
-            if let Some(entry) = OwnerTableRegistry::get(table.table_name) {
+        let owner_tables = OwnerTableRegistry::get(table.table_name)
+            .filter(|_| !plan.columns_kept_to_owners.is_empty());
+        let owners_by_row = match owner_tables {
+            Some(entry) => {
                 self.executor
                     .read_owners(
                         entry.owner_user_table,
@@ -4143,11 +4107,8 @@ impl PgService {
                         row_ids,
                     )
                     .await?
-            } else {
-                HashMap::new()
             }
-        } else {
-            HashMap::new()
+            None => HashMap::new(),
         };
 
         for row in rows {
@@ -4184,7 +4145,7 @@ impl PgService {
     async fn emit_post_write_events(
         &self,
         table: &PgTableDescriptor,
-        op: DatabaseRequestType,
+        (op, starts_workflows): (DatabaseRequestType, bool),
         record_id: &str,
         row: &PgRow,
         props: &InteractionProps,
@@ -4217,13 +4178,7 @@ impl PgService {
             }
         }
 
-        let wf_enabled = match op {
-            DatabaseRequestType::Create => table.workflow_create,
-            DatabaseRequestType::Update => table.workflow_update,
-            DatabaseRequestType::Delete => table.workflow_delete,
-            DatabaseRequestType::Read => false,
-        };
-        if wf_enabled && can_emit_workflow_for_record(table, row) {
+        if starts_workflows && can_emit_workflow_for_record(table, row) {
             if let Some(ref wf) = self.config.workflow_emitter {
                 wf.emit_workflow(WorkflowTriggerEvent {
                     table_name: table.table_name.to_string(),
@@ -4253,8 +4208,12 @@ fn extract_m2m_writes(
     data: &mut PgRow,
 ) -> Result<Vec<M2mWrite>, DbError> {
     let mut writes = Vec::new();
-    let rel_names: Vec<&'static str> = list_relation_columns(table);
-    for rname in rel_names {
+    let lists = table
+        .relations()
+        .iter()
+        .filter(|rel| rel.relation_type == "many-to-many");
+    for rel in lists {
+        let rname = rel.property_name;
         let Some(val) = data.remove(rname) else {
             continue;
         };
@@ -4276,17 +4235,15 @@ fn extract_m2m_writes(
                 target_ids.push(uid);
             }
         }
-        if let Some(rel) = find_relation(table, rname) {
-            if let Some(jt) = rel.join_table {
-                let (src_col, dst_col) = join_table_columns(table, rel);
-                writes.push(M2mWrite {
-                    join_table: jt.to_string(),
-                    src_col,
-                    dst_col,
-                    target_ids,
-                });
+        writes.extend(rel.join_table.map(|jt| {
+            let (src_col, dst_col) = join_table_columns(table, rel);
+            M2mWrite {
+                join_table: jt.to_string(),
+                src_col,
+                dst_col,
+                target_ids,
             }
-        }
+        }));
     }
     Ok(writes)
 }
