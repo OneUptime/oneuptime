@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -107,9 +107,7 @@ pub struct TokioDnsLookup;
 #[async_trait]
 impl DnsLookup for TokioDnsLookup {
     async fn lookup(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, SandboxError> {
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            return Ok(vec![ip]);
-        }
+        // An address in the name is answered without asking DNS.
         let addrs = tokio::net::lookup_host((host, port)).await.map_err(|e| {
             SandboxError::HttpError(format!("DNS resolution failed for {host}: {e}"))
         })?;
@@ -298,6 +296,17 @@ pub fn resolve_effective_request_url(
     positional_url: Option<&str>,
     config: Option<&Map<String, Value>>,
 ) -> Result<String, SandboxError> {
+    resolve_request_target(method, positional_url, config).map(|(url, _)| url)
+}
+
+/// The URL an `axios` call asks for, as given and as parsed: refused, as
+/// `VMHttpBridge` and then `SSRFProtection` refuse it, unless it is an
+/// absolute http or https URL with a host that parses.
+pub(crate) fn resolve_request_target(
+    method: &str,
+    positional_url: Option<&str>,
+    config: Option<&Map<String, Value>>,
+) -> Result<(String, Url), SandboxError> {
     let base_url = config.and_then(|c| c.get("baseURL"));
     let requested_url = if method.eq_ignore_ascii_case("request") {
         config.and_then(|c| c.get("url")).and_then(Value::as_str)
@@ -320,7 +329,9 @@ pub fn resolve_effective_request_url(
             })?;
             match requested_url {
                 Some(rel) if !rel.is_empty() => {
-                    let b = base.trim_end_matches('/');
+                    // `baseUrl.replace(/\/?\/$/, "")`: one or two slashes.
+                    let b = base.strip_suffix('/').unwrap_or(base);
+                    let b = b.strip_suffix('/').unwrap_or(b);
                     let r = rel.trim_start_matches('/');
                     format!("{b}/{r}")
                 }
@@ -340,16 +351,88 @@ pub fn resolve_effective_request_url(
         ));
     }
 
-    // Validate URL syntax cleanly
-    let parsed = Url::parse(&effective).map_err(|_| {
-        SandboxError::HttpError("Request URL must be an absolute http or https URL.".to_string())
-    })?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    // SSRFProtection's checks: an authority OneUptime's URL parser takes, a
+    // host, then a URL that parses.
+    let not_valid = || {
+        SandboxError::HttpError(
+            "Request URL is not a valid URL. Use the full address, such as https://example.com."
+                .to_string(),
+        )
+    };
+    let authority = effective[effective.find("//").map_or(0, |at| at + 2)..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() {
         return Err(SandboxError::HttpError(
-            "Request URL must be an absolute http or https URL.".to_string(),
+            "Request URL must include a host.".to_string(),
         ));
     }
-    Ok(effective)
+    if !authority_is_valid(authority) {
+        return Err(not_valid());
+    }
+    let parsed = Url::parse(&effective).map_err(|_| not_valid())?;
+    Ok((effective, parsed))
+}
+
+/// Whether OneUptime's URL parser (`Hostname.isValid`) takes `authority`, an
+/// optional `userinfo@`, then a host and an optional port: a bracketed or
+/// bare IPv6 address, or names of letters, digits, `_` and inner `-`, each
+/// at most 63 long.
+fn authority_is_valid(authority: &str) -> bool {
+    let authority = authority.trim();
+    if authority.encode_utf16().count() > 512 {
+        return false;
+    }
+    let host_and_port = match authority.rfind('@') {
+        Some(at) => {
+            let user_info = &authority[..at];
+            if user_info
+                .chars()
+                .any(|c| matches!(c, '@' | '/' | '?' | '#' | '[' | ']') || c.is_whitespace())
+            {
+                return false;
+            }
+            &authority[at + 1..]
+        }
+        None => authority,
+    };
+    if let Some(bracketed) = host_and_port.strip_prefix('[') {
+        let Some((address, port)) = bracketed.split_once(']') else {
+            return false;
+        };
+        let port_is_valid = port.is_empty() || port.strip_prefix(':').is_some_and(is_port);
+        return port_is_valid
+            && address
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+            && address.parse::<Ipv6Addr>().is_ok();
+    }
+    if host_and_port.matches(':').count() > 1 {
+        return host_and_port.parse::<Ipv6Addr>().is_ok();
+    }
+    let (host, port) = host_and_port
+        .split_once(':')
+        .map_or((host_and_port, None), |(host, port)| (host, Some(port)));
+    if port.is_some_and(|port| !is_port(port)) {
+        return false;
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            let bytes = label.as_bytes();
+            (1..=63).contains(&bytes.len())
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+}
+
+/// One to five digits, as OneUptime's URL parser takes a port.
+fn is_port(port: &str) -> bool {
+    (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn is_axios_absolute_url(url: &str) -> bool {

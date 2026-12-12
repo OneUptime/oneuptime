@@ -136,3 +136,87 @@ async fn a_run_says_whether_it_returned_a_value() {
         assert_eq!(result.return_value, value, "{code}");
     }
 }
+
+const NOT_VALID: &str =
+    "Request URL is not a valid URL. Use the full address, such as https://example.com.";
+const NO_HOST: &str = "Request URL must include a host.";
+const NOT_ABSOLUTE: &str = "Request URL must be an absolute http or https URL.";
+
+/// What VMRunner says of a URL it cannot read, before it asks DNS: one with
+/// no host, one OneUptime's URL parser refuses (`Hostname.isValid`: names of
+/// letters, digits, `_` and inner `-` up to 63 long, a port of up to five
+/// digits, userinfo without delimiters) or WHATWG's does, and one that is no
+/// absolute http(s) URL. NamedDns would fail any name these reach it with.
+#[tokio::test]
+async fn a_url_vmrunner_cannot_read_is_refused_in_its_words() {
+    let long_label = format!("http://{}.example/", "a".repeat(64));
+    let cases = [
+        ("http://", NO_HOST),
+        ("http:///path", NO_HOST),
+        ("http://exa mple.com/", NOT_VALID),
+        ("http://[::1", NOT_VALID),
+        ("https://user@/x", NOT_VALID),
+        ("http://:80/", NOT_VALID),
+        ("http://a..b/", NOT_VALID),
+        ("http://-a.com/", NOT_VALID),
+        ("http://a-.com/", NOT_VALID),
+        ("http://a.com:/", NOT_VALID),
+        ("http://münchen.example/", NOT_VALID),
+        ("http://a.example../", NOT_VALID),
+        ("http://.a.example/", NOT_VALID),
+        ("http://u ser@example.com/", NOT_VALID),
+        ("http://u[s]er@example.com/", NOT_VALID),
+        (long_label.as_str(), NOT_VALID),
+        ("http://%zz/", NOT_VALID),
+        ("http://exa%20mple.com/", NOT_VALID),
+        ("http://example.com:99999/", NOT_VALID),
+        ("http://example.com:123456/", NOT_VALID),
+        ("http://example.com:abc/", NOT_VALID),
+        ("http://[zz]/", NOT_VALID),
+        ("http://[::1]]/", NOT_VALID),
+        ("http://1::2::3/", NOT_VALID),
+        ("ftp://example.com/", NOT_ABSOLUTE),
+        ("/relative", NOT_ABSOLUTE),
+        ("", NOT_ABSOLUTE),
+    ];
+    let bridge: Arc<dyn HttpBridge> = Arc::new(PinnedHttpBridge::with_dns(
+        SsrfPolicy::default(),
+        Arc::new(NamedDns),
+    ));
+    for (url, message) in cases {
+        let result = SandboxRunner::new()
+            .run_code(
+                &format!(
+                    "try {{ await axios.get({}); return 'sent'; }} catch (e) {{ return e.message; }}",
+                    json!(url)
+                ),
+                SandboxOptions {
+                    http_bridge: Some(Arc::clone(&bridge)),
+                    ..SandboxOptions::default()
+                },
+            )
+            .await;
+        assert_eq!(result.return_value, json!(message), "{url}");
+    }
+
+    // A base URL's one or two trailing slashes give way to the path's:
+    // `http://` and `/x` make `http:/x`.
+    let result = SandboxRunner::new()
+        .run_code(
+            "const out = [];
+             for (const config of [{ baseURL: 5 }, { baseURL: 'http://a..b//' }, { baseURL: 'http://' }]) {
+               try { await axios.get('/x', config); out.push('sent'); } catch (e) { out.push(e.message); }
+             }
+             try { await axios.request({}); } catch (e) { out.push(e.message); }
+             return out;",
+            SandboxOptions {
+                http_bridge: Some(bridge),
+                ..SandboxOptions::default()
+            },
+        )
+        .await;
+    assert_eq!(
+        result.return_value,
+        json!([NOT_ABSOLUTE, NOT_VALID, NOT_ABSOLUTE, NOT_ABSOLUTE])
+    );
+}
