@@ -424,7 +424,8 @@ pub enum JobHeartbeatOutcome {
     Renewed,
     /// Server requested immediate stop (`stop: true`, e.g., kill switch or cancelled execution).
     Stop(String),
-    /// Server returned 404 (lease lost or job reassigned); Runner must abort immediately.
+    /// Server refused the heartbeat (any 4xx but 408/429: lease lapsed, job
+    /// ended or reassigned): the job is no longer this Runner's.
     LeaseLost,
 }
 
@@ -628,14 +629,17 @@ impl RunnerIngestClient {
             .await
             .map_err(|e| RunnerRuntimeError::Ingest(e.to_string()))?;
 
-        if resp.status() == StatusCode::NOT_FOUND {
-            return Ok(JobHeartbeatOutcome::LeaseLost);
-        }
-        if !resp.status().is_success() {
+        // As Node's `AgentClient.jobHeartbeat`: a status worth retrying
+        // (5xx, 408, 429) says nothing about the lease; any other refusal
+        // means the job is no longer this Runner's.
+        if is_retryable_ingest_status(resp.status()) {
             return Err(RunnerRuntimeError::Ingest(format!(
                 "job heartbeat returned HTTP {}",
                 resp.status().as_u16()
             )));
+        }
+        if !resp.status().is_success() {
+            return Ok(JobHeartbeatOutcome::LeaseLost);
         }
         let body: Value = resp
             .json()

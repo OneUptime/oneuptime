@@ -8,7 +8,8 @@ use axum::{
 };
 use ou_config::EnvSource;
 use ou_runbook::{
-    RunbookStepType, RunnerConfig, RunnerIngestClient, RunnerJobOrigin, RunnerJobResult,
+    JobHeartbeatOutcome, RunbookStepType, RunnerConfig, RunnerIngestClient, RunnerJobOrigin,
+    RunnerJobResult,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -165,5 +166,41 @@ fn the_runner_version_is_app_version_as_in_node() -> TestResult {
     assert_eq!(RunnerConfig::from_env(&env)?.runner_version, "1.0.0");
     env.set("APP_VERSION", "18.8.0");
     assert_eq!(RunnerConfig::from_env(&env)?.runner_version, "18.8.0");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_job_heartbeat_the_server_refuses_means_the_job_is_gone() -> TestResult {
+    for (status, lost) in [
+        (StatusCode::BAD_REQUEST, true),
+        (StatusCode::FORBIDDEN, true),
+        (StatusCode::NOT_FOUND, true),
+        (StatusCode::CONFLICT, true),
+        (StatusCode::GONE, true),
+        (StatusCode::REQUEST_TIMEOUT, false),
+        (StatusCode::TOO_MANY_REQUESTS, false),
+        (StatusCode::BAD_GATEWAY, false),
+    ] {
+        let (base, _calls) = serve(Arc::new(move |_: &str, _: &Value| {
+            (status, json!({"message": "no"}))
+        }))
+        .await?;
+        let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+        let outcome = client
+            .heartbeat_job(Uuid::new_v4(), Duration::from_secs(5))
+            .await;
+        if lost {
+            assert_eq!(outcome?, JobHeartbeatOutcome::LeaseLost, "{status}");
+        } else {
+            // Retryable: the lease may still be the Runner's.
+            let err = outcome
+                .err()
+                .ok_or_else(|| format!("{status} was not an error"))?;
+            assert!(
+                err.to_string().contains(&status.as_u16().to_string()),
+                "{err}"
+            );
+        }
+    }
     Ok(())
 }
