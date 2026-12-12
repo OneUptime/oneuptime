@@ -1437,10 +1437,12 @@ impl RbacEngine {
 
         if props.is_root {
             data = raw_data.clone();
-            if let (Some(tc), Some(tid)) = (table.tenant_column, props.normalized_tenant_id()) {
-                if !data.contains_key(tc) {
-                    data.insert(tc.to_string(), Value::String(tid));
-                }
+            // Node's stampTenantOnCreate: a create made in a project lands in that project,
+            // whatever the payload said. A project, whose tenant column is its own id, is a new
+            // tenant: the request's project is not its id.
+            let tenant_column = table.tenant_column.filter(|&tc| tc != "_id");
+            if let (Some(tc), Some(tid)) = (tenant_column, props.normalized_tenant_id()) {
+                data.insert(tc.to_string(), Value::String(tid));
             }
             return Ok(RbacCreateResult {
                 data,

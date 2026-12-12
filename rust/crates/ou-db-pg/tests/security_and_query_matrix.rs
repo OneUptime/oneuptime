@@ -17,6 +17,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const P1: &str = "11111111-1111-4111-8111-111111111111";
+const P2: &str = "22222222-2222-4222-8222-222222222222";
 const U1: &str = "33333333-3333-4333-8333-333333333333";
 const U2: &str = "44444444-4444-4444-8444-444444444444";
 const T1: &str = "55555555-5555-4555-8555-555555555555";
@@ -3616,5 +3617,41 @@ async fn service_realtime_emitter_publishes_to_local_cache_pubsub(
         )
         .await?;
     assert!(created.record.get("_id").is_some());
+    Ok(())
+}
+
+/// DatabaseService.stampTenantOnCreate: a create made in a project lands in that project,
+/// whatever the payload said, for OneUptime itself too; a project, whose tenant column is its
+/// own id, is a new tenant and is not given the id of the request's project.
+#[test]
+fn rbac_root_create_lands_in_the_project_the_request_names(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let incident = find_table("Incident").ok_or("Incident")?;
+    let project = find_table("Project").ok_or("Project")?;
+    let create = |table: &PgTableDescriptor, props: &InteractionProps, data: Value| {
+        let data = data.as_object().cloned().unwrap_or_default();
+        let created = rbac.check_create_permission(table, &data, props, Vec::new())?;
+        Ok::<_, DbError>(Value::Object(created.data))
+    };
+    let mut root = InteractionProps::root();
+    root.tenant_id = Some(P1.to_string());
+    let elsewhere = json!({"title": "t", "projectId": P2});
+    assert_eq!(
+        create(incident, &root, elsewhere.clone())?,
+        json!({"title": "t", "projectId": P1})
+    );
+    assert_eq!(
+        create(incident, &root, json!({"title": "t"}))?,
+        json!({"title": "t", "projectId": P1})
+    );
+    assert_eq!(
+        create(project, &root, json!({"name": "New"}))?,
+        json!({"name": "New"})
+    );
+    assert_eq!(
+        create(incident, &InteractionProps::root(), elsewhere.clone())?,
+        elsewhere
+    );
     Ok(())
 }
