@@ -279,9 +279,47 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
         script: "return args.inputs.host;".to_string(),
         ..bash_job.clone()
     };
+    // The script runs: its logs, then what it returned, as Node reports them.
     let js_res = exec.execute(&js_job).await;
-    assert!(js_res.success);
-    assert!(js_res.output.contains("web-01"));
+    assert_eq!(
+        js_res,
+        RunnerJobResult {
+            success: true,
+            output: "Return: web-01".to_string(),
+            exit_code: None,
+            error_message: None,
+        }
+    );
+    let logged = exec
+        .execute(&ClaimedRunnerJob {
+            script: "console.log('checking', args.trigger); return { up: true };".to_string(),
+            ..js_job.clone()
+        })
+        .await;
+    assert_eq!(
+        logged.output,
+        format!(
+            "checking {}\nReturn: {{\n  \"up\": true\n}}",
+            bash_job
+                .trigger
+                .clone()
+                .unwrap_or_else(|| "null".to_string())
+        )
+    );
+    let thrown = exec
+        .execute(&ClaimedRunnerJob {
+            script: "console.log('before'); throw new Error('no route');".to_string(),
+            ..js_job.clone()
+        })
+        .await;
+    assert_eq!(
+        (
+            thrown.success,
+            thrown.output.as_str(),
+            thrown.error_message.as_deref()
+        ),
+        (false, "before", Some("no route"))
+    );
 
     let mut global_cfg = cfg.clone();
     global_cfg.is_global_runner = true;
@@ -289,11 +327,12 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
     // Global runner refuses Bash steps & metadata fetches in JS with opaque error
     assert!(!global_exec.execute(&bash_job).await.success);
     let ssrf_js = ClaimedRunnerJob {
-        script: "fetch('http://169.254.169.254/latest')".to_string(),
+        script: "await axios.get('http://169.254.169.254/latest'); return 'reached';".to_string(),
         ..js_job.clone()
     };
     let ssrf_js_res = global_exec.execute(&ssrf_js).await;
-    assert!(!ssrf_js_res.success);
+    assert!(!ssrf_js_res.success, "{ssrf_js_res:?}");
+    assert_eq!(ssrf_js_res.output, "");
     assert_eq!(
         ssrf_js_res.error_message.as_deref(),
         Some("Target could not be reached.")
@@ -729,16 +768,20 @@ async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
     assert!(!bash_fail.success);
     assert_eq!(bash_fail.exit_code, Some(3));
 
-    // Empty JS script fails
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::JavaScript,
-                script: "   ".to_string(),
-                ..base_job.clone()
-            })
-            .await
-            .success
+    // A blank JavaScript step runs, as in Node, and has nothing to say.
+    assert_eq!(
+        exec.execute(&ClaimedRunnerJob {
+            step_type: RunbookStepType::JavaScript,
+            script: "   ".to_string(),
+            ..base_job.clone()
+        })
+        .await,
+        RunnerJobResult {
+            success: true,
+            output: String::new(),
+            exit_code: None,
+            error_message: None,
+        }
     );
 
     // Unsupported step type on Runner (Manual)

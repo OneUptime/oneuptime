@@ -18,6 +18,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
+ou-sandbox.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true

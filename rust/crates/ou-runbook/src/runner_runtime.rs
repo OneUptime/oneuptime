@@ -28,6 +28,7 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::ge
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::{parse_retry_after, send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_sandbox::{SandboxOptions, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
 use reqwest::redirect::Policy as RedirectPolicy;
@@ -1046,21 +1047,32 @@ impl RunnerIngestClient {
 // Step Executors (Bash, JavaScript, Kubectl/Kubernetes, SSH, McpProxy)
 // ============================================================================
 
-/// Pluggable JavaScript step evaluator (defaults to safe built-in expression/JSON evaluator;
-/// allows wiring QuickJS/WASM `ou-sandbox` when deployed together).
+/// Pluggable JavaScript step evaluator.
 #[async_trait]
 pub trait JsStepEvaluator: Send + Sync + std::fmt::Debug {
-    /// Evaluates a JavaScript runbook step with `{ inputs, trigger }` args.
+    /// Runs a JavaScript runbook step with `args` (`{ inputs, trigger }`),
+    /// for at most `timeout`, and reports it as Node's Runner reports one.
     async fn evaluate(
         &self,
         script: &str,
         args: &Value,
         is_global_runner: bool,
         timeout: Duration,
-    ) -> Result<String, String>;
+    ) -> RunnerJobResult;
 }
 
-/// Safe default JavaScript evaluator supporting pure scripts and strict Global Runner egress rules.
+/// The JavaScript step as Node's Runner runs one (`runJavaScriptLocally`,
+/// `getJavaScriptStepOutcome`): the script in the `ou-sandbox` interpreter,
+/// which reaches public addresses only (a Global Runner's errors say no more
+/// than that a target could not be reached); its `console.log` lines and
+/// what it returned ("Return: ...", text as it is, anything else as
+/// indented JSON) as the output, cut to `MAX_BASH_OUTPUT_BYTES`; what it
+/// threw as the error, the output kept.
+///
+/// Not as Node: the sandbox does not tell undefined from null, so a script
+/// that returns null has no "Return:" line, as one that returns nothing;
+/// and a refused address is not followed by Node's hint
+/// (`privateNetworkHint`).
 #[derive(Debug, Default)]
 pub struct DefaultJsStepEvaluator;
 
@@ -1071,26 +1083,34 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
         script: &str,
         args: &Value,
         is_global_runner: bool,
-        _timeout: Duration,
-    ) -> Result<String, String> {
-        if script.trim().is_empty() {
-            return Err("JavaScript step script is empty.".to_string());
+        timeout: Duration,
+    ) -> RunnerJobResult {
+        let options = SandboxOptions {
+            args: args.clone(),
+            script_timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            http_policy: SsrfPolicy {
+                opaque_errors: is_global_runner,
+                ..SsrfPolicy::default()
+            },
+            ..SandboxOptions::default()
+        };
+        let result = SandboxRunner::new().run_code(script, options).await;
+        let mut lines = result.log_messages;
+        match &result.return_value {
+            Value::Null => {}
+            Value::String(text) => lines.push(format!("Return: {text}")),
+            other => lines.push(format!(
+                "Return: {}",
+                serde_json::to_string_pretty(other).unwrap_or_default()
+            )),
         }
-        // On Global Runners, reject references to private/metadata hosts in fetch/axios URLs with opaque errors.
-        if is_global_runner
-            && (script.contains("169.254.169.254")
-                || script.contains("127.0.0.1")
-                || script.contains("localhost")
-                || script.contains("metadata.google.internal"))
-        {
-            return Err("Target could not be reached.".to_string());
+        let output = truncate_bytes(&lines.join("\n"), MAX_BASH_OUTPUT_BYTES);
+        RunnerJobResult {
+            success: result.script_error.is_none(),
+            output,
+            exit_code: None,
+            error_message: result.script_error,
         }
-        Ok(json!({
-            "evaluated": true,
-            "isGlobalRunner": is_global_runner,
-            "args": args,
-        })
-        .to_string())
     }
 }
 
@@ -1750,13 +1770,17 @@ impl RunnerStepExecutor {
     }
 
     async fn execute_javascript(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let args = json!({
-            "inputs": job.inputs,
-            "trigger": job.trigger,
-        });
+        // Node's `getRunbookInputArgs`, for a job sent with inputs.
+        let args = if job.inputs.is_null() {
+            json!({})
+        } else {
+            json!({
+                "inputs": if job.inputs.is_object() { job.inputs.clone() } else { json!({}) },
+                "trigger": job.trigger,
+            })
+        };
         let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
-        match self
-            .js_evaluator
+        self.js_evaluator
             .evaluate(
                 &job.script,
                 &args,
@@ -1764,20 +1788,6 @@ impl RunnerStepExecutor {
                 timeout,
             )
             .await
-        {
-            Ok(out) => RunnerJobResult {
-                success: true,
-                output: truncate_bytes(&out, MAX_BASH_OUTPUT_BYTES),
-                exit_code: Some(0),
-                error_message: None,
-            },
-            Err(err) => RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: Some(1),
-                error_message: Some(err),
-            },
-        }
     }
 
     /// Node's kubectl run (`KubectlExecutor.execute` and `spawnKubectl`,
