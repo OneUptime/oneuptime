@@ -1265,44 +1265,99 @@ async fn fire_drill_last(
     Ok(json_no_cache(&json!({ "fireDrill": last })))
 }
 
-async fn test_page_acknowledge_get(
-    State(state): State<Arc<IncidentsDomainState>>,
-    Path(item_id): Path<String>,
-) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid timeline item ID.")?;
-    let item = state
+/// What a message that is not the caller's own of a test page is answered with
+/// (`OnCallTestPageService.ts`, `ON_CALL_TEST_PAGE_MESSAGE_NOT_FOUND_MESSAGE`): somebody
+/// else's message, another project's, a real page's and none at all alike, so nobody learns
+/// of a message that is not theirs.
+const TEST_PAGE_MESSAGE_NOT_FOUND: &str = "This test page was not found. It may have been sent to you in another project, or to somebody else.";
+
+/// The signed-in person's own message of a test page, in the project the request names, and
+/// its run (`OnCallTestPageService.readOwnTestPageMessage`).
+async fn read_own_test_page_message(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    user_id: &str,
+    raw_id: &str,
+) -> Result<(UserOnCallLogTimelineRecord, ExecutionLogRecord), DomainError> {
+    let id = parse_uuid(raw_id, "userOnCallLogTimelineId is required.")?;
+    if let Some(message) = state
         .oncall_store
-        .get_user_on_call_log_timeline(&tid)
+        .get_user_on_call_log_timeline(&id)
         .await?
-        .ok_or_else(|| DomainError::NotFound("Test page item not found.".to_string()))?;
-    Ok(html_response(
-        StatusCode::OK,
-        format!(
-            "<!doctype html><html><body><h1>Acknowledge Test Page</h1><p>Item {}</p><form method=\"POST\"><button type=\"submit\">Acknowledge</button></form></body></html>",
-            item.id
-        ),
+    {
+        if message.project_id.eq_ignore_ascii_case(project_id)
+            && message.user_id.eq_ignore_ascii_case(user_id)
+        {
+            if let Some(run) = state
+                .oncall_store
+                .get_execution_log(&message.execution_log_id)
+                .await?
+            {
+                if run.is_test_page {
+                    return Ok((message, run));
+                }
+            }
+        }
+    }
+    Err(DomainError::BadData(
+        TEST_PAGE_MESSAGE_NOT_FOUND.to_string(),
     ))
 }
 
+/// Whether the person acknowledged the test page already, from this message or another of
+/// theirs (`OnCallTestPageAcknowledge.isAnswered`).
+async fn is_test_page_answered(
+    state: &IncidentsDomainState,
+    message: &UserOnCallLogTimelineRecord,
+) -> Result<bool, DomainError> {
+    Ok(state
+        .oncall_store
+        .list_user_on_call_log_timelines(&message.project_id)
+        .await?
+        .iter()
+        .any(|m| {
+            m.execution_log_id == message.execution_log_id
+                && m.user_id == message.user_id
+                && m.acknowledged_at.is_some()
+        }))
+}
+
+/// `GET /on-call-test-page/acknowledge/:id`: whether the signed-in person acknowledged their
+/// own test page already, as the On-Call app's test page screen asks when it opens.
+async fn test_page_acknowledge_get(
+    State(state): State<Arc<IncidentsDomainState>>,
+    Path(item_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, DomainError> {
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let (message, _run) =
+        read_own_test_page_message(&state, &project_id, &user_id, &item_id).await?;
+    let is_acknowledged = is_test_page_answered(&state, &message).await?;
+    Ok(json_no_cache(&json!({ "isAcknowledged": is_acknowledged })))
+}
+
+/// `POST /on-call-test-page/acknowledge/:id`: acknowledges the signed-in person's own test
+/// page, on a credential that may make changes (`TestSendAccess.getCaller`), and answers
+/// `{ answer }` as `OnCallTestPageAcknowledge` does.
 async fn test_page_acknowledge_post(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let tid = parse_uuid(&item_id, "Invalid timeline item ID.")?;
-    let item = state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Test page item not found.".to_string()))?;
-    let updated = state
+    let props = resolve_auth(&state, &headers).await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    assert_credential_can_write(&props)?;
+    let (message, run) =
+        read_own_test_page_message(&state, &project_id, &user_id, &item_id).await?;
+    if is_test_page_answered(&state, &message).await? {
+        return Ok(json_no_cache(&json!({ "answer": "AlreadyAcknowledged" })));
+    }
+    state
         .escalation_engine
-        .acknowledge_execution(&item.execution_log_id, &item.user_id)
+        .acknowledge_execution(&run.id, &user_id)
         .await?;
-    Ok(json_no_cache(&json!({
-        "acknowledged": true,
-        "executionLogId": updated.id,
-        "acknowledgedAt": updated.acknowledged_at,
-    })))
+    Ok(json_no_cache(&json!({ "answer": "Acknowledged" })))
 }
 
 async fn test_page_result(

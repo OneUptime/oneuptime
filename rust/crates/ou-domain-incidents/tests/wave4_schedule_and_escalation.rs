@@ -1199,7 +1199,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         &app,
         Method::GET,
         &format!("/on-call-test-page/acknowledge/{tp_item_id}"),
-        None,
+        admin,
         None,
     )
     .await?;
@@ -1208,7 +1208,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         &app,
         Method::POST,
         &format!("/on-call-test-page/acknowledge/{tp_item_id}"),
-        None,
+        admin,
         None,
     )
     .await?;
