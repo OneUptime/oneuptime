@@ -7,11 +7,13 @@
 //! - NEVER rescans substituted output (second-order template injection prevention)
 //! - Just-In-Time OAuth 2.0 variable refresh before step execution
 
+use crate::js;
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::time::Duration;
@@ -362,138 +364,201 @@ impl TemplateEngine {
         }
     }
 
-    /// Deep-finds `path` inside `obj` supporting dot paths, `[0]`/`[last]` indexing,
-    /// and dotted-key fallback (e.g. `customFields.Release 1.2`).
+    /// What `path` reads inside `obj` (`VMUtil.deepFind`): dot paths,
+    /// `[0]`/`[last]` indexing and the dotted-key fallback (e.g.
+    /// `customFields.Release 1.2`), each segment read as the value's own key
+    /// as JavaScript reads it. A list's items and `length` and a text's
+    /// characters and `length` are read too, and an item that is empty,
+    /// zero or false is not found, as in Node.
     pub fn deep_find(obj: &Map<String, Value>, path: &str) -> Option<Value> {
-        let segments: Vec<&str> = path.split('.').collect();
-        let mut current = Value::Object(obj.clone());
-        let mut i = 0usize;
-
-        while i < segments.len() {
-            let key = segments[i];
-            if key.is_empty() {
-                return None;
-            }
-
-            if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
-                if close <= open + 1 {
-                    return None;
-                }
-                let array_key = &key[..open];
-                let idx_str = &key[open + 1..close];
-                let list = match &current {
-                    Value::Object(m) if !array_key.is_empty() => m.get(array_key)?,
-                    Value::Array(_) if array_key.is_empty() => &current,
-                    _ => return None,
-                };
-                let Value::Array(arr) = list else {
-                    return None;
-                };
-                let idx = if idx_str == "last" {
-                    arr.len().checked_sub(1)?
-                } else {
-                    idx_str.parse::<usize>().ok()?
-                };
-                current = arr.get(idx)?.clone();
-                i += 1;
-                continue;
-            }
-
-            if let Value::Object(map) = &current {
-                if let Some(val) = map.get(key) {
-                    current = val.clone();
-                    i += 1;
-                    continue;
-                }
-                if let Some((val, last_idx)) = find_dotted_key(map, &segments, i) {
-                    current = val;
-                    i = last_idx + 1;
-                    continue;
-                }
-            }
-            return None;
-        }
-        Some(current)
+        deep_find_in(&Value::Object(obj.clone()), path).map(Cow::into_owned)
     }
 
     /// Returns `true` when `path` ran into a `null` value or an out-of-bounds array index
     /// along its traversal (`VMUtil.runsIntoNothing`).
     pub fn runs_into_nothing(obj: &Map<String, Value>, path: &str) -> bool {
-        let mut current = Value::Object(obj.clone());
-        for key in path.split('.') {
-            if key.is_empty() {
-                return false;
-            }
-            if current.is_null() {
-                return true;
-            }
-            let Value::Object(ref map) = current else {
-                return false;
-            };
-            if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
-                if close <= open + 1 {
-                    return false;
-                }
-                let array_key = &key[..open];
-                let idx_str = &key[open + 1..close];
-                let Some(list) = map.get(array_key) else {
-                    return false;
-                };
-                if list.is_null() {
-                    return true;
-                }
-                let Value::Array(arr) = list else {
-                    return false;
-                };
-                let idx: isize = if idx_str == "last" {
-                    (arr.len() as isize) - 1
-                } else {
-                    let Ok(parsed) = idx_str.parse::<isize>() else {
-                        return false;
-                    };
-                    if parsed < 0 {
-                        return false;
-                    }
-                    parsed
-                };
-                if idx < 0 || (idx as usize) >= arr.len() {
-                    return true;
-                }
-                current = arr[idx as usize].clone();
-            } else {
-                let Some(next) = map.get(key) else {
-                    return false;
-                };
-                current = next.clone();
-            }
-        }
-        current.is_null()
+        runs_into_nothing_in(&Value::Object(obj.clone()), path)
     }
 }
 
-fn find_dotted_key(
-    map: &Map<String, Value>,
+/// `parseInt(text)`: leading whitespace, a sign, `0x` for hexadecimal, then
+/// as many digits as there are; `None` where JavaScript gives `NaN`.
+fn parse_int(text: &str) -> Option<f64> {
+    let text = text.trim_start_matches(js::is_js_whitespace);
+    let (sign, unsigned) = match text.as_bytes().first() {
+        Some(b'-') => (-1.0, &text[1..]),
+        Some(b'+') => (1.0, &text[1..]),
+        _ => (1.0, text),
+    };
+    let (radix, digits) = match unsigned.get(..2) {
+        Some("0x" | "0X") => (16, &unsigned[2..]),
+        _ => (10, unsigned),
+    };
+    let values: Vec<u32> = digits.chars().map_while(|c| c.to_digit(radix)).collect();
+    if values.is_empty() {
+        return None;
+    }
+    let magnitude = values.into_iter().fold(0.0, |total, digit| {
+        total * f64::from(radix) + f64::from(digit)
+    });
+    Some(sign * magnitude)
+}
+
+/// The list item `list[index]` reads for a number from `parseInt`: `-0`
+/// reads the first one, anything else not a whole index of the list none.
+fn list_index(index: f64, len: usize) -> Option<usize> {
+    (index >= 0.0 && index < len as f64).then_some(index as usize)
+}
+
+/// A key that names an item of a list or a character of a text: `0`, or
+/// digits that do not start with `0`.
+fn canonical_index(key: &str) -> Option<usize> {
+    let digits = !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
+    if digits && (key == "0" || !key.starts_with('0')) {
+        key.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// `readOwnValue(record, key)` on a JSON value: an object's own keys, a
+/// list's items and `length`, a text's characters and `length` (counted in
+/// UTF-16 units). Nothing is read from null, a number, true or false, or
+/// empty text. Half of an emoji, which JavaScript reads as a lone surrogate,
+/// reads as U+FFFD: Rust text cannot hold half a character.
+fn read_own_value<'a>(record: &Cow<'a, Value>, key: &str) -> Option<Cow<'a, Value>> {
+    match record {
+        Cow::Borrowed(value) => read_own(value, key),
+        Cow::Owned(value) => read_own(value, key).map(|found| Cow::Owned(found.into_owned())),
+    }
+}
+
+fn read_own<'a>(record: &'a Value, key: &str) -> Option<Cow<'a, Value>> {
+    match record {
+        Value::Object(map) => map.get(key).map(Cow::Borrowed),
+        Value::Array(items) if key == "length" => Some(Cow::Owned(Value::from(items.len()))),
+        Value::Array(items) => items.get(canonical_index(key)?).map(Cow::Borrowed),
+        Value::String(text) if text.is_empty() => None,
+        Value::String(text) if key == "length" => {
+            Some(Cow::Owned(Value::from(js::utf16_len(text))))
+        }
+        Value::String(text) => {
+            let unit = text.encode_utf16().nth(canonical_index(key)?)?;
+            let character = char::decode_utf16([unit])
+                .next()
+                .and_then(Result::ok)
+                .unwrap_or(char::REPLACEMENT_CHARACTER);
+            Some(Cow::Owned(Value::String(character.to_string())))
+        }
+        _ => None,
+    }
+}
+
+/// `deepFind` on any JSON value.
+fn deep_find_in<'a>(root: &'a Value, path: &str) -> Option<Cow<'a, Value>> {
+    let paths: Vec<&str> = path.split('.').collect();
+    let mut current = Cow::Borrowed(root);
+    let mut i = 0;
+    while i < paths.len() {
+        let key = paths[i];
+        if key.is_empty() {
+            return None;
+        }
+        if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
+            let list = read_own_value(&current, &key[..open])?;
+            let Value::Array(items) = list.as_ref() else {
+                return None;
+            };
+            let index_text = key.get(open + 1..close).unwrap_or_default();
+            let index = if index_text == "last" {
+                items.len().checked_sub(1)
+            } else {
+                parse_int(index_text).and_then(|index| list_index(index, items.len()))
+            }?;
+            // `list[index]` must be truthy: an item that is 0, "", false or
+            // null is not found.
+            let item = items.get(index).filter(|item| js::is_truthy(item))?;
+            current = Cow::Owned(item.clone());
+            i += 1;
+        } else if let Some(found) = read_own_value(&current, key) {
+            current = found;
+            i += 1;
+        } else {
+            let (found, last_index) = find_dotted_key(&current, &paths, i)?;
+            current = found;
+            i = last_index + 1;
+        }
+    }
+    Some(current)
+}
+
+/// `findDottedKey`: a key of the object at hand with dots of its own that
+/// the path's segments from `start` spell out; the key taking the fewest
+/// segments wins.
+fn find_dotted_key<'a>(
+    current: &Cow<'a, Value>,
     segments: &[&str],
     start: usize,
-) -> Option<(Value, usize)> {
-    let mut best: Option<(Value, usize)> = None;
-    for (key, value) in map {
-        if !key.contains('.') {
-            continue;
-        }
+) -> Option<(Cow<'a, Value>, usize)> {
+    let map = current.as_object()?;
+    let mut best: Option<(&str, usize)> = None;
+    for key in map.keys() {
         let key_parts: Vec<&str> = key.split('.').collect();
         let last_idx = start + key_parts.len() - 1;
-        if last_idx < segments.len()
-            && best.as_ref().is_none_or(|(_, b)| last_idx < *b)
+        if key_parts.len() > 1
+            && last_idx < segments.len()
+            && best.is_none_or(|(_, b)| last_idx < b)
             && key_parts
                 .iter()
                 .enumerate()
                 .all(|(off, seg)| segments[start + off] == *seg)
         {
-            best = Some((value.clone(), last_idx));
+            best = Some((key, last_idx));
         }
     }
-    best
+    let (key, last_idx) = best?;
+    Some((read_own_value(current, key)?, last_idx))
+}
+
+/// `runsIntoNothing` on any JSON value: whether the path reached a null, or
+/// asked a list for an item it is too short to hold, before it found nothing.
+fn runs_into_nothing_in(root: &Value, path: &str) -> bool {
+    let mut current = Some(Cow::Borrowed(root));
+    for key in path.split('.') {
+        if key.is_empty() {
+            return false;
+        }
+        let record = match current {
+            Some(record) if record.is_null() => return true,
+            Some(record) if record.is_object() || record.is_array() => record,
+            // Nothing, text, a number, true or false: not a value with keys.
+            _ => return false,
+        };
+        let (Some(open), Some(close)) = (key.find('['), key.find(']')) else {
+            current = read_own_value(&record, key);
+            continue;
+        };
+        let list = read_own_value(&record, &key[..open]);
+        let items = match list.as_deref() {
+            Some(Value::Null) => return true,
+            Some(Value::Array(items)) => items,
+            _ => return false,
+        };
+        let index_text = key.get(open + 1..close).unwrap_or_default();
+        let index = if index_text == "last" {
+            Some(items.len() as f64 - 1.0)
+        } else {
+            parse_int(index_text).filter(|index| *index >= 0.0)
+        };
+        let Some(index) = index else {
+            return false;
+        };
+        let Some(position) = list_index(index, items.len()) else {
+            return true;
+        };
+        current = Some(Cow::Owned(items[position].clone()));
+    }
+    current.is_some_and(|value| value.is_null())
 }
 
 #[derive(Debug, Clone)]
@@ -942,4 +1007,137 @@ pub async fn refresh_referenced_oauth_variables(
     }
 
     Ok(new_secrets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Data the path tests read.
+    fn data() -> Map<String, Value> {
+        let data = json!({
+            "a": {
+                "b": 5, "c": null, "z": 0, "f": false, "empty": "", "s": "hé😀x",
+                "d": [0, 1, "", false, null, { "e": "x" }, [7, 8], "t"],
+            },
+            "k": { "with": 2 },
+            "k.with.dots": { "inner": 1 },
+            "Release 1.2": "v",
+            "nested": { "x": { "y": { "w": 4 } }, "x.y": { "z": 3 } },
+            "list": [{ "name": "n0", "tags": ["p1", "web"] }, { "name": "n1", "tags": [] }, { "name": null }],
+            "items": [{ "Release 1.2": "w" }],
+            "": [10, 20],
+            "prims": ["p", 2, null, true, ""],
+        });
+        data.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn paths_read_values_as_nodes_deep_find_does() {
+        let data = data();
+        let cases: &[(&str, Option<Value>)] = &[
+            ("a.b", Some(json!(5))),
+            ("a.c", Some(Value::Null)),
+            ("a.c.x", None),
+            // An item that is 0, "", false or null is not found by index.
+            ("a.d[0]", None),
+            ("a.d[1]", Some(json!(1))),
+            ("a.d[2]", None),
+            ("a.d[3]", None),
+            ("a.d[4]", None),
+            ("a.d[5].e", Some(json!("x"))),
+            ("a.d[6][0]", Some(json!([7, 8]))),
+            ("a.d[last]", Some(json!("t"))),
+            ("list[1].tags[last]", None),
+            // Indexes are read with parseInt.
+            ("a.d[ 1]", Some(json!(1))),
+            ("a.d[1x]", Some(json!(1))),
+            ("a.d[+1]", Some(json!(1))),
+            ("a.d[01]", Some(json!(1))),
+            ("a.d[0x1]", Some(json!(1))),
+            ("a.d[-0]", None),
+            ("a.d[-1]", None),
+            // The dot splits the path: "d[1" and "5]" are keys.
+            ("a.d[1.5]", None),
+            ("a.d[9]", None),
+            ("a.d[]", None),
+            ("a.d][", None),
+            ("a.d[x]", None),
+            ("nope[0]", None),
+            ("a.s[0]", None),
+            // Own keys: a list's items and length, a text's characters and length.
+            ("a.d.1", Some(json!(1))),
+            ("a.d.0", Some(json!(0))),
+            ("a.d.01", None),
+            ("a.d.length", Some(json!(8))),
+            ("a.d[6].1", Some(json!(8))),
+            ("list.0.name", Some(json!("n0"))),
+            ("a.s.length", Some(json!(5))),
+            ("a.s.1", Some(json!("é"))),
+            ("a.s.0.length", Some(json!(1))),
+            ("a.s.5", None),
+            ("a.empty.length", None),
+            ("a.b.toFixed", None),
+            ("constructor", None),
+            ("[0]", Some(json!(10))),
+            ("[last]", Some(json!(20))),
+            // Keys with dots of their own, the fewest segments first.
+            ("Release 1.2", Some(json!("v"))),
+            ("items[0].Release 1.2", Some(json!("w"))),
+            ("nested.x.y.w", Some(json!(4))),
+            ("nested.x.y.z", None),
+            ("k.with", Some(json!(2))),
+            ("k.with.dots.inner", None),
+            ("list[0]x.name", Some(json!("n0"))),
+            ("", None),
+            ("a..b", None),
+            ("a.", None),
+        ];
+        let found: Vec<(&str, Option<Value>)> = cases
+            .iter()
+            .map(|(path, _)| (*path, TemplateEngine::deep_find(&data, path)))
+            .collect();
+        assert_eq!(found, cases);
+
+        // JavaScript reads half of the emoji; Rust text cannot hold it.
+        let half = TemplateEngine::deep_find(&data, "a.s.2");
+        assert_eq!(half, Some(json!("\u{FFFD}")));
+    }
+
+    #[test]
+    fn paths_run_into_nothing_as_node_reads_them() {
+        let data = data();
+        let cases: &[(&str, bool)] = &[
+            ("a.c", true),
+            ("a.c.x", true),
+            ("a.b", false),
+            ("a.d[4]", true),
+            ("a.d[9]", true),
+            ("a.d[9].x", true),
+            ("list[1].tags[last]", true),
+            ("list[1].tags[0].x", true),
+            ("list[2].name", true),
+            ("prims.2.x", true),
+            ("prims[2].x", true),
+            ("a.d[-0]", false),
+            ("a.d[-1]", false),
+            ("a.d[x]", false),
+            ("a.d[1]", false),
+            ("a.d.length", false),
+            ("a.d.length.x", false),
+            ("a.s.length", false),
+            ("a.b[0]", false),
+            ("nope", false),
+            ("nope.x", false),
+            ("nope[0]", false),
+            ("", false),
+            ("a..c", false),
+        ];
+        let ran: Vec<(&str, bool)> = cases
+            .iter()
+            .map(|(path, _)| (*path, TemplateEngine::runs_into_nothing(&data, path)))
+            .collect();
+        assert_eq!(ran, cases);
+    }
 }
