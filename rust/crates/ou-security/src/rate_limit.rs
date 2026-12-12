@@ -1029,9 +1029,11 @@ impl IdentityRateLimitBucket {
                 "Too many sign-up attempts. Please try again later.",
                 "Unable to sign you up right now. Please try again shortly.",
             ),
+            // `REAUTHENTICATION_MESSAGES` (`Types/Accounts/Reauthentication.ts`), whose
+            // text is also the key the UI translates by.
             Self::Reauthentication => (
-                "Too many confirmation attempts. Please try again later.",
-                "Unable to confirm your identity right now. Please try again shortly.",
+                "Too many attempts to confirm it's you. Try again in a few minutes.",
+                "We could not confirm it's you right now. Try again in a minute.",
             ),
             Self::RefreshToken => (
                 "Too many session refresh requests. Please try again later.",

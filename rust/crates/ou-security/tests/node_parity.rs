@@ -684,3 +684,16 @@ fn trusted_proxy_hops_are_read_as_node_reads_them() {
         DEFAULT_TRUSTED_PROXY_HOPS
     );
 }
+
+/// `getRefusalMessages` answers a re-authentication refusal with
+/// `REAUTHENTICATION_MESSAGES`, whose text is also the key the UI translates by.
+#[test]
+fn a_reauthentication_refusal_says_what_node_says() {
+    assert_eq!(
+        IdentityRateLimitBucket::Reauthentication.refusal_messages(),
+        (
+            "Too many attempts to confirm it's you. Try again in a few minutes.",
+            "We could not confirm it's you right now. Try again in a minute.",
+        )
+    );
+}
