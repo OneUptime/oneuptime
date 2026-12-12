@@ -291,7 +291,7 @@ pub async fn issue_channel_verification_code(
     );
     if remaining_secs > 0 {
         return Err(DomainError::TooManyRequests(format!(
-            "Please wait {remaining_secs} seconds before requesting a new verification code."
+            "Please wait {remaining_secs} seconds before requesting another verification code."
         )));
     }
 

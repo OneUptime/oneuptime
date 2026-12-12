@@ -508,3 +508,26 @@ async fn a_send_time_in_the_future_is_a_whole_cooldown() -> TestResult {
     assert_eq!(row(&fx, kind, ROW).await?.verification_code_digest, None);
     Ok(())
 }
+
+/// Node's words for a resend inside the cooldown, rounded up to a whole
+/// second and never "0 seconds" while the cooldown still runs.
+#[tokio::test]
+async fn a_resend_inside_the_cooldown_says_how_long_to_wait() -> TestResult {
+    let fx = Fixture::new()?;
+    let kind = VerificationChannelKind::Email;
+    fx.store
+        .insert_notification_channel(channel(kind, ROW, OWNER));
+    resend(&fx, kind, ROW).await?.assert_ok();
+
+    fx.advance_ms(29_500);
+    resend(&fx, kind, ROW).await?.assert_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Please wait 31 seconds before requesting another verification code.",
+    );
+    fx.advance_ms(30_000);
+    resend(&fx, kind, ROW).await?.assert_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Please wait 1 seconds before requesting another verification code.",
+    );
+    Ok(())
+}
