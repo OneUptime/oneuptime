@@ -2089,3 +2089,82 @@ async fn a_missing_dashboard_is_not_found_in_nodes_words() -> TestResult {
     }
     Ok(())
 }
+
+/// A public dashboard's llms.txt leaves out a blank description, and a
+/// host that is neither a status page nor a dashboard gets the 404 that
+/// tells crawlers not to index it.
+#[tokio::test]
+async fn llms_txt_for_a_bare_dashboard_and_an_unknown_host() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let bare = dashboard(&project_id, "   ");
+    let bare_id = bare.id.clone();
+    state.store.upsert_dashboard(bare).await;
+    let router = build_router(Arc::clone(&state));
+
+    let llms = send(
+        &router,
+        Method::GET,
+        &format!("/public-dashboard/{bare_id}/llms.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(llms.status, StatusCode::OK);
+    assert_eq!(
+        llms.text()?,
+        format!("# Ops Board\n\nDashboard ID: {bare_id}\nStored PromQL Widgets: 0\n")
+    );
+
+    let unknown = send(
+        &router,
+        Method::GET,
+        "/llms.txt",
+        &[("host", "nowhere.example:8443")],
+        None,
+    )
+    .await?;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.header("x-robots-tag"), Some("noindex"));
+    assert_eq!(unknown.text()?, "Not found.");
+    Ok(())
+}
+
+/// Mattermost's authed routes and the topology routes are stubs that echo
+/// what they were sent (follow-ups: MattermostAPI, TopologyAPI).
+#[tokio::test]
+async fn the_mattermost_and_topology_stubs_echo_their_request() -> TestResult {
+    let state = Arc::new(PlatformDomainState::in_memory());
+    let project_id = Uuid::new_v4().to_string();
+    let router = build_router(state);
+    let headers = api_key_headers(&project_id);
+
+    let connect = send_json(
+        &router,
+        Method::POST,
+        "/api/mattermost/connect",
+        &headers,
+        &json!({ "teamId": "team-1" }),
+    )
+    .await?;
+    assert_eq!(connect.status, StatusCode::OK);
+    assert_eq!(
+        connect.json()?,
+        json!({ "ok": true, "projectId": project_id, "payload": { "teamId": "team-1" } })
+    );
+
+    let map = send_json(
+        &router,
+        Method::POST,
+        "/api/telemetry/topology/service-map",
+        &headers,
+        &json!({ "window": "1h" }),
+    )
+    .await?;
+    assert_eq!(map.status, StatusCode::OK);
+    assert_eq!(
+        map.json()?,
+        json!({ "projectId": project_id, "nodes": [], "edges": [], "request": { "window": "1h" } })
+    );
+    Ok(())
+}
