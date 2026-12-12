@@ -9,8 +9,11 @@ use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::future::Future;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,6 +58,10 @@ pub const DEFAULT_KATA_RUNTIME: &str = "kata-runtime";
 /// Refusal message when `host` mode is attempted on a Global Runner.
 pub const UNSANDBOXED_GLOBAL_RUNNER_REFUSAL: &str =
     "Refused: un-sandboxed host command execution is not permitted on a Global Runner. Configure a container or microVM sandbox driver (docker, podman, gvisor, or kata).";
+
+/// A future made and boxed in this crate. A public `async fn` awaited from several crates
+/// is compiled into each of them; one returning this is compiled here, once.
+pub type BoxedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Loop detector threshold for identical failing tool calls.
 pub const REPEATED_FAILURE_LIMIT: usize = 3;
@@ -1059,7 +1066,12 @@ pub struct CodeAgentWorkspaceGuard {
 impl CodeAgentWorkspaceGuard {
     /// Creates a guard anchored to `workspace_root` (canonicalized immediately).
     pub fn new(workspace_root: impl AsRef<Path>) -> Result<Self, CodeAgentError> {
-        let canonical = fs::canonicalize(workspace_root.as_ref()).map_err(|e| {
+        Self::at(workspace_root.as_ref())
+    }
+
+    // One function whatever type `new` is called with.
+    fn at(workspace_root: &Path) -> Result<Self, CodeAgentError> {
+        let canonical = fs::canonicalize(workspace_root).map_err(|e| {
             CodeAgentError::WorkspaceRefused(format!("invalid workspace root: {e}"))
         })?;
         Ok(Self { root: canonical })
@@ -1130,38 +1142,28 @@ impl CodeAgentWorkspaceGuard {
     /// Resolves a directory entry for `delete_file` / `move_file`: resolves symlinks in parent
     /// directories, does NOT follow a final symlink component, refuses root and `.git`.
     pub fn resolve_entry(&self, requested_path: &str) -> Result<WorkspaceTarget, CodeAgentError> {
-        let lexical = self.resolve_lexical(requested_path)?;
-        if lexical == self.root {
+        let mut parts = self.parts_below_root(requested_path)?;
+        let Some(file_name) = parts.pop() else {
             return Err(CodeAgentError::WorkspaceRefused(format!(
                 "Cannot delete or move the workspace root itself: {requested_path}"
             )));
-        }
-        let parent = lexical.parent().ok_or_else(|| {
-            CodeAgentError::WorkspaceRefused(format!("Invalid entry path: {requested_path}"))
-        })?;
-        let file_name = lexical.file_name().ok_or_else(|| {
-            CodeAgentError::WorkspaceRefused(format!("Missing file name: {requested_path}"))
-        })?;
-
-        let parent_rel = parent
-            .strip_prefix(&self.root)
-            .map_err(|_| CodeAgentError::WorkspaceRefused("Path outside root".to_string()))?;
-        let parent_str = if parent_rel.as_os_str().is_empty() {
+        };
+        let parent_str = if parts.is_empty() {
             ".".to_string()
         } else {
-            parent_rel.to_string_lossy().into_owned()
+            parts
+                .iter()
+                .collect::<PathBuf>()
+                .to_string_lossy()
+                .into_owned()
         };
+        // The parent, resolved, is inside the workspace, and so is a name in it.
         let parent_target = self.resolve_real_target(&parent_str)?;
         let abs = parent_target.absolute_path.join(file_name);
-        if !is_within(&self.root, &abs) {
-            return Err(CodeAgentError::WorkspaceRefused(format!(
-                "Refused: {requested_path} leads outside the workspace"
-            )));
-        }
         let rel = abs
             .strip_prefix(&self.root)
             .map(Path::to_path_buf)
-            .map_err(|_| CodeAgentError::WorkspaceRefused("Path outside root".to_string()))?;
+            .unwrap_or_default();
         if is_in_git_metadata(&rel) {
             return Err(CodeAgentError::WorkspaceRefused(format!(
                 "Refused: {requested_path} is inside repository git metadata (.git)"
@@ -1171,6 +1173,17 @@ impl CodeAgentWorkspaceGuard {
             absolute_path: abs,
             relative_path: rel,
         })
+    }
+
+    /// The names a path inside the workspace goes through below its root (none for the
+    /// root itself), refusing one outside it. `resolve_lexical` keeps a path inside the
+    /// root and leaves no `.` or `..` in it.
+    fn parts_below_root(&self, requested_path: &str) -> Result<Vec<OsString>, CodeAgentError> {
+        let lexical = self.resolve_lexical(requested_path)?;
+        Ok(lexical
+            .strip_prefix(&self.root)
+            .map(|rel| rel.iter().map(OsStr::to_os_string).collect())
+            .unwrap_or_default())
     }
 
     /// Checks a shell command before `run_command` to block mutating `git` subcommands.
@@ -1207,56 +1220,35 @@ impl CodeAgentWorkspaceGuard {
     }
 
     fn resolve_real_target(&self, requested_path: &str) -> Result<WorkspaceTarget, CodeAgentError> {
-        let lexical = self.resolve_lexical(requested_path)?;
-        let rel = lexical
-            .strip_prefix(&self.root)
-            .map_err(|_| CodeAgentError::WorkspaceRefused("Path outside root".to_string()))?;
-
+        let parts = self.parts_below_root(requested_path)?;
+        // Each step stays inside the workspace: a name joined to a directory in it, or
+        // a symlink resolved and checked to be in it.
         let mut current = self.root.clone();
-        let parts: Vec<_> = rel.components().collect();
-        for (idx, comp) in parts.iter().enumerate() {
-            let Component::Normal(seg) = comp else {
-                continue;
-            };
+        for (idx, seg) in parts.iter().enumerate() {
             let next = current.join(seg);
             match fs::symlink_metadata(&next) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        let resolved = fs::canonicalize(&next).map_err(|_| {
-                            CodeAgentError::WorkspaceRefused(format!(
-                                "Refused: {requested_path} follows a broken or escaping symlink"
-                            ))
-                        })?;
-                        if !is_within(&self.root, &resolved) {
-                            return Err(CodeAgentError::WorkspaceRefused(format!(
-                                "Refused: {requested_path} leads outside the workspace (through a symlink)"
-                            )));
-                        }
-                        current = resolved;
-                    } else {
-                        current = next;
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let resolved = fs::canonicalize(&next).map_err(|_| {
+                        CodeAgentError::WorkspaceRefused(format!(
+                            "Refused: {requested_path} follows a broken or escaping symlink"
+                        ))
+                    })?;
+                    if !is_within(&self.root, &resolved) {
+                        return Err(CodeAgentError::WorkspaceRefused(format!(
+                            "Refused: {requested_path} leads outside the workspace (through a symlink)"
+                        )));
                     }
+                    current = resolved;
                 }
+                Ok(_) => current = next,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // Component does not exist yet (e.g., new file to write): append remaining text.
+                    // Not there yet (a new file to write): the rest of the path as given.
                     current = next;
-                    for rem in &parts[idx + 1..] {
-                        if let Component::Normal(rseg) = rem {
-                            current.push(rseg);
-                        }
-                    }
+                    current.extend(&parts[idx + 1..]);
                     break;
                 }
-                Err(e) => {
-                    return Err(CodeAgentError::Io(e.to_string()));
-                }
+                Err(e) => return Err(io_error(e)),
             }
-        }
-
-        if !is_within(&self.root, &current) {
-            return Err(CodeAgentError::WorkspaceRefused(format!(
-                "Refused: {requested_path} leads outside the workspace"
-            )));
         }
 
         let relative_path = match current.strip_prefix(&self.root) {
@@ -1271,17 +1263,14 @@ impl CodeAgentWorkspaceGuard {
     }
 }
 
+/// `path` (always absolute here) with each `..` taking off the name before it.
 fn normalize_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(seg) => out.push(seg),
+        if comp == Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(comp);
         }
     }
     out
@@ -1292,10 +1281,8 @@ fn is_within(root: &Path, candidate: &Path) -> bool {
 }
 
 fn is_in_git_metadata(rel: &Path) -> bool {
-    rel.components().any(|c| match c {
-        Component::Normal(s) => s.to_string_lossy().eq_ignore_ascii_case(".git"),
-        _ => false,
-    })
+    rel.iter()
+        .any(|part| part.to_string_lossy().eq_ignore_ascii_case(".git"))
 }
 
 fn split_shell_segments(command: &str) -> Vec<&str> {
@@ -1690,28 +1677,15 @@ impl RunnerSandboxDriver {
         caller_env: &BTreeMap<String, String>,
         container_name: &str,
     ) -> Result<(String, Vec<String>), CodeAgentError> {
-        if self.config.mode == SandboxRuntimeMode::Host {
+        // Host mode runs no engine, and no container.
+        let Some(engine) = self.engine() else {
             return Err(CodeAgentError::SandboxRefused(
                 UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
             ));
-        }
+        };
 
         let host_ws = Self::validate_workspace_mount(workspace_dir)?;
         Self::validate_non_root_user(&self.config.user)?;
-
-        let engine = self
-            .config
-            .engine_binary
-            .clone()
-            .or_else(|| {
-                self.config
-                    .mode
-                    .default_engine_binary()
-                    .map(ToOwned::to_owned)
-            })
-            .ok_or_else(|| {
-                CodeAgentError::SandboxRefused("no container engine configured".to_string())
-            })?;
 
         let mut args = vec![
             "run".to_string(),
@@ -1792,30 +1766,22 @@ impl RunnerSandboxDriver {
     }
 
     /// Verifies sandbox posture & runtime availability at Runner startup (fail-closed).
-    pub async fn verify(&self) -> Result<String, CodeAgentError> {
-        if self.config.mode == SandboxRuntimeMode::Host {
+    pub fn verify(&self) -> BoxedFuture<'_, Result<String, CodeAgentError>> {
+        Box::pin(self.verify_posture())
+    }
+
+    async fn verify_posture(&self) -> Result<String, CodeAgentError> {
+        // Host mode runs no engine.
+        let Some(engine) = self.engine() else {
             if self.config.require_isolated_sandbox {
                 return Err(CodeAgentError::SandboxRefused(
                     UNSANDBOXED_GLOBAL_RUNNER_REFUSAL.to_string(),
                 ));
             }
             return Ok("host (self-hosted project runner)".to_string());
-        }
+        };
 
         Self::validate_non_root_user(&self.config.user)?;
-        let engine = self
-            .config
-            .engine_binary
-            .clone()
-            .or_else(|| {
-                self.config
-                    .mode
-                    .default_engine_binary()
-                    .map(ToOwned::to_owned)
-            })
-            .ok_or_else(|| {
-                CodeAgentError::SandboxRefused("no container engine binary".to_string())
-            })?;
 
         let out = engine_command(&engine)
             .arg("--version")
@@ -1839,9 +1805,31 @@ impl RunnerSandboxDriver {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// The container engine to run: the one configured, or the mode's own; none in host
+    /// mode, which runs no engine.
+    fn engine(&self) -> Option<String> {
+        self.config.mode.default_engine_binary().map(|default| {
+            self.config
+                .engine_binary
+                .clone()
+                .unwrap_or_else(|| default.to_string())
+        })
+    }
+
     /// Executes a shell command in the configured sandbox (host for self-hosted project runners,
     /// container for isolated modes) with timeout kill and secret redaction.
-    pub async fn execute(
+    pub fn execute<'a>(
+        &'a self,
+        workspace_dir: &'a Path,
+        command: &'a str,
+        caller_env: &'a BTreeMap<String, String>,
+        timeout: Duration,
+        redactor: &'a SecretRedactor,
+    ) -> BoxedFuture<'a, Result<SandboxExecutionResult, CodeAgentError>> {
+        Box::pin(self.execute_command(workspace_dir, command, caller_env, timeout, redactor))
+    }
+
+    async fn execute_command(
         &self,
         workspace_dir: &Path,
         command: &str,
@@ -1974,11 +1962,10 @@ async fn forward_output(
     pipe: Option<impl tokio::io::AsyncRead + Unpin>,
     sender: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
 ) {
-    if let Some(mut pipe) = pipe {
-        let mut chunk = vec![0u8; 8192];
-        while let Ok(read @ 1..) = tokio::io::AsyncReadExt::read(&mut pipe, &mut chunk).await {
-            let _ = sender.send(chunk[..read].to_vec());
-        }
+    let Some(mut pipe) = pipe else { return };
+    let mut chunk = vec![0u8; 8192];
+    while let Ok(read @ 1..) = tokio::io::AsyncReadExt::read(&mut pipe, &mut chunk).await {
+        let _ = sender.send(chunk[..read].to_vec());
     }
 }
 
@@ -1986,15 +1973,15 @@ async fn forward_output(
 /// group, whose id is the command's own. With no way to signal a group without
 /// `unsafe`, the `kill` program sends the signal.
 async fn kill_process_group(child: &mut tokio::process::Child) {
-    if let Some(pid) = child.id() {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-    }
+    // A command not yet reaped has an id; were it gone, `kill` would find no group.
+    let group = child.id().map(|pid| format!("-{pid}")).unwrap_or_default();
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
     // The command itself, whatever became of its group, and reaped.
     let _ = child.kill().await;
 }
@@ -2457,21 +2444,38 @@ pub struct BuildVerificationReport {
 
 /// Runs repository setup, build, and test verification commands through `RunnerSandboxDriver`.
 #[allow(clippy::too_many_arguments)]
-pub async fn run_build_verification(
+pub fn run_build_verification<'a>(
+    driver: &'a RunnerSandboxDriver,
+    workspace_dir: &'a Path,
+    setup_cmd: Option<&'a str>,
+    build_cmd: Option<&'a str>,
+    test_cmd: Option<&'a str>,
+    caller_env: &'a BTreeMap<String, String>,
+    timeout: Duration,
+    redactor: &'a SecretRedactor,
+) -> BoxedFuture<'a, Result<BuildVerificationReport, CodeAgentError>> {
+    Box::pin(verify_build(
+        driver,
+        workspace_dir,
+        [
+            ("setup", setup_cmd),
+            ("build", build_cmd),
+            ("test", test_cmd),
+        ],
+        caller_env,
+        timeout,
+        redactor,
+    ))
+}
+
+async fn verify_build(
     driver: &RunnerSandboxDriver,
     workspace_dir: &Path,
-    setup_cmd: Option<&str>,
-    build_cmd: Option<&str>,
-    test_cmd: Option<&str>,
+    stages: [(&str, Option<&str>); 3],
     caller_env: &BTreeMap<String, String>,
     timeout: Duration,
     redactor: &SecretRedactor,
 ) -> Result<BuildVerificationReport, CodeAgentError> {
-    let stages = [
-        ("setup", setup_cmd),
-        ("build", build_cmd),
-        ("test", test_cmd),
-    ];
     let mut combined = String::new();
     for (stage, cmd_opt) in stages {
         let Some(cmd) = cmd_opt.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -2688,7 +2692,17 @@ impl WorkspaceToolRuntime {
     }
 
     /// Executes one workspace tool call and returns `(output, is_error, is_command_exit_code)`.
-    pub async fn execute_tool(
+    pub fn execute_tool<'a>(
+        &'a mut self,
+        name: &'a str,
+        args: &'a Value,
+        allows_ask_question: bool,
+        repro: &'a mut ReproductionStateMachine,
+    ) -> BoxedFuture<'a, (String, bool)> {
+        Box::pin(self.run_tool(name, args, allows_ask_question, repro))
+    }
+
+    async fn run_tool(
         &mut self,
         name: &str,
         args: &Value,
@@ -2746,7 +2760,7 @@ impl WorkspaceToolRuntime {
     fn tool_read_file(&self, args: &Value) -> Result<String, CodeAgentError> {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_for_read(path)?;
-        fs::read_to_string(&target.absolute_path).map_err(|e| CodeAgentError::Io(e.to_string()))
+        fs::read_to_string(&target.absolute_path).map_err(io_error)
     }
 
     fn tool_write_file(
@@ -2762,10 +2776,10 @@ impl WorkspaceToolRuntime {
             )));
         }
         let target = self.guard.resolve_for_write(path)?;
-        if let Some(parent) = target.absolute_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| CodeAgentError::Io(e.to_string()))?;
-        }
-        fs::write(&target.absolute_path, content).map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        // A file written is never the root, so it has a parent.
+        fs::create_dir_all(target.absolute_path.parent().unwrap_or(self.guard.root()))
+            .map_err(io_error)?;
+        fs::write(&target.absolute_path, content).map_err(io_error)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(rel.clone());
         repro.record_source_edit();
@@ -2781,16 +2795,14 @@ impl WorkspaceToolRuntime {
         let target_text = req_str(args, "old_text")?;
         let replacement = req_str(args, "new_text")?;
         let target = self.guard.resolve_for_write(path)?;
-        let existing = fs::read_to_string(&target.absolute_path)
-            .map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        let existing = fs::read_to_string(&target.absolute_path).map_err(io_error)?;
         if !existing.contains(target_text) {
             return Err(CodeAgentError::WorkspaceRefused(format!(
                 "old_text not found in {path}"
             )));
         }
         let updated = existing.replacen(target_text, replacement, 1);
-        fs::write(&target.absolute_path, &updated)
-            .map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        fs::write(&target.absolute_path, &updated).map_err(io_error)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(rel.clone());
         repro.record_source_edit();
@@ -2804,7 +2816,7 @@ impl WorkspaceToolRuntime {
     ) -> Result<String, CodeAgentError> {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_entry(path)?;
-        fs::remove_file(&target.absolute_path).map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        fs::remove_file(&target.absolute_path).map_err(io_error)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(rel.clone());
         repro.record_source_edit();
@@ -2820,11 +2832,10 @@ impl WorkspaceToolRuntime {
         let to = req_str(args, "to")?;
         let src = self.guard.resolve_entry(from)?;
         let dst = self.guard.resolve_entry(to)?;
-        if let Some(parent) = dst.absolute_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| CodeAgentError::Io(e.to_string()))?;
-        }
-        fs::rename(&src.absolute_path, &dst.absolute_path)
-            .map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        // An entry moved to is never the root, so it has a parent.
+        fs::create_dir_all(dst.absolute_path.parent().unwrap_or(self.guard.root()))
+            .map_err(io_error)?;
+        fs::rename(&src.absolute_path, &dst.absolute_path).map_err(io_error)?;
         let dst_rel = dst.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(dst_rel.clone());
         repro.record_source_edit();
@@ -2838,10 +2849,8 @@ impl WorkspaceToolRuntime {
         let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
         let target = self.guard.resolve_for_read(path)?;
         let mut entries = Vec::new();
-        for entry in
-            fs::read_dir(&target.absolute_path).map_err(|e| CodeAgentError::Io(e.to_string()))?
-        {
-            let entry = entry.map_err(|e| CodeAgentError::Io(e.to_string()))?;
+        for entry in fs::read_dir(&target.absolute_path).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if name != ".git" {
                 entries.push(name);
@@ -3014,35 +3023,34 @@ pub fn describe_command_timeout(timeout: Duration) -> String {
     format!("{count} {unit}{plural}")
 }
 
+/// A workspace file operation that failed, as the model is told of it.
+fn io_error(error: std::io::Error) -> CodeAgentError {
+    CodeAgentError::Io(error.to_string())
+}
+
 fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, CodeAgentError> {
     args.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| CodeAgentError::WorkspaceRefused(format!("missing string argument `{key}`")))
 }
 
-fn walk_files_in_workspace(root: &Path, dir: &Path, visitor: &mut impl FnMut(&Path)) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+/// Hands `visitor` each file under `dir`, by its path below `root`. `.git`, a symlink, a
+/// special file, a directory that cannot be read and an entry gone before it is looked
+/// at are all passed over.
+fn walk_files_in_workspace(root: &Path, dir: &Path, visitor: &mut dyn FnMut(&Path)) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(".git")
+        {
+            continue;
+        }
         let path = entry.path();
-        if let Some(name) = path.file_name() {
-            if name.to_string_lossy().eq_ignore_ascii_case(".git") {
-                continue;
-            }
-        }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
-            walk_files_in_workspace(root, &path, visitor);
-        } else if meta.is_file() {
-            if let Ok(rel) = path.strip_prefix(root) {
-                visitor(rel);
-            }
+        match fs::symlink_metadata(&path).map(|meta| meta.file_type()) {
+            Ok(kind) if kind.is_dir() => walk_files_in_workspace(root, &path, visitor),
+            Ok(kind) if kind.is_file() => visitor(path.strip_prefix(root).unwrap_or(&path)),
+            _ => {}
         }
     }
 }
@@ -3109,17 +3117,31 @@ impl InHouseCodeAgent {
     }
 
     /// Runs a full server-mediated code-fix session inside `workspace_dir`.
-    pub async fn run(
+    pub fn run<'a>(
+        &'a self,
+        ctx: &'a CodeFixTaskContext,
+        workspace_dir: &'a Path,
+        head_branch: &'a str,
+        open_pr_when_changed: bool,
+    ) -> BoxedFuture<'a, Result<CodeAgentRunOutcome, CodeAgentError>> {
+        Box::pin(self.run_session(ctx, workspace_dir, head_branch, open_pr_when_changed))
+    }
+
+    async fn run_session(
         &self,
         ctx: &CodeFixTaskContext,
         workspace_dir: &Path,
         head_branch: &str,
         open_pr_when_changed: bool,
     ) -> Result<CodeAgentRunOutcome, CodeAgentError> {
+        // The registry has a handler for every task type.
         let handler = self
             .registry
             .get(ctx.task_type)
-            .ok_or_else(|| CodeAgentError::UnknownTaskType(format!("{:?}", ctx.task_type)))?;
+            .ok_or(CodeAgentError::UnknownTaskType(format!(
+                "{:?}",
+                ctx.task_type
+            )))?;
 
         let guard = CodeAgentWorkspaceGuard::new(workspace_dir)?;
         let mut tools_rt =
