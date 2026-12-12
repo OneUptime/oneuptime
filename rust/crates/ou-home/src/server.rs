@@ -2486,6 +2486,107 @@ mod tests {
         Ok(())
     }
 
+    /// The counts product-compare.ejs works out from a comparison page's locals, as the page
+    /// shows them.
+    fn node_compare_snippets(locals: &Value) -> Vec<String> {
+        let config = &locals["productConfig"];
+        let experience = &locals["compareExperience"];
+        let empty = Vec::new();
+        let scorecard = config["scorecard"].as_array().unwrap_or(&empty);
+        let with_status = |statuses: &[&str]| {
+            scorecard
+                .iter()
+                .filter(|row| statuses.contains(&row["competitorStatus"].as_str().unwrap_or("")))
+                .count()
+        };
+        let rows: Vec<&Value> = config["items"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .flat_map(|cat| cat["data"].as_array().unwrap_or(&empty).iter())
+            .collect();
+        let total = rows.len();
+        let ticks = |column: &str| rows.iter().filter(|row| row[column] == "tick").count();
+        let oneuptime_full = rows
+            .iter()
+            .filter(|row| {
+                row["oneuptimeColumn"]
+                    .as_str()
+                    .is_some_and(|c| !c.trim().is_empty())
+            })
+            .count();
+        let competitor_full = ticks("productColumn");
+        let diff = rows
+            .iter()
+            .filter(|row| !(row["productColumn"] == "tick" && row["oneuptimeColumn"] == "tick"))
+            .count();
+        let comp_pct = if total > 0 {
+            (competitor_full as f64 / total as f64 * 100.0).round()
+        } else {
+            0.0
+        };
+        let tour = experience["tour"].as_array().unwrap_or(&empty);
+        let initial = tour
+            .iter()
+            .rposition(|step| step["id"] == experience["initialTourStep"])
+            .unwrap_or(0);
+        let mut snippets = vec![
+            format!(">{}/6 core</strong>", with_status(&["core"])),
+            format!(
+                ">{} gaps to bridge<",
+                with_status(&["missing", "partial", "addon"])
+            ),
+            format!("See all {total} compared capabilities"),
+            format!("Differences only ({diff})"),
+            format!(">{competitor_full}/{total}<"),
+            format!(">{oneuptime_full}/{total}<"),
+            format!("style=\"width: {comp_pct}%\""),
+            format!(">{:02} / {:02}<", initial + 1, tour.len()),
+        ];
+        let importer = &experience["switchPlan"]["importer"];
+        if importer.is_object() {
+            let records: u64 = importer["preview"]
+                .as_array()
+                .unwrap_or(&empty)
+                .iter()
+                .filter_map(|row| row["count"].as_u64())
+                .sum();
+            snippets.push(format!("data-import-total>{records}<"));
+        }
+        snippets
+    }
+
+    #[tokio::test]
+    async fn comparison_pages_show_the_counts_node_works_out(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let app = open_app(state.clone());
+        for (slug, raw_locals) in &state.catalog.compare_page_locals {
+            let locals: Value = serde_json::from_str(raw_locals.get())?;
+            let (status, _, html) = get_text(&app, &format!("/compare/{slug}")).await?;
+            assert_eq!(status, StatusCode::OK, "{slug}");
+            for snippet in node_compare_snippets(&locals) {
+                assert!(html.contains(&snippet), "/compare/{slug} lacks {snippet:?}");
+            }
+            // The other routes over leave out the importer when the page shows it on its own.
+            let plan = &locals["compareExperience"]["switchPlan"];
+            let has_importer = plan["importer"].is_object();
+            let expected_routes: Vec<&str> = plan["routes"]
+                .as_array()
+                .ok_or("no routes")?
+                .iter()
+                .filter_map(|route| route["kind"].as_str())
+                .filter(|kind| !(has_importer && *kind == "importer"))
+                .collect();
+            assert_eq!(
+                attribute_values(&html, r#"data-switch-route=""#),
+                expected_routes,
+                "/compare/{slug}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn host_names_lose_ports_and_trailing_dots_and_non_hosts_are_refused() {
         for (authority, expected) in [
