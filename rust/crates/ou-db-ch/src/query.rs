@@ -2605,6 +2605,11 @@ impl<'a> StatementGenerator<'a> {
                 };
                 stmt.push_param(param_ty, formatted);
             }
+            // A bare list on an array of text: the array equal to it, as in Node.
+            ChParamType::ArrayString if value.is_array() => {
+                let texts = extract_string_list(value)?;
+                stmt.push_text_array_param(&texts, ParamOptions::plain());
+            }
             other => {
                 let s = wire_value_to_string(value)?;
                 stmt.push_param(other, s);

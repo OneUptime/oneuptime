@@ -347,6 +347,12 @@ fn column_filters() -> Vec<(&'static str, &'static str, Value, Answer)> {
             json!({"entityKeys": {"_type": "Wildcard", "value": [""]}}),
             reads(&[]),
         ),
+        (
+            "a list on an array of text is the array equal to it",
+            "LogItemV3",
+            json!({"entityKeys": ["ek-b", "ek-a"]}),
+            reads(&["l2"]),
+        ),
     ]
 }
 
