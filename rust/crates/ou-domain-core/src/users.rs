@@ -1191,14 +1191,80 @@ async fn admin_list_notification_methods(
         &["ProjectOwner", "ProjectAdmin"],
         "Only Project Owners or Admins can manage another user's notification methods.",
     )?;
-    let methods = state
+    let methods: Vec<Value> = state
         .store
         .list_notification_channels_for_user(&project_id, &target_uid)
-        .await?;
+        .await?
+        .iter()
+        .filter_map(admin_method_view)
+        .collect();
     Ok(Json(json!({
         "userId": target_uid,
         "methods": methods,
     })))
+}
+
+/// A notification method as an administrator sees it: masked, never the row
+/// (Node's `UserNotificationMethodAdminService`: "LIST returns masked
+/// identifiers only ... the raw column never enters a response body"). The
+/// incoming-call number is not a notification method and is not listed.
+fn admin_method_view(channel: &NotificationChannelRecord) -> Option<Value> {
+    let (method_type, is_email) = match channel.kind {
+        VerificationChannelKind::Email => ("Email", true),
+        VerificationChannelKind::Sms => ("SMS", false),
+        VerificationChannelKind::Call => ("Call", false),
+        VerificationChannelKind::WhatsApp => ("WhatsApp", false),
+        VerificationChannelKind::IncomingCallNumber => return None,
+    };
+    Some(json!({
+        "methodId": channel.id,
+        "methodType": method_type,
+        "maskedIdentifier": mask_identifier(&channel.address, is_email),
+        "isVerified": channel.is_verified,
+    }))
+}
+
+/// What stands in for the hidden part of an identifier (Node's `IDENTIFIER_MASK`).
+const IDENTIFIER_MASK: &str = "\u{2022}\u{2022}\u{2022}";
+
+/// Node's `maskIdentifier` for an email address (first character of the
+/// local part and the domain) or a phone number (country code and the last
+/// four digits); anything shorter or malformed shows less, never more.
+fn mask_identifier(value: &str, is_email: bool) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return IDENTIFIER_MASK.to_string();
+    }
+    if is_email {
+        return match trimmed.rfind('@') {
+            Some(at) if at > 0 => {
+                let first: String = trimmed.chars().take(1).collect();
+                format!("{first}{IDENTIFIER_MASK}@{}", &trimmed[at + 1..])
+            }
+            _ => mask_handle(trimmed),
+        };
+    }
+    let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() <= 4 {
+        return IDENTIFIER_MASK.to_string();
+    }
+    let last_four = &digits[digits.len() - 4..];
+    let prefix = if digits.len() > 10 {
+        format!("+{} ", &digits[..digits.len() - 10])
+    } else {
+        String::new()
+    };
+    format!("{prefix}{IDENTIFIER_MASK} {IDENTIFIER_MASK} {last_four}")
+}
+
+/// The first two characters of a handle, keeping a leading `@`.
+fn mask_handle(handle: &str) -> String {
+    let (at, body) = match handle.strip_prefix('@') {
+        Some(body) => ("@", body),
+        None => ("", handle),
+    };
+    let start: String = body.chars().take(2).collect();
+    format!("{at}{start}{IDENTIFIER_MASK}")
 }
 
 async fn admin_add_notification_method(

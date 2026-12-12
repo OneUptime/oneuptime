@@ -1028,3 +1028,126 @@ async fn critical_alert_settings_apply_to_every_one_of_the_callers_devices() -> 
     assert_eq!(listed.len(), 2);
     Ok(())
 }
+
+/// An administrator's list never hands out the row: no address, no code
+/// digest - only Node's masked identifier (the first character and the
+/// domain of an address; the country code and last four digits of a
+/// number). The incoming-call number is not a notification method.
+#[tokio::test]
+async fn an_administrators_list_shows_masked_identifiers_only() -> TestResult {
+    let fx = Fixture::new()?;
+    let methods = [
+        (
+            "5e000000-0000-4000-8000-0000000000a1",
+            VerificationChannelKind::Email,
+            " milo@acme.test ",
+        ),
+        (
+            "5e000000-0000-4000-8000-0000000000a2",
+            VerificationChannelKind::Email,
+            "@milo",
+        ),
+        (
+            "5e000000-0000-4000-8000-0000000000a3",
+            VerificationChannelKind::Email,
+            "milo",
+        ),
+        (
+            "5e000000-0000-4000-8000-0000000000a4",
+            VerificationChannelKind::Sms,
+            "+44 (20) 7946-0958",
+        ),
+        (
+            "5e000000-0000-4000-8000-0000000000a5",
+            VerificationChannelKind::Call,
+            "555-123-0100",
+        ),
+        (
+            "5e000000-0000-4000-8000-0000000000a6",
+            VerificationChannelKind::WhatsApp,
+            "x1234",
+        ),
+        (
+            "5e000000-0000-4000-8000-0000000000a7",
+            VerificationChannelKind::Sms,
+            "  ",
+        ),
+        (
+            "5e000000-0000-4000-8000-0000000000a8",
+            VerificationChannelKind::IncomingCallNumber,
+            "+15551230100",
+        ),
+    ];
+    for (id, kind, address) in methods {
+        let mut method = live_row(&fx, kind, id, MEMBER, CODE);
+        method.address = address.to_string();
+        method.is_verified = kind == VerificationChannelKind::Call;
+        fx.store.insert_notification_channel(method);
+    }
+    fx.store.insert_notification_channel(live_row(
+        &fx,
+        VerificationChannelKind::Sms,
+        ROW,
+        OWNER,
+        CODE,
+    ));
+
+    let reply = fx.get(&admin_methods(MEMBER)).as_owner().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["userId"], MEMBER);
+    let mut listed = reply.json["methods"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    listed.sort_by_key(|m| m["methodId"].as_str().unwrap_or_default().to_string());
+    let view = |id: &str, kind: &str, masked: &str, verified: bool| json!({ "methodId": id, "methodType": kind, "maskedIdentifier": masked, "isVerified": verified });
+    assert_eq!(
+        listed,
+        vec![
+            view(
+                "5e000000-0000-4000-8000-0000000000a1",
+                "Email",
+                "m\u{2022}\u{2022}\u{2022}@acme.test",
+                false
+            ),
+            view(
+                "5e000000-0000-4000-8000-0000000000a2",
+                "Email",
+                "@mi\u{2022}\u{2022}\u{2022}",
+                false
+            ),
+            view(
+                "5e000000-0000-4000-8000-0000000000a3",
+                "Email",
+                "mi\u{2022}\u{2022}\u{2022}",
+                false
+            ),
+            view(
+                "5e000000-0000-4000-8000-0000000000a4",
+                "SMS",
+                "+44 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0958",
+                false
+            ),
+            view(
+                "5e000000-0000-4000-8000-0000000000a5",
+                "Call",
+                "\u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100",
+                true
+            ),
+            view(
+                "5e000000-0000-4000-8000-0000000000a6",
+                "WhatsApp",
+                "\u{2022}\u{2022}\u{2022}",
+                false
+            ),
+            view(
+                "5e000000-0000-4000-8000-0000000000a7",
+                "SMS",
+                "\u{2022}\u{2022}\u{2022}",
+                false
+            ),
+        ]
+    );
+    assert!(!reply.json.to_string().contains("verificationCodeDigest"));
+    Ok(())
+}
