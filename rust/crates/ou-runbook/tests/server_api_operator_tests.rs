@@ -7,10 +7,11 @@ use axum::{
     http::{Method, Request, StatusCode},
     Router,
 };
+use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_runbook::{
-    build_router, InMemoryRunbookQueue, Runbook, RunbookExecutionEngine, RunbookServerState,
-    RunbookStep, RunbookStepType,
+    build_router, InMemoryRunbookQueue, Runbook, RunbookExecutionEngine, RunbookExecutionStatus,
+    RunbookServerState, RunbookStep, RunbookStepType,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -91,6 +92,30 @@ impl Operator {
             headers.push(("x-permissions", permissions));
         }
         send(&self.app, uri, &headers, body).await
+    }
+}
+
+const EXECUTE: &str = "runbook:execute";
+
+impl Operator {
+    /// A run of a runbook of `steps`, started by this operator and taken as
+    /// far as it goes on its own (to its first manual step).
+    async fn started_run(
+        &self,
+        steps: Vec<RunbookStep>,
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        let rb = runbook(self.project_id, steps);
+        let rb_id = rb.id;
+        self.engine.upsert_runbook(rb);
+        let (status, body) = self
+            .post(&format!("/runbook/run/{rb_id}"), Some(EXECUTE), json!({}))
+            .await?;
+        if status != StatusCode::OK {
+            return Err(format!("run answered {status}: {body}").into());
+        }
+        let id = Uuid::parse_str(body["runbookExecutionId"].as_str().ok_or("no run id")?)?;
+        self.engine.run_execution(id, Utc::now()).await?;
+        Ok(id)
     }
 }
 
@@ -377,5 +402,70 @@ async fn the_webhook_key_routes_answer_as_node_does() -> TestResult {
     assert_eq!(reset, json!({ "secretKey": fresh }));
     let stored = operator.engine.get_runbook(on_id).ok_or("gone")?;
     assert_eq!(stored.webhook_secret_key.as_deref(), Some(fresh.as_str()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_run_answers_the_status_it_is_left_in() -> TestResult {
+    let operator = Operator::new();
+    let mut on_runner = step("bash", RunbookStepType::Bash);
+    on_runner.runner_id = Some(Uuid::new_v4());
+    let run = operator
+        .started_run(vec![step("look", RunbookStepType::Manual), on_runner])
+        .await?;
+    let cancel = format!("/runbook/execution/{run}/cancel");
+
+    let (status, body) = operator.post(&cancel, Some(EXECUTE), json!({})).await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "status": "Cancelled" }))
+    );
+    let cancelled = operator.engine.get_execution(run).ok_or("run gone")?;
+    assert_eq!(cancelled.status, RunbookExecutionStatus::Cancelled);
+
+    // A run that already ended is left as it is, and says so.
+    let (status, body) = operator.post(&cancel, Some(EXECUTE), json!({})).await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "status": "Cancelled" }))
+    );
+    let finished = operator
+        .started_run(vec![step("js", RunbookStepType::HttpRequest)])
+        .await?;
+    let ended = operator.engine.get_execution(finished).ok_or("run gone")?;
+    assert!(ended.status.is_terminal());
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/execution/{finished}/cancel"),
+            Some(EXECUTE),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "status": ended.status }))
+    );
+    assert_eq!(
+        operator
+            .engine
+            .get_execution(finished)
+            .map(|e| (e.status, e.version)),
+        Some((ended.status, ended.version))
+    );
+
+    let (status, body) = operator
+        .post(
+            &format!("/runbook/execution/{}/cancel", Uuid::new_v4()),
+            Some(EXECUTE),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::NOT_FOUND,
+            json!({ "message": "OneUptime could not find this runbook run. It may have been deleted." })
+        )
+    );
     Ok(())
 }

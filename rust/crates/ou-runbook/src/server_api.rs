@@ -4,8 +4,8 @@
 //! Resource AI Agent Ingress (`/resource-ai-agent-ingest/*`).
 
 use crate::engine::{
-    EngineError, ManualStepAction, RunbookExecutionEngine, RunnerConnectionStatus,
-    StartRunbookRequest,
+    EngineError, ManualStepAction, RunbookExecutionEngine, RunbookExecutionStatus,
+    RunnerConnectionStatus, StartRunbookRequest,
 };
 use crate::governance::{
     generate_webhook_secret_key, is_webhook_secret_key_shape, validate_runbook_inputs,
@@ -1015,20 +1015,26 @@ async fn handle_cancel_execution(
         return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
     };
 
+    // Node's cancelExecution answers the status the run is left in: a run
+    // that already ended (the engine's only conflict here) is left as it is.
     match state.engine.cancel_execution(
         execution_id,
         principal.project_id,
         Some(principal.user_id),
         Utc::now(),
     ) {
-        Ok(exec) => (
-            StatusCode::OK,
-            Json(json!({
-                "runbookExecutionId": exec.id,
-                "status": exec.status,
-            })),
-        )
-            .into_response(),
+        Ok(exec) => (StatusCode::OK, Json(json!({ "status": exec.status }))).into_response(),
+        Err(EngineError::Conflict(_)) => {
+            let status = state
+                .engine
+                .get_execution(execution_id)
+                .map_or(RunbookExecutionStatus::Cancelled, |exec| exec.status);
+            (StatusCode::OK, Json(json!({ "status": status }))).into_response()
+        }
+        Err(EngineError::ExecutionNotFound) => json_error(
+            StatusCode::NOT_FOUND,
+            "OneUptime could not find this runbook run. It may have been deleted.",
+        ),
         Err(err) => map_engine_error(err),
     }
 }

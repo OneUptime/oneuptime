@@ -1881,7 +1881,7 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
         )
         .await?
         .0,
-        StatusCode::CONFLICT
+        StatusCode::OK
     );
     assert_eq!(
         send_req(
