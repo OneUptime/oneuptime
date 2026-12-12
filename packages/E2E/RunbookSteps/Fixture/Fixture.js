@@ -56,6 +56,7 @@ import Runbook from "Common/Models/DatabaseModels/Runbook";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import RunbookVariable from "Common/Models/DatabaseModels/RunbookVariable";
 import Runner from "Common/Models/DatabaseModels/Runner";
+import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import User from "Common/Models/DatabaseModels/User";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
@@ -95,6 +96,8 @@ const RUNBOOK_ID = "20000000-0000-4000-8000-0000000000b1";
 const EXECUTION_ID = "50000000-0000-4000-8000-0000000000e1";
 const USER_ID = "30000000-0000-4000-8000-0000000000c1";
 const RUNNER_ID = "40000000-0000-4000-8000-0000000000d1";
+const TEAM_ID = "90000000-0000-4000-8000-0000000000c2";
+const TEAM_MEMBER_ID = "90000000-0000-4000-8000-0000000000c3";
 
 const params = new URLSearchParams(window.location.search);
 const page = params.get("page") || "steps";
@@ -330,6 +333,21 @@ const user = record(User, {
   email: "ada@acme.example.com",
 });
 
+/*
+ * Ada's membership of the project. The run page names who approved and who
+ * completed a step through the project's memberships, as the server lets
+ * every member read them (ProjectUser.readProjectUsersByIds, #13797), never
+ * from the User model, which a member may read only for themselves.
+ */
+const membership = record(TeamMember, {
+  _id: TEAM_MEMBER_ID,
+  projectId: new ObjectID(PROJECT_ID),
+  teamId: new ObjectID(TEAM_ID),
+  userId: new ObjectID(USER_ID),
+  user,
+  hasAcceptedInvitation: true,
+});
+
 // ---- a run --------------------------------------------------------------------
 
 const minutesAgo = (minutes) => {
@@ -486,6 +504,7 @@ const TABLES = {
   RunbookExecution: [execution],
   Runner: RUNNERS,
   RunbookVariable: VARIABLES,
+  TeamMember: [membership],
   User: [user],
 };
 
