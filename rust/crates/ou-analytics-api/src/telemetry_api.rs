@@ -406,12 +406,23 @@ fn prepare_signal_request(
     let table = find_ch_table(sig.table).ok_or_else(|| {
         AnalyticsApiError::Internal(format!("{} missing from Schema-IR", sig.table))
     })?;
+    // A read that names no project is refused as Node's telemetry routes
+    // refuse it. Their guard asks the anonymous who they are (401, below),
+    // lets a master admin through and tells anyone else that the route needs
+    // a project (422); the handler then refuses the master admin (400).
+    if caller.tenant_id.is_none()
+        && !(caller.is_root || caller.is_master_admin || caller.is_anonymous())
+    {
+        return Err(AnalyticsApiError::NotAuthorized(
+            "Project ID is required to access this resource.".into(),
+        ));
+    }
     let mut dummy_query = Map::new();
     let scope =
         authorize_and_scope_query(&caller, table, OperationKind::Read, &mut dummy_query, &[])?;
-    let project_id = caller.tenant_id.ok_or_else(|| {
-        AnalyticsApiError::BadData("Project ID is required in 'tenantid' header.".into())
-    })?;
+    let project_id = caller
+        .tenant_id
+        .ok_or(AnalyticsApiError::BadData("Invalid Project ID".into()))?;
 
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();

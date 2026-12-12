@@ -1,8 +1,8 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{ndjson, owner_headers, send_json, MockClickHouse};
-use serde_json::json;
+use common::{ndjson, owner_headers, send_json, MockClickHouse, TEST_TENANT_ID};
+use serde_json::{json, Value};
 
 #[tokio::test]
 async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
@@ -600,5 +600,51 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         assert_eq!(st, StatusCode::OK);
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_telemetry_read_that_names_no_project_is_refused_as_node_refuses_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let path = "/telemetry/logs/histogram";
+    let refusal = |body: &str| -> Result<Value, serde_json::Error> {
+        Ok(serde_json::from_str::<Value>(body)?["message"].clone())
+    };
+
+    // A master admin passes Node's guard, and the handler refuses.
+    for admin in [("x-ou-is-master-admin", "true"), ("x-ou-is-root", "1")] {
+        let (status, body) =
+            send_json(&router, Method::POST, path, &[admin], Some(json!({}))).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(refusal(&body)?, "Invalid Project ID");
+    }
+
+    // Anyone else signed in, across projects or in none, is refused by the guard.
+    let member = [
+        ("x-ou-user-id", "u-1"),
+        ("x-ou-permissions", "ProjectOwner"),
+    ];
+    let across = [
+        ("x-ou-user-id", "u-1"),
+        ("x-ou-permissions", "ProjectOwner"),
+        ("is-multi-tenant-query", "true"),
+        ("x-ou-projects", TEST_TENANT_ID),
+    ];
+    for headers in [&member[..], &across[..]] {
+        let (status, body) =
+            send_json(&router, Method::POST, path, headers, Some(json!({}))).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(
+            refusal(&body)?,
+            "Project ID is required to access this resource."
+        );
+    }
+
+    // The anonymous are asked who they are first.
+    let (status, _) = send_json(&router, Method::POST, path, &[], Some(json!({}))).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(mock.request_count(), 0);
     Ok(())
 }
