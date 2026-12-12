@@ -918,9 +918,8 @@ fn record_parsed_flag(
         }
     }
     if name == "n" || name == "namespace" {
-        if let Some(ref ns) = val {
-            parsed.namespaces.push(ns.clone());
-        }
+        // Both spellings take a value, so the parser always hands one over here.
+        parsed.namespaces.extend(val.clone());
     }
     if (name == "A" || name == "all-namespaces")
         && !val
@@ -1265,17 +1264,8 @@ impl KubectlPolicy {
             return denied(format!("kubectl verb \"{verb}\" is not allowed"));
         }
 
-        // Refuse --overrides / --override-type on every write
-        if parsed
-            .flags
-            .iter()
-            .any(|(f, _)| f == "overrides" || f == "override-type")
-        {
-            return denied(
-                "--overrides / --override-type is not allowed on write verbs".to_string(),
-            );
-        }
-
+        // `--overrides` / `--override-type` never get this far: the argv guard at the top of
+        // this function refuses them for every verb.
         let objects = extract_object_kinds_and_names(verb, subcommand, &parsed.positionals);
         for (_, norm_kind, _) in &objects {
             if RESOURCE_CATEGORIES.contains(norm_kind.as_str()) {
@@ -1306,17 +1296,18 @@ impl KubectlPolicy {
         // Targeting a protected Namespace object directly
         for (raw, norm, name_opt) in &objects {
             if norm == "namespace" && !is_custom_group_borrowing_builtin(raw) {
-                if parsed.has_selector_or_all || name_opt.is_none() {
-                    return denied(
-                        "writes to Namespace objects must name each namespace explicitly"
-                            .to_string(),
-                    );
-                }
-                if let Some(target_ns) = name_opt {
-                    let lower = target_ns.to_ascii_lowercase();
-                    if PROTECTED_KUBERNETES_NAMESPACES.contains(&lower.as_str()) {
-                        protected_ns = Some(lower);
+                let target_ns = match name_opt {
+                    Some(name) if !parsed.has_selector_or_all => name,
+                    _ => {
+                        return denied(
+                            "writes to Namespace objects must name each namespace explicitly"
+                                .to_string(),
+                        );
                     }
+                };
+                let lower = target_ns.to_ascii_lowercase();
+                if PROTECTED_KUBERNETES_NAMESPACES.contains(&lower.as_str()) {
+                    protected_ns = Some(lower);
                 }
             }
         }
@@ -2639,6 +2630,300 @@ mod tests {
             })
             .map(|r| r.code),
             Some(WriteScopeRefusalCode::PodNamespace)
+        );
+    }
+
+    /// Evaluates `args` and runs the result through the write scope.
+    fn scope_refusal(
+        args: &[&str],
+        write_namespaces: &[String],
+        pod_namespace: Option<&str>,
+        allow_node_operations: bool,
+    ) -> Option<KubectlWriteScopeRefusal> {
+        let command = KubectlPolicy::evaluate_args(&s(args));
+        KubectlWriteScope::get_refusal(&WriteScopeInput {
+            command: &command,
+            write_namespaces,
+            pod_namespace,
+            allow_node_operations,
+            uses_credential: false,
+        })
+    }
+
+    #[test]
+    fn argv_guard_lets_inline_output_formats_and_bool_short_flag_values_through() {
+        let cases: [&[&str]; 4] = [
+            &["get", "pods", "-o", "json"],
+            &["get", "pods", "--output", "yaml"],
+            &["get", "pods", "--output=wide"],
+            // `=false` is -A's value, so its letters are never walked as more short flags.
+            &["get", "pods", "-A=false"],
+        ];
+        for args in cases {
+            assert_eq!(
+                KubectlArgvGuard::get_refusal_reason(&s(args)),
+                None,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tier_labels_match_their_variant_names() {
+        assert_eq!(KubectlCommandTier::Read.as_str(), "Read");
+        assert_eq!(KubectlCommandTier::SafeWrite.as_str(), "SafeWrite");
+        assert_eq!(KubectlCommandTier::RiskyWrite.as_str(), "RiskyWrite");
+        assert_eq!(KubectlCommandTier::Denied.as_str(), "Denied");
+    }
+
+    #[test]
+    fn policy_reads_spaced_flag_values_and_lets_the_guard_refuse_first() {
+        let scale = KubectlPolicy::evaluate_args(&s(&[
+            "scale",
+            "deployment/api",
+            "--replicas",
+            "3",
+            "-n",
+            "web",
+        ]));
+        assert_eq!(scale.tier, KubectlCommandTier::SafeWrite);
+        assert_eq!(scale.namespace.as_deref(), Some("web"));
+
+        let json_out = KubectlPolicy::evaluate_args(&s(&["get", "pods", "-o", "json"]));
+        assert_eq!(json_out.tier, KubectlCommandTier::Read);
+
+        let kubeconfig =
+            KubectlPolicy::evaluate_args(&s(&["get", "pods", "--kubeconfig=/root/.kube/config"]));
+        assert_eq!(kubeconfig.tier, KubectlCommandTier::Denied);
+        assert!(
+            kubeconfig
+                .reason
+                .contains("--kubeconfig flag is not allowed"),
+            "{}",
+            kubeconfig.reason
+        );
+        let overrides = KubectlPolicy::evaluate_args(&s(&[
+            "create",
+            "job",
+            "j1",
+            "--from=cronjob/nightly",
+            "--overrides={}",
+        ]));
+        assert_eq!(overrides.tier, KubectlCommandTier::Denied);
+        assert!(
+            overrides.reason.contains("--overrides flag is not allowed"),
+            "{}",
+            overrides.reason
+        );
+    }
+
+    #[test]
+    fn patch_bodies_without_restricted_keys_pass() {
+        let json_patch = r#"[{"op":"replace","path":"/spec/replicas","value":3}]"#;
+        assert_eq!(find_patch_body_problem(json_patch), None);
+        // Ops without a value, or without a path, only have their other half checked.
+        assert_eq!(
+            find_patch_body_problem(
+                r#"[{"op":"remove","path":"/metadata/labels/team"},{"value":{"team":"core"}}]"#
+            ),
+            None
+        );
+        assert_eq!(
+            find_patch_body_problem(r#"[{"value":{"securityContext":{"privileged":true}}}]"#),
+            Some(
+                "patch body touches restricted pod security field \"securityContext\"".to_string()
+            )
+        );
+        assert_eq!(
+            find_patch_body_problem(
+                r#"{"metadata":{"labels":{"team":"core"}},"spec":{"ports":[{"port":80},"metrics"]}}"#
+            ),
+            None
+        );
+        let patch = KubectlPolicy::evaluate_args(&s(&[
+            "patch",
+            "deploy/api",
+            "-n",
+            "web",
+            "--type=json",
+            "-p",
+            json_patch,
+        ]));
+        assert_eq!(patch.tier, KubectlCommandTier::RiskyWrite);
+        assert!(!patch.requires_human);
+    }
+
+    #[test]
+    fn policy_tiers_selector_deletes_unnamed_rollouts_labels_and_other_writes() {
+        let tier = |args: &[&str]| KubectlPolicy::evaluate_args(&s(args)).tier;
+        // No object named at all: a selector delete is never "safe".
+        assert_eq!(
+            tier(&["delete", "-l", "app=web", "-n", "web"]),
+            KubectlCommandTier::RiskyWrite
+        );
+        // `deployment/` names no workload.
+        assert_eq!(
+            tier(&["rollout", "restart", "deployment/", "-n", "web"]),
+            KubectlCommandTier::RiskyWrite
+        );
+        assert_eq!(
+            tier(&["cordon", "node-a", "node-b"]),
+            KubectlCommandTier::RiskyWrite
+        );
+        // Removing a plain label (`key-`) or setting a non-reserved domain key stays safe.
+        assert_eq!(
+            tier(&["label", "pod", "web-1", "team-", "-n", "web"]),
+            KubectlCommandTier::SafeWrite
+        );
+        assert_eq!(
+            tier(&["label", "pod", "web-1", "example.com/team=a", "-n", "web"]),
+            KubectlCommandTier::SafeWrite
+        );
+        let psa = KubectlPolicy::evaluate_args(&s(&[
+            "label",
+            "ns/web",
+            "pod-security.kubernetes.io/enforce-",
+        ]));
+        assert_eq!(psa.tier, KubectlCommandTier::Denied);
+        assert_eq!(
+            psa.reason,
+            "Pod Security Admission labels cannot be modified"
+        );
+        let expose = KubectlPolicy::evaluate_args(&s(&[
+            "expose",
+            "deployment",
+            "api",
+            "--port=80",
+            "-n",
+            "web",
+        ]));
+        assert_eq!(expose.tier, KubectlCommandTier::RiskyWrite);
+        assert_eq!(expose.reason, "kubectl expose changes cluster state");
+    }
+
+    #[test]
+    fn write_scope_handles_overrides_mixed_node_writes_and_namespace_edge_cases() {
+        let app = vec!["app".to_string()];
+        // A hand-built command carrying --overrides cannot be scoped.
+        let overrides = KubectlPolicyResult {
+            tier: KubectlCommandTier::RiskyWrite,
+            reason: String::new(),
+            args: s(&["create", "job", "j1", "--from=cronjob/c1", "--overrides={}"]),
+            verb: "create job".to_string(),
+            display_command: String::new(),
+            namespace: None,
+            protected_namespace: None,
+            requires_human: false,
+        };
+        let refusal = KubectlWriteScope::get_refusal(&WriteScopeInput {
+            command: &overrides,
+            write_namespaces: &app,
+            pod_namespace: Some("oneuptime"),
+            allow_node_operations: false,
+            uses_credential: false,
+        });
+        assert_eq!(
+            refusal.map(|r| (r.code, r.reason)),
+            Some((
+                WriteScopeRefusalCode::Uncertain,
+                "--overrides / --override-type makes the write target unreadable".to_string()
+            ))
+        );
+
+        // With node operations on, a node-only write needs no namespace...
+        assert_eq!(
+            scope_refusal(
+                &["label", "node/n1", "team=x"],
+                &app,
+                Some("oneuptime"),
+                true
+            ),
+            None
+        );
+        // ...but a pod in the same command is still judged by its namespace.
+        assert_eq!(
+            scope_refusal(
+                &["label", "node/n1", "pod/p1", "team=x", "-n", "app"],
+                &app,
+                Some("oneuptime"),
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            scope_refusal(
+                &["label", "node/n1", "pod/p1", "team=x", "-n", "oneuptime"],
+                &app,
+                Some("oneuptime"),
+                true
+            )
+            .map(|r| r.code),
+            Some(WriteScopeRefusalCode::PodNamespace)
+        );
+
+        // No pod namespace known: only the allowlist applies.
+        assert_eq!(
+            scope_refusal(&["delete", "pod", "p1", "-n", "staging"], &app, None, false)
+                .map(|r| r.code),
+            Some(WriteScopeRefusalCode::OutsideWriteNamespaces)
+        );
+        // Creating an allowed namespace is fine; a nameless create has nothing to scope.
+        assert_eq!(
+            scope_refusal(
+                &["create", "namespace", "app"],
+                &app,
+                Some("oneuptime"),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            scope_refusal(&["create", "namespace"], &app, Some("oneuptime"), false),
+            None
+        );
+        // A Namespace write that names no namespace is uncertain.
+        assert_eq!(
+            scope_refusal(
+                &["label", "namespace", "team=x"],
+                &[],
+                Some("oneuptime"),
+                false
+            )
+            .map(|r| (r.code, r.reason)),
+            Some((
+                WriteScopeRefusalCode::Uncertain,
+                "namespace write does not name a namespace".to_string()
+            ))
+        );
+        // A selector-only write is namespaced: it lands in -n.
+        assert_eq!(
+            scope_refusal(
+                &["delete", "-l", "app=web", "-n", "oneuptime"],
+                &[],
+                Some("oneuptime"),
+                false
+            )
+            .map(|r| r.code),
+            Some(WriteScopeRefusalCode::PodNamespace)
+        );
+        // An explicit `=false` turns --all-namespaces / -A back off.
+        assert_eq!(
+            scope_refusal(
+                &["delete", "pod", "p1", "--all-namespaces=false", "-n", "app"],
+                &app,
+                Some("oneuptime"),
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            scope_refusal(
+                &["delete", "pod", "p1", "-A=false", "-n", "app"],
+                &app,
+                Some("oneuptime"),
+                false
+            ),
+            None
         );
     }
 }
