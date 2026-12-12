@@ -14,6 +14,9 @@ use crate::governance::{
     RunnerJobResult,
 };
 use crate::server_api::RunnerCapabilitySet;
+use crate::ssh_step::{
+    read_pinned_ssh_host_keys, unchecked_host_key_note, SshSignIn, SshTransport, SystemSshTransport,
+};
 use async_trait::async_trait;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::get, Json, Router};
 use chrono::{DateTime, Utc};
@@ -28,7 +31,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1075,99 +1080,6 @@ impl JsStepEvaluator for DefaultJsStepEvaluator {
     }
 }
 
-/// Pluggable SSH execution backend for testing & production SSH transport.
-#[async_trait]
-pub trait SshTransport: Send + Sync + std::fmt::Debug {
-    /// Executes `command` on `hostname:port` as `username` after checking optional pinned `host_keys`.
-    async fn run_ssh(
-        &self,
-        hostname: &str,
-        port: u16,
-        username: &str,
-        command: &str,
-        pinned_host_keys: &[String],
-        timeout: Duration,
-    ) -> Result<(i32, String, Option<String>), String>;
-}
-
-/// Default SSH transport invoking `ssh` (or configurable binary) with strict `BatchMode=yes` argv (never shell).
-#[derive(Debug)]
-pub struct SystemSshTransport {
-    /// SSH executable name/path (defaults to `"ssh"`).
-    pub binary: String,
-}
-
-impl Default for SystemSshTransport {
-    fn default() -> Self {
-        Self {
-            binary: "ssh".to_string(),
-        }
-    }
-}
-
-#[async_trait]
-impl SshTransport for SystemSshTransport {
-    async fn run_ssh(
-        &self,
-        hostname: &str,
-        port: u16,
-        username: &str,
-        command: &str,
-        _pinned_host_keys: &[String],
-        timeout: Duration,
-    ) -> Result<(i32, String, Option<String>), String> {
-        let mut cmd = Command::new(&self.binary);
-        cmd.args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "-p",
-            &port.to_string(),
-            &format!("{username}@{hostname}"),
-            command,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("failed to spawn {}: {e}", self.binary))?;
-        match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(Ok(out)) => {
-                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-                if !out.stderr.is_empty() {
-                    text.push_str(&String::from_utf8_lossy(&out.stderr));
-                }
-                Ok((out.status.code().unwrap_or(-1), text, None))
-            }
-            Ok(Err(e)) => Err(format!("ssh wait error: {e}")),
-            Err(_) => Err("SSH command timed out.".to_string()),
-        }
-    }
-}
-
-/// Validates a presented SSH host key fingerprint (`SHA256:...`) against pinned `host_keys`.
-pub fn verify_ssh_host_key_pin(
-    pinned_host_keys: &[String],
-    presented_fingerprint: &str,
-) -> Result<Option<String>, String> {
-    if pinned_host_keys.is_empty() {
-        return Ok(Some(format!(
-            "[OneUptime] The machine's host key was not checked: it presented {presented_fingerprint}."
-        )));
-    }
-    if pinned_host_keys
-        .iter()
-        .any(|pinned| pinned == presented_fingerprint)
-    {
-        return Ok(None);
-    }
-    Err(format!(
-        "The machine presented host key {presented_fingerprint}, which does not match any pinned host key, so the step did not sign in."
-    ))
-}
-
 /// An environment's variables as Node's `process.env` reads them: a name or
 /// value that is not UTF-8 is decoded lossily (each bad byte becomes U+FFFD)
 /// where `std::env::vars()` would panic and take the Runner down.
@@ -1180,6 +1092,33 @@ fn lossy_environment(vars: Vec<(OsString, OsString)>) -> BTreeMap<String, String
             )
         })
         .collect()
+}
+
+/// A directory only the Runner's own user may enter, made fresh for one
+/// step and removed with everything in it when the step is done with it
+/// (Node's `fs.mkdtemp` and `chmod 0700`, then `fs.rm` in a `finally`).
+#[derive(Debug)]
+pub(crate) struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    /// A new directory in `parent`, named `prefix` and a random id; never
+    /// one that was there before.
+    pub(crate) fn create_in(parent: &Path, prefix: &str) -> std::io::Result<Self> {
+        let path = parent.join(format!("{prefix}{}", Uuid::new_v4().simple()));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+
+    /// Where it is.
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A command's stdout or stderr, read the same way whichever it is.
@@ -1199,7 +1138,7 @@ impl From<tokio::process::ChildStderr> for Pipe {
 
 /// How much of a stream a command's run keeps.
 #[derive(Debug, Clone, Copy)]
-enum Keep {
+pub(crate) enum Keep {
     /// Its first this many bytes.
     Head(usize),
     /// Its last this many bytes.
@@ -1208,19 +1147,19 @@ enum Keep {
 
 /// What a command printed on one stream, as kept.
 #[derive(Debug, Default)]
-struct Captured {
+pub(crate) struct Captured {
     /// The bytes kept, decoded as UTF-8 once the stream ended (a bad or cut
     /// sequence as U+FFFD; Node decodes each chunk as it arrives, which can
     /// split a character between two chunks into two).
-    text: String,
+    pub(crate) text: String,
     /// More was printed than was kept.
-    truncated: bool,
+    pub(crate) truncated: bool,
 }
 
 /// How a command the Runner ran for a step ended, as Node's host driver
 /// reports it (`executeSpawnedCommand`, Runner/Sandbox/RunnerSandboxDriver.ts).
 #[derive(Debug)]
-enum CommandRun {
+pub(crate) enum CommandRun {
     /// It could not be started (Node's `spawnError`).
     NotStarted(std::io::Error),
     /// It ended, by itself or killed.
@@ -1241,7 +1180,7 @@ enum CommandRun {
 /// for 0), and once its output is closed whatever it left running in the
 /// group is killed too (`reapProcessGroupOnClose`). Each stream keeps what
 /// `stdout` and `stderr` say.
-async fn run_command(
+pub(crate) async fn run_command(
     mut command: Command,
     timeout_ms: u64,
     stdout: Keep,
@@ -1525,6 +1464,9 @@ impl RunnerStepExecutor {
             if let Some(refusal) = self.ai_command_refusal(job, &step_type) {
                 return Some(refusal);
             }
+        }
+        if let Some(refusal) = missing_part_refusal(job, &step_type) {
+            return Some(refusal);
         }
         (!job.step_type.is_runner_side()).then(|| format!("Unsupported step type: {step_type}"))
     }
@@ -1816,133 +1758,73 @@ impl RunnerStepExecutor {
         }
     }
 
+    /// Node's `SSHExecutor.execute`: the machine, the user, the port, the
+    /// key and the host keys all come from the step's credential, never from
+    /// its instructions; a script runs with bash there, quoted once and whole.
     async fn execute_ssh(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        let hostname = job
-            .payload
-            .get("hostname")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                job.credential
-                    .as_ref()
-                    .and_then(|c| c.get("hostname"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or("");
-        let username = job
-            .payload
-            .get("username")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                job.credential
-                    .as_ref()
-                    .and_then(|c| c.get("username"))
-                    .and_then(Value::as_str)
-            })
-            .unwrap_or("");
-        let port = job
-            .payload
-            .get("port")
-            .and_then(Value::as_u64)
-            .and_then(|p| u16::try_from(p).ok())
-            .unwrap_or(22);
-
+        let failure = |message: &str| RunnerJobResult {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(message.to_string()),
+        };
+        // `refusal` lets no SSH job through without its credential.
+        let credential = job.credential.as_ref().unwrap_or(&Value::Null);
+        let text = |name: &str| js_text(credential.get(name));
+        let (hostname, username) = (text("hostname"), text("username"));
         if hostname.is_empty() || username.is_empty() {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some("SSH step missing hostname or username.".to_string()),
-            };
+            return failure("SSH credential is missing a hostname or username.");
         }
-
-        let command = job
-            .payload
-            .get("command")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&job.script);
-
-        if command.trim().is_empty() {
-            return RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some("SSH step has empty command.".to_string()),
-            };
+        let command = ssh_command_to_run(&job.payload);
+        if command.is_empty() {
+            return failure("SSH step has no script to run.");
         }
-
-        // Enforce CommandPolicy & refuse raw multi-line scripts on AI-origin SSH!
-        if job.origin.is_ai_origin() {
-            if let Err(err) = CommandPolicy::validate_ai_ssh_command(command, &[]) {
-                return RunnerJobResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(err.to_string()),
-                };
-            }
+        let secret = |name: &str| Some(text(name)).filter(|value| !value.is_empty());
+        let (private_key, password) = (secret("privateKey"), secret("password"));
+        if private_key.is_none() && password.is_none() {
+            return failure("SSH credential has neither a private key nor a password.");
         }
-
-        let pinned_keys: Vec<String> = job
-            .payload
-            .get("hostKeys")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| {
-                        v.as_str().map(ToOwned::to_owned).or_else(|| {
-                            v.get("fingerprint")
-                                .and_then(Value::as_str)
-                                .map(ToOwned::to_owned)
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let timeout = Duration::from_millis(job.timeout_in_ms.max(1_000));
-        match self
-            .ssh_transport
-            .run_ssh(hostname, port, username, command, &pinned_keys, timeout)
-            .await
-        {
-            Ok((code, mut out, presented_fp)) => {
-                if let Some(fp) = presented_fp {
-                    match verify_ssh_host_key_pin(&pinned_keys, &fp) {
-                        Ok(Some(note)) => {
-                            if !out.is_empty() {
-                                out.push('\n');
-                            }
-                            out.push_str(&note);
-                        }
-                        Ok(None) => {}
-                        Err(mismatch) => {
-                            return RunnerJobResult {
-                                success: false,
-                                output: String::new(),
-                                exit_code: None,
-                                error_message: Some(mismatch),
-                            };
-                        }
+        let Some(port) = ssh_port(credential.get("port")) else {
+            return failure("The SSH credential's port is not a port number (1 to 65535).");
+        };
+        let sign_in = SshSignIn {
+            hostname,
+            port,
+            username,
+            command,
+            private_key,
+            passphrase: secret("passphrase"),
+            password,
+            pinned_host_keys: read_pinned_ssh_host_keys(credential.get("hostKeys")),
+            timeout: Duration::from_millis(job.timeout_in_ms),
+        };
+        match self.ssh_transport.run_ssh(&sign_in).await {
+            Ok(run) => {
+                let mut output = truncate_bytes(&run.output, MAX_BASH_OUTPUT_BYTES);
+                // A step that names no host key says which one it signed in to.
+                if let Some(presented) = run
+                    .presented_host_key
+                    .filter(|_| sign_in.pinned_host_keys.is_empty())
+                {
+                    if !output.is_empty() {
+                        output.push('\n');
                     }
+                    output.push_str(&unchecked_host_key_note(&presented));
                 }
-                let success = code == 0;
+                let success = run.exit_code == 0;
                 RunnerJobResult {
                     success,
-                    output: truncate_bytes(&out, MAX_BASH_OUTPUT_BYTES),
-                    exit_code: Some(code),
-                    error_message: if success {
-                        None
-                    } else {
-                        Some(format!("SSH command exited with code {code}"))
-                    },
+                    output,
+                    exit_code: Some(run.exit_code),
+                    error_message: (!success)
+                        .then(|| format!("Command exited with code {}.", run.exit_code)),
                 }
             }
-            Err(err) => RunnerJobResult {
+            Err(failed) => RunnerJobResult {
                 success: false,
-                output: String::new(),
+                output: truncate_bytes(&failed.output, MAX_BASH_OUTPUT_BYTES),
                 exit_code: None,
-                error_message: Some(err),
+                error_message: Some(failed.message),
             },
         }
     }
@@ -2108,6 +1990,37 @@ impl RunnerStepExecutor {
     }
 }
 
+/// Why a job whose step lacks a part it needs is refused before any
+/// executor sees it, in Node's words (`prepareStep`): an MCP call or a
+/// kubectl step without its instructions, and an SSH step, which acts on
+/// another machine, without its instructions or the credential the server
+/// resolved for it. A missing credential means the server declined to hand
+/// one over: a refusal, never a reason to sign in some other way.
+fn missing_part_refusal(job: &ClaimedRunnerJob, step_type: &str) -> Option<String> {
+    let has_payload = !job.payload.is_null();
+    let has_credential = job
+        .credential
+        .as_ref()
+        .is_some_and(|credential| !credential.is_null());
+    match job.step_type {
+        RunbookStepType::McpProxy if !has_payload => {
+            Some("MCP proxy job arrived without its request payload.".to_string())
+        }
+        RunbookStepType::Kubectl if !has_payload => {
+            Some("Kubectl step arrived without its instructions.".to_string())
+        }
+        RunbookStepType::Ssh if !has_payload || !has_credential => Some(format!(
+            "{step_type} step arrived without its {}.",
+            if has_payload {
+                "credential"
+            } else {
+                "instructions"
+            }
+        )),
+        _ => None,
+    }
+}
+
 /// A step type as a job names it (`Bash`, `SSH`, ...).
 fn step_type_name(step_type: RunbookStepType) -> String {
     serde_json::to_value(step_type)
@@ -2128,7 +2041,7 @@ fn ssh_script(payload: &Value) -> Option<&str> {
 
 /// Node's `shellQuote` (Common/Types/Runbook/ShellWord.ts): a word of plain
 /// characters as it is, anything else in single quotes.
-fn shell_quote(word: &str) -> String {
+pub(crate) fn shell_quote(word: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '/');
     if !word.is_empty() && word.chars().all(plain) {
         return word.to_string();
@@ -2140,15 +2053,32 @@ fn shell_quote(word: &str) -> String {
 /// (SSHExecutor.ts): a script with bash, quoted once and whole; otherwise
 /// the command as it was written (`String(payload.command || "")`).
 fn ssh_command_to_run(payload: &Value) -> String {
-    if let Some(script) = ssh_script(payload) {
-        return format!("bash -c {}", shell_quote(script));
+    match ssh_script(payload) {
+        Some(script) => format!("bash -c {}", shell_quote(script)),
+        None => js_text(payload.get("command")),
     }
-    match payload.get("command") {
-        Some(Value::String(command)) => command.clone(),
+}
+
+/// A value of a job as Node's `String(value || "")` reads it, for the text a
+/// step is handed: nothing for a falsy value, a number or `true` as written.
+/// A list or an object is no text a step takes, and reads as nothing.
+fn js_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
         Some(Value::Number(number)) if number.as_f64() != Some(0.0) => number.to_string(),
         Some(Value::Bool(true)) => "true".to_string(),
         _ => String::new(),
     }
+}
+
+/// An SSH credential's port, as Node's `Number(credential.port || 22)`:
+/// 22 when it has none; `None` when what it has is no port.
+fn ssh_port(value: Option<&Value>) -> Option<u16> {
+    let text = js_text(value);
+    if text.is_empty() {
+        return Some(22);
+    }
+    text.trim().parse::<u16>().ok().filter(|port| *port > 0)
 }
 
 /// `text` cut to at most `max_bytes` bytes of UTF-8, with a line that says it

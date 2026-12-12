@@ -1,6 +1,5 @@
 //! Unit & HTTP integration tests for `ou_runbook::runner_runtime`.
 
-use async_trait::async_trait;
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -11,15 +10,16 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_config::EnvSource;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_runbook::{
     build_metrics_router, build_router, is_retryable_ingest_status, resolve_effective_capabilities,
-    result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, verify_ssh_host_key_pin,
-    ClaimedRunnerJob, JobHeartbeatOutcome, KubectlPosture, RegisteredRunner, Runbook,
+    result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, ClaimedRunnerJob,
+    CodeFixBackendClient, JobHeartbeatOutcome, KubectlPosture, RegisteredRunner, Runbook,
     RunbookExecutionEngine, RunbookExecutionStatus, RunbookServerState, RunbookStep,
     RunbookStepType, RunbookTriggerType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
     RunnerHeartbeatReply, RunnerIngestClient, RunnerJobOrigin, RunnerJobResult,
     RunnerLocalCapabilityOverrides, RunnerMetricsState, RunnerRuntime, RunnerStepExecutor,
-    SandboxRuntimeMode, SshTransport, StartRunbookRequest, MAX_BASH_OUTPUT_BYTES,
+    SandboxRuntimeMode, StartRunbookRequest, MAX_BASH_OUTPUT_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -32,32 +32,6 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tower::ServiceExt as _;
 use uuid::Uuid;
-
-#[derive(Debug)]
-struct FakeSshTransport {
-    exit_code: i32,
-    output: String,
-    presented_fp: Option<String>,
-}
-
-#[async_trait]
-impl SshTransport for FakeSshTransport {
-    async fn run_ssh(
-        &self,
-        _hostname: &str,
-        _port: u16,
-        _username: &str,
-        command: &str,
-        _pinned_host_keys: &[String],
-        _timeout: Duration,
-    ) -> Result<(i32, String, Option<String>), String> {
-        Ok((
-            self.exit_code,
-            format!("{}:{command}", self.output),
-            self.presented_fp.clone(),
-        ))
-    }
-}
 
 #[test]
 fn runner_config_parsing_and_narrow_only_capability_intersection(
@@ -220,8 +194,7 @@ fn runner_config_parsing_and_narrow_only_capability_intersection(
 }
 
 #[tokio::test]
-async fn step_executors_bash_js_kubectl_ssh_and_mcp_proxy() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn std::error::Error>> {
     let mut cfg = RunnerConfig::from_env(&EnvSource::new())?;
     cfg.kubectl_posture = KubectlPosture {
         allow_writes: false,
@@ -355,59 +328,6 @@ async fn step_executors_bash_js_kubectl_ssh_and_mcp_proxy() -> Result<(), Box<dy
         .as_deref()
         .unwrap_or("")
         .contains("template file"));
-
-    // 4. SSH executor: host-key pin match, mismatch refusal, unchecked note, AI multi-line refusal
-    assert!(verify_ssh_host_key_pin(&["SHA256:abc".to_string()], "SHA256:abc")?.is_none());
-    assert!(verify_ssh_host_key_pin(&["SHA256:abc".to_string()], "SHA256:other").is_err());
-    assert!(verify_ssh_host_key_pin(&[], "SHA256:abc")?.is_some());
-
-    exec.ssh_transport = Arc::new(FakeSshTransport {
-        exit_code: 0,
-        output: "ssh-ok".to_string(),
-        presented_fp: Some("SHA256:expected-fp".to_string()),
-    });
-    let ssh_ok = ClaimedRunnerJob {
-        origin: RunnerJobOrigin::AiRemediation,
-        step_type: RunbookStepType::Ssh,
-        payload: json!({
-            "hostname": "web-1.internal",
-            "username": "ops",
-            "port": 22,
-            "command": "systemctl restart nginx",
-            "hostKeys": ["SHA256:expected-fp"],
-        }),
-        ..bash_job.clone()
-    };
-    assert!(exec.execute(&ssh_ok).await.success);
-
-    // Host-key mismatch refuses!
-    let ssh_mismatch = ClaimedRunnerJob {
-        payload: json!({
-            "hostname": "web-1.internal",
-            "username": "ops",
-            "command": "systemctl status nginx",
-            "hostKeys": ["SHA256:different-fp"],
-        }),
-        ..ssh_ok.clone()
-    };
-    assert!(!exec.execute(&ssh_mismatch).await.success);
-
-    // AI SSH refuses raw multi-line script!
-    let ssh_multiline = ClaimedRunnerJob {
-        payload: json!({
-            "hostname": "web-1.internal",
-            "username": "ops",
-            "command": "echo line1\necho line2",
-        }),
-        ..ssh_ok.clone()
-    };
-    let ml_res = exec.execute(&ssh_multiline).await;
-    assert!(!ml_res.success);
-    assert!(ml_res
-        .error_message
-        .as_deref()
-        .unwrap_or("")
-        .contains("multi-line"));
 
     // 5. McpProxy: fail-closed stdio allowlist, hard-disabled on k8s-agent & Global Runner, SSRF guard on HTTP
     let mcp_stdio_job = ClaimedRunnerJob {
@@ -722,43 +642,11 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
 }
 
 #[tokio::test]
-async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_cache(
+async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-    use ou_runbook::{CodeFixBackendClient, SystemSshTransport};
-
-    // 1. SystemSshTransport with fake executable (success + stderr + timeout + missing binary)
+    // Step executor edge paths: Bash fail + timeout, JS empty, Kubectl non-zero + spawn error,
+    // HTTP McpProxy success + 500 + bad URL
     let tmp = TempDir::new()?;
-    let fake_ssh = tmp.path().join("fake-ssh");
-    std::fs::write(&fake_ssh, "#!/bin/sh\necho \"SSH:$*\"\necho \"warn\" >&2\n")?;
-    std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755))?;
-    let ssh = SystemSshTransport {
-        binary: fake_ssh.to_string_lossy().into_owned(),
-    };
-    let (code, out, _) = ssh
-        .run_ssh(
-            "host.local",
-            2222,
-            "ops",
-            "uptime",
-            &[],
-            Duration::from_secs(5),
-        )
-        .await?;
-    assert_eq!(code, 0);
-    assert!(out.contains("ops@host.local"));
-    assert!(out.contains("warn"));
-
-    let missing_ssh = SystemSshTransport {
-        binary: "/nonexistent/ssh-bin".to_string(),
-    };
-    assert!(missing_ssh
-        .run_ssh("h", 22, "u", "id", &[], Duration::from_secs(1))
-        .await
-        .is_err());
-
-    // 2. Step executor edge paths: Bash fail + timeout, JS empty, Kubectl non-zero + spawn error,
-    //    SSH missing fields/empty command/unchecked note/non-zero, HTTP McpProxy success + 500 + bad URL
     let mcp_app = Router::new()
         .route(
             "/mcp-ok",
@@ -873,59 +761,6 @@ async fn runner_runtime_edge_paths_mid_run_stop_system_ssh_http_mcp_and_metrics_
             .execute(&ClaimedRunnerJob {
                 step_type: RunbookStepType::Kubectl,
                 payload: json!({ "args": ["get", "pods"] }),
-                ..base_job.clone()
-            })
-            .await
-            .success
-    );
-
-    // SSH missing hostname/username, empty command, unchecked host-key note, non-zero exit
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::Ssh,
-                payload: json!({}),
-                ..base_job.clone()
-            })
-            .await
-            .success
-    );
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::Ssh,
-                script: String::new(),
-                payload: json!({ "hostname": "h", "username": "u", "command": "" }),
-                ..base_job.clone()
-            })
-            .await
-            .success
-    );
-    exec.ssh_transport = Arc::new(FakeSshTransport {
-        exit_code: 0,
-        output: "ok".to_string(),
-        presented_fp: Some("SHA256:unchecked".to_string()),
-    });
-    let ssh_note = exec
-        .execute(&ClaimedRunnerJob {
-            step_type: RunbookStepType::Ssh,
-            payload: json!({ "hostname": "h", "username": "u", "command": "uptime" }),
-            ..base_job.clone()
-        })
-        .await;
-    assert!(ssh_note.success);
-    assert!(ssh_note.output.contains("host key was not checked"));
-
-    exec.ssh_transport = Arc::new(FakeSshTransport {
-        exit_code: 2,
-        output: "fail".to_string(),
-        presented_fp: None,
-    });
-    assert!(
-        !exec
-            .execute(&ClaimedRunnerJob {
-                step_type: RunbookStepType::Ssh,
-                payload: json!({ "hostname": "h", "username": "u", "command": "false" }),
                 ..base_job.clone()
             })
             .await
