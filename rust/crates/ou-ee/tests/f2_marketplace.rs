@@ -9,10 +9,13 @@ use http_body_util::BodyExt;
 use ou_config::EnvSource;
 use ou_ee::license::{LicenseStatus, LicenseVerification, GRACE_PERIOD_DAYS};
 use ou_ee::marketplace::{
-    build_cloud_marketplace_api_router, classify_marketplace_license, constant_time_secret_eq,
-    sign_vercel_webhook_payload, verify_vercel_webhook_signature, CloudMarketplaceKind,
-    CloudMarketplaceState, MarketplaceError, PendingMarketplaceClaim, SelfHostedMarketplaceConfig,
-    SelfHostedUsageState, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_LICENSE_RENEWAL_HOURS,
+    build_cloud_marketplace_api_router, build_cloud_marketplace_identity_router,
+    classify_marketplace_license, constant_time_secret_eq, is_two_factor_required_for_sign_in,
+    run_self_hosted_usage_job, sign_vercel_webhook_payload, verify_vercel_webhook_signature,
+    CloudMarketplaceKind, CloudMarketplaceState, MarketplaceAdapter, MarketplaceError,
+    MarketplaceSubscriptionStatus, PendingMarketplaceClaim, SelfHostedMarketplaceConfig,
+    SelfHostedReportOutcome, SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport,
+    MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_LICENSE_RENEWAL_HOURS,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -1072,5 +1075,820 @@ async fn aws_and_google_buyers_land_with_the_form_their_browser_posts() -> TestR
             "{uri} {body:?} {content_type}"
         );
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The rest of the marketplace surface
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct Adapter(CloudMarketplaceKind);
+
+#[async_trait::async_trait]
+impl MarketplaceAdapter for Adapter {
+    fn marketplace(&self) -> CloudMarketplaceKind {
+        self.0
+    }
+    fn is_configured(&self) -> bool {
+        true
+    }
+    async fn activate(&self, _: &str) -> Result<(), MarketplaceError> {
+        Ok(())
+    }
+    async fn report_usage(
+        &self,
+        _: &str,
+        _: &str,
+        _: u64,
+        _: DateTime<Utc>,
+    ) -> Result<String, MarketplaceError> {
+        Ok(String::new())
+    }
+    async fn sync_status(
+        &self,
+        external_id: &str,
+    ) -> Result<MarketplaceSubscriptionStatus, MarketplaceError> {
+        Ok(MarketplaceSubscriptionStatus {
+            marketplace: self.0,
+            external_id: external_id.to_string(),
+            status: "active".to_string(),
+            plan_id: None,
+        })
+    }
+}
+
+#[test]
+fn an_adapter_files_once_an_hour_where_its_marketplace_does() {
+    assert!(Adapter(CloudMarketplaceKind::Aws).keeps_one_report_per_hour());
+    assert!(Adapter(CloudMarketplaceKind::Azure).keeps_one_report_per_hour());
+    assert!(!Adapter(CloudMarketplaceKind::GoogleCloud).keeps_one_report_per_hour());
+    assert!(!Adapter(CloudMarketplaceKind::Vercel).keeps_one_report_per_hour());
+}
+
+#[test]
+fn a_vercel_signature_needs_a_secret_and_hex() -> TestResult {
+    let body = b"{}";
+    let signature = sign_vercel_webhook_payload(body, "secret")?;
+    assert!(!verify_vercel_webhook_signature(body, &signature, ""));
+    assert!(!verify_vercel_webhook_signature(
+        body,
+        "not hex at all",
+        "secret"
+    ));
+    assert!(!verify_vercel_webhook_signature(body, "", "secret"));
+    Ok(())
+}
+
+#[test]
+fn the_marketplace_setting_names_a_marketplace_or_none() -> TestResult {
+    for unset in [vec![], vec![("ENTERPRISE_MARKETPLACE", "   ")]] {
+        assert_eq!(
+            SelfHostedMarketplaceConfig::from_env(&EnvSource::from_pairs(unset))?,
+            None
+        );
+    }
+    let message = configuration_error(SelfHostedMarketplaceConfig::from_env(
+        &EnvSource::from_pairs([("ENTERPRISE_MARKETPLACE", "Vercel")]),
+    ))?;
+    assert!(message.contains("cloud-only"), "{message}");
+    let message = configuration_error(SelfHostedMarketplaceConfig::from_env(
+        &EnvSource::from_pairs([("ENTERPRISE_MARKETPLACE", "oracle")]),
+    ))?;
+    assert_eq!(message, "unsupported ENTERPRISE_MARKETPLACE 'oracle'");
+    // Each Azure setting is required, and the chart's placeholder is none.
+    for key in [
+        "ENTERPRISE_MARKETPLACE_AZURE_RESOURCE_ID",
+        "ENTERPRISE_MARKETPLACE_AZURE_PLAN_ID",
+        "ENTERPRISE_MARKETPLACE_AZURE_CLIENT_ID",
+    ] {
+        let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&azure_env(&[(
+            key, "",
+        )])))?;
+        assert_eq!(message, format!("{key} is required"));
+        let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&azure_env(&[(
+            key,
+            "donotmodify",
+        )])))?;
+        assert_eq!(
+            message,
+            format!("{key} still contains placeholder DONOTMODIFY")
+        );
+    }
+    // An AWS product code may only pick one of the compiled-in codes.
+    let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&aws_env(&[(
+        "ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE",
+        "cheaper-product",
+    )])))?;
+    assert!(message.contains("'cheaper-product'"), "{message}");
+    assert!(matches!(
+        SelfHostedMarketplaceConfig::from_env(&aws_env(&[(
+            "ENTERPRISE_MARKETPLACE_AWS_PRODUCT_CODE",
+            "c8qvytt92i74r7bhzi6nxunsi"
+        )]))?,
+        Some(SelfHostedMarketplaceConfig::Aws { .. })
+    ));
+    Ok(())
+}
+
+#[derive(Debug)]
+struct BrokenLock;
+
+#[async_trait::async_trait]
+impl ou_cache::DistributedLock for BrokenLock {
+    async fn acquire(
+        &self,
+        _: &str,
+        _: std::time::Duration,
+    ) -> Result<Option<ou_cache::LockLease>, ou_cache::CacheError> {
+        Err(ou_cache::CacheError::Backend("valkey is down".to_string()))
+    }
+    async fn release(&self, _: &ou_cache::LockLease) -> Result<bool, ou_cache::CacheError> {
+        Ok(false)
+    }
+}
+
+#[derive(Debug, Default)]
+struct UntouchedStore;
+
+#[async_trait::async_trait]
+impl SelfHostedUsageStore for UntouchedStore {
+    async fn load(&self) -> Result<SelfHostedUsageState, String> {
+        Err("must not be loaded".to_string())
+    }
+    async fn save(&self, _: &SelfHostedUsageState) -> Result<(), String> {
+        Err("must not be saved".to_string())
+    }
+}
+
+#[derive(Debug)]
+struct UncalledTransport;
+
+#[async_trait::async_trait]
+impl SelfHostedUsageTransport for UncalledTransport {
+    async fn report_usage(&self, _: DateTime<Utc>, _: u64) -> SelfHostedReportOutcome {
+        SelfHostedReportOutcome::TransientError
+    }
+}
+
+#[tokio::test]
+async fn without_the_lock_no_usage_is_claimed_or_reported() -> TestResult {
+    let result = run_self_hosted_usage_job(
+        &BrokenLock,
+        &UntouchedStore,
+        &UncalledTransport,
+        12,
+        Utc::now(),
+    )
+    .await;
+    match result {
+        Err(MarketplaceError::Transient(message)) => {
+            assert_eq!(message, "lock error: cache backend error: valkey is down");
+        }
+        other => return Err(format!("expected a transient error, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refusal_older_than_the_last_acceptance_is_overruled() -> TestResult {
+    // MarketplaceLicense: refused only while `refusedAt >= verifiedAt`.
+    let verified = at(1_796_083_200)?;
+    let state = SelfHostedUsageState {
+        verified_at: Some(verified),
+        refused_at: Some(verified - ChronoDuration::hours(1)),
+        ..SelfHostedUsageState::default()
+    };
+    let snapshot = classify_marketplace_license(&state, verified + ChronoDuration::hours(1));
+    assert_eq!(snapshot.status, LicenseStatus::Valid);
+    assert_eq!(snapshot.reason.as_deref(), Some("marketplace"));
+    // Refused without ever being accepted: expired at once.
+    let never = SelfHostedUsageState {
+        refused_at: Some(verified),
+        ..SelfHostedUsageState::default()
+    };
+    assert_eq!(
+        classify_marketplace_license(&never, verified).status,
+        LicenseStatus::Expired
+    );
+    Ok(())
+}
+
+#[test]
+fn the_marketplace_state_prints_its_switches_only() {
+    let state = marketplace_state(true, false);
+    assert_eq!(
+        format!("{state:?}"),
+        "CloudMarketplaceState { is_billing_enabled: true, vercel_configured: false }"
+    );
+}
+
+#[tokio::test]
+async fn every_marketplace_route_is_absent_while_billing_is_off() -> TestResult {
+    let app = build_cloud_marketplace_api_router(marketplace_state(false, true));
+    let routes = [
+        (
+            Method::POST,
+            "/marketplace/aws/register",
+            "x-amzn-marketplace-token=t",
+        ),
+        (Method::GET, "/marketplace/aws/register", ""),
+        (Method::POST, "/marketplace/aws/events", "{}"),
+        (Method::GET, "/marketplace/azure/landing?token=t", ""),
+        (Method::POST, "/marketplace/azure/webhook", "{}"),
+        (
+            Method::POST,
+            "/marketplace/google-cloud/signup",
+            "x-gcp-marketplace-token=t",
+        ),
+        (Method::GET, "/marketplace/google-cloud/signup", ""),
+        (Method::POST, "/marketplace/google-cloud/events", "{}"),
+        (Method::POST, "/marketplace/purchase/details", ""),
+        (Method::POST, "/marketplace/purchase/complete", ""),
+        (Method::POST, "/marketplace/purchase/dismiss", ""),
+        (Method::GET, "/marketplace/usage", ""),
+        (Method::POST, "/marketplace/vercel/webhook", "{}"),
+    ];
+    for (method, uri, body) in routes {
+        let content_type = if body.starts_with('{') {
+            "application/json"
+        } else {
+            "application/x-www-form-urlencoded"
+        };
+        let req = Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header(header::CONTENT_TYPE, content_type)
+            .header("x-master-admin", "true")
+            .header("x-user-id", "u1")
+            .header("projectid", "proj-1")
+            .header("authorization", "Bearer azure-bearer")
+            .body(Body::from(body.to_string()))?;
+        let (status, _) = send(&app, req).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+    }
+    let (status, body) = vercel(
+        &app,
+        Method::GET,
+        "/marketplace/vercel/v1/products/oneuptime/plans",
+        &[],
+        "",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "not_found");
+    Ok(())
+}
+
+#[tokio::test]
+async fn landing_pages_opened_by_hand_say_where_to_start() -> TestResult {
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    for (uri, words) in [
+        (
+            "/marketplace/aws/register",
+            "Please open this page from AWS Marketplace.",
+        ),
+        (
+            "/marketplace/google-cloud/signup",
+            "Please open this page from Google Cloud Marketplace.",
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(request(Method::GET, uri, &[], "")?)
+            .await?;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        let html = resp.into_body().collect().await?.to_bytes();
+        assert!(String::from_utf8_lossy(&html).contains(words), "{uri}");
+    }
+    for uri in [
+        "/marketplace/azure/landing",
+        "/marketplace/azure/landing?token=%20",
+    ] {
+        let (status, _) = send(&app, request(Method::GET, uri, &[], "")?).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn azure_and_google_events_need_their_bearer() -> TestResult {
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    for (uri, bearer) in [
+        ("/marketplace/azure/webhook", "azure-bearer"),
+        ("/marketplace/google-cloud/events", "gcp-bearer"),
+    ] {
+        for wrong in ["", "Bearer wrong", "Basic azure-bearer", bearer] {
+            let headers: Vec<(&str, &str)> = if wrong.is_empty() {
+                vec![]
+            } else {
+                vec![("authorization", wrong)]
+            };
+            let (status, _) = send(
+                &app,
+                request(Method::POST, uri, &headers, r#"{"eventType":"x"}"#)?,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} {wrong:?}");
+        }
+        let good = format!("Bearer {bearer}");
+        let (status, body) = send(
+            &app,
+            request(
+                Method::POST,
+                uri,
+                &[("authorization", &good)],
+                r#"{"eventType":"x"}"#,
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(body, json!({"received": true}));
+    }
+    let (status, body) = send(
+        &app,
+        request(
+            Method::POST,
+            "/marketplace/azure/webhook",
+            &[("authorization", "Bearer azure-bearer")],
+            r#"{"simulateTransientError":true}"#,
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, json!({"message": "Please retry."}));
+    // A Pub/Sub message that is no marketplace event is acknowledged empty.
+    for event in [r#"{"entitlement":{"id":"e1"}}"#, r#"{"other":1}"#] {
+        let (status, _) = send(
+            &app,
+            request(
+                Method::POST,
+                "/marketplace/google-cloud/events",
+                &[("authorization", "Bearer gcp-bearer")],
+                event,
+            )?,
+        )
+        .await?;
+        let expected = if event.contains("entitlement") {
+            StatusCode::OK
+        } else {
+            StatusCode::NO_CONTENT
+        };
+        assert_eq!(status, expected, "{event}");
+    }
+    Ok(())
+}
+
+async fn purchase(
+    app: &Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    send(app, request(Method::POST, uri, headers, "")?).await
+}
+
+#[tokio::test]
+async fn purchase_routes_act_for_a_signed_in_buyer_holding_the_claim() -> TestResult {
+    let state = marketplace_state(true, false);
+    with_claim(&state, "claim-1");
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let claim_cookie = format!("theme=dark; junk; {MARKETPLACE_CLAIM_COOKIE}=claim-1; other=2");
+    let empty_cookie = format!("theme=dark; {MARKETPLACE_CLAIM_COOKIE}= ; other=2");
+    let unknown_cookie = format!("{MARKETPLACE_CLAIM_COOKIE}=claim-unknown");
+    for uri in [
+        "/marketplace/purchase/details",
+        "/marketplace/purchase/complete",
+    ] {
+        let (status, _) = purchase(&app, uri, &[("cookie", &claim_cookie)]).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        for cookie in [
+            None,
+            Some(empty_cookie.as_str()),
+            Some("theme=dark"),
+            Some(unknown_cookie.as_str()),
+        ] {
+            let mut headers = vec![("x-user-id", "u1")];
+            headers.extend(cookie.map(|c| ("cookie", c)));
+            let (status, _) = purchase(&app, uri, &headers).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {cookie:?}");
+        }
+    }
+    let signed_in = [("x-user-id", "u1"), ("cookie", claim_cookie.as_str())];
+    let (status, details) = purchase(&app, "/marketplace/purchase/details", &signed_in).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(details["externalId"], "aws-customer-1");
+    let (status, completed) = purchase(&app, "/marketplace/purchase/complete", &signed_in).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completed, json!({"completed": true, "marketplace": "aws"}));
+    assert!(state.claims.read().get("claim-1").ok_or("claim")?.completed);
+
+    let (status, _) = purchase(
+        &app,
+        "/marketplace/purchase/dismiss",
+        &[("cookie", &claim_cookie)],
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = purchase(
+        &app,
+        "/marketplace/purchase/dismiss",
+        &[("x-user-id", "u1")],
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(state.claims.read().contains_key("claim-1"));
+    let (status, body) = purchase(&app, "/marketplace/purchase/dismiss", &signed_in).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"dismissed": true}));
+    assert!(!state.claims.read().contains_key("claim-1"));
+    // Another page's request is refused before anything else is looked at.
+    for uri in [
+        "/marketplace/purchase/details",
+        "/marketplace/purchase/complete",
+        "/marketplace/purchase/dismiss",
+    ] {
+        let (status, _) = purchase(&app, uri, &[("sec-fetch-site", "cross-site")]).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn marketplace_usage_is_read_for_the_named_project() -> TestResult {
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    for headers in [
+        vec![],
+        vec![("x-master-admin", "false"), ("projectid", "proj-1")],
+    ] {
+        let (status, _) = send(
+            &app,
+            request(Method::GET, "/marketplace/usage", &headers, "")?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let (status, _) = send(
+        &app,
+        request(
+            Method::GET,
+            "/marketplace/usage",
+            &[("x-master-admin", "true")],
+            "",
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &app,
+        request(
+            Method::GET,
+            "/marketplace/usage",
+            &[("x-master-admin", "true"), ("projectid", "proj-new")],
+            "",
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"projectId": "proj-new", "items": []}));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_vercel_provider_api_needs_vercels_bearer() -> TestResult {
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, true));
+    for authorization in [None, Some("Bearer wrong"), Some("vercel-oidc")] {
+        let headers: Vec<(&str, &str)> = authorization
+            .map(|a| ("authorization", a))
+            .into_iter()
+            .collect();
+        let (status, body) = send(
+            &app,
+            request(
+                Method::GET,
+                "/marketplace/vercel/v1/products/oneuptime/plans",
+                &headers,
+                "",
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{authorization:?}");
+        assert_eq!(body["error"]["code"], "forbidden");
+    }
+    // Every route asks, before it reads or changes anything.
+    let state = marketplace_state(true, true);
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let inst = "/marketplace/vercel/v1/installations/icfg_1";
+    let (status, _) = vercel(&app, Method::PUT, inst, &[], "{}").await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, created) = vercel(
+        &app,
+        Method::POST,
+        &format!("{inst}/resources"),
+        &[],
+        NEW_RESOURCE,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let resource = format!("{inst}/resources/{}", created["id"].as_str().ok_or("id")?);
+    for (method, uri, body) in [
+        (
+            Method::PUT,
+            inst.to_string(),
+            r#"{"billingPlanId":"growth"}"#,
+        ),
+        (Method::GET, inst.to_string(), ""),
+        (
+            Method::PATCH,
+            inst.to_string(),
+            r#"{"billingPlanId":"growth"}"#,
+        ),
+        (Method::DELETE, inst.to_string(), ""),
+        (Method::GET, format!("{inst}/plans"), ""),
+        (Method::POST, format!("{inst}/resources"), NEW_RESOURCE),
+        (Method::GET, resource.clone(), ""),
+        (Method::PATCH, resource.clone(), r#"{"name":"Taken over"}"#),
+        (Method::DELETE, resource.clone(), ""),
+        (Method::GET, format!("{resource}/plans"), ""),
+        (Method::POST, format!("{resource}/secrets/rotate"), ""),
+    ] {
+        let (status, reply) = send(
+            &app,
+            request(
+                method.clone(),
+                &uri,
+                &[("authorization", "Bearer wrong")],
+                body,
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(reply["error"]["code"], "forbidden");
+    }
+    {
+        let installations = state.vercel_installations.read();
+        let installation = installations.get("icfg_1").ok_or("installation kept")?;
+        assert_eq!(installation.billing_plan_id, "free");
+        let kept: Vec<(&str, u32)> = installation
+            .resources
+            .values()
+            .map(|r| (r.name.as_str(), r.secret_version))
+            .collect();
+        assert_eq!(kept, vec![("Checkout", 1)]);
+    }
+
+    let unconfigured = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let (status, _) = vercel(
+        &unconfigured,
+        Method::GET,
+        "/marketplace/vercel/v1/installations/i/plans",
+        &[],
+        "",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn vercel_installations_and_resources_round_trip() -> TestResult {
+    let state = marketplace_state(true, true);
+    let app = build_cloud_marketplace_api_router(Arc::clone(&state));
+    let inst = "/marketplace/vercel/v1/installations/icfg_1";
+    // Every call on an installation that is not there is a 404.
+    for (method, uri, body) in [
+        (Method::GET, inst.to_string(), ""),
+        (Method::PATCH, inst.to_string(), "{}"),
+        (Method::POST, format!("{inst}/resources"), NEW_RESOURCE),
+        (Method::GET, format!("{inst}/resources/res_x"), ""),
+        (Method::PATCH, format!("{inst}/resources/res_x"), "{}"),
+        (
+            Method::POST,
+            format!("{inst}/resources/res_x/secrets/rotate"),
+            "",
+        ),
+    ] {
+        let (status, reply) = vercel(&app, method.clone(), &uri, &[], body).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert_eq!(reply["error"]["code"], "not_found");
+    }
+    let (status, _) = vercel(
+        &app,
+        Method::DELETE,
+        &format!("{inst}/resources/res_x"),
+        &[],
+        "",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // An installation without a plan is on the free plan; a plan given is kept.
+    let (status, _) = vercel(&app, Method::PUT, inst, &[], "{}").await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, record) = vercel(&app, Method::GET, inst, &[], "").await?;
+    assert_eq!(record["billingPlanId"], "free");
+    let (status, _) = vercel(
+        &app,
+        Method::PUT,
+        inst,
+        &[],
+        r#"{"billingPlanId":"growth"}"#,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, record) = vercel(&app, Method::GET, inst, &[], "").await?;
+    assert_eq!(record["billingPlanId"], "growth");
+    let (status, _) = vercel(
+        &app,
+        Method::PUT,
+        "/marketplace/vercel/v1/installations/icfg_2",
+        &[],
+        r#"{"billingPlanId":"growth"}"#,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, record) = vercel(
+        &app,
+        Method::GET,
+        "/marketplace/vercel/v1/installations/icfg_2",
+        &[],
+        "",
+    )
+    .await?;
+    assert_eq!(record["billingPlanId"], "growth");
+    for (body, plan) in [("{}", "growth"), (r#"{"billingPlanId":"free"}"#, "free")] {
+        let (status, _) = vercel(&app, Method::PATCH, inst, &[], body).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (_, record) = vercel(&app, Method::GET, inst, &[], "").await?;
+        assert_eq!(record["billingPlanId"], plan);
+    }
+    for uri in [
+        format!("{inst}/plans"),
+        "/marketplace/vercel/v1/products/oneuptime/plans".to_string(),
+        format!("{inst}/resources/res_x/plans"),
+    ] {
+        let (status, plans) = vercel(&app, Method::GET, &uri, &[], "").await?;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(plans["plans"][0]["id"], "free", "{uri}");
+    }
+
+    // A resource without an Idempotency-Key is made each time it is asked for.
+    let (status, created) = vercel(
+        &app,
+        Method::POST,
+        &format!("{inst}/resources"),
+        &[],
+        NEW_RESOURCE,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let id = created["id"].as_str().ok_or("id")?.to_string();
+    let resource = format!("{inst}/resources/{id}");
+    let (status, fetched) = vercel(&app, Method::GET, &resource, &[], "").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched, created);
+    let (status, patched) = vercel(
+        &app,
+        Method::PATCH,
+        &resource,
+        &[],
+        r#"{"name":"Store","billingPlanId":"scale"}"#,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (patched["name"].clone(), patched["billingPlanId"].clone()),
+        (json!("Store"), json!("scale"))
+    );
+    let (status, unchanged) = vercel(&app, Method::PATCH, &resource, &[], "{}").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unchanged, patched);
+    let (status, rotated) = vercel(
+        &app,
+        Method::POST,
+        &format!("{resource}/secrets/rotate"),
+        &[],
+        "",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rotated, json!({"resourceId": id, "secretVersion": 2}));
+    let (status, _) = vercel(
+        &app,
+        Method::POST,
+        &format!("{inst}/resources"),
+        &[("idempotency-key", "  ")],
+        NEW_RESOURCE,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        state
+            .vercel_installations
+            .read()
+            .get("icfg_1")
+            .ok_or("inst")?
+            .resources
+            .len(),
+        2
+    );
+    assert!(state.vercel_idempotency.read().is_empty());
+
+    let (status, finalized) = vercel(&app, Method::DELETE, inst, &[], "").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(finalized, json!({"finalized": true}));
+    assert!(!state.vercel_installations.read().contains_key("icfg_1"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_vercel_webhook_needs_vercels_signature() -> TestResult {
+    let app = build_cloud_marketplace_api_router(marketplace_state(true, true));
+    let body = r#"{"type":"marketplace.invoice.paid"}"#;
+    for signature in [None, Some("0".repeat(40))] {
+        let headers: Vec<(&str, &str)> = signature
+            .iter()
+            .map(|s| ("x-vercel-signature", s.as_str()))
+            .collect();
+        let (status, reply) = send(
+            &app,
+            request(Method::POST, "/marketplace/vercel/webhook", &headers, body)?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply["error"]["code"], "invalid_signature");
+    }
+    let unconfigured = build_cloud_marketplace_api_router(marketplace_state(true, false));
+    let signature = sign_vercel_webhook_payload(body.as_bytes(), "vercel-client-secret")?;
+    let (status, _) = send(
+        &unconfigured,
+        request(
+            Method::POST,
+            "/marketplace/vercel/webhook",
+            &[("x-vercel-signature", &signature)],
+            body,
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+#[tokio::test]
+async fn vercel_sso_asks_for_a_second_factor_where_policy_does() -> TestResult {
+    let sso = "/vercel/sso?mode=sso&code=c1&state=s1";
+    let off = build_cloud_marketplace_identity_router(marketplace_state(false, true));
+    let (status, _) = send(&off, request(Method::GET, sso, &[], "")?).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let app = build_cloud_marketplace_identity_router(marketplace_state(true, true));
+    for uri in [
+        "/vercel/sso?mode=login&code=c1&state=s1",
+        "/vercel/sso?mode=sso&state=s1",
+        "/vercel/sso?mode=sso&code=%20&state=s1",
+        "/vercel/sso?mode=sso&code=c1",
+        "/vercel/sso?mode=sso&code=c1&state=%20",
+    ] {
+        let (status, _) = send(
+            &app,
+            request(Method::GET, uri, &[("x-vercel-email-verified", "true")], "")?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+    }
+    let (status, body) = send(
+        &app,
+        request(
+            Method::GET,
+            sso,
+            &[("x-vercel-email-verified", "false")],
+            "",
+        )?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        body,
+        json!({"error": "Verified email is required for Vercel SSO"})
+    );
+    for (headers, two_factor) in [
+        (vec![], false),
+        (vec![("x-user-2fa-enabled", "true")], true),
+        (vec![("x-user-is-master-admin", "true")], true),
+    ] {
+        let mut all = vec![("x-vercel-email-verified", "true")];
+        all.extend(headers);
+        let (status, body) = send(&app, request(Method::GET, sso, &all, "")?).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({"authenticated": !two_factor, "twoFactorRequired": two_factor})
+        );
+    }
+    assert!(!is_two_factor_required_for_sign_in(false, false, true));
     Ok(())
 }
