@@ -192,9 +192,8 @@ impl GeneratedFiles {
                 summary.unchanged += 1;
                 continue;
             }
-            if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent).map_err(io_error("create the directory", parent))?;
-            }
+            let parent = full.parent().unwrap_or(root);
+            fs::create_dir_all(parent).map_err(io_error("create the directory", parent))?;
             fs::write(&full, contents).map_err(io_error("write", &full))?;
             summary.written += 1;
         }

@@ -26,10 +26,11 @@ pub use generate::{
 };
 pub use mcp::{generate_mcp_tool_schemas, mcp_tools_document, MCP_TOOLS_FILE};
 pub use openapi::{
-    category_for_table, deterministic_gzip, generate_openapi_spec, sha256_hex,
-    should_exclude_api_for_permissions, GeneratedOpenApiSpec, OpenApiBuildOptions, OpenApiError,
-    OpenApiHttpState, OpenApiVersion, QueryOperatorFamily, API_RESOURCE_CATEGORIES,
-    OPENAPI_MAX_GZIP_BYTES, OPENAPI_MAX_JSON_BYTES, SERVER_URL_PLACEHOLDER,
+    category_for_table, ch_column_openapi_type, deterministic_gzip, generate_openapi_spec,
+    pg_column_openapi_type, sha256_hex, should_exclude_api_for_permissions, ColumnOpenApiType,
+    GeneratedOpenApiSpec, OpenApiBuildOptions, OpenApiError, OpenApiHttpState, OpenApiVersion,
+    QueryOperatorFamily, API_RESOURCE_CATEGORIES, OPENAPI_MAX_GZIP_BYTES, OPENAPI_MAX_JSON_BYTES,
+    SERVER_URL_PLACEHOLDER,
 };
 pub use terraform::{
     check_shard_sizes, discover_terraform_models, extract_pure_apache2_license, fnv1a32,

@@ -9,7 +9,7 @@
 use crate::crossplane::{
     generate_crossplane_provider, CrossplaneCodegenError, CrossplaneGenerateOptions,
 };
-use crate::files::{read_directory, FilesError, GeneratedFiles, Staleness};
+use crate::files::{FilesError, GeneratedFiles, Staleness};
 use crate::mcp::generate_mcp_tool_schemas;
 use crate::openapi::{generate_openapi_spec, OpenApiBuildOptions, OpenApiError, OpenApiVersion};
 use crate::terraform::{
@@ -145,9 +145,6 @@ pub enum GenerateError {
     /// Generated output could not be read, written or compared.
     #[error(transparent)]
     Files(#[from] FilesError),
-    /// A JSON document could not be encoded.
-    #[error("could not encode {0}: {1}")]
-    Json(&'static str, String),
     /// `--check` found the output in `directory` is not what the generator writes now.
     #[error("{target} output in {directory} is stale: {staleness}. Regenerate it with `cargo run -p oneuptime -- generate {target}` (from rust/) and commit the result.")]
     Stale {
@@ -195,11 +192,16 @@ impl GenerateContext {
     }
 }
 
-fn read_text(path: &Path) -> Result<String, GenerateError> {
-    fs::read_to_string(path).map_err(|e| GenerateError::Read {
+/// Wraps an I/O error reading `path` (for `map_err`).
+fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> GenerateError + '_ {
+    move |error| GenerateError::Read {
         path: path.display().to_string(),
-        message: e.to_string(),
-    })
+        message: error.to_string(),
+    }
+}
+
+fn read_text(path: &Path) -> Result<String, GenerateError> {
+    fs::read_to_string(path).map_err(read_error(path))
 }
 
 /// The nearest directory at or above `start` that holds `VERSION` and `rust/Cargo.toml`.
@@ -210,19 +212,9 @@ pub fn find_repo_root(start: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn pretty_json(what: &'static str, value: &serde_json::Value) -> Result<Vec<u8>, GenerateError> {
-    let mut text = serde_json::to_string_pretty(value)
-        .map_err(|e| GenerateError::Json(what, e.to_string()))?;
-    text.push('\n');
-    Ok(text.into_bytes())
-}
-
-fn string_files(files: impl IntoIterator<Item = (String, String)>) -> GeneratedFiles {
-    let mut out = GeneratedFiles::new();
-    for (path, contents) in files {
-        out.insert(path, contents);
-    }
-    out
+/// `value` pretty-printed (two-space indents, keys sorted), with a final newline.
+pub fn pretty_json(value: &serde_json::Value) -> String {
+    format!("{value:#}\n")
 }
 
 /// Generates one target in memory, its paths relative to the target's own directory (for `all`,
@@ -242,39 +234,27 @@ pub fn generate_target(
     match target {
         GenerateTarget::Openapi => {
             let mut files = GeneratedFiles::new();
-            files.insert(
-                OPENAPI_FILE,
-                pretty_json(OPENAPI_FILE, &openapi()?.document)?,
-            );
+            files.insert(OPENAPI_FILE, pretty_json(&openapi()?.document));
             Ok(files)
         }
         GenerateTarget::Terraform => {
-            let provider = generate_terraform_provider(
-                &openapi()?.document,
-                &TerraformGenerateOptions {
-                    version: context.version.clone(),
-                    root_license_text: context.license.clone(),
-                    ..TerraformGenerateOptions::default()
-                },
-            )?;
-            Ok(string_files(provider.files))
+            let options = TerraformGenerateOptions {
+                version: context.version.clone(),
+                root_license_text: context.license.clone(),
+                ..TerraformGenerateOptions::default()
+            };
+            Ok(generate_terraform_provider(&openapi()?.document, &options)?.file_tree())
         }
         GenerateTarget::Crossplane => {
-            let provider = generate_crossplane_provider(
-                &openapi()?.document,
-                &CrossplaneGenerateOptions {
-                    version: context.version.clone(),
-                    ..CrossplaneGenerateOptions::default()
-                },
-            )?;
-            // The hand-written files first, then the generated ones over them, as
-            // `GeneratedCrossplaneProvider::write_to_dir` lays them out.
-            let mut files = read_directory(&context.repo_root.join(CROSSPLANE_STATIC_FILES))?;
-            files.extend_under("", string_files(provider.files));
-            Ok(files)
+            let options = CrossplaneGenerateOptions {
+                version: context.version.clone(),
+                ..CrossplaneGenerateOptions::default()
+            };
+            let provider = generate_crossplane_provider(&openapi()?.document, &options)?;
+            // The hand-written files, then the generated ones over them.
+            Ok(provider.file_tree(Some(&context.repo_root.join(CROSSPLANE_STATIC_FILES)))?)
         }
-        GenerateTarget::Mcp => generate_mcp_tool_schemas()
-            .map_err(|e| GenerateError::Json("the MCP tool schemas", e.to_string())),
+        GenerateTarget::Mcp => Ok(generate_mcp_tool_schemas()),
         GenerateTarget::TsSdk => Ok(generate_ts_sdk_from_schema_ir()?),
         GenerateTarget::All => {
             let mut files = GeneratedFiles::new();
@@ -352,9 +332,257 @@ pub fn run_generate_in(args: &GenerateArgs, cwd: &Path) -> Result<String, Genera
 
 /// Runs `oneuptime generate` as `args` asks, from the process's current directory.
 pub fn run_generate(args: &GenerateArgs) -> Result<String, GenerateError> {
-    let cwd = std::env::current_dir().map_err(|e| GenerateError::Read {
-        path: ".".to_string(),
-        message: e.to_string(),
-    })?;
+    let cwd = std::env::current_dir().map_err(read_error(Path::new(".")))?;
     run_generate_in(args, &cwd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use std::path::PathBuf;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[derive(Debug, Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: GenerateArgs,
+    }
+
+    /// A repository root in a temporary directory: `VERSION`, `rust/Cargo.toml`, no `LICENSE`.
+    fn fake_repo() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("VERSION"), "9.9.9\n")?;
+        fs::create_dir_all(root.path().join("rust"))?;
+        fs::write(root.path().join("rust/Cargo.toml"), "[workspace]\n")?;
+        Ok(root)
+    }
+
+    fn args(target: GenerateTarget, out: Option<&str>, check: bool) -> GenerateArgs {
+        GenerateArgs {
+            target,
+            out: out.map(PathBuf::from),
+            check,
+            repo_root: None,
+        }
+    }
+
+    #[test]
+    fn targets_parse_from_the_command_line_and_name_their_place() -> TestResult {
+        let cli = Cli::try_parse_from(["generate", "ts-sdk", "--out", "sdk", "--check"])?;
+        assert_eq!(cli.args.target, GenerateTarget::TsSdk);
+        assert_eq!(cli.args.out, Some(PathBuf::from("sdk")));
+        assert!(cli.args.check);
+        assert!(Cli::try_parse_from(["generate", "everything"]).is_err());
+
+        let expected = [
+            (GenerateTarget::Openapi, "openapi", "", true),
+            (
+                GenerateTarget::Terraform,
+                "terraform",
+                "Terraform/terraform-provider-oneuptime",
+                true,
+            ),
+            (
+                GenerateTarget::Crossplane,
+                "crossplane",
+                "Crossplane/provider-oneuptime",
+                true,
+            ),
+            (GenerateTarget::Mcp, "mcp", "", true),
+            (GenerateTarget::TsSdk, "ts-sdk", "packages/SDK", false),
+            (GenerateTarget::All, "all", "", false),
+        ];
+        for (target, name, location, skipped_by_all_check) in expected {
+            assert_eq!(target.name(), name);
+            assert_eq!(target.default_location(), location);
+            assert_eq!(
+                target.not_committed_because().is_some(),
+                skipped_by_all_check,
+                "{name}"
+            );
+            let parsed = Cli::try_parse_from(["generate", name])?;
+            assert_eq!(parsed.args.target, target);
+        }
+        assert!(!GenerateTarget::EACH.contains(&GenerateTarget::All));
+        Ok(())
+    }
+
+    #[test]
+    fn the_context_needs_a_version_and_reads_a_license_when_there_is_one() -> TestResult {
+        let root = tempfile::tempdir()?;
+        assert!(matches!(
+            GenerateContext::load(root.path()),
+            Err(GenerateError::Read { ref path, .. }) if path.ends_with("VERSION")
+        ));
+        fs::write(root.path().join("VERSION"), " \n")?;
+        let empty = GenerateContext::load(root.path());
+        assert!(matches!(empty, Err(GenerateError::EmptyVersion(_))));
+        assert!(empty
+            .err()
+            .map(|e| e.to_string())
+            .is_some_and(|m| m.contains("should hold the release version")));
+
+        fs::write(root.path().join("VERSION"), "1.2.3\n")?;
+        let context = GenerateContext::load(root.path())?;
+        assert_eq!(context.version, "1.2.3");
+        assert_eq!(context.license, "");
+        fs::write(root.path().join("LICENSE"), "Apache License\n")?;
+        assert_eq!(
+            GenerateContext::load(root.path())?.license,
+            "Apache License\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_repository_root_is_found_from_any_directory_below_it() -> TestResult {
+        let repo = fake_repo()?;
+        let deep = repo.path().join("packages/SDK/src");
+        fs::create_dir_all(&deep)?;
+        assert_eq!(find_repo_root(&deep), Some(repo.path().to_path_buf()));
+
+        let elsewhere = tempfile::tempdir()?;
+        assert_eq!(find_repo_root(elsewhere.path()), None);
+        let err = run_generate_in(&args(GenerateTarget::Mcp, None, false), elsewhere.path())
+            .err()
+            .ok_or("expected an error")?;
+        assert!(matches!(err, GenerateError::RepoRootNotFound(_)));
+        assert!(err.to_string().contains("--repo-root"));
+
+        // An explicit root, relative to the current directory.
+        let explicit = GenerateArgs {
+            repo_root: Some(PathBuf::from("..")),
+            ..args(GenerateTarget::Mcp, Some("tools"), false)
+        };
+        let summary = run_generate_in(&explicit, &repo.path().join("rust"))?;
+        assert!(summary.starts_with("mcp: wrote 1 files to "), "{summary}");
+        assert!(repo.path().join("rust/tools/mcp-tools.json").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn check_names_the_first_stale_file_and_write_brings_it_back() -> TestResult {
+        let repo = fake_repo()?;
+        let cwd = repo.path();
+        let sdk = cwd.join("packages/SDK");
+        let incident = sdk.join("src/generated/DatabaseModels/Incident.ts");
+
+        // Nothing written yet: the first file is missing.
+        let missing = run_generate_in(&args(GenerateTarget::TsSdk, None, true), cwd)
+            .err()
+            .ok_or("expected stale output")?;
+        assert!(matches!(
+            missing,
+            GenerateError::Stale {
+                target: "ts-sdk",
+                staleness: Staleness::Missing(_),
+                ..
+            }
+        ));
+
+        let written = run_generate_in(&args(GenerateTarget::TsSdk, None, false), cwd)?;
+        assert!(written.starts_with("ts-sdk: wrote "), "{written}");
+        assert!(incident.is_file());
+        let fresh = run_generate_in(&args(GenerateTarget::TsSdk, None, true), cwd)?;
+        assert!(fresh.contains("are up to date"), "{fresh}");
+
+        // A hand edit is named, with how to fix it.
+        fs::write(&incident, "export {};\n")?;
+        let edited = run_generate_in(&args(GenerateTarget::TsSdk, None, true), cwd)
+            .err()
+            .ok_or("expected stale output")?;
+        let message = edited.to_string();
+        assert!(
+            message.contains("src/generated/DatabaseModels/Incident.ts differs"),
+            "{message}"
+        );
+        assert!(message.contains("generate ts-sdk"), "{message}");
+
+        // A file the models no longer produce is stale too, and writing removes it.
+        let extra = sdk.join("src/generated/DatabaseModels/Retired.ts");
+        fs::write(&extra, "export {};\n")?;
+        let rewritten = run_generate_in(&args(GenerateTarget::TsSdk, None, false), cwd)?;
+        assert!(
+            rewritten.contains("(742 already up to date, 1 removed)"),
+            "{rewritten}"
+        );
+        assert!(!extra.exists());
+
+        // `all --check` checks what the repository commits and says why it skips the rest.
+        let all = run_generate_in(&args(GenerateTarget::All, None, true), cwd)?;
+        let lines: Vec<&str> = all.lines().collect();
+        assert_eq!(lines.len(), 5);
+        for (line, target) in lines
+            .iter()
+            .zip(["openapi", "terraform", "crossplane", "mcp"])
+        {
+            assert!(line.starts_with(&format!("{target}: skipped, ")), "{line}");
+        }
+        assert!(
+            lines[4].starts_with("ts-sdk: the 743 generated files in "),
+            "{}",
+            lines[4]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn all_writes_each_target_in_its_place_as_the_combined_tree_lays_it_out() -> TestResult {
+        let repo = fake_repo()?;
+        let summary = run_generate_in(&args(GenerateTarget::All, Some("out"), false), repo.path())?;
+        let names: Vec<&str> = summary
+            .lines()
+            .filter_map(|line| line.split(':').next())
+            .collect();
+        assert_eq!(
+            names,
+            ["openapi", "terraform", "crossplane", "mcp", "ts-sdk"]
+        );
+
+        let out = repo.path().join("out");
+        for file in [
+            "openapi.json",
+            "Terraform/terraform-provider-oneuptime/go.mod",
+            "Crossplane/provider-oneuptime/go.mod",
+            "mcp-tools.json",
+            "packages/SDK/src/generated/Index.ts",
+        ] {
+            assert!(out.join(file).is_file(), "{file}");
+        }
+        let openapi: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join(OPENAPI_FILE))?)?;
+        assert_eq!(openapi["info"]["version"], "9.9.9");
+        assert_eq!(openapi["servers"][0]["url"], OPENAPI_FILE_SERVER_URL);
+
+        let context = GenerateContext::load(repo.path())?;
+        let combined = generate_target(GenerateTarget::All, &context)?;
+        assert_eq!(combined.check_against(&out)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn run_generate_finds_the_repository_from_the_current_directory() -> TestResult {
+        let out = tempfile::tempdir()?;
+        let summary = run_generate(&GenerateArgs {
+            out: Some(out.path().to_path_buf()),
+            ..args(GenerateTarget::Mcp, None, false)
+        })?;
+        assert!(summary.starts_with("mcp: wrote 1 files"), "{summary}");
+        let tools: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.path().join("mcp-tools.json"))?)?;
+        assert!(tools["tools"].as_array().is_some_and(|t| !t.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn json_is_written_as_serde_json_pretty_prints_it() -> TestResult {
+        let value = serde_json::json!({ "b": [1, { "c": null }], "a": "x\"y" });
+        assert_eq!(
+            pretty_json(&value),
+            serde_json::to_string_pretty(&value)? + "\n"
+        );
+        Ok(())
+    }
 }

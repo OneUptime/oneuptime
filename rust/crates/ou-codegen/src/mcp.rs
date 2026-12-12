@@ -54,13 +54,11 @@ pub fn mcp_tools_document(catalog: &McpCatalog) -> Value {
 
 /// The tool schemas of the catalog ou-mcp builds from ou-schema-ir, as `mcp-tools.json`
 /// (pretty-printed, with a final newline).
-pub fn generate_mcp_tool_schemas() -> Result<GeneratedFiles, serde_json::Error> {
+pub fn generate_mcp_tool_schemas() -> GeneratedFiles {
     let document = mcp_tools_document(&McpCatalog::build_from_schema_ir());
-    let mut text = serde_json::to_string_pretty(&document)?;
-    text.push('\n');
     let mut files = GeneratedFiles::new();
-    files.insert(MCP_TOOLS_FILE, text);
-    Ok(files)
+    files.insert(MCP_TOOLS_FILE, format!("{document:#}\n"));
+    files
 }
 
 #[cfg(test)]
@@ -72,8 +70,8 @@ mod tests {
     #[test]
     fn writes_every_tool_exactly_as_tools_list_serves_it() -> TestResult {
         let catalog = McpCatalog::build_from_schema_ir();
-        let files = generate_mcp_tool_schemas()?;
-        assert_eq!(files, generate_mcp_tool_schemas()?, "deterministic");
+        let files = generate_mcp_tool_schemas();
+        assert_eq!(files, generate_mcp_tool_schemas(), "deterministic");
         let text = files.get_text(MCP_TOOLS_FILE).ok_or("mcp-tools.json")?;
         assert!(text.ends_with("}\n"));
         let document: Value = serde_json::from_str(text)?;
