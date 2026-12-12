@@ -48,6 +48,8 @@ struct MockAuthProvider {
     running_reads: AtomicUsize,
     peak_running_reads: AtomicUsize,
     read_delay_ms: AtomicUsize,
+    /// How long a join or a recheck waits for its answer, in milliseconds.
+    auth_delay_ms: AtomicUsize,
 }
 
 impl MockAuthProvider {
@@ -83,6 +85,7 @@ impl MockAuthProvider {
             running_reads: AtomicUsize::new(0),
             peak_running_reads: AtomicUsize::new(0),
             read_delay_ms: AtomicUsize::new(0),
+            auth_delay_ms: AtomicUsize::new(0),
         })
     }
 }
@@ -95,6 +98,10 @@ impl RealtimeAuthProvider for MockAuthProvider {
         tenant_id: &str,
         model_name: Option<&str>,
     ) -> Result<HandshakeAuthResult, AuthProviderError> {
+        let delay = self.auth_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+        }
         if self.fail_next_auth.swap(false, Ordering::SeqCst) {
             return Err(AuthProviderError("transient cache failure".to_string()));
         }
@@ -3713,4 +3720,105 @@ fn a_room_is_its_project_s_by_the_id_its_name_begins_with() {
     assert_eq!(left, expected);
     assert!(registry.is_in_room("s", "lobby"));
     assert!(registry.projects_of_socket("s").is_empty());
+}
+
+/// A WebSocket of `USER_1` that joined `rooms` (each a `ListenToProjectUsage` tenant).
+async fn usage_listener(
+    port: u16,
+    tenants: &[&str],
+) -> Result<
+    (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        String,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let mut ws = connect_ws(
+        port,
+        "EIO=4&transport=websocket",
+        Some("user-token=tok-user-1"),
+        None,
+    )
+    .await?;
+    let sid = handshake_socketio_ws(&mut ws).await?;
+    for (ack_id, tenant) in (1..).zip(tenants) {
+        let join = SocketPacket::Event {
+            namespace: "/".to_string(),
+            ack_id: Some(ack_id),
+            event: client_events::LISTEN_TO_PROJECT_USAGE.to_string(),
+            args: vec![json!({ "tenantId": tenant })],
+        };
+        ws.send(ClientWsMessage::Text(join.encode_engine_frame().into()))
+            .await?;
+        let answer = recv_text(&mut ws).await?;
+        assert!(answer.contains("Joined"), "{answer}");
+    }
+    Ok((ws, sid))
+}
+
+/// What a WebSocket hears until it has been quiet for `quiet_ms`.
+async fn heard_until_quiet(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    quiet_ms: u64,
+) -> Vec<String> {
+    let mut heard = Vec::new();
+    while let Ok(Some(Ok(ClientWsMessage::Text(text)))) =
+        tokio::time::timeout(Duration::from_millis(quiet_ms), ws.next()).await
+    {
+        heard.push(text.to_string());
+    }
+    heard
+}
+
+#[tokio::test]
+async fn a_page_refused_a_project_is_told_so_though_it_left_the_rooms_meanwhile(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let provider = MockAuthProvider::new(Arc::new(SystemRealtimeClock));
+    let srv = RealtimeServer::new(provider.clone());
+    let (port, handle) = spawn_server(srv.clone()).await?;
+    let (mut ws, sid) = usage_listener(port, &[TENANT_1]).await?;
+
+    // The project is taken away; while the recheck is asked, the page leaves its room.
+    provider
+        .blocked_projects
+        .lock()
+        .insert(TENANT_1.to_string());
+    provider.auth_delay_ms.store(300, Ordering::SeqCst);
+    let recheck = tokio::spawn({
+        let srv = srv.clone();
+        async move {
+            srv.apply_access_change(AccessChange::SignInRulesChanged {
+                project_id: Some(TENANT_1.to_string()),
+            })
+            .await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let stop = SocketPacket::event(
+        client_events::STOP_LISTEN_TO_PROJECT_USAGE,
+        json!({ "tenantId": TENANT_1 }),
+    );
+    ws.send(ClientWsMessage::Text(stop.encode_engine_frame().into()))
+        .await?;
+    recheck.await?;
+    assert!(!srv
+        .rooms()
+        .is_in_room(&sid, &project_usage_room_id(TENANT_1)));
+
+    // recheckSocketInProject tells the page which project's rooms it is no longer in, whatever
+    // it still held of them (#12589).
+    let heard = heard_until_quiet(&mut ws, 300).await;
+    assert_eq!(
+        heard,
+        vec![format!(
+            "42[\"{}\",{{\"tenantId\":\"{TENANT_1}\"}}]",
+            server_events::PROJECT_ROOMS_LEFT
+        )]
+    );
+    handle.abort();
+    Ok(())
 }

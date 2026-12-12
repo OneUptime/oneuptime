@@ -617,20 +617,20 @@ impl RealtimeServer {
                     .await
                 {
                     Ok(HandshakeAuthResult::Allowed { .. }) => {}
+                    // The page is told which project's rooms it is no longer in, whatever it
+                    // still held of them (#12589): it asks for a room only once.
                     Ok(HandshakeAuthResult::SsoRequired) => {
-                        let left = self.rooms.leave_project_rooms(&sid, &pid);
-                        if !left.is_empty() {
-                            sock.emit_event(
-                                server_events::PROJECT_ROOMS_LEFT,
-                                json!(ProjectTenantPayload {
-                                    tenant_id: pid.clone()
-                                }),
-                            );
-                            sock.emit_event(
-                                server_events::SSO_AUTHORIZATION_REQUIRED,
-                                json!(ProjectTenantPayload { tenant_id: pid }),
-                            );
-                        }
+                        self.rooms.leave_project_rooms(&sid, &pid);
+                        sock.emit_event(
+                            server_events::PROJECT_ROOMS_LEFT,
+                            json!(ProjectTenantPayload {
+                                tenant_id: pid.clone()
+                            }),
+                        );
+                        sock.emit_event(
+                            server_events::SSO_AUTHORIZATION_REQUIRED,
+                            json!(ProjectTenantPayload { tenant_id: pid }),
+                        );
                     }
                     Ok(HandshakeAuthResult::AuthenticationRequired) => {
                         if self.sessions.end_socket(&sid) {
@@ -639,13 +639,11 @@ impl RealtimeServer {
                         break;
                     }
                     Ok(HandshakeAuthResult::NotAuthorized) => {
-                        let left = self.rooms.leave_project_rooms(&sid, &pid);
-                        if !left.is_empty() {
-                            sock.emit_event(
-                                server_events::PROJECT_ROOMS_LEFT,
-                                json!(ProjectTenantPayload { tenant_id: pid }),
-                            );
-                        }
+                        self.rooms.leave_project_rooms(&sid, &pid);
+                        sock.emit_event(
+                            server_events::PROJECT_ROOMS_LEFT,
+                            json!(ProjectTenantPayload { tenant_id: pid }),
+                        );
                     }
                     Err(_) => {}
                 }
