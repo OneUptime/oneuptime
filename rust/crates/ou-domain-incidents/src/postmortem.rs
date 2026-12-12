@@ -417,8 +417,12 @@ impl PostmortemDocumentEngine {
             Self::fold_log_in_place(&mut doc);
             doc.current_markdown.clone()
         };
-        incident.postmortem_note = markdown.clone();
-        self.store.upsert_incident(incident).await?;
+        // `writeBack` writes the incident only when the document changes its note.
+        let is_note_written = incident.postmortem_note != markdown;
+        if is_note_written {
+            incident.postmortem_note = markdown.clone();
+            self.store.upsert_incident(incident).await?;
+        }
 
         {
             let mut doc = handle.lock();
@@ -428,7 +432,7 @@ impl PostmortemDocumentEngine {
         }
 
         Ok(PostmortemWriteBackResult {
-            is_note_written: true,
+            is_note_written,
             write_source: WriteSource::PostmortemEditor,
             markdown,
         })

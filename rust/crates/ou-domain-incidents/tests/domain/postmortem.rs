@@ -328,6 +328,25 @@ async fn writing_back_keeps_a_note_written_elsewhere_since() -> TestResult {
 }
 
 #[tokio::test]
+async fn edits_that_leave_the_note_as_it_was_write_no_note() -> TestResult {
+    let bundle = with_note("# A").await?;
+    let engine = &bundle.0.postmortem_engine;
+    engine.open_document(INC).await?;
+    edit(&bundle, "+b", "# B", USER_A).await?;
+    edit(&bundle, "-b", "# A", USER_A).await?;
+
+    let written = engine.write_back(INC).await?;
+    assert!(!written.is_note_written);
+    assert_eq!(written.markdown, "# A");
+    assert_eq!(note_of(&bundle).await?, "# A");
+    // Written back all the same: nothing waits.
+    let doc = engine.get_document(INC).ok_or("document")?;
+    assert!(!doc.is_write_back_pending);
+    assert!(doc.edit_log.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_postmortem_nobody_opened_has_nothing_to_fold_write_back_or_close() -> TestResult {
     let bundle = with_note("# A").await?;
     let engine = &bundle.0.postmortem_engine;
