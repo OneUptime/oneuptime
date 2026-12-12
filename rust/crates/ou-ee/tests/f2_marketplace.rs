@@ -7,7 +7,7 @@ use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_config::EnvSource;
-use ou_ee::license::{LicenseStatus, GRACE_PERIOD_DAYS};
+use ou_ee::license::{LicenseStatus, LicenseVerification, GRACE_PERIOD_DAYS};
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, classify_marketplace_license, constant_time_secret_eq,
     sign_vercel_webhook_payload, verify_vercel_webhook_signature, CloudMarketplaceKind,
@@ -732,5 +732,38 @@ fn a_marketplace_license_is_valid_until_its_renewal_deadline_not_at_it() -> Test
             "{now}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_marketplace_license_is_the_marketplaces_word_not_a_verified_key() -> TestResult {
+    // MarketplaceLicense.classify: verification "none" (no key was
+    // verified) and reason "marketplace", or "marketplace-refused".
+    let verified = at(1_796_083_200)?;
+    let state = SelfHostedUsageState {
+        verified_at: Some(verified),
+        ..SelfHostedUsageState::default()
+    };
+    for days in [0, 4, 40] {
+        let snapshot = classify_marketplace_license(&state, verified + ChronoDuration::days(days));
+        assert_eq!(
+            snapshot.verification,
+            LicenseVerification::None,
+            "day {days}"
+        );
+        assert_eq!(
+            snapshot.reason.as_deref(),
+            Some("marketplace"),
+            "day {days}"
+        );
+    }
+    let refused = SelfHostedUsageState {
+        refused_at: Some(verified + ChronoDuration::hours(1)),
+        ..state
+    };
+    let snapshot = classify_marketplace_license(&refused, verified + ChronoDuration::hours(2));
+    assert_eq!(snapshot.status, LicenseStatus::Expired);
+    assert_eq!(snapshot.verification, LicenseVerification::None);
+    assert_eq!(snapshot.reason.as_deref(), Some("marketplace-refused"));
     Ok(())
 }

@@ -644,7 +644,7 @@ pub fn classify_marketplace_license(
         if state.verified_at.is_none_or(|ver| refused >= ver) {
             return LicenseSnapshot {
                 status: LicenseStatus::Expired,
-                verification: LicenseVerification::Verified,
+                verification: LicenseVerification::None,
                 source: LicenseTokenSource::None,
                 reason: Some("marketplace-refused".to_string()),
                 company_name: Some("Marketplace Subscription".to_string()),
@@ -693,9 +693,10 @@ pub fn classify_marketplace_license(
 
     LicenseSnapshot {
         status,
-        verification: LicenseVerification::Verified,
+        // The marketplace's word, not a license key: nothing was verified.
+        verification: LicenseVerification::None,
         source: LicenseTokenSource::None,
-        reason: None,
+        reason: Some("marketplace".to_string()),
         company_name: Some("Marketplace Subscription".to_string()),
         user_limit: None,
         is_evaluation: false,
