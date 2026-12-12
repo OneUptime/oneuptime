@@ -150,7 +150,11 @@ impl PostgresErrorTranslator {
             let info = PgDriverErrorInfo {
                 code: db_err.code().map(|c| c.into_owned()),
                 message: db_err.message().to_string(),
-                detail: None,
+                // Which key was refused, and in which table: what the refusal is told by.
+                detail: db_err
+                    .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+                    .and_then(sqlx::postgres::PgDatabaseError::detail)
+                    .map(ToString::to_string),
                 table: db_err.table().map(ToString::to_string),
                 constraint: db_err.constraint().map(ToString::to_string),
             };
