@@ -346,9 +346,18 @@ async fn step_executors_bash_js_kubectl_and_mcp_proxy() -> Result<(), Box<dyn st
     // Empty allowlist -> refused!
     assert!(!exec.execute(&mcp_stdio_job).await.success);
 
-    // Allowlisted stdio binary -> permitted!
+    // An allowlisted stdio server is not run by this Runner, and it says so
+    // rather than report a call it never made.
     exec.config.mcp_stdio_allowlist = vec!["my-mcp-bin".to_string()];
-    assert!(exec.execute(&mcp_stdio_job).await.success);
+    let stdio = exec.execute(&mcp_stdio_job).await;
+    assert_eq!(
+        (stdio.success, stdio.output.as_str(), stdio.exit_code),
+        (false, "", None)
+    );
+    assert_eq!(
+        stdio.error_message.as_deref(),
+        Some("This Runner does not run stdio MCP servers yet, so the call was not made. Reach the MCP server over HTTP, or use a Runner that runs stdio servers.")
+    );
 
     // Hard-disabled in k8s-agent mode!
     let mut k8s_cfg = cfg.clone();

@@ -2126,12 +2126,14 @@ impl RunnerStepExecutor {
                     )),
                 };
             }
+            // Node spawns the allowlisted server and speaks MCP with it over
+            // its stdin and stdout (McpProxyExecutor); this Runner does not
+            // yet, and says so rather than report a call it never made.
             return RunnerJobResult {
-                success: true,
-                output: json!({ "transport": "stdio", "endpoint": endpoint, "allowed": true })
-                    .to_string(),
-                exit_code: Some(0),
-                error_message: None,
+                success: false,
+                output: String::new(),
+                exit_code: None,
+                error_message: Some(MCP_STDIO_NOT_RUN_MESSAGE.to_string()),
             };
         }
 
@@ -2277,6 +2279,9 @@ fn step_type_name(step_type: RunbookStepType) -> String {
         .unwrap_or("unknown")
         .to_string()
 }
+
+/// Why an allowlisted stdio MCP server is not run.
+const MCP_STDIO_NOT_RUN_MESSAGE: &str = "This Runner does not run stdio MCP servers yet, so the call was not made. Reach the MCP server over HTTP, or use a Runner that runs stdio servers.";
 
 /// Why a Kubernetes step written as an API action is not run.
 const KUBERNETES_ACTION_NOT_RUN_MESSAGE: &str = "This Runner runs a Kubernetes step written as a kubectl script, and not yet one written as a Kubernetes API action. Write the step as a kubectl script.";
