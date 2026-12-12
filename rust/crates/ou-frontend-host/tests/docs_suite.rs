@@ -1290,3 +1290,31 @@ async fn a_language_tag_and_its_weight_are_read_as_reader_language_ts_reads_them
     assert_eq!(negotiate_docs_language(Some(&long)), "en");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_name_that_is_no_lang_json_is_a_two_name_docs_address() -> TestResult {
+    // Index.ts routes only /docs/<route>/:lang.json to the JSON; any other name
+    // there reaches /docs/:categorypath/:pagepath: an old page under "glossary"
+    // goes to its English page, and search and search-index, never pages, are no
+    // address. GET for a report's address is no page either (/docs/:lang).
+    let app = router(engine_with(nav(), &monitor_pages()));
+    let glossary = get(&app, "/docs/glossary/Terms?x=1").await?;
+    assert_eq!(glossary.status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(
+        glossary.header("location"),
+        Some("/docs/en/glossary/terms?x=1")
+    );
+    for path in [
+        "/docs/search/en",
+        "/docs/search-index/en",
+        "/docs/feedback",
+        "/docs/search/found-nothing",
+    ] {
+        assert_eq!(
+            get(&app, path).await?.status,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    Ok(())
+}

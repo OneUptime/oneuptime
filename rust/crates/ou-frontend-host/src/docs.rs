@@ -2692,8 +2692,15 @@ impl DocsEngine {
                 get(docs_search_index_json),
             )
             .route("/docs/glossary/{lang_file}", get(docs_glossary_json))
-            .route("/docs/feedback", post(docs_post_feedback))
-            .route("/docs/search/found-nothing", post(docs_post_found_nothing))
+            // A GET for a report's address is a docs address like any other.
+            .route(
+                "/docs/feedback",
+                post(docs_post_feedback).get(docs_wildcard_dispatch),
+            )
+            .route(
+                "/docs/search/found-nothing",
+                post(docs_post_found_nothing).get(docs_wildcard_dispatch),
+            )
             .route("/docs/static/{*path}", get(docs_static_asset))
             .route("/docs/as-markdown/{*rest}", get(docs_as_markdown_dispatch))
             .route("/docs/{*rest}", get(docs_wildcard_dispatch))
@@ -2887,8 +2894,10 @@ async fn docs_search_json(
     AxumPath(lang_file): AxumPath<String>,
     uri: Uri,
 ) -> Response {
+    // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
+    // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return StatusCode::NOT_FOUND.into_response();
+        return docs_wildcard_dispatch(State(engine), uri).await;
     };
     if !is_supported_docs_language(lang) {
         return json_response(
@@ -2913,9 +2922,12 @@ async fn docs_search_json(
 async fn docs_search_index_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
+    uri: Uri,
 ) -> Response {
+    // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
+    // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return StatusCode::NOT_FOUND.into_response();
+        return docs_wildcard_dispatch(State(engine), uri).await;
     };
     if !is_supported_docs_language(lang) {
         return json_response(StatusCode::NOT_FOUND, None, &serde_json::json!([]));
@@ -2930,9 +2942,12 @@ async fn docs_search_index_json(
 async fn docs_glossary_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
+    uri: Uri,
 ) -> Response {
+    // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
+    // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return StatusCode::NOT_FOUND.into_response();
+        return docs_wildcard_dispatch(State(engine), uri).await;
     };
     if !is_supported_docs_language(lang) {
         return json_response(
