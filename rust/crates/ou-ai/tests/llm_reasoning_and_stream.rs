@@ -34,3 +34,37 @@ fn a_backtick_line_with_a_backtick_after_the_run_is_not_a_fence() -> TestResult 
     assert_eq!(ModelReasoning::read(text), untouched(text));
     Ok(())
 }
+
+#[test]
+fn white_space_is_javascripts_white_space() -> TestResult {
+    // Node skips and trims `\s`: U+FEFF is white space there, U+0085 is not.
+    let text = "\u{85}<think>a</think>b";
+    assert_eq!(ModelReasoning::read(text), untouched(text));
+
+    let read = ModelReasoning::read("<think>\u{feff}a\u{feff}</think>b");
+    assert_eq!(read.reasoning, "a");
+    assert_eq!(read.answer, "b");
+
+    let read = ModelReasoning::read("<think>\u{85}</think>b");
+    assert_eq!(read.reasoning, "\u{85}");
+    assert!(read.had_reasoning);
+
+    // "```" and a U+0085 does not close the fence, so the tag after it is
+    // still in the (unclosed) block.
+    let text = "```\nx\n```\u{85}\n</think>b";
+    assert_eq!(ModelReasoning::read(text), untouched(text));
+
+    // "\u{85}[DONE]" is not the end of the stream: it is a line that does not
+    // parse, and the chunk after it is still read.
+    let stream = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+        "data: \u{85}[DONE]\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n",
+    );
+    let reading = LLMStreamedAnswer::read(stream).ok_or("no chunk read")?;
+    assert_eq!(
+        reading.body["choices"][0]["message"]["content"],
+        serde_json::json!("ab")
+    );
+    Ok(())
+}

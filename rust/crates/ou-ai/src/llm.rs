@@ -581,15 +581,21 @@ impl ModelReasoning {
 fn join_reasoning(parts: &[String]) -> String {
     parts
         .iter()
-        .map(|p| p.trim())
+        .map(|p| p.trim_matches(is_js_white_space))
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
+/// One character of JavaScript's `\s`, which is also what its `trim` strips:
+/// `char::is_whitespace` takes U+0085 as well and leaves out U+FEFF.
+fn is_js_white_space(ch: char) -> bool {
+    ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
+}
+
 fn skip_whitespace(text: &str, mut pos: usize) -> usize {
     for (rel, ch) in text[pos..].char_indices() {
-        if !ch.is_whitespace() && ch != '\u{feff}' {
+        if !is_js_white_space(ch) {
             return pos + rel;
         }
     }
@@ -688,7 +694,7 @@ fn find_code_ranges(text: &str) -> Vec<(usize, usize)> {
         let fence = parse_fence_run(line);
         if let Some((fchar, flen, fstart)) = open_fence {
             if let Some((c, len, rest)) = fence {
-                if c == fchar && len >= flen && rest.trim().is_empty() {
+                if c == fchar && len >= flen && rest.chars().all(is_js_white_space) {
                     ranges.push((fstart, line_end));
                     open_fence = None;
                 }
@@ -818,7 +824,7 @@ impl LLMStreamedAnswer {
     pub fn read(text: &str) -> Option<LLMStreamedAnswerReading> {
         let mut msg = StreamedMessage::default();
         for data in Self::read_events(text) {
-            if data.trim() == "[DONE]" {
+            if data.trim_matches(is_js_white_space) == "[DONE]" {
                 break;
             }
             let Ok(Value::Object(chunk)) = serde_json::from_str::<Value>(&data) else {
