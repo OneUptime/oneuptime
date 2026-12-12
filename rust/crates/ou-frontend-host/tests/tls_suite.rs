@@ -813,3 +813,66 @@ fn proxy_v2_headers_without_a_tcp_address_keep_the_connections_own() -> TestResu
     assert_eq!(parsed.server_addr, Some("[::2]:443".parse()?));
     Ok(())
 }
+
+/// A certificate block is what HostCertificate.js's PEM_CERTIFICATE finds: a BEGIN
+/// CERTIFICATE line, base64 and whitespace alone, then the END CERTIFICATE line. A block with
+/// anything else in it (a truncated copy pasted before the whole one, a stray character) is
+/// no block at all.
+#[test]
+fn a_certificate_block_is_what_host_certificate_js_finds() -> TestResult {
+    let now = Utc::now();
+    let good = pair_for_days(now, 90)?;
+    let check = |certificate: &str| {
+        let validation = validate_own_cert_pem(
+            certificate,
+            &good.private_key_pem,
+            HOST,
+            "cert.pem",
+            "key.pem",
+            now,
+        );
+        validation
+            .findings
+            .iter()
+            .map(|f| f.id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let truncated = format!(
+        "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIQ\n{}",
+        good.certificate_pem
+    );
+    assert_eq!(check(&truncated), ["own-certificate-valid"]);
+    let stray = "-----BEGIN CERTIFICATE-----\nnot base64!\n-----END CERTIFICATE-----\n";
+    assert_eq!(check(stray), ["own-certificate-no-certificate"]);
+    assert_eq!(
+        check(&format!("{stray}{}", good.certificate_pem)),
+        ["own-certificate-valid"]
+    );
+    assert_eq!(
+        check("-----BEGIN CERTIFICATE----------END CERTIFICATE-----"),
+        ["own-certificate-no-certificate"]
+    );
+    // Base64 and whitespace that OpenSSL cannot decode, or no certificate when decoded, are
+    // blocks marked as a certificate that cannot be read as one.
+    for unreadable in [
+        "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----\n\n-----END CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----\nAA\u{c}AA\n-----END CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----\nAA\u{a0}AA\n-----END CERTIFICATE-----",
+    ] {
+        assert_eq!(
+            check(unreadable),
+            ["own-certificate-unreadable"],
+            "{unreadable:?}"
+        );
+    }
+    // Overlapping markers: the BEGIN line inside the first is where the block starts.
+    let overlapping = good.certificate_pem.replacen(
+        "-----BEGIN CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----BEGIN CERTIFICATE-----",
+        1,
+    );
+    assert_eq!(check(&overlapping), ["own-certificate-valid"]);
+    Ok(())
+}

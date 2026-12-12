@@ -1338,6 +1338,58 @@ pub fn compile_certified_key(cert_pem: &str, key_pem: &str) -> Result<Arc<Certif
     Ok(Arc::new(certified))
 }
 
+/// Whether JavaScript's `\s` matches `c`.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// The certificate blocks `HostCertificate.js`'s PEM_CERTIFICATE finds, decoded: a BEGIN
+/// CERTIFICATE line, base64 and whitespace alone (JavaScript's `\s`), then the END
+/// CERTIFICATE line. A block with anything else in it (a truncated copy, a stray character)
+/// is no block at all, so a whole certificate after it is still found. A block is decoded
+/// as OpenSSL decodes it, skipping spaces, tabs and line breaks alone.
+fn certificate_blocks(text: &str) -> Vec<Result<Vec<u8>, TlsError>> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(BEGIN) {
+        let body = &rest[at + BEGIN.len()..];
+        let length = body
+            .find(|c: char| {
+                !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=') || is_js_space(c))
+            })
+            .unwrap_or(body.len());
+        if length > 0 && body[length..].starts_with(END) {
+            let base64: String = body[..length]
+                .chars()
+                .filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n'))
+                .collect();
+            blocks.push(
+                BASE64_STD
+                    .decode(base64)
+                    .map_err(failed("invalid PEM base64", TlsError::Certificate)),
+            );
+            rest = &body[length + END.len()..];
+        } else {
+            // As a regular expression goes on: from the character after this BEGIN line's
+            // first, where another may start.
+            rest = &rest[at + 1..];
+        }
+    }
+    blocks
+}
+
 /// `count` and the word for it, as HostCertificate.js says a number: "1 day", "0 days".
 fn plural(count: u64, one: &str, several: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { several })
@@ -1370,10 +1422,7 @@ pub fn validate_own_cert_pem(
     let mut parsed_certs: Vec<ParsedX509Info> = Vec::new();
     let mut unreadable = 0usize;
 
-    for (label, decoded) in parse_pem_blocks(cert_pem) {
-        if label != "CERTIFICATE" {
-            continue;
-        }
+    for decoded in certificate_blocks(cert_pem) {
         match decoded.and_then(|der| {
             let info = parse_x509_der(&der)?;
             Ok((CertificateDer::from(der), info))
