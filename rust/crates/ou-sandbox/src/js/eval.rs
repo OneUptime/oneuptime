@@ -2114,43 +2114,61 @@ impl Evaluator {
         args: Vec<JsValue>,
         callee: Callee<'_>,
     ) -> Result<JsValue, SandboxError> {
-        let arg0 = args.first().map(JsValue::to_js_string).unwrap_or_default();
+        let arg0 = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
         Ok(match method {
             "trim" => JsValue::string(s.trim().to_string()),
             "trimStart" => JsValue::string(s.trim_start().to_string()),
             "trimEnd" => JsValue::string(s.trim_end().to_string()),
             "toLowerCase" => JsValue::string(s.to_lowercase()),
             "toUpperCase" => JsValue::string(s.to_uppercase()),
-            "includes" => JsValue::Bool(s.contains(&arg0)),
-            "startsWith" => JsValue::Bool(s.starts_with(&arg0)),
-            "endsWith" => JsValue::Bool(s.ends_with(&arg0)),
-            "indexOf" => {
-                let idx = s
+            "includes" | "indexOf" => {
+                let from = char_position(s, args.get(1), 0);
+                let rest = &s[byte_at(s, from)..];
+                let found = rest
                     .find(&arg0)
-                    .map_or(-1.0, |byte_i| s[..byte_i].chars().count() as f64);
-                JsValue::Number(idx)
-            }
-            "split" => {
-                if arg0.is_empty() {
-                    JsValue::array(self.chars_of(s)?)
-                } else {
-                    let count = s.matches(arg0.as_str()).count() + 1;
-                    self.ensure_room_for_strings(s.len(), count)?;
-                    JsValue::array(
-                        s.split(&arg0)
-                            .map(|p| JsValue::string(p.to_string()))
-                            .collect(),
-                    )
+                    .map(|byte_i| from + rest[..byte_i].chars().count());
+                match (method, found) {
+                    ("includes", found) => JsValue::Bool(found.is_some()),
+                    (_, Some(index)) => JsValue::Number(index as f64),
+                    (_, None) => JsValue::Number(-1.0),
                 }
             }
+            "startsWith" => {
+                let from = char_position(s, args.get(1), 0);
+                JsValue::Bool(s[byte_at(s, from)..].starts_with(&arg0))
+            }
+            "endsWith" => {
+                let end = char_position(s, args.get(1), usize::MAX);
+                JsValue::Bool(s[..byte_at(s, end)].ends_with(&arg0))
+            }
+            "split" => {
+                // A limit keeps the first parts; no separator keeps the
+                // string whole.
+                let limit = match args.get(1) {
+                    None | Some(JsValue::Undefined) => u32::MAX,
+                    Some(limit) => to_uint32(limit),
+                } as usize;
+                let parts = match args.first() {
+                    None | Some(JsValue::Undefined) => vec![JsValue::string(s.to_string())],
+                    Some(_) if arg0.is_empty() => self.chars_of(s)?,
+                    Some(_) => {
+                        let count = s.matches(arg0.as_str()).count() + 1;
+                        self.ensure_room_for_strings(s.len(), count)?;
+                        s.split(&arg0)
+                            .map(|p| JsValue::string(p.to_string()))
+                            .collect()
+                    }
+                };
+                JsValue::array(parts.into_iter().take(limit).collect())
+            }
             "replace" => {
-                let arg1 = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+                let arg1 = args.get(1).unwrap_or(&JsValue::Undefined).to_js_string();
                 let out = s.replacen(&arg0, &arg1, 1);
                 self.host.memory.ensure_room(out.len())?;
                 JsValue::string(out)
             }
             "replaceAll" => {
-                let arg1 = args.get(1).map(JsValue::to_js_string).unwrap_or_default();
+                let arg1 = args.get(1).unwrap_or(&JsValue::Undefined).to_js_string();
                 let matches = if arg0.is_empty() {
                     s.chars().count() + 1
                 } else {
@@ -2163,34 +2181,28 @@ impl Evaluator {
                 JsValue::string(out)
             }
             "repeat" => {
-                let count_f = args.first().map(JsValue::to_number).unwrap_or(0.0);
-                if !count_f.is_finite() || count_f < 0.0 {
-                    return Err(SandboxError::RuntimeError(
-                        "RangeError: Invalid count value".to_string(),
-                    ));
+                let count = args.first().map_or(0.0, JsValue::to_number);
+                if count.is_infinite() || count <= -1.0 {
+                    return Err(SandboxError::RuntimeError(format!(
+                        "RangeError: Invalid count value: {}",
+                        JsValue::Number(count).to_js_string()
+                    )));
                 }
-                let count = count_f as usize;
+                // NaN and what lies between -1 and 0 repeat no times.
+                let count = count as usize;
                 let total = s.len().saturating_mul(count);
                 self.host.memory.ensure_room(total)?;
                 JsValue::string(s.repeat(count))
             }
             "slice" | "substring" => {
                 let chars: Vec<char> = s.chars().collect();
-                let len = chars.len() as isize;
-                let raw_start = args.first().map(JsValue::to_number).unwrap_or(0.0) as isize;
-                let raw_end = args
-                    .get(1)
-                    .map(JsValue::to_number)
-                    .map_or(len, |n| n as isize);
-                let norm = |i: isize| -> usize {
-                    if i < 0 && method == "slice" {
-                        (len + i).max(0) as usize
-                    } else {
-                        i.clamp(0, len) as usize
-                    }
+                let (start, end) = slice_bounds(chars.len(), &args, method == "slice");
+                // `substring` takes its bounds either way round.
+                let (start, end) = if method == "substring" && start > end {
+                    (end, start)
+                } else {
+                    (start, end)
                 };
-                let start = norm(raw_start);
-                let end = norm(raw_end);
                 let out: String = if start < end {
                     chars[start..end].iter().collect()
                 } else {
@@ -2597,6 +2609,46 @@ fn parse_float(text: &str) -> f64 {
         }
     }
     text[..end].parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// Where `slice(start, end)` and `substring(start, end)` start and end in
+/// `len` items: an index left out is the start or the end; one past either
+/// end is cut to it; and for `slice`, one below zero counts from the end.
+fn slice_bounds(len: usize, args: &[JsValue], from_end: bool) -> (usize, usize) {
+    let bound = |arg: Option<&JsValue>, default: usize| match arg {
+        None | Some(JsValue::Undefined) => default,
+        Some(index) => {
+            // `as` takes NaN to 0 and saturates, as ToIntegerOrInfinity
+            // followed by the clamp does.
+            let index = index.to_number() as isize;
+            let len = len as isize;
+            if index < 0 && from_end {
+                (len + index).max(0) as usize
+            } else {
+                index.clamp(0, len) as usize
+            }
+        }
+    };
+    (bound(args.first(), 0), bound(args.get(1), len))
+}
+
+/// The character index a string method's position argument names, cut to
+/// the string's length, or `default` (also cut) when it is left out.
+fn char_position(s: &str, position: Option<&JsValue>, default: usize) -> usize {
+    let len = s.chars().count();
+    match position {
+        None | Some(JsValue::Undefined) => default.min(len),
+        // `as` takes NaN to 0 and saturates, as ToIntegerOrInfinity does.
+        Some(position) => (position.to_number().max(0.0) as usize).min(len),
+    }
+}
+
+/// The byte offset in `s` of the character at `index`, or `s.len()` past
+/// the last.
+fn byte_at(s: &str, index: usize) -> usize {
+    s.char_indices()
+        .nth(index)
+        .map_or(s.len(), |(byte, _)| byte)
 }
 
 /// JavaScript's ToInt32: the number modulo 2^32, as a signed integer.
