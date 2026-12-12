@@ -58,14 +58,22 @@ pub enum LlmType {
 
 impl LlmType {
     /// Default base URL for cloud providers when `base_url` is unset.
-    pub const fn default_base_url(self) -> Option<&'static str> {
+    pub fn default_base_url(self) -> Option<&'static str> {
+        self.base_url_default().ok()
+    }
+
+    /// Where a provider of this type is sent without a Base URL of its own:
+    /// Node's default, or the words Node refuses the provider in (Azure
+    /// OpenAI, Ollama and OpenAI-compatible servers need one).
+    const fn base_url_default(self) -> Result<&'static str, &'static str> {
         match self {
-            Self::OpenAI => Some("https://api.openai.com/v1"),
-            Self::Anthropic => Some("https://api.anthropic.com"),
-            Self::Groq => Some("https://api.groq.com/openai/v1"),
-            Self::Mistral => Some("https://api.mistral.ai/v1"),
-            Self::Ollama => Some("http://localhost:11434"),
-            Self::AzureOpenAI | Self::OpenAICompatible => None,
+            Self::OpenAI => Ok("https://api.openai.com/v1"),
+            Self::Anthropic => Ok("https://api.anthropic.com"),
+            Self::Groq => Ok("https://api.groq.com/openai/v1"),
+            Self::Mistral => Ok("https://api.mistral.ai/v1"),
+            Self::AzureOpenAI => Err("Azure OpenAI Base URL is required: your Microsoft Foundry or Azure OpenAI resource's endpoint (e.g. https://<resource>.openai.azure.com/openai/v1)."),
+            Self::Ollama => Err("Ollama base URL is required"),
+            Self::OpenAICompatible => Err("Base URL is required for OpenAI-compatible providers (e.g. http://your-vllm-server:8000/v1)"),
         }
     }
 
@@ -1422,18 +1430,18 @@ impl LLMClient {
 
     /// Resolves the target HTTP endpoint URL for `config`.
     pub fn resolve_endpoint_url(config: &LLMProviderConfig) -> Result<String, LlmError> {
-        let raw_base = config
+        let raw_base = match config
             .base_url
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| config.llm_type.default_base_url())
-            .ok_or_else(|| {
-                LlmError::InvalidConfig(format!(
-                    "{:?} requires a baseUrl to be configured",
-                    config.llm_type
-                ))
-            })?;
+        {
+            Some(configured) => configured,
+            None => config
+                .llm_type
+                .base_url_default()
+                .map_err(|message| LlmError::InvalidConfig(message.to_string()))?,
+        };
         let base = raw_base.trim_end_matches('/');
 
         let endpoint = match config.llm_type {
@@ -1486,6 +1494,8 @@ impl LLMClient {
         request: &LLMCompletionRequest,
     ) -> Result<LLMCompletionResponse, LlmError> {
         let cfg = &request.llm_provider_config;
+        // Node checks the key before the Base URL.
+        let headers = build_provider_headers(cfg)?;
         let endpoint = Self::resolve_endpoint_url(cfg)?;
         let model = cfg.effective_model();
         let parsed_url = Url::parse(&endpoint)
@@ -1514,7 +1524,6 @@ impl LLMClient {
             max_response_bytes: self.max_answer_bytes,
         };
 
-        let headers = build_provider_headers(cfg)?;
         let mut adaptation = self
             .adaptations
             .get_or_init(cfg.llm_type, &endpoint, &model);
@@ -1592,6 +1601,8 @@ fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMap, LlmError
         HeaderValue::from_static("application/json"),
     );
 
+    // White space around a pasted key is not part of it (Node sends the key
+    // as typed, and the provider refuses it).
     let api_key = cfg
         .api_key
         .as_deref()
@@ -1600,44 +1611,48 @@ fn build_provider_headers(cfg: &LLMProviderConfig) -> Result<HeaderMap, LlmError
 
     match cfg.llm_type {
         LlmType::OpenAI | LlmType::Groq | LlmType::Mistral => {
-            let key = api_key.ok_or_else(|| {
-                LlmError::InvalidConfig(format!("{:?} requires an API key", cfg.llm_type))
-            })?;
-            let val = HeaderValue::from_str(&format!("Bearer {key}"))
-                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
-            headers.insert(http::header::AUTHORIZATION, val);
+            let key = required_key(api_key, &format!("{:?} API key is required", cfg.llm_type))?;
+            headers.insert(
+                http::header::AUTHORIZATION,
+                key_header(&format!("Bearer {key}"))?,
+            );
         }
         LlmType::AzureOpenAI => {
-            let key = api_key.ok_or_else(|| {
-                LlmError::InvalidConfig("AzureOpenAI requires an API key".to_string())
-            })?;
-            let val = HeaderValue::from_str(key)
-                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
-            headers.insert(HeaderName::from_static("api-key"), val);
+            let key = required_key(api_key, "Azure OpenAI API key is required: KEY 1 or KEY 2 from the resource's Keys and Endpoint page in the Azure portal.")?;
+            headers.insert(HeaderName::from_static("api-key"), key_header(key)?);
         }
         LlmType::Anthropic => {
-            let key = api_key.ok_or_else(|| {
-                LlmError::InvalidConfig("Anthropic requires an API key".to_string())
-            })?;
-            let val = HeaderValue::from_str(key)
-                .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))?;
-            headers.insert(HeaderName::from_static("x-api-key"), val);
+            let key = required_key(api_key, "Anthropic API key is required")?;
+            headers.insert(HeaderName::from_static("x-api-key"), key_header(key)?);
             headers.insert(
                 HeaderName::from_static("anthropic-version"),
                 HeaderValue::from_static(DEFAULT_ANTHROPIC_VERSION),
             );
         }
-        LlmType::Ollama | LlmType::OpenAICompatible => {
+        // Node sends an OpenAI-compatible server its key only when one is
+        // set (a keyless vLLM refuses an empty bearer token), and Ollama,
+        // keyless by design, none at all.
+        LlmType::OpenAICompatible => {
             if let Some(key) = api_key {
-                let val = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
-                    LlmError::InvalidConfig("invalid API key header value".to_string())
-                })?;
-                headers.insert(http::header::AUTHORIZATION, val);
+                headers.insert(
+                    http::header::AUTHORIZATION,
+                    key_header(&format!("Bearer {key}"))?,
+                );
             }
         }
+        LlmType::Ollama => {}
     }
 
     Ok(headers)
+}
+
+fn required_key<'a>(api_key: Option<&'a str>, missing: &str) -> Result<&'a str, LlmError> {
+    api_key.ok_or_else(|| LlmError::InvalidConfig(missing.to_string()))
+}
+
+fn key_header(value: &str) -> Result<HeaderValue, LlmError> {
+    HeaderValue::from_str(value)
+        .map_err(|_| LlmError::InvalidConfig("invalid API key header value".to_string()))
 }
 
 /// Builds the JSON request body for `request.llm_provider_config.llm_type` applying `adaptation`.
