@@ -2835,7 +2835,9 @@ pub struct InMemoryOnCallStore {
     policies: RwLock<HashMap<String, OnCallPolicyRecord>>,
     rules: RwLock<HashMap<String, Vec<EscalationRuleRecord>>>,
     schedules: RwLock<HashMap<String, OnCallScheduleRecord>>,
-    overrides: RwLock<HashMap<String, StoredUserOverride>>,
+    /// Overrides by id, each with its place in the order they were added - the
+    /// `createdAt` Node lists them by - which a change to one keeps.
+    overrides: RwLock<HashMap<String, (usize, StoredUserOverride)>>,
     time_logs: RwLock<HashMap<String, OnCallTimeLogRecord>>,
     teams: RwLock<HashMap<String, TeamRecord>>,
     readiness: RwLock<HashMap<(String, String), UserReadinessProfile>>,
@@ -3018,20 +3020,21 @@ impl OnCallStore for InMemoryOnCallStore {
         project_id: &str,
     ) -> Result<Vec<StoredUserOverride>, DomainError> {
         let pid = project_id.to_lowercase();
-        let mut out: Vec<StoredUserOverride> = self
+        let mut out: Vec<(usize, StoredUserOverride)> = self
             .overrides
             .read()
             .values()
-            .filter(|o| o.project_id == pid)
+            .filter(|(_, o)| o.project_id == pid)
             .cloned()
             .collect();
-        out.sort_by(|a, b| {
+        // As loadOverridesForProjects sorts them: by start, then the one added first.
+        out.sort_by(|(a_added, a), (b_added, b)| {
             a.record
                 .starts_at
                 .cmp(&b.record.starts_at)
-                .then(a.id.cmp(&b.id))
+                .then(a_added.cmp(b_added))
         });
-        Ok(out)
+        Ok(out.into_iter().map(|(_, o)| o).collect())
     }
 
     async fn get_override(
@@ -3042,7 +3045,7 @@ impl OnCallStore for InMemoryOnCallStore {
             .overrides
             .read()
             .get(&override_id.to_lowercase())
-            .cloned())
+            .map(|(_, o)| o.clone()))
     }
 
     async fn upsert_override(&self, mut ov: StoredUserOverride) -> Result<(), DomainError> {
@@ -3059,7 +3062,9 @@ impl OnCallStore for InMemoryOnCallStore {
             .on_call_duty_policy_id
             .map(|s| s.to_lowercase())
             .filter(|s| !s.is_empty());
-        self.overrides.write().insert(ov.id.clone(), ov);
+        let mut guard = self.overrides.write();
+        let added = guard.get(&ov.id).map_or(guard.len(), |(added, _)| *added);
+        guard.insert(ov.id.clone(), (added, ov));
         Ok(())
     }
 

@@ -1198,35 +1198,39 @@ async fn an_escalation_rule_is_deleted_from_its_own_policy_only() -> TestResult 
 }
 
 #[tokio::test]
-async fn overrides_are_listed_by_start_then_id() -> TestResult {
+async fn overrides_are_listed_by_start_then_in_the_order_they_were_added() -> TestResult {
+    // loadOverridesForProjects sorts by startsAt, then createdAt: the one added first.
     let (_, _, oncall, ..) = in_memory();
     let t0 = at(2026, 5, 1, 0, 0)?;
+    let stored = |id: &str, hours: i64| StoredUserOverride {
+        id: id.to_string(),
+        project_id: PROJ.to_string(),
+        record: UserOverrideRecord {
+            override_user_id: USER_A.to_uppercase(),
+            route_alerts_to_user_id: Some(String::new()),
+            on_call_duty_policy_id: Some(String::new()),
+            starts_at: t0 + Duration::hours(hours),
+            ends_at: t0 + Duration::hours(hours + 1),
+        },
+    };
     for (id, hours) in [
         ("0e000002-0000-4000-8000-000000000002", 0),
         ("0e000001-0000-4000-8000-000000000001", 0),
         ("0e000000-0000-4000-8000-000000000000", 3),
     ] {
-        oncall
-            .upsert_override(StoredUserOverride {
-                id: id.to_string(),
-                project_id: PROJ.to_string(),
-                record: UserOverrideRecord {
-                    override_user_id: USER_A.to_uppercase(),
-                    route_alerts_to_user_id: Some(String::new()),
-                    on_call_duty_policy_id: Some(String::new()),
-                    starts_at: t0 + Duration::hours(hours),
-                    ends_at: t0 + Duration::hours(hours + 1),
-                },
-            })
-            .await?;
+        oncall.upsert_override(stored(id, hours)).await?;
     }
+    // Changed after the others were added, it keeps the place it was added at.
+    oncall
+        .upsert_override(stored("0E000002-0000-4000-8000-000000000002", 0))
+        .await?;
     let listed = oncall.list_overrides(PROJ).await?;
     let ids: Vec<&str> = listed.iter().map(|o| o.id.as_str()).collect();
     assert_eq!(
         ids,
         vec![
-            "0e000001-0000-4000-8000-000000000001",
             "0e000002-0000-4000-8000-000000000002",
+            "0e000001-0000-4000-8000-000000000001",
             "0e000000-0000-4000-8000-000000000000"
         ]
     );
