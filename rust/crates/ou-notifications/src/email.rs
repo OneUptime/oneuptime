@@ -838,6 +838,9 @@ fn sanitize_header_value(val: &str) -> String {
 }
 
 /// Formats an RFC 5322 `From` mailbox header (`"Name" <email>` or `email`).
+///
+/// The name goes in quotes as it is, in any script: Postmark and Resend take
+/// it in their JSON's UTF-8 and encode it themselves (Node's `formatMailbox`).
 pub fn format_mailbox(email: &str, name: Option<&str>) -> String {
     let clean_email = sanitize_header_value(email);
     match name.map(sanitize_header_value).filter(|s| !s.is_empty()) {
@@ -846,6 +849,150 @@ pub fn format_mailbox(email: &str, name: Option<&str>) -> String {
             format!("\"{escaped}\" <{clean_email}>")
         }
         None => clean_email,
+    }
+}
+
+/// Whether nodemailer writes `text` as `Q` encoded words rather than `B`
+/// (`MimeNode._getTextEncoding`): when its Latin letters outnumber its UTF-16
+/// units that are control characters or not ASCII.
+fn q_encoding_suits(text: &str) -> bool {
+    let (mut latin, mut other) = (0usize, 0usize);
+    for unit in text.encode_utf16() {
+        match unit {
+            0x41..=0x5a | 0x61..=0x7a => latin += 1,
+            0x00..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f | 0x80.. => other += 1,
+            _ => {}
+        }
+    }
+    other < latin
+}
+
+/// One character as `Q` text, restricted to what a phrase may hold (RFC 2047
+/// 5(3)): letters, digits and `!*+-/` as they are, a space as `_`, and each
+/// byte of anything else as `=XX`. The text is trimmed, so a space is never
+/// last, where nodemailer would write `=20`.
+fn q_encoded(ch: char) -> String {
+    match ch {
+        'A'..='Z' | 'a'..='z' | '0'..='9' | '!' | '*' | '+' | '-' | '/' => ch.to_string(),
+        ' ' => "_".to_owned(),
+        _ => ch
+            .to_string()
+            .bytes()
+            .map(|b| format!("={b:02X}"))
+            .collect(),
+    }
+}
+
+/// `text` as RFC 2047 encoded words, as nodemailer writes a header's text
+/// (`mimeFuncs.encodeWord(text, encoding, 52)`), `Q` or `B` as it picks: words
+/// of whole characters, at most 52 characters each, separated by a space.
+fn encoded_words(text: &str) -> String {
+    let q = q_encoding_suits(text);
+    // 52 less the 12 of `=?UTF-8?Q?` and `?=`: 40 characters of `Q` text, or
+    // 30 bytes of text, which base64 writes in 40.
+    let budget = if q { 40 } else { 30 };
+    let mut runs = Vec::new();
+    let (mut start, mut spent) = (0, 0);
+    for (at, ch) in text.char_indices() {
+        let cost = if q {
+            q_encoded(ch).len()
+        } else {
+            ch.len_utf8()
+        };
+        if spent + cost > budget {
+            runs.push(&text[start..at]);
+            (start, spent) = (at, 0);
+        }
+        spent += cost;
+    }
+    runs.push(&text[start..]);
+    let words: Vec<String> = runs
+        .into_iter()
+        .map(|run| {
+            if q {
+                format!(
+                    "=?UTF-8?Q?{}?=",
+                    run.chars().map(q_encoded).collect::<String>()
+                )
+            } else {
+                format!("=?UTF-8?B?{}?=", STANDARD.encode(run))
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+/// A header line folded as nodemailer folds every one (`mimeFuncs.foldLines(line,
+/// 76)`), so a line holding encoded words keeps within RFC 2047's 76 characters:
+/// while 76 or more are left, it breaks before the last run of blanks among the
+/// next 76, or, with none there but at their start, after the word running past
+/// them. Values hold no line breaks, so that is all of it.
+fn fold_header_line(line: &str) -> String {
+    const WIDTH: usize = 76;
+    let blank = |c: &char| matches!(c, ' ' | '\t');
+    let chars: Vec<char> = line.chars().collect();
+    let mut folded = String::new();
+    let mut pos = 0;
+    while chars.len() - pos >= WIDTH {
+        let window = &chars[pos..pos + WIDTH];
+        let run_start = window.iter().rposition(blank).map(|last| {
+            window[..last]
+                .iter()
+                .rposition(|c| !blank(c))
+                .map_or(0, |i| i + 1)
+        });
+        let cut = match run_start {
+            Some(start) if start > 0 => start,
+            _ => {
+                WIDTH
+                    + chars[pos + WIDTH..]
+                        .iter()
+                        .take_while(|c| !blank(c))
+                        .count()
+            }
+        };
+        folded.extend(&chars[pos..pos + cut]);
+        pos += cut;
+        if pos < chars.len() {
+            folded.push_str("\r\n");
+        }
+    }
+    folded.extend(&chars[pos..]);
+    folded
+}
+
+/// `name: value`, folded as nodemailer folds it, and its CRLF.
+fn folded_header(name: &str, value: &str) -> String {
+    format!("{}\r\n", fold_header_line(&format!("{name}: {value}")))
+}
+
+/// An unstructured header (`Subject`, a custom one) and its CRLF. Text that is
+/// not all ASCII goes as encoded words, as nodemailer writes it
+/// (`MimeNode._encodeWords`), folded; ASCII text as it is, on one line.
+fn text_header(name: &str, value: &str) -> String {
+    let value = sanitize_header_value(value);
+    if value.is_ascii() {
+        format!("{name}: {value}\r\n")
+    } else {
+        folded_header(name, &encoded_words(&value))
+    }
+}
+
+/// The `From` header and its CRLF. A name that is not all ASCII goes as
+/// encoded words outside quotes, where a reader decodes them (RFC 2047 5(3)),
+/// as nodemailer writes it (`MimeNode._encodeAddressName`), folded; any other
+/// as [`format_mailbox`] writes it.
+fn from_header(email: &str, name: Option<&str>) -> String {
+    match name.map(sanitize_header_value).filter(|n| !n.is_ascii()) {
+        Some(name) => folded_header(
+            "From",
+            &format!(
+                "{} <{}>",
+                encoded_words(&name),
+                sanitize_header_value(email)
+            ),
+        ),
+        None => format!("From: {}\r\n", format_mailbox(email, name)),
     }
 }
 
@@ -927,25 +1074,19 @@ fn mime_message(msg: &EmailMessage, message_id: &str) -> String {
     };
 
     let mut headers = String::new();
-    headers.push_str(&format!(
-        "From: {}\r\n",
-        format_mailbox(&msg.from_email, msg.from_name.as_deref())
-    ));
+    headers.push_str(&from_header(&msg.from_email, msg.from_name.as_deref()));
     headers.push_str(&format!("To: {}\r\n", sanitize_header_value(&msg.to)));
     if let Some(reply) = &msg.reply_to {
         headers.push_str(&format!("Reply-To: {}\r\n", sanitize_header_value(reply)));
     }
-    headers.push_str(&format!(
-        "Subject: {}\r\n",
-        sanitize_header_value(&msg.subject)
-    ));
+    headers.push_str(&text_header("Subject", &msg.subject));
     headers.push_str(&format!("Date: {}\r\n", Utc::now().to_rfc2822()));
     headers.push_str(&format!("Message-ID: {message_id}\r\n"));
     headers.push_str("MIME-Version: 1.0\r\n");
     for (k, v) in &msg.headers {
         let ck = sanitize_header_value(k);
         if !ck.is_empty() {
-            headers.push_str(&format!("{ck}: {}\r\n", sanitize_header_value(v)));
+            headers.push_str(&text_header(&ck, v));
         }
     }
     headers.push_str(&full_body);
