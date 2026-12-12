@@ -484,3 +484,68 @@ fn aws_billing_needs_the_service_accounts_iam_role() -> TestResult {
     }
     Ok(())
 }
+
+fn aws_region(overrides: &[(&str, &str)]) -> Result<String, Box<dyn std::error::Error>> {
+    match SelfHostedMarketplaceConfig::from_env(&aws_env(overrides))? {
+        Some(SelfHostedMarketplaceConfig::Aws { region, .. }) => Ok(region),
+        other => Err(format!("expected AWS settings, got {other:?}").into()),
+    }
+}
+
+#[test]
+fn aws_usage_goes_to_the_region_the_pod_runs_in() -> TestResult {
+    // MarketplaceAwsCredentials.getRegion: AWS_REGION, then AWS_DEFAULT_REGION
+    // (both set by EKS), and ENTERPRISE_MARKETPLACE_AWS_REGION only when
+    // neither names a Region. AWS takes usage only in the pod's own Region.
+    assert_eq!(
+        aws_region(&[("ENTERPRISE_MARKETPLACE_AWS_REGION", "eu-west-1")])?,
+        "us-east-1"
+    );
+    assert_eq!(
+        aws_region(&[("AWS_REGION", ""), ("AWS_DEFAULT_REGION", "eu-central-1")])?,
+        "eu-central-1"
+    );
+    assert_eq!(
+        aws_region(&[
+            ("AWS_REGION", "not a region"),
+            ("AWS_DEFAULT_REGION", "ap-southeast-2")
+        ])?,
+        "ap-southeast-2"
+    );
+    assert_eq!(
+        aws_region(&[("AWS_REGION", " US-GOV-WEST-1 ")])?,
+        "us-gov-west-1"
+    );
+    assert_eq!(
+        aws_region(&[
+            ("AWS_REGION", ""),
+            ("AWS_DEFAULT_REGION", ""),
+            ("ENTERPRISE_MARKETPLACE_AWS_REGION", "CA-CENTRAL-1"),
+        ])?,
+        "ca-central-1"
+    );
+    // isAwsRegion: two or three words and a one- or two-digit number, at most
+    // 25 characters. Anything else names no Region.
+    for not_a_region in [
+        "",
+        "mars-1",
+        "us-east-123",
+        "us-east-1a",
+        "us-east-",
+        "us--1",
+        "eu-1east-1",
+        "a-b-c-d-1",
+        "abcdefghijklmnopqrstu-east-1",
+    ] {
+        let message = configuration_error(SelfHostedMarketplaceConfig::from_env(&aws_env(&[
+            ("AWS_REGION", ""),
+            ("AWS_DEFAULT_REGION", ""),
+            ("ENTERPRISE_MARKETPLACE_AWS_REGION", not_a_region),
+        ])))?;
+        assert!(
+            message.contains("has no AWS Region"),
+            "{not_a_region}: {message}"
+        );
+    }
+    Ok(())
+}

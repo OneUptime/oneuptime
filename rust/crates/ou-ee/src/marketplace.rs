@@ -249,7 +249,7 @@ pub enum SelfHostedMarketplaceConfig {
     Aws {
         /// Product code validated against `AWS_SELF_HOSTED_PRODUCT_CODES`.
         product_code: String,
-        /// AWS region from `ENTERPRISE_MARKETPLACE_AWS_REGION` or `AWS_REGION`.
+        /// The Region the pod runs in, the only one AWS takes its usage in.
         region: String,
         /// IRSA web-identity token file path (`AWS_WEB_IDENTITY_TOKEN_FILE`).
         web_identity_token_file: String,
@@ -351,18 +351,11 @@ impl SelfHostedMarketplaceConfig {
                         "OneUptime's Kubernetes service account has no IAM role (IAM roles for service accounts). AWS Marketplace takes usage only from a pod with one: create the role with the AWSMarketplaceMeteringFullAccess policy and annotate the service account with eks.amazonaws.com/role-arn.".to_string(),
                     ));
                 };
-                let region = env
-                    .get("ENTERPRISE_MARKETPLACE_AWS_REGION")
-                    .or_else(|| env.get("AWS_REGION"))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        MarketplaceError::Configuration(
-                            "ENTERPRISE_MARKETPLACE_AWS_REGION or AWS_REGION is required"
-                                .to_string(),
-                        )
-                    })?
-                    .to_string();
+                let region = aws_pod_region(env).ok_or_else(|| {
+                    MarketplaceError::Configuration(
+                        "The pod has no AWS Region (AWS_REGION). EKS sets it on pods whose service account has an IAM role; ENTERPRISE_MARKETPLACE_AWS_REGION can name it instead.".to_string(),
+                    )
+                })?;
                 Ok(Some(Self::Aws {
                     product_code: product_code.to_string(),
                     region,
@@ -426,6 +419,36 @@ impl SelfHostedMarketplaceConfig {
             _ => None,
         }
     }
+}
+
+/// The AWS Region the pod runs in: `AWS_REGION`, then `AWS_DEFAULT_REGION`, as EKS sets
+/// them, and `ENTERPRISE_MARKETPLACE_AWS_REGION` only when neither names a Region
+/// (`MarketplaceAwsCredentials.getRegion`).
+fn aws_pod_region(env: &EnvSource) -> Option<String> {
+    [
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "ENTERPRISE_MARKETPLACE_AWS_REGION",
+    ]
+    .into_iter()
+    .filter_map(|name| env.get(name))
+    .map(|value| value.trim().to_ascii_lowercase())
+    .find(|value| is_aws_region(value))
+}
+
+/// Whether `value` is written as an AWS Region code is: two or three lower-case words
+/// and a number of one or two digits, joined by `-`, at most 25 characters (`isAwsRegion`).
+fn is_aws_region(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    (3..=4).contains(&parts.len())
+        && value.len() <= 25
+        && parts.iter().enumerate().all(|(index, part)| {
+            if index + 1 == parts.len() {
+                (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())
+            } else {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase())
+            }
+        })
 }
 
 fn require_non_placeholder(env: &EnvSource, key: &str) -> Result<String, MarketplaceError> {
