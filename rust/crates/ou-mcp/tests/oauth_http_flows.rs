@@ -1771,10 +1771,21 @@ async fn a_registration_is_read_as_rfc_7591_and_node_read_it() -> TestResult {
             "{body}"
         );
     }
-    let (status, response) = register(&h.app, "{not json").await?;
+    // A body that is no JSON never reaches the endpoint: Node's StartServer refuses it first.
+    let (status, _, response) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/register",
+        &json_headers(),
+        Some("{not json".to_string()),
+    )
+    .await?;
     assert_eq!(
         (status, response["error"].clone()),
-        (StatusCode::BAD_REQUEST, json!("invalid_client_metadata"))
+        (
+            StatusCode::BAD_REQUEST,
+            json!(BodyRefusal::InvalidJson.message())
+        )
     );
     // A null method is an omitted one.
     let (_, body) = register(
@@ -3097,14 +3108,17 @@ async fn with_oauth_off_the_authorization_server_is_not_there() -> TestResult {
 #[tokio::test]
 async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestResult {
     let h = harness();
+    // Refused as Node's StartServer refuses a body on any route, before the endpoint runs.
+    let too_large = "What was sent is larger than the 64\u{a0}KB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.";
     let big = "x".repeat(OAUTH_MAX_BODY_BYTES + 1);
-    for path in [
+    let paths = [
         "/mcp/oauth/register",
         "/mcp/oauth/authorize",
         "/mcp/oauth/token",
         "/mcp/oauth/revoke",
-    ] {
-        let (status, _, _) = send(
+    ];
+    for path in paths {
+        let (status, _, body) = send(
             &h.app,
             Method::POST,
             path,
@@ -3112,27 +3126,56 @@ async fn an_oversized_or_unreadable_body_is_refused_before_it_is_used() -> TestR
             Some(big.clone()),
         )
         .await?;
-        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
-    }
-    for path in [
-        "/mcp/oauth/authorize",
-        "/mcp/oauth/token",
-        "/mcp/oauth/revoke",
-    ] {
-        let (status, _, body) = send(
-            &h.app,
-            Method::POST,
-            path,
-            &json_headers(),
-            Some("{not json".to_string()),
-        )
-        .await?;
         assert_eq!(
             (status, body["error"].clone()),
-            (StatusCode::BAD_REQUEST, json!("invalid_request")),
+            (StatusCode::PAYLOAD_TOO_LARGE, json!(too_large)),
             "{path}"
         );
+        for not_json in ["{not json", "\"a string\"", "1"] {
+            let (status, _, body) = send(
+                &h.app,
+                Method::POST,
+                path,
+                &json_headers(),
+                Some(not_json.to_string()),
+            )
+            .await?;
+            assert_eq!(
+                (status, body["error"].clone()),
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!(BodyRefusal::InvalidJson.message())
+                ),
+                "{path} {not_json}"
+            );
+        }
     }
+    // A gzipped body is read as the same body sent as it is.
+    let mut gzipped = json_headers();
+    gzipped.push(("content-encoding", "gzip".to_string()));
+    let registration =
+        json!({"redirect_uris": [REDIRECT_URI], "token_endpoint_auth_method": "none"});
+    let (status, _, body) = send_bytes(
+        &h.app,
+        "/mcp/oauth/register",
+        &gzipped,
+        gzip(registration.to_string().as_bytes())?,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // An empty body is no parameters at all, as body-parser reads it.
+    let (status, _, body) = send(
+        &h.app,
+        Method::POST,
+        "/mcp/oauth/token",
+        &json_headers(),
+        Some(String::new()),
+    )
+    .await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (StatusCode::BAD_REQUEST, json!("invalid_request"))
+    );
     // An authorization request may be POSTed as a form (RFC 6749 section 3.1), and is counted.
     let client = register_public(&h.app).await?;
     let challenge = Pkce::compute_challenge(&"v".repeat(50));
@@ -3259,4 +3302,32 @@ async fn a_consent_request_is_settled_once_by_a_member_allowed_to_settle_it() ->
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{path}");
     }
     Ok(())
+}
+
+fn gzip(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes)?;
+    Ok(encoder.finish()?)
+}
+
+async fn send_bytes(
+    app: &Router,
+    path: &str,
+    headers: &[(&str, String)],
+    body: Vec<u8>,
+) -> Result<(StatusCode, HeaderMap, Value), Box<dyn std::error::Error>> {
+    let mut request = Request::builder().method(Method::POST).uri(path);
+    for (name, value) in headers {
+        request = request.header(*name, value.as_str());
+    }
+    let response = app.clone().oneshot(request.body(Body::from(body))?).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    Ok((
+        status,
+        headers,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
 }

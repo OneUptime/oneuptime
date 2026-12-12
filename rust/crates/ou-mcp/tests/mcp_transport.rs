@@ -228,6 +228,13 @@ async fn post_rpc_as(
     call(app, Method::POST, "/mcp", &headers, body).await
 }
 
+fn deflate(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes)?;
+    Ok(encoder.finish()?)
+}
+
 fn gzip(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     use std::io::Write as _;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -236,34 +243,92 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 }
 
 #[tokio::test]
-async fn a_request_body_is_bounded_and_may_be_gzipped() -> TestResult {
+async fn a_request_body_is_refused_as_nodes_body_parser_refuses_it() -> TestResult {
     let (_, app) = app();
-    // Gzipped JSON-RPC is read as the same body sent as it is (RequestBodyParser).
-    let mut headers = JSON.to_vec();
-    headers.push(("content-encoding", "gzip"));
+    let refused = |reply: &Reply| {
+        (
+            reply.status,
+            reply.json()["error"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    };
+    let with_encoding = |encoding: &'static str| {
+        let mut headers = JSON.to_vec();
+        headers.push(("content-encoding", encoding));
+        headers
+    };
+    // Gzipped or deflated JSON-RPC is read as the same body sent as it is.
+    let ping = rpc("ping", json!({}));
+    for (encoding, body) in [
+        ("gzip", gzip(ping.as_bytes())?),
+        ("Deflate", deflate(ping.as_bytes())?),
+    ] {
+        let reply = call(&app, Method::POST, "/mcp", &with_encoding(encoding), body).await?;
+        assert_eq!(
+            (reply.status, reply.json()["result"].clone()),
+            (StatusCode::OK, json!({})),
+            "{encoding}"
+        );
+    }
+    // Compressed some other way, or not compressed as it says.
     let reply = call(
         &app,
         Method::POST,
         "/mcp",
-        &headers,
-        gzip(rpc("ping", json!({})).as_bytes())?,
+        &with_encoding("br"),
+        ping.clone(),
     )
     .await?;
     assert_eq!(
-        (reply.status, reply.json()["result"].clone()),
-        (StatusCode::OK, json!({}))
+        refused(&reply),
+        (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            BodyRefusal::EncodingUnsupported.message()
+        )
     );
-    // Not gzip after all; too large sent as it is; too large once inflated (a zip bomb).
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &with_encoding("gzip"),
+        "not gzip",
+    )
+    .await?;
+    assert_eq!(
+        refused(&reply),
+        (StatusCode::BAD_REQUEST, BodyRefusal::NotInflated.message())
+    );
+    // Too large sent as it is, or once inflated (a zip bomb): over the ordinary 1 MB.
+    let too_large = "What was sent is larger than the 1\u{a0}MB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.";
     let big = vec![b' '; MAX_MCP_BODY_BYTES + 1];
-    for (body, status) in [
-        (b"not gzip".to_vec(), StatusCode::BAD_REQUEST),
-        (gzip(&big)?, StatusCode::PAYLOAD_TOO_LARGE),
-    ] {
-        let reply = call(&app, Method::POST, "/mcp", &headers, body).await?;
-        assert_eq!(reply.status, status);
-    }
+    let reply = call(
+        &app,
+        Method::POST,
+        "/mcp",
+        &with_encoding("gzip"),
+        gzip(&big)?,
+    )
+    .await?;
+    assert_eq!(
+        refused(&reply),
+        (StatusCode::PAYLOAD_TOO_LARGE, too_large.to_string())
+    );
     let reply = post_rpc(&app, big).await?;
-    assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        refused(&reply),
+        (StatusCode::PAYLOAD_TOO_LARGE, too_large.to_string())
+    );
+    // No JSON, or JSON that is neither an object nor an array (body-parser's strict mode).
+    for not_json in ["{\"jsonrpc\":", "1", "\"ping\"", "null"] {
+        let reply = post_rpc(&app, not_json).await?;
+        assert_eq!(
+            refused(&reply),
+            (StatusCode::BAD_REQUEST, BodyRefusal::InvalidJson.message()),
+            "{not_json}"
+        );
+    }
     Ok(())
 }
 

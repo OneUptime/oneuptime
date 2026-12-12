@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use flate2::read::GzDecoder;
+use flate2::read::{GzDecoder, ZlibDecoder};
 use futures::stream;
 use ou_base_api::{extract_user_access_token, AuthResolver};
 use ou_cache::{CacheBackend, LocalCacheBackend};
@@ -199,33 +199,113 @@ pub fn is_acceptable_mcp_content_type(content_type: Option<&str>) -> bool {
     ) || media.ends_with("+json")
 }
 
-/// Decodes raw or `gzip`-compressed HTTP request bytes strictly under `max_bytes` (anti-zip-bomb).
+/// A request body refused before it is used, answered as Node's StartServer answers one on any
+/// route (`RequestBodyRefusal.ts`): with its status and `{"error": <what to do about it>}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyRefusal {
+    /// Larger than the route takes, as sent or once inflated (`entity.too.large`).
+    TooLarge {
+        /// The route's limit, in bytes.
+        limit: usize,
+    },
+    /// A `Content-Encoding` other than gzip, deflate or identity (`encoding.unsupported`).
+    EncodingUnsupported,
+    /// Not the gzip or deflate data its `Content-Encoding` says it is (`INFLATE_FAILED_TYPE`).
+    NotInflated,
+    /// Not JSON, or JSON whose top level is neither an object nor an array
+    /// (`entity.parse.failed`: body-parser's strict mode).
+    InvalidJson,
+}
+
+impl BodyRefusal {
+    /// The status Node answers with.
+    pub fn status(self) -> StatusCode {
+        match self {
+            Self::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::EncodingUnsupported => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::NotInflated | Self::InvalidJson => StatusCode::BAD_REQUEST,
+        }
+    }
+
+    /// What Node tells the client (`REQUEST_BODY_REFUSAL_MESSAGES`, and
+    /// `getTooLargeForRouteMessage` for a route's own limit).
+    pub fn message(self) -> String {
+        match self {
+            Self::TooLarge { limit } => format!(
+                "What was sent is larger than the {} OneUptime takes in one request to this address, so this did not finish. Try again with less at once.",
+                describe_body_limit(limit)
+            ),
+            Self::EncodingUnsupported => "The request body is compressed in a way OneUptime does not read, so this did not finish. Send it uncompressed, or with a Content-Encoding of gzip or deflate.".to_string(),
+            Self::NotInflated => "The request body is not the gzip or deflate data its Content-Encoding header says it is, so this did not finish. Compress the body as the header says, or send it uncompressed without the header.".to_string(),
+            Self::InvalidJson => "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.".to_string(),
+        }
+    }
+}
+
+impl IntoResponse for BodyRefusal {
+    fn into_response(self) -> Response {
+        (self.status(), Json(json!({ "error": self.message() }))).into_response()
+    }
+}
+
+/// A body limit as Node's `describeBodyLimit` writes it: megabytes to a tenth from 1 MiB, else
+/// whole kilobytes, each with a no-break space before the unit.
+fn describe_body_limit(bytes: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * KIB;
+    if bytes < MIB {
+        return format!("{}\u{a0}KB", (bytes.saturating_add(KIB / 2) / KIB).max(1));
+    }
+    let tenths = bytes.saturating_mul(10).saturating_add(MIB / 2) / MIB;
+    match tenths % 10 {
+        0 => format!("{}\u{a0}MB", tenths / 10),
+        tenth => format!("{}.{tenth}\u{a0}MB", tenths / 10),
+    }
+}
+
+/// The bytes of a request body as sent, inflated when its `Content-Encoding` is gzip or deflate,
+/// and held to `max_bytes` both as sent and once inflated (a zip bomb inflates no further than
+/// one byte past it), as Node's StartServer and body-parser hold every route's body.
 pub fn decode_bounded_body(
     headers: &HeaderMap,
     raw: &[u8],
     max_bytes: usize,
-) -> Result<Vec<u8>, StatusCode> {
+) -> Result<Vec<u8>, BodyRefusal> {
+    let too_large = BodyRefusal::TooLarge { limit: max_bytes };
     if raw.len() > max_bytes {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        return Err(too_large);
     }
-    let is_gzip = headers
-        .get(header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("gzip"));
-    if !is_gzip {
-        return Ok(raw.to_vec());
-    }
-    let decoder = GzDecoder::new(raw);
+    let encoding = headers.get(header::CONTENT_ENCODING).map(|v| {
+        String::from_utf8_lossy(v.as_bytes())
+            .trim()
+            .to_ascii_lowercase()
+    });
     let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
-    let mut limited = decoder.take(limit);
     let mut out = Vec::new();
-    limited
-        .read_to_end(&mut out)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    if out.len() > max_bytes {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    let inflated = match encoding.as_deref() {
+        None | Some("identity") => return Ok(raw.to_vec()),
+        Some("gzip") => GzDecoder::new(raw).take(limit).read_to_end(&mut out),
+        Some("deflate") => ZlibDecoder::new(raw).take(limit).read_to_end(&mut out),
+        Some(_) => return Err(BodyRefusal::EncodingUnsupported),
+    };
+    match inflated {
+        Err(_) => Err(BodyRefusal::NotInflated),
+        Ok(_) if out.len() > max_bytes => Err(too_large),
+        Ok(_) => Ok(out),
     }
-    Ok(out)
+}
+
+/// The JSON in a body, read as Node's `express.json` reads it (strict): an empty body is `{}`,
+/// and a body whose top level is neither an object nor an array is refused like one that does
+/// not parse.
+pub fn parse_json_body(body: &[u8]) -> Result<Value, BodyRefusal> {
+    if body.is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(|v| v.is_object() || v.is_array())
+        .ok_or(BodyRefusal::InvalidJson)
 }
 
 fn is_initialize_body(body: &Value) -> bool {
@@ -1178,31 +1258,12 @@ async fn mcp_post_handler(
         }
     };
 
-    // 5. Bounded body + anti-zip-bomb gzip decompression
-    let decoded = match decode_bounded_body(&headers, &raw_body, MAX_MCP_BODY_BYTES) {
-        Ok(b) => b,
-        Err(status) => {
-            return (
-                status,
-                Json(json!({ "error": "Request body invalid or exceeds size limit" })),
-            )
-                .into_response();
-        }
-    };
-
-    let parsed: Value = match serde_json::from_slice(&decoded) {
+    // 5. The body, bounded and inflated, read as Node's StartServer and body parser read it
+    let parsed = match decode_bounded_body(&headers, &raw_body, MAX_MCP_BODY_BYTES)
+        .and_then(|decoded| parse_json_body(&decoded))
+    {
         Ok(v) => v,
-        Err(e) => {
-            return (
-                StatusCode::OK,
-                Json(jsonrpc_error(
-                    Value::Null,
-                    JSONRPC_PARSE_ERROR,
-                    &format!("Parse error: {e}"),
-                )),
-            )
-                .into_response();
-        }
+        Err(refusal) => return refusal.into_response(),
     };
 
     // 6. MCP-Protocol-Version negotiation (dropped on `initialize`!)
@@ -1869,19 +1930,19 @@ async fn oauth_register_post(
     extensions: Extensions,
     raw: Bytes,
 ) -> Response {
-    if raw.len() > OAUTH_MAX_BODY_BYTES {
-        return oauth_err_to_response(OAuthError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "invalid_request",
-            "Request body exceeds 64 KiB limit",
-        ));
-    }
+    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Register, &headers, &extensions).await
     {
         return oauth_rate_limit_refusal(refusal);
     }
-    let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    let body = match parse_json_body(&raw) {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     let registered = ClientMetadata::parse_registration_request(&body)
         .and_then(|metadata| state.oauth.register_client(metadata, Utc::now()));
     match registered {
@@ -1912,19 +1973,19 @@ async fn oauth_authorize_post(
     extensions: Extensions,
     raw: Bytes,
 ) -> Response {
-    if raw.len() > OAUTH_MAX_BODY_BYTES {
-        return oauth_err_to_response(OAuthError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "invalid_request",
-            "Request body exceeds 64 KiB limit",
-        ));
-    }
+    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Authorize, &headers, &extensions).await
     {
         return authorize_rate_limit_refusal(refusal);
     }
-    let params = parse_json_or_form(&headers, &raw);
+    let params = match parse_json_or_form(&headers, &raw) {
+        Ok(params) => params,
+        Err(refusal) => return refusal.into_response(),
+    };
     start_authorization(&state, params).await
 }
 
@@ -2042,21 +2103,19 @@ async fn oauth_token_post(
     extensions: Extensions,
     raw: Bytes,
 ) -> Response {
-    if raw.len() > OAUTH_MAX_BODY_BYTES {
-        return oauth_err_to_response(OAuthError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "invalid_request",
-            "Request body exceeds 64 KiB limit",
-        ));
-    }
+    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     let now = Utc::now();
     if let Err(refusal) = rate_limit(&state, McpRateLimitBucket::Token, &headers, &extensions).await
     {
         return oauth_rate_limit_refusal(refusal);
     }
     let params: TokenEndpointParams = match parse_json_or_form(&headers, &raw) {
-        Ok(p) => p,
-        Err(err) => return oauth_err_to_response(err),
+        Ok(Ok(p)) => p,
+        Ok(Err(err)) => return oauth_err_to_response(err),
+        Err(refusal) => return refusal.into_response(),
     };
     let authorization = authorization_header(&headers);
     match state
@@ -2075,21 +2134,19 @@ async fn oauth_revoke_post(
     extensions: Extensions,
     raw: Bytes,
 ) -> Response {
-    if raw.len() > OAUTH_MAX_BODY_BYTES {
-        return oauth_err_to_response(OAuthError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "invalid_request",
-            "Request body exceeds 64 KiB limit",
-        ));
-    }
+    let raw = match decode_bounded_body(&headers, &raw, OAUTH_MAX_BODY_BYTES) {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Revoke, &headers, &extensions).await
     {
         return oauth_rate_limit_refusal(refusal);
     }
     let params: RevocationParams = match parse_json_or_form(&headers, &raw) {
-        Ok(p) => p,
-        Err(err) => return oauth_err_to_response(err),
+        Ok(Ok(p)) => p,
+        Ok(Err(err)) => return oauth_err_to_response(err),
+        Err(refusal) => return refusal.into_response(),
     };
     let authorization = authorization_header(&headers);
     match state
@@ -2102,25 +2159,29 @@ async fn oauth_revoke_post(
     }
 }
 
+/// An OAuth endpoint's parameters, from a form or - as Node's StartServer parses JSON before
+/// any route - a JSON body. A body that is no JSON is refused as any route refuses it; JSON that
+/// does not fit the parameters is the endpoint's own `invalid_request`.
 fn parse_json_or_form<T: for<'de> Deserialize<'de>>(
     headers: &HeaderMap,
     raw: &[u8],
-) -> Result<T, OAuthError> {
+) -> Result<Result<T, OAuthError>, BodyRefusal> {
     let ct = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
     if ct.contains("application/x-www-form-urlencoded") {
-        return parse_form(raw);
+        return Ok(parse_form(raw));
     }
-    serde_json::from_slice(raw).map_err(|e| {
+    let json = parse_json_body(raw)?;
+    Ok(serde_json::from_value(json).map_err(|e| {
         OAuthError::new(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             format!("Invalid JSON body: {e}"),
         )
-    })
+    }))
 }
 
 /// Reads `application/x-www-form-urlencoded` parameters: a form body, or a query string.
@@ -2150,6 +2211,19 @@ mod tests {
         assert_eq!(
             refused.map(|e| (e.status, e.code.to_string())),
             Some((StatusCode::BAD_REQUEST, "invalid_request".to_string()))
+        );
+    }
+
+    /// Node's `describeBodyLimit`: megabytes to a tenth from 1 MiB, else whole kilobytes.
+    #[test]
+    fn a_body_limit_is_described_as_node_describes_it() {
+        let described: Vec<String> = [100, 64 * 1024, 1024 * 1024, 1536 * 1024]
+            .into_iter()
+            .map(describe_body_limit)
+            .collect();
+        assert_eq!(
+            described,
+            ["1\u{a0}KB", "64\u{a0}KB", "1\u{a0}MB", "1.5\u{a0}MB"]
         );
     }
 }
