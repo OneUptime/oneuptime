@@ -648,6 +648,19 @@ async fn a_plan_change_swaps_the_first_plan_item_only() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn the_retired_licensed_prices_are_nodes_profiles_ingest_prices() {
+    // RETIRED_LICENSED_METERED_PRICE_IDS in ee/Server/Billing/StripeBillingProvider.ts:
+    // the live and test flat-rate Profiles Ingest prices.
+    assert_eq!(
+        RETIRED_LICENSED_METERED_PRICE_IDS,
+        &[
+            "price_1TGwTDANuQdJ93r7s0jKRxaT",
+            "price_1TGwUpANuQdJ93r7b9qxa5Se"
+        ]
+    );
+}
+
 fn item(item_id: &str, price_id: &str) -> SubscriptionItemSpec {
     SubscriptionItemSpec {
         item_id: item_id.to_string(),

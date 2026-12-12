@@ -48,10 +48,11 @@ pub const STRIPE_WEBHOOK_TOLERANCE_SECS: i64 = 300;
 pub const DEFAULT_STRIPE_INVOICE_FOOTER: &str =
     "Thank you for using OneUptime. For billing questions, contact billing@oneuptime.com.";
 
-/// Retired licensed metered price IDs that must be stripped without proration.
+/// Retired flat-rate (licensed) Profiles Ingest prices, from before Profiles moved to
+/// metered prices; stripped without proration (`StripeBillingProvider.ts`).
 pub const RETIRED_LICENSED_METERED_PRICE_IDS: &[&str] = &[
-    "price_retired_telemetry_v1",
-    "price_retired_active_monitors_v1",
+    "price_1TGwTDANuQdJ93r7s0jKRxaT", // Live Profiles Ingest (licensed)
+    "price_1TGwUpANuQdJ93r7b9qxa5Se", // Test Profiles Ingest (licensed)
 ];
 
 /// All 7 Enterprise Billing worker jobs (5 cron + 2 event-queued).
