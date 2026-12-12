@@ -1196,14 +1196,14 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
         || 0.0
     ));
 
-    // 3. Scrubbing edge cases: empty/invalid/empty-matching custom regex skipped, empty NamedKeys skipped,
+    // 3. Scrubbing edge cases: empty/invalid custom regex skipped, empty NamedKeys skipped,
     //    service_id mismatch skipped, Body-only vs Attributes-only target scoping, Mask short string & malformed email
     let edge_scrub = compile_scrub_rules(vec![
         ScrubRule {
             id: "empty-custom".into(),
             name: "empty".into(),
             pattern_type: ScrubPatternType::Custom,
-            custom_regex: Some("   ".into()),
+            custom_regex: Some(String::new()),
             scrub_action: ScrubActionType::Redact,
             fields_to_scrub: ScrubFieldsTarget::Both,
             service_id: None,
@@ -2768,4 +2768,32 @@ fn filters_scrubs_processors_and_metric_rules_take_their_less_trodden_paths() ->
     assert_eq!(llm.llm_request_model.as_deref(), Some("gpt-4o"));
     assert_eq!(llm.llm_input_tokens, 120);
     Ok(())
+}
+
+fn custom_scrub(pattern: &str, body: &str) -> Option<String> {
+    let rules = compile_scrub_rules(vec![ScrubRule {
+        id: "custom".into(),
+        name: "custom".into(),
+        pattern_type: ScrubPatternType::Custom,
+        custom_regex: Some(pattern.into()),
+        scrub_action: ScrubActionType::Redact,
+        fields_to_scrub: ScrubFieldsTarget::Body,
+        service_id: None,
+        attribute_keys: vec![],
+        sort_order: 1,
+    }]);
+    let mut log = make_log(body, "INFO", 9, &[]);
+    let mut sidecars = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    log.body
+}
+
+#[test]
+fn custom_scrub_patterns_are_compiled_as_written() {
+    // Node's compileScrubRuleCustomRegex compiles the pattern as it is
+    // stored: its leading space is part of what it matches.
+    assert_eq!(
+        custom_scrub(" x", "a x xb").as_deref(),
+        Some("a[REDACTED][REDACTED]b")
+    );
 }

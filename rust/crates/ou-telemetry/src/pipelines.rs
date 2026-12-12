@@ -933,7 +933,9 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             ScrubPatternType::Coordinates => builtins.coordinates.clone(),
             ScrubPatternType::SensitiveKeys => builtins.sensitive_keys.clone(),
             ScrubPatternType::Custom => {
-                let pat = rule.custom_regex.as_deref().unwrap_or("").trim();
+                // Compiled as stored, as Node's compileScrubRuleCustomRegex
+                // compiles it: only an empty pattern is none.
+                let pat = rule.custom_regex.as_deref().unwrap_or("");
                 if pat.is_empty() {
                     continue;
                 }
