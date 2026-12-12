@@ -985,6 +985,10 @@ impl RbacEngine {
                 0 => {
                     // Caller had only scoped rows (e.g. labels/owned) on a table that doesn't support them
                     // unless parent inheritance applies below; check parent first!
+                    // This differs from Node, which also narrows a label-less model's grants
+                    // limited to labels through the labels of the records its rows name
+                    // (AccessControlPermission.addGrantToQuery). That narrowing is not ported:
+                    // a model read through a parent keeps only to the caller's read of the parent.
                     if parent_access_rule(table).is_none() {
                         predicates.push(ScopePredicate::False);
                     }
@@ -1489,27 +1493,26 @@ impl RbacEngine {
                     if is_owner_only_column(table.table_name, col.name) {
                         self.check_owner_only_write(raw_data, props, table, col.name)?;
                     }
+                    // `_id` never gets here: it is server-owned on a create, and left out above.
                     let perms = col.create_permissions();
-                    if col.name != "_id" {
-                        if let Some((blocked, teams)) = held.find_table_wide_block(perms) {
-                            let team_clause = team_clause(&teams);
-                            return Err(self.deny(
-                                props,
-                                format!(
-                                    "Permission '{}' to set column '{}' on {} is blocked{team_clause}.",
-                                    blocked, col.name, table.singular_name
-                                ),
-                            ));
-                        }
-                        if !perms.is_empty() && !held.is_granted_any(perms, create_wc) {
-                            return Err(self.deny(
-                                props,
-                                format!(
-                                    "You do not have permission to set column '{}' on {}.",
-                                    col.name, table.singular_name
-                                ),
-                            ));
-                        }
+                    if let Some((blocked, teams)) = held.find_table_wide_block(perms) {
+                        let team_clause = team_clause(&teams);
+                        return Err(self.deny(
+                            props,
+                            format!(
+                                "Permission '{}' to set column '{}' on {} is blocked{team_clause}.",
+                                blocked, col.name, table.singular_name
+                            ),
+                        ));
+                    }
+                    if !perms.is_empty() && !held.is_granted_any(perms, create_wc) {
+                        return Err(self.deny(
+                            props,
+                            format!(
+                                "You do not have permission to set column '{}' on {}.",
+                                col.name, table.singular_name
+                            ),
+                        ));
                     }
                 }
                 data.insert(key.clone(), val.clone());
@@ -2029,6 +2032,254 @@ mod tests {
         Ok(())
     }
 
+    fn uuid(id: &str) -> Result<Uuid, uuid::Error> {
+        Uuid::parse_str(id)
+    }
+
+    /// A block limited to labels takes those labels away from the permissions it names, and
+    /// from the wildcard standing for them.
+    #[test]
+    fn labelled_blocks_are_matched_by_permission_or_wildcard(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rows = [
+            UserPermission::block("ReadAllProjectResources").with_labels([L1]),
+            UserPermission::block("ReadMonitor").with_labels([L2]),
+            UserPermission::block("ReadProjectIncident"),
+        ];
+        let held = HeldPermissions::from_rows(&rows, &[]);
+        let wildcard = Some("ReadAllProjectResources");
+        assert_eq!(
+            held.matching_labelled_block_ids(&["ReadProjectIncident"], wildcard),
+            vec![uuid(L1)?]
+        );
+        assert_eq!(
+            held.matching_labelled_block_ids(&["ReadMonitor"], None),
+            vec![uuid(L2)?]
+        );
+        Ok(())
+    }
+
+    /// @OwnerOnlyColumn: the column stays on the caller's own row and nowhere else.
+    #[test]
+    fn owner_only_columns_stay_on_the_callers_own_rows() {
+        let plan = ColumnWithholdingPlan {
+            owner_only_columns: vec!["email".to_string()],
+            caller_user_id: Some(U1.to_uppercase()),
+            ..ColumnWithholdingPlan::default()
+        };
+        let mut mine = object(json!({"userId": U1, "email": "me@example.com"}));
+        plan.apply_to_row(&mut mine, &[], &[], &[]);
+        assert_eq!(
+            Value::Object(mine),
+            json!({"userId": U1, "email": "me@example.com"})
+        );
+        let mut theirs = object(json!({"userId": U2, "email": "them@example.com"}));
+        plan.apply_to_row(&mut theirs, &[], &[], &[]);
+        assert_eq!(Value::Object(theirs), json!({"userId": U2}));
+    }
+
+    /// A read across projects asks each project on its own: one that refuses is left out, and
+    /// a column read only on some labels in another is withheld by those labels.
+    #[test]
+    fn a_read_across_projects_keeps_the_projects_that_let_it_through(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let mut props = InteractionProps::for_user(U1, None::<&str>);
+        props.is_multi_tenant_request = true;
+        props.current_plan = Some(PlanType::Enterprise);
+        let access = |permissions| UserTenantAccessPermission {
+            permissions,
+            is_sso_sign_in_awaited: false,
+        };
+        let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L1]);
+        props
+            .user_tenant_access_permission
+            .insert(P1.to_string(), access(vec![labelled]));
+        props
+            .user_tenant_access_permission
+            .insert(P2.to_string(), access(Vec::new()));
+        let select = object(json!({"title": true}));
+        let read = DatabaseRequestType::Read;
+        let result = rbac.check_query_permissions(
+            incident,
+            &Map::new(),
+            Some(&select),
+            None,
+            &props,
+            read,
+            None,
+        )?;
+        let queries: Vec<_> = result.branches.iter().map(|b| json!(b.query)).collect();
+        assert_eq!(queries, vec![json!({"projectId": P1})]);
+        assert_eq!(
+            result.withholding.columns_kept_to_labels.get("title"),
+            Some(&vec![uuid(L1)?])
+        );
+        Ok(())
+    }
+
+    /// The tenant column is pinned to the request's project, whatever the query says of it.
+    #[test]
+    fn a_project_named_loosely_is_pinned_to_the_requests() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let loose = object(json!({"projectId": {"_type": "Includes", "value": [P1, P2]}}));
+        let read = DatabaseRequestType::Read;
+        let result =
+            rbac.check_query_permissions(incident, &loose, None, None, &owner, read, None)?;
+        assert_eq!(json!(result.branches[0].query), json!({"projectId": P1}));
+        assert!(result.branches[0].scope_predicates.is_empty());
+        Ok(())
+    }
+
+    /// Grants narrower than the project: labels that are no ids reach nothing, Owned rows
+    /// reach what the caller and the rows' own teams own (a team that is no id reaches nothing),
+    /// and a table with no owner tables gives an Owned row nothing to reach.
+    #[test]
+    fn narrow_grants_reach_only_what_they_name() -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let cloud = find_table("CloudAccount").ok_or("CloudAccount")?;
+        let props = user_with_perms(P1, Vec::new());
+        let read = DatabaseRequestType::Read;
+        let scope = |table, rows: &[UserPermission]| {
+            let held = HeldPermissions::from_rows(rows, &[]);
+            rbac.build_record_scope_predicates(table, &props, read, &held)
+        };
+        let no_ids = UserPermission::allow("ReadProjectIncident").with_labels(["not-a-label"]);
+        assert_eq!(scope(incident, &[no_ids])?, vec![ScopePredicate::False]);
+        let owned = |team: Option<&str>| {
+            let row =
+                UserPermission::allow("ReadProjectIncident").with_scope(PermissionScope::Owned);
+            match team {
+                Some(team) => row.with_team(team, None::<String>),
+                None => row,
+            }
+        };
+        let rows = [owned(Some("not-a-team")), owned(None), owned(Some(T1))];
+        let expected = ScopePredicate::OwnedByGrant {
+            owner_user_table: "IncidentOwnerUser".to_string(),
+            owner_team_table: "IncidentOwnerTeam".to_string(),
+            fk_column: "incidentId".to_string(),
+            user_id: Some(uuid(U1)?),
+            grant_team_ids: vec![uuid(T1)?],
+        };
+        assert_eq!(scope(incident, &rows)?, vec![expected]);
+        let owned_cloud =
+            UserPermission::allow("ReadCloudResource").with_scope(PermissionScope::Owned);
+        assert_eq!(scope(cloud, &[owned_cloud])?, vec![ScopePredicate::False]);
+        Ok(())
+    }
+
+    /// A model read through its parent, whose own grant is narrower than the project but
+    /// cannot be narrowed on its own rows (no labels, no owner tables), is narrowed by the
+    /// caller's read of the parent alone. Node also narrows such a grant through the labels of
+    /// the records the rows name (AccessControlPermission, for a label-less model); that is not
+    /// ported, so a note grant limited to labels reads the notes of every incident the caller
+    /// reads.
+    #[test]
+    fn a_narrow_grant_on_rows_read_through_a_parent_keeps_to_the_parents_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let note = find_table("IncidentInternalNote").ok_or("IncidentInternalNote")?;
+        let props = user_with_perms(P1, Vec::new());
+        let read = DatabaseRequestType::Read;
+        let notes = UserPermission::allow("ReadIncidentInternalNote").with_labels([L1]);
+        let every_incident = HeldPermissions::from_rows(
+            &[notes.clone(), UserPermission::allow("ReadProjectIncident")],
+            &[],
+        );
+        assert_eq!(
+            rbac.build_record_scope_predicates(note, &props, read, &every_incident)?,
+            Vec::new()
+        );
+        let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L2]);
+        let some_incidents = HeldPermissions::from_rows(&[notes, labelled], &[]);
+        let scope = rbac.build_record_scope_predicates(note, &props, read, &some_incidents)?;
+        let [ScopePredicate::ParentReadable {
+            child_fk_column,
+            parent_table,
+            parent_predicates,
+        }] = scope.as_slice()
+        else {
+            return Err(format!("{scope:?}").into());
+        };
+        assert_eq!(
+            (child_fk_column.as_str(), parent_table.as_str()),
+            ("incidentId", "Incident")
+        );
+        assert!(
+            matches!(parent_predicates.as_slice(), [ScopePredicate::HasAnyLabel { label_ids, .. }] if label_ids == &vec![uuid(L2)?])
+        );
+        Ok(())
+    }
+
+    /// Every column a filter names is one the caller may read, inside the composite filters too;
+    /// what is not a column of the table is left to the compiler, which refuses it.
+    #[test]
+    fn filters_name_only_columns_the_caller_may_read() -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let cloud = find_table("CloudAccount").ok_or("CloudAccount")?;
+        let props = user_with_perms(P1, Vec::new());
+        let reader =
+            HeldPermissions::from_rows(&[UserPermission::allow("ReadProjectIncident")], &[]);
+        let check = |table, held: &HeldPermissions, query: Value| {
+            rbac.check_query_columns_permission(table, &object(query), &props, held)
+        };
+        let typed = |tag: &str, rest: Value| {
+            let mut map = object(rest);
+            map.insert("_type".to_string(), json!(tag));
+            Value::Object(map)
+        };
+        let fine = [
+            json!({"title": typed("MultiSearch", json!({"value": "db"}))}),
+            json!({"title": typed("MultiSearch", json!({"fields": [7, "nope", "title"]}))}),
+            json!({"filterGroups": typed("FilterGroups", json!({"match": "AllOf"}))}),
+            json!({"filterGroups": typed("FilterGroups", json!({"groups": [1, {"title": "db"}]}))}),
+            json!({"linkedTo": typed("LinkedTo", json!({}))}),
+            json!({"linkedTo": typed("LinkedTo", json!({"relations": {"nowhere": [U1], "title": ["db"]}}))}),
+        ];
+        for query in fine {
+            assert_eq!(check(incident, &reader, query.clone()), Ok(()), "{query}");
+        }
+        let owners = json!({"owners": typed("OwnedBy", json!({"me": true}))});
+        assert_eq!(check(cloud, &HeldPermissions::default(), owners), Ok(()));
+        let unread = check(
+            incident,
+            &HeldPermissions::default(),
+            json!({"title": "db"}),
+        )
+        .err()
+        .ok_or("refused")?;
+        assert_eq!(
+            unread,
+            DbError::NotAuthorized(
+                "You do not have permission to query column 'title' on Incident.".to_string()
+            )
+        );
+        let searched = json!({"title": typed("MultiSearch", json!({"fields": ["title"]}))});
+        assert!(check(incident, &HeldPermissions::default(), searched).is_err());
+        Ok(())
+    }
+
+    /// `readableColumnsOnly`: a relation stays when its table may be read, and a column the
+    /// caller may not read is left out.
+    #[test]
+    fn unreadable_columns_are_left_out_of_a_select() -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let select =
+            object(json!({"title": true, "project": true, "aiInvestigationDecision": true}));
+        let kept = rbac.without_unreadable_columns(incident, &select, &owner);
+        assert_eq!(Value::Object(kept), json!({"title": true, "project": true}));
+        Ok(())
+    }
+
     /// BasePermission.isHeldToParentRead: an internal note is read through its incident. A
     /// permission on the notes alone reaches none of them, and a block on reading incidents
     /// refuses them as it refuses the incidents.
@@ -2384,6 +2635,8 @@ mod tests {
             None,
         )?;
         assert!(p_read.branches[0].scope_predicates.is_empty());
+        let name_only = json!({"name": "p"});
+        let name_only = name_only.as_object().ok_or("obj")?;
         let p_upd = rbac.check_query_permissions(
             probe,
             &Map::new(),
@@ -2391,7 +2644,7 @@ mod tests {
             None,
             &probe_props,
             DatabaseRequestType::Update,
-            Some(json!({"name": "p"}).as_object().ok_or("obj")?),
+            Some(name_only),
         )?;
         assert!(!p_upd.branches[0].scope_predicates.is_empty());
 
@@ -2495,9 +2748,11 @@ mod tests {
 
         // 4. Cross-tenant query pin prevents reading P2 when authenticated for P1
         let p1_owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let p2_query = json!({"projectId": P2});
+        let p2_query = p2_query.as_object().ok_or("obj")?;
         let xtenant = rbac.check_query_permissions(
             incident,
-            json!({"projectId": P2}).as_object().ok_or("obj")?,
+            p2_query,
             None,
             None,
             &p1_owner,
@@ -2510,14 +2765,11 @@ mod tests {
         );
 
         // 5. Create strips server-owned & retired columns into fields_left_out; Update refuses them 400!
-        let create_res = rbac.check_create_permission(
-            incident,
-            json!({"title": "DB down", "createdAt": "2026-01-01", "deletedByUserId": U1})
-                .as_object()
-                .ok_or("obj")?,
-            &p1_owner,
-            vec![],
-        )?;
+        let incident_data =
+            json!({"title": "DB down", "createdAt": "2026-01-01", "deletedByUserId": U1});
+        let incident_data = incident_data.as_object().ok_or("obj")?;
+        let create_res =
+            rbac.check_create_permission(incident, incident_data, &p1_owner, vec![])?;
         assert!(!create_res.data.contains_key("createdAt"));
         assert!(!create_res.data.contains_key("deletedByUserId"));
         assert_eq!(create_res.data["projectId"], json!(P1));
@@ -2705,23 +2957,22 @@ mod tests {
         )?;
         assert_eq!(mt_self.branches[0].query["userId"], json!(U1));
         // Multi-tenant refused on table with is_multi_tenant_query_allowed == false (e.g. CodeRepository)
-        if !code_repo.is_multi_tenant_query_allowed {
-            assert_eq!(
-                rbac.check_query_permissions(
-                    code_repo,
-                    &Map::new(),
-                    None,
-                    None,
-                    &mt_user,
-                    DatabaseRequestType::Read,
-                    None
-                )
-                .err()
-                .ok_or("400")?
-                .http_status(),
-                400
-            );
-        }
+        assert!(!code_repo.is_multi_tenant_query_allowed);
+        assert_eq!(
+            rbac.check_query_permissions(
+                code_repo,
+                &Map::new(),
+                None,
+                None,
+                &mt_user,
+                DatabaseRequestType::Read,
+                None
+            )
+            .err()
+            .ok_or("400")?
+            .http_status(),
+            400
+        );
 
         // Tenantless user cannot query tenant-required table Incident -> 422
         assert_eq!(
@@ -2883,14 +3134,10 @@ mod tests {
             ],
         );
         let held_sc = RbacEngine::held_permissions_for(&scoped_col_reader, Some(P1));
-        let wh = rbac.check_select_permission(
-            incident,
-            json!({"title": true, "project": {"name": true}})
-                .as_object()
-                .ok_or("obj")?,
-            &scoped_col_reader,
-            &held_sc,
-        )?;
+        let title_select = json!({"title": true, "project": {"name": true}});
+        let title_select = title_select.as_object().ok_or("obj")?;
+        let wh =
+            rbac.check_select_permission(incident, title_select, &scoped_col_reader, &held_sc)?;
         assert!(wh.columns_kept_to_labels.contains_key("title"));
         assert!(wh.columns_kept_to_owners.contains_key("title"));
         assert!(wh.columns_blocked_on_labels.contains_key("title"));
