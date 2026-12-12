@@ -46,6 +46,9 @@ pub struct CliError {
     pub exit_code_override: Option<CliExitCode>,
     /// Optional contextual hint metadata.
     pub context: ErrorContext,
+    /// The `Retry-After` header of the refusal this error reports, as the server sent it:
+    /// how long it asked to wait before the request is sent again. Never printed.
+    pub retry_after: Option<Box<str>>,
 }
 
 impl CliError {
@@ -56,6 +59,7 @@ impl CliError {
             status_code: None,
             exit_code_override: None,
             context: ErrorContext::default(),
+            retry_after: None,
         }
     }
 
@@ -72,6 +76,7 @@ impl CliError {
             status_code: Some(status_code),
             exit_code_override: None,
             context: ErrorContext::default(),
+            retry_after: None,
         }
     }
 

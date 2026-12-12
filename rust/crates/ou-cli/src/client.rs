@@ -158,7 +158,10 @@ impl ApiClient {
 
         if !(200..300).contains(&status) {
             let detail = extract_error_message(&raw_text);
-            return Err(CliError::api(status, detail));
+            return Err(CliError {
+                retry_after: retry_after.map(String::into_boxed_str),
+                ..CliError::api(status, detail)
+            });
         }
 
         let parsed = if expect_text {
@@ -812,6 +815,54 @@ mod tests {
             .await?;
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, Value::Null);
+        server.abort();
+        Ok(())
+    }
+
+    /// A refusal keeps the Retry-After it was sent, for a caller that sends the request again
+    /// (`dsym upload`); what the error prints is the same with or without one.
+    #[tokio::test]
+    async fn a_refusal_keeps_the_retry_after_it_was_sent() -> TestResult {
+        let app = Router::new()
+            .route(
+                "/asks-to-wait",
+                post(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", "12")],
+                        Json(json!({ "error": "Too many uploads" })),
+                    )
+                }),
+            )
+            .route(
+                "/says-nothing",
+                post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "") }),
+            );
+        let (base, server) = serve(app).await?;
+
+        let refused = ApiClient::post_ingest(&base, "key-1", "/asks-to-wait", json!({}))
+            .await
+            .err()
+            .ok_or("a 429 is an error")?;
+        assert_eq!(refused.retry_after.as_deref(), Some("12"));
+        assert_eq!(refused.message, "API error (429): Too many uploads");
+        let unprinted = CliError {
+            retry_after: None,
+            ..refused.clone()
+        };
+        for (json, color) in [(true, false), (false, false), (false, true)] {
+            assert_eq!(
+                refused.format_stderr(json, color),
+                unprinted.format_stderr(json, color)
+            );
+        }
+
+        let silent = ApiClient::post_ingest(&base, "key-1", "/says-nothing", json!({}))
+            .await
+            .err()
+            .ok_or("a 503 is an error")?;
+        assert_eq!(silent.status_code, Some(503));
+        assert_eq!(silent.retry_after, None);
         server.abort();
         Ok(())
     }

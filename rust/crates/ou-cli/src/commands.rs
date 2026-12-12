@@ -16,10 +16,10 @@ use crate::resources::{
     ResourceDescriptor, ResourceModelType,
 };
 use crate::telemetry::{
-    build_change_event, chunk_dsym_batches, discover_dsym_binaries, encode_apple_symbols,
-    evaluate_server_health_verdict, generate_completion_script, normalize_log_severity,
-    parse_key_value_attributes, parse_since, trim_dbt_manifest, trim_dbt_run_results,
-    DSYM_UPLOAD_MAX_ATTEMPTS,
+    build_change_event, chunk_dsym_batches, discover_dsym_binaries, dsym_upload_retry_wait_seconds,
+    encode_apple_symbols, evaluate_server_health_verdict, generate_completion_script,
+    normalize_log_severity, parse_key_value_attributes, parse_since, trim_dbt_manifest,
+    trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
 };
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand};
@@ -28,11 +28,37 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Seconds to wait before sending a refused (429/503) dSYM upload again: what OneUptime's
-/// `Retry-After` asks for (#12289), and what `DsymCommands.ts` waits when none is given.
-const DSYM_UPLOAD_RETRY_WAIT_SECONDS: u32 = 10;
+/// Where a line for standard error goes the moment it is known, rather than with the
+/// command's output at its end: a warning printed before a wait, as `packages/CLI` prints
+/// it. The process's standard error, unless the lines are kept.
+#[derive(Debug, Clone, Default)]
+pub struct LiveStderr {
+    /// The lines, in order, when they are kept rather than printed.
+    kept: Option<Arc<Mutex<Vec<String>>>>,
+}
+
+impl LiveStderr {
+    /// A `LiveStderr` that keeps its lines rather than printing them, and the lines it keeps.
+    pub fn kept() -> (Self, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let kept = Some(Arc::clone(&lines));
+        (Self { kept }, lines)
+    }
+
+    /// Prints `line` on standard error now, or keeps it.
+    pub fn print(&self, line: &str) {
+        match &self.kept {
+            Some(lines) => lines
+                .lock()
+                .map(|mut lines| lines.push(line.to_string()))
+                .unwrap_or_default(),
+            None => eprintln!("{line}"),
+        }
+    }
+}
 
 /// Injectable runtime environment for deterministic unit & integration testing.
 #[derive(Debug, Clone)]
@@ -49,6 +75,8 @@ pub struct CliRuntime {
     pub cli_version: String,
     /// How long one second of a retry wait lasts: one second, except in tests.
     pub retry_wait_unit: Duration,
+    /// Where warnings printed while a command runs go: the process's standard error.
+    pub live_stderr: LiveStderr,
 }
 
 impl CliRuntime {
@@ -62,6 +90,7 @@ impl CliRuntime {
             stdin_data: None,
             cli_version: env!("CARGO_PKG_VERSION").to_string(),
             retry_wait_unit: Duration::from_secs(1),
+            live_stderr: LiveStderr::default(),
         }
     }
 }
@@ -580,9 +609,7 @@ async fn dispatch(
         RootSubcommand::Completion { shell } => cmd_completion(&shell, display, runtime),
         RootSubcommand::Deploy(args) => cmd_deploy(args, cred_flags, display, runtime).await,
         RootSubcommand::Dbt { action } => cmd_dbt(action, cred_flags, display, runtime).await,
-        RootSubcommand::Dsym { action } => {
-            cmd_dsym(action, cred_flags, display, runtime, stderr_lines).await
-        }
+        RootSubcommand::Dsym { action } => cmd_dsym(action, cred_flags, display, runtime).await,
         RootSubcommand::DataChecks { action } => {
             cmd_data_checks(action, cred_flags, display, runtime, stderr_lines).await
         }
@@ -1542,7 +1569,6 @@ async fn cmd_dsym(
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
-    stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
     let DsymSubcommand::Upload {
         paths,
@@ -1597,26 +1623,27 @@ async fn cmd_dsym(
                     }
                     break;
                 }
-                Err(err)
-                    if matches!(err.resolved_status(), Some(429 | 503))
-                        && attempt < DSYM_UPLOAD_MAX_ATTEMPTS =>
-                {
-                    // The refusal's own Retry-After does not reach here, so wait what
-                    // OneUptime asks of a busy upload.
-                    let wait = DSYM_UPLOAD_RETRY_WAIT_SECONDS;
-                    stderr_lines.push(format!(
-                        "Warning: dSYM upload rate-limited (attempt {attempt}/{DSYM_UPLOAD_MAX_ATTEMPTS}); retrying in {wait}s."
-                    ));
-                    tokio::time::sleep(runtime.retry_wait_unit * wait).await;
-                }
                 Err(err) => {
-                    return Err(err.with_context(ErrorContext {
-                        custom_hint: Some(format!(
-                            "{} dSYM(s) uploaded before failure; re-run to upload remaining files.",
-                            stored.len()
-                        )),
-                        ..Default::default()
-                    }));
+                    // An error the server never answered has no status, and is not sent again.
+                    let status = err.resolved_status().unwrap_or_default();
+                    let retry_after = err.retry_after.as_deref();
+                    let Some(wait) =
+                        dsym_upload_retry_wait_seconds(status, retry_after, attempt, Utc::now())
+                    else {
+                        return Err(err.with_context(ErrorContext {
+                            custom_hint: Some(format!(
+                                "{} dSYM(s) uploaded before failure; re-run to upload remaining files.",
+                                stored.len()
+                            )),
+                            ..Default::default()
+                        }));
+                    };
+                    // Said before the wait, as `DsymCommands.ts` says it, not after the upload.
+                    runtime.live_stderr.print(&format!(
+                        "OneUptime is busy ({status}): sending the upload again in {wait} seconds, attempt {} of {DSYM_UPLOAD_MAX_ATTEMPTS}.",
+                        attempt + 1
+                    ));
+                    tokio::time::sleep(runtime.retry_wait_unit * wait as u32).await;
                 }
             }
         }
@@ -3198,6 +3225,7 @@ mod tests {
             stdin_data: Some("live-api-key-123456\n".into()),
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
+            live_stderr: LiveStderr::default(),
         };
 
         // Version, Info, Resources, Completion
@@ -3558,6 +3586,7 @@ mod tests {
             stdin_data: Some("y\n".into()),
             cli_version: "18.6.0".into(), // intentional mismatch vs 18.7.0 server
             retry_wait_unit: Duration::ZERO,
+            live_stderr: LiveStderr::default(),
         };
 
         // Help & version display + invalid output format + clap parse error
@@ -4287,6 +4316,7 @@ mod tests {
 
         let base = format!("http://{addr}");
         let dir = tempdir()?;
+        let (live_stderr, live_lines) = LiveStderr::kept();
         let rt = CliRuntime {
             env: EnvSource::from_pairs([
                 ("HOME", dir.path().to_str().ok_or("utf8")?),
@@ -4299,6 +4329,7 @@ mod tests {
             stdin_data: None,
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
+            live_stderr,
         };
 
         // Doctor shows reachability fail + authentication fail + server-health fail
@@ -4388,7 +4419,10 @@ mod tests {
         )
         .await;
         assert_eq!(dsym.exit_code, CliExitCode::Success);
-        assert!(dsym.stderr.contains("rate-limited"));
+        assert_eq!(
+            kept_lines(&live_lines),
+            ["OneUptime is busy (429): sending the upload again in 10 seconds, attempt 2 of 5."]
+        );
         assert_eq!(dsym_attempts.load(Ordering::SeqCst), 2);
 
         // data-checks errors list fails with "Nothing was applied:"
@@ -4620,6 +4654,7 @@ mod tests {
             stdin_data: None,
             cli_version: "18.7.0".to_string(),
             retry_wait_unit: Duration::ZERO,
+            live_stderr: LiveStderr::default(),
         })
     }
 
@@ -5574,41 +5609,87 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn dsym_upload_waits_as_long_as_it_says_before_sending_a_refused_upload_again(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    /// The lines a [`LiveStderr::kept`] kept, in order.
+    fn kept_lines(lines: &Arc<std::sync::Mutex<Vec<String>>>) -> Vec<String> {
+        lines.lock().as_deref().cloned().unwrap_or_default()
+    }
+
+    /// Uploads one binary to a fake that refuses the first upload with a 429 carrying
+    /// `retry_after` (or none) and stores the second, one second of waiting lasting a
+    /// millisecond; returns the output, what was printed while it ran, and the time between
+    /// the two uploads.
+    async fn upload_refused_once(
+        retry_after: Option<&'static str>,
+    ) -> Result<(CliOutput, Vec<String>, Duration), Box<dyn std::error::Error>> {
+        let mut refusal = Reply::status(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": "Too many uploads" }),
+        );
+        if let Some(value) = retry_after {
+            refusal = refusal.with_header("retry-after", value);
+        }
+        let stored = Reply::ok(json!({ "dsyms": [{ "debugId": "D1", "binaryName": "MyApp" }] }));
         let (base_url, fake) = spawn_fake(vec![(
             Method::POST,
             "/dsyms/v1/upload",
-            vec![
-                Reply::status(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    json!({ "error": "Too many uploads" }),
-                ),
-                Reply::ok(json!({ "dsyms": [{ "debugId": "D1", "binaryName": "MyApp" }] })),
-            ],
+            vec![refusal, stored],
         )])
         .await?;
         let dir = tempdir()?;
         let mut rt = env_runtime(dir.path(), &base_url)?;
-        rt.retry_wait_unit = Duration::from_millis(20);
+        rt.retry_wait_unit = Duration::from_millis(1);
+        let (live_stderr, live_lines) = LiveStderr::kept();
+        rt.live_stderr = live_stderr;
         let binary = dsym_binary(dir.path())?;
 
         let out = run_cli(&args(&["oneuptime", "dsym", "upload", &binary]), &rt).await;
-        assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
-        assert_eq!(out.stdout, "Uploaded 1 dSYM(s).");
-        assert_eq!(
-            out.stderr,
-            "Warning: dSYM upload rate-limited (attempt 1/5); retrying in 10s."
-        );
-        // Ten seconds of 20 ms each passed between the refusal and the retry.
         let arrivals = fake.arrivals(Method::POST, "/dsyms/v1/upload").await;
-        assert_eq!(arrivals.len(), 2);
-        assert!(
-            arrivals[1] - arrivals[0] >= Duration::from_millis(200),
-            "{:?}",
-            arrivals[1] - arrivals[0]
-        );
+        assert_eq!(arrivals.len(), 2, "{retry_after:?}: {}", out.stderr);
+        let waited = arrivals[1] - arrivals[0];
+        Ok((out, kept_lines(&live_lines), waited))
+    }
+
+    /// REGRESSION: a refused upload always waited ten seconds, whatever its Retry-After asked,
+    /// and said so only once the command was over, with the rest of its output.
+    #[tokio::test]
+    async fn dsym_upload_waits_as_long_as_its_retry_after_asks_and_says_so_at_once(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // At least a second, at most a minute.
+        for (retry_after, seconds) in [(Some("5"), 5), (Some("0"), 1), (Some("120"), 60)] {
+            let (out, live, waited) = upload_refused_once(retry_after).await?;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            assert_eq!(out.stdout, "Uploaded 1 dSYM(s).");
+            // Nothing is left to print at the end: the warning was printed before the wait.
+            assert_eq!(out.stderr, "");
+            assert_eq!(
+                live,
+                [format!(
+                    "OneUptime is busy (429): sending the upload again in {seconds} seconds, attempt 2 of 5."
+                )]
+            );
+            assert!(
+                waited >= Duration::from_millis(seconds),
+                "{retry_after:?}: {waited:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dsym_upload_waits_ten_seconds_when_the_refusal_asks_for_no_wait_it_can_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for retry_after in [None, Some("soon"), Some("1.5"), Some("-5")] {
+            let (out, live, waited) = upload_refused_once(retry_after).await?;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+            assert_eq!(
+                live,
+                ["OneUptime is busy (429): sending the upload again in 10 seconds, attempt 2 of 5."]
+            );
+            assert!(
+                waited >= Duration::from_millis(10),
+                "{retry_after:?}: {waited:?}"
+            );
+        }
         Ok(())
     }
 
@@ -5619,38 +5700,65 @@ mod tests {
             Method::POST,
             "/dsyms/v1/upload",
             vec![Reply::status(
-                StatusCode::TOO_MANY_REQUESTS,
+                StatusCode::SERVICE_UNAVAILABLE,
                 json!({ "error": "Too many uploads" }),
-            )],
+            )
+            .with_header("retry-after", "3")],
         )])
         .await?;
         let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
+        let mut rt = env_runtime(dir.path(), &base_url)?;
+        let (live_stderr, live_lines) = LiveStderr::kept();
+        rt.live_stderr = live_stderr;
         let binary = dsym_binary(dir.path())?;
 
         let out = run_cli(&args(&["oneuptime", "dsym", "upload", &binary]), &rt).await;
         assert_eq!(out.exit_code, CliExitCode::GeneralError);
-        let lines: Vec<&str> = out.stderr.lines().collect();
-        assert_eq!(lines.len(), DSYM_UPLOAD_MAX_ATTEMPTS + 1, "{}", out.stderr);
-        for (attempt, line) in (1..DSYM_UPLOAD_MAX_ATTEMPTS).zip(&lines) {
-            assert!(
-                line.starts_with(&format!(
-                    "Warning: dSYM upload rate-limited (attempt {attempt}/{DSYM_UPLOAD_MAX_ATTEMPTS});"
-                )),
-                "{line}"
-            );
-        }
         assert_eq!(
-            lines[DSYM_UPLOAD_MAX_ATTEMPTS - 1..],
-            [
-                "API error (429): Too many uploads",
-                "Hint: 0 dSYM(s) uploaded before failure; re-run to upload remaining files.",
-            ]
+            out.stderr,
+            "API error (503): Too many uploads\nHint: 0 dSYM(s) uploaded before failure; re-run to upload remaining files."
         );
+        let warnings: Vec<String> = (2..=DSYM_UPLOAD_MAX_ATTEMPTS)
+            .map(|attempt| {
+                format!(
+                    "OneUptime is busy (503): sending the upload again in 3 seconds, attempt {attempt} of 5."
+                )
+            })
+            .collect();
+        assert_eq!(kept_lines(&live_lines), warnings);
         assert_eq!(
             fake.bodies(Method::POST, "/dsyms/v1/upload").await.len(),
             DSYM_UPLOAD_MAX_ATTEMPTS
         );
+        Ok(())
+    }
+
+    /// Set in the child `live_stderr_prints_on_the_process_standard_error` starts.
+    const PRINT_A_LIVE_LINE: &str = "OU_CLI_TEST_PRINT_A_LIVE_LINE";
+
+    #[test]
+    fn live_stderr_prints_on_the_process_standard_error() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let line =
+            "OneUptime is busy (429): sending the upload again in 10 seconds, attempt 2 of 5.";
+        if std::env::var_os(PRINT_A_LIVE_LINE).is_some() {
+            CliRuntime::from_process(EnvSource::new(), false)
+                .live_stderr
+                .print(line);
+            return Ok(());
+        }
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "commands::tests::live_stderr_prints_on_the_process_standard_error",
+                "--nocapture",
+            ])
+            .env(PRINT_A_LIVE_LINE, "1");
+        let child = command.output()?;
+        assert!(child.status.success(), "{child:?}");
+        let stderr = String::from_utf8(child.stderr)?;
+        assert!(stderr.lines().any(|printed| printed == line), "{stderr}");
         Ok(())
     }
 

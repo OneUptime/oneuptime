@@ -2,7 +2,7 @@
 //! `packages/CLI/Commands/{Deploy,Dbt,Dsym,DataCheck,CloudCost,Operator}Commands.ts` (`#13728`).
 
 use crate::error::CliError;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -14,6 +14,32 @@ pub const MAX_DSYM_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_DSYM_FILES_PER_UPLOAD: usize = 100;
 /// Maximum attempts for 429/503 retries on dSYM upload.
 pub const DSYM_UPLOAD_MAX_ATTEMPTS: usize = 5;
+/// The longest a refused dSYM upload waits before it is sent again, whatever its
+/// `Retry-After` asks (`DSYM_UPLOAD_MAX_RETRY_AFTER_SECONDS` in `DsymCommands.ts`).
+pub const DSYM_UPLOAD_MAX_RETRY_AFTER_SECONDS: u64 = 60;
+/// What a refused dSYM upload waits when its `Retry-After` asks for no wait that can be read:
+/// the wait OneUptime's own refusal asks for (#12289).
+pub const DSYM_UPLOAD_DEFAULT_RETRY_AFTER_SECONDS: u64 = 10;
+
+/// The seconds to wait before a refused dSYM upload is sent again, or `None` when it is not
+/// sent again: a refusal that is not for now (only a 429 or a 503 is), or the refusal of the
+/// last attempt. `attempt` is the one refused, counted from 1. The wait is what the
+/// refusal's `Retry-After` asks, at least a second and at most a minute, or ten seconds when
+/// it asks for none (`dsymUploadRetryWaitSeconds` in `DsymCommands.ts`).
+pub fn dsym_upload_retry_wait_seconds(
+    status: u16,
+    retry_after: Option<&str>,
+    attempt: usize,
+    now: DateTime<Utc>,
+) -> Option<u64> {
+    if !matches!(status, 429 | 503) || attempt >= DSYM_UPLOAD_MAX_ATTEMPTS {
+        return None;
+    }
+    Some(
+        parse_retry_after_seconds(retry_after, now, 1, DSYM_UPLOAD_MAX_RETRY_AFTER_SECONDS)
+            .unwrap_or(DSYM_UPLOAD_DEFAULT_RETRY_AFTER_SECONDS),
+    )
+}
 
 /// Normalizes log severity aliases (OTLP, syslog, Go/Rust/JS loggers) into OneUptime
 /// canonical severity strings matching `normalizeLogSeverity`.
@@ -97,25 +123,118 @@ impl LogFollowDeduper {
     }
 }
 
-/// Parses an HTTP `Retry-After` header (delta-seconds or RFC 2822 HTTP-date), clamped `[min_s, max_s]`.
+/// Reads a `Retry-After` value as `RetryAfter.parseSeconds` in `Common/Utils/RetryAfter.ts`
+/// does: delay-seconds (ASCII digits and nothing else) or an HTTP-date in one of RFC 9110's
+/// three shapes, spaces and tabs around it left out. The wait is held between `min_secs` and
+/// `max_secs` (`max_secs` wins) and given in whole seconds, rounded up. `None` when the value
+/// is no Retry-After at all (absent, empty, a fraction, a sign, words, a date in any other
+/// shape, a day the month does not have), so the caller waits its own backoff.
 pub fn parse_retry_after_seconds(
     raw: Option<&str>,
     now: DateTime<Utc>,
-    default_secs: u64,
     min_secs: u64,
     max_secs: u64,
-) -> u64 {
-    let Some(header) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return default_secs.clamp(min_secs, max_secs);
+) -> Option<u64> {
+    let text = raw?.trim_matches([' ', '\t']);
+    if text.is_empty() {
+        return None;
+    }
+    let secs = if text.bytes().all(|b| b.is_ascii_digit()) {
+        // Digits too many for a number ask for the longest wait.
+        text.parse::<u64>().unwrap_or(u64::MAX)
+    } else {
+        let wait_ms = parse_http_date(text, now)?.timestamp_millis() - now.timestamp_millis();
+        // Rounded up; a date gone by asks for no wait at all.
+        u64::try_from((wait_ms + 999).div_euclid(1000)).unwrap_or(0)
     };
-    if let Ok(secs) = header.parse::<u64>() {
-        return secs.clamp(min_secs, max_secs);
+    Some(secs.max(min_secs).min(max_secs))
+}
+
+const HTTP_DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const HTTP_LONG_DAY_NAMES: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+const HTTP_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// An HTTP-date in one of RFC 9110's three shapes (section 5.6.7), case and spaces exactly as
+/// written, as `RetryAfter.parseHttpDate` reads it: IMF-fixdate `Sun, 06 Nov 1994 08:49:37
+/// GMT`, RFC 850 `Sunday, 06-Nov-94 08:49:37 GMT` (a two-digit year more than 50 years ahead
+/// of `now` is the century before) or asctime `Sun Nov  6 08:49:37 1994`.
+fn parse_http_date(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if let Some((day, rest)) = text.split_once(", ") {
+        let (date, time) = rest.strip_suffix(" GMT")?.rsplit_once(' ')?;
+        if HTTP_DAY_NAMES.contains(&day) {
+            // IMF-fixdate: "06 Nov 1994" "08:49:37".
+            let (dd, month_year) = date.split_once(' ')?;
+            let (month, yyyy) = month_year.split_once(' ')?;
+            return http_utc_date(digits(yyyy, 4)? as i32, month, digits(dd, 2)?, time);
+        }
+        // RFC 850: "06-Nov-94" "08:49:37".
+        if !HTTP_LONG_DAY_NAMES.contains(&day) {
+            return None;
+        }
+        let (dd, month_yy) = date.split_once('-')?;
+        let (month, yy) = month_yy.split_once('-')?;
+        let (day, yy) = (digits(dd, 2)?, digits(yy, 2)?);
+        let this_century = now.year() - now.year() % 100;
+        let at = http_utc_date(this_century + yy as i32, month, day, time)?;
+        // Not past the same moment fifty years on (a 29 February then is 1 March).
+        let lookahead_end = NaiveDate::from_ymd_opt(now.year() + 50, now.month(), now.day())
+            .or(NaiveDate::from_ymd_opt(now.year() + 50, 3, 1))?
+            .and_time(now.time())
+            .and_utc();
+        if at <= lookahead_end {
+            return Some(at);
+        }
+        return http_utc_date(this_century - 100 + yy as i32, month, day, time);
     }
-    if let Ok(dt) = DateTime::parse_from_rfc2822(header) {
-        let diff = (dt.with_timezone(&Utc) - now).num_seconds().max(0) as u64;
-        return diff.clamp(min_secs, max_secs);
+    // asctime: "Sun Nov  6 08:49:37 1994", its day of the month two digits or a space and one.
+    let (day, rest) = text.split_once(' ')?;
+    let (month, rest) = rest.split_once(' ')?;
+    let dd = rest.get(..2)?;
+    let dd = match dd.strip_prefix(' ') {
+        Some(d) => digits(d, 1)?,
+        None => digits(dd, 2)?,
+    };
+    let (time, yyyy) = rest.get(2..)?.strip_prefix(' ')?.split_once(' ')?;
+    if !HTTP_DAY_NAMES.contains(&day) {
+        return None;
     }
-    default_secs.clamp(min_secs, max_secs)
+    http_utc_date(digits(yyyy, 4)? as i32, month, dd, time)
+}
+
+/// `text` as a number when it is exactly `count` ASCII digits.
+fn digits(text: &str, count: usize) -> Option<u32> {
+    if text.len() != count || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A UTC date from its fields as written: `None` for a day the month does not have (never
+/// the date it would roll over to) or a time past `23:59:60` (a leap second, which reads as
+/// the next minute's first).
+fn http_utc_date(year: i32, month: &str, day: u32, time: &str) -> Option<DateTime<Utc>> {
+    let month = HTTP_MONTHS.iter().position(|m| *m == month)? as u32 + 1;
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let (hh, rest) = time.split_once(':')?;
+    let (mm, ss) = rest.split_once(':')?;
+    let (hour, minute, second) = (digits(hh, 2)?, digits(mm, 2)?, digits(ss, 2)?);
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let seconds = i64::from(hour * 3600 + minute * 60 + second);
+    Some(date.and_time(NaiveTime::MIN).and_utc() + TimeDelta::seconds(seconds))
 }
 
 /// Parses `key=value` attributes for `oneuptime deploy --attribute`.
@@ -980,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn severity_since_deduper_and_retry_after() -> Result<(), Box<dyn std::error::Error>> {
+    fn severity_since_and_deduper() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(normalize_log_severity("info")?, "Information");
         assert_eq!(normalize_log_severity("WRN")?, "Warning");
         assert_eq!(normalize_log_severity("crit")?, "Fatal");
@@ -1008,17 +1127,260 @@ mod tests {
         assert!(dedup.insert("c".into()));
         // "a" was evicted by FIFO
         assert!(dedup.insert("a".into()));
+        Ok(())
+    }
 
-        assert_eq!(parse_retry_after_seconds(Some("45"), now, 10, 1, 60), 45);
-        assert_eq!(parse_retry_after_seconds(Some("999"), now, 10, 1, 60), 60);
-        assert_eq!(parse_retry_after_seconds(None, now, 10, 1, 60), 10);
+    /// 16 Nov 2026, 10:00:00 UTC: "now" in `RetryAfter.test.ts`.
+    fn retry_after_now() -> Result<DateTime<Utc>, Box<dyn std::error::Error>> {
+        Ok(DateTime::parse_from_rfc3339("2026-11-16T10:00:00Z")?.with_timezone(&Utc))
+    }
+
+    /// `parse_retry_after_seconds` with `RetryAfter.ts`'s default bounds: a second to an hour.
+    fn retry_after(raw: &str, now: DateTime<Utc>) -> Option<u64> {
+        parse_retry_after_seconds(Some(raw), now, 1, 3600)
+    }
+
+    #[test]
+    fn retry_after_delay_seconds_are_digits_held_between_the_bounds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = retry_after_now()?;
+        assert_eq!(retry_after("7", now), Some(7));
+        assert_eq!(retry_after("007", now), Some(7));
+        // Spaces and tabs around the value are not part of it.
+        assert_eq!(retry_after(" \t7\t ", now), Some(7));
+        // 0 waits the floor, so a server that keeps answering 0 is not asked in a tight loop.
+        assert_eq!(retry_after("0", now), Some(1));
+        assert_eq!(parse_retry_after_seconds(Some("0"), now, 0, 3600), Some(0));
+        assert_eq!(retry_after("3601", now), Some(3600));
+        assert_eq!(retry_after("99999999999999999999", now), Some(3600));
+        assert_eq!(retry_after(&"9".repeat(400), now), Some(3600));
+        // The ceiling wins over the floor.
+        assert_eq!(parse_retry_after_seconds(Some("0"), now, 5, 2), Some(2));
+        assert_eq!(parse_retry_after_seconds(None, now, 1, 3600), None);
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_not_a_retry_after_reads_as_none() -> Result<(), Box<dyn std::error::Error>> {
+        let now = retry_after_now()?;
+        for value in [
+            "-5",
+            "1.5",
+            "5 seconds",
+            "+5",
+            "-0",
+            ".5",
+            "5.",
+            "1e3",
+            "0x10",
+            "1_000",
+            "1 0",
+            "120, 120",
+            "Infinity",
+            "NaN",
+            "five",
+            "\u{665}",
+            "\u{ff15}",
+            "\u{a0}7",
+            "7\n",
+            "",
+            "   ",
+            "\t",
+            // Dates in shapes other than the three, case and spaces as RFC 9110 writes them.
+            "2026-11-16T10:00:07Z",
+            "11/16/2026",
+            "16 Nov 2026 10:00:07 GMT",
+            "Mon, 16 Nov 2026 10:00:07 +0000",
+            "Mon, 16 Nov 2026 10:00:07 UTC",
+            "Mon, 16 Nov 2026 10:00:07",
+            "mon, 16 nov 2026 10:00:07 gmt",
+            "MON, 16 NOV 2026 10:00:07 GMT",
+            "Mon, 6 Nov 2026 10:00:07 GMT",
+            "Mon, 16 Nov 26 10:00:07 GMT",
+            "Mon, 16 Nov 2026 9:00:07 GMT",
+            "Mon,16 Nov 2026 10:00:07 GMT",
+            "Mon, 16  Nov 2026 10:00:07 GMT",
+            "Mon, 16 Nov, 2026 10:00:07 GMT",
+            "Monday, 16 Nov 2026 10:00:07 GMT",
+            "Mon, 16-Nov-26 10:00:07 GMT",
+            "Mon Nov 6 10:00:07 2026",
+            "Mon, 16 Nov 2026 10:00:07 GMT x",
+            // A day the month does not have, or a time past the day.
+            "Thu, 31 Apr 2026 10:00:00 GMT",
+            "Sun, 29 Feb 2026 10:00:00 GMT",
+            "Mon, 00 Jan 2026 10:00:00 GMT",
+            "Mon, 16 Nov 2026 24:00:00 GMT",
+            "Mon, 16 Nov 2026 10:60:00 GMT",
+            "Mon, 16 Nov 2026 10:00:61 GMT",
+            "Mon, 16 Nov 2026 10:00 GMT",
+            "Sunday, 29-Feb-26 10:00:00 GMT",
+            "Sunday, 31-Jun-26 10:00:00 GMT",
+            "Sunday, 06-Nov 08:49:37 GMT",
+            "Sun Feb 30 08:49:37 1994",
+            "Fun Nov 16 10:00:07 2026",
+            "Mon Nov 1",
+        ] {
+            assert_eq!((value, retry_after(value, now)), (value, None));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retry_after_dates_wait_until_then_in_whole_seconds_rounded_up(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = retry_after_now()?;
+        assert_eq!(retry_after("Mon, 16 Nov 2026 10:00:07 GMT", now), Some(7));
+        // The day name is not checked against the date: the date says when.
+        assert_eq!(retry_after("Fri, 16 Nov 2026 10:00:07 GMT", now), Some(7));
         assert_eq!(
-            parse_retry_after_seconds(Some("Fri, 11 Dec 2026 12:00:25 GMT"), now, 10, 1, 60),
-            25
+            retry_after("\tMon, 16 Nov 2026 10:00:07 GMT ", now),
+            Some(7)
+        );
+        // Never sooner than asked: 6.5 seconds wait 7.
+        let half_past = now + TimeDelta::milliseconds(500);
+        assert_eq!(
+            retry_after("Mon, 16 Nov 2026 10:00:07 GMT", half_past),
+            Some(7)
+        );
+        // A date gone by, or now, waits the floor; one beyond the ceiling waits the ceiling.
+        assert_eq!(retry_after("Mon, 16 Nov 2026 10:00:00 GMT", now), Some(1));
+        assert_eq!(retry_after("Sun, 06 Nov 1994 08:49:37 GMT", now), Some(1));
+        assert_eq!(
+            parse_retry_after_seconds(Some("Mon, 16 Nov 2026 09:00:00 GMT"), now, 0, 60),
+            Some(0)
         );
         assert_eq!(
-            parse_retry_after_seconds(Some("garbage"), now, 10, 1, 60),
-            10
+            retry_after("Tue, 17 Nov 2026 10:00:00 GMT", now),
+            Some(3600)
+        );
+        // 29 February in a leap year, and 60 a leap second: the next minute's first.
+        let leap_now = DateTime::parse_from_rfc3339("2024-02-29T09:59:00Z")?.with_timezone(&Utc);
+        assert_eq!(
+            retry_after("Thu, 29 Feb 2024 10:00:00 GMT", leap_now),
+            Some(60)
+        );
+        let new_year = DateTime::parse_from_rfc3339("2016-12-31T23:59:30Z")?.with_timezone(&Utc);
+        assert_eq!(
+            retry_after("Sat, 31 Dec 2016 23:59:60 GMT", new_year),
+            Some(30)
+        );
+        // A four-digit year below 100 is that year, long gone.
+        assert_eq!(retry_after("Sat, 06 Nov 0094 08:49:37 GMT", now), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn retry_after_reads_the_obsolete_rfc_850_and_asctime_dates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = retry_after_now()?;
+        let at = |text: &str| parse_http_date(text, now).map(|d| d.to_rfc3339());
+        assert_eq!(retry_after("Monday, 16-Nov-26 10:00:07 GMT", now), Some(7));
+        assert_eq!(retry_after("Mon Nov 16 10:00:07 2026", now), Some(7));
+        assert_eq!(
+            at("Sun Nov  6 08:49:37 1994").as_deref(),
+            Some("1994-11-06T08:49:37+00:00")
+        );
+        assert_eq!(
+            at("Sun Nov 06 08:49:37 1994").as_deref(),
+            Some("1994-11-06T08:49:37+00:00")
+        );
+        // A two-digit year is this century's unless that is more than 50 years ahead.
+        assert_eq!(
+            at("Sunday, 06-Nov-94 08:49:37 GMT").as_deref(),
+            Some("1994-11-06T08:49:37+00:00")
+        );
+        assert_eq!(
+            at("Thursday, 01-Jan-70 00:00:00 GMT").as_deref(),
+            Some("2070-01-01T00:00:00+00:00")
+        );
+        assert_eq!(
+            at("Monday, 16-Nov-76 10:00:00 GMT").as_deref(),
+            Some("2076-11-16T10:00:00+00:00")
+        );
+        assert_eq!(
+            at("Monday, 16-Nov-76 10:00:01 GMT").as_deref(),
+            Some("1976-11-16T10:00:01+00:00")
+        );
+        // On 29 February, fifty years on is 1 March.
+        let leap_day = DateTime::parse_from_rfc3339("2028-02-29T00:00:00Z")?.with_timezone(&Utc);
+        let on_leap_day = |text: &str| parse_http_date(text, leap_day).map(|d| d.to_rfc3339());
+        assert_eq!(
+            on_leap_day("Sunday, 01-Mar-78 00:00:00 GMT").as_deref(),
+            Some("2078-03-01T00:00:00+00:00")
+        );
+        assert_eq!(
+            on_leap_day("Sunday, 01-Mar-78 00:00:01 GMT").as_deref(),
+            Some("1978-03-01T00:00:01+00:00")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_dsym_upload_waits_as_its_retry_after_says_within_a_minute(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z")?.with_timezone(&Utc);
+        let wait =
+            |retry_after: Option<&str>| dsym_upload_retry_wait_seconds(429, retry_after, 1, now);
+        assert_eq!(wait(Some("10")), Some(10));
+        assert_eq!(
+            dsym_upload_retry_wait_seconds(503, Some("7"), 1, now),
+            Some(7)
+        );
+        assert_eq!(wait(Some("Fri, 04 Dec 2026 12:00:20 GMT")), Some(20));
+        // At least a second, at most a minute.
+        assert_eq!(wait(Some("0")), Some(1));
+        assert_eq!(wait(Some("Fri, 04 Dec 2026 11:00:00 GMT")), Some(1));
+        assert_eq!(
+            wait(Some("3600")),
+            Some(DSYM_UPLOAD_MAX_RETRY_AFTER_SECONDS)
+        );
+        assert_eq!(
+            wait(Some("99999999999999999999999")),
+            Some(DSYM_UPLOAD_MAX_RETRY_AFTER_SECONDS)
+        );
+        assert_eq!(DSYM_UPLOAD_MAX_RETRY_AFTER_SECONDS, 60);
+        // Ten seconds when it says none, or none that can be read.
+        for retry_after in [
+            None,
+            Some(""),
+            Some("soon"),
+            Some("-5"),
+            Some("1.5"),
+            Some("5 seconds"),
+        ] {
+            assert_eq!(
+                (retry_after, wait(retry_after)),
+                (retry_after, Some(DSYM_UPLOAD_DEFAULT_RETRY_AFTER_SECONDS))
+            );
+        }
+        assert_eq!(DSYM_UPLOAD_DEFAULT_RETRY_AFTER_SECONDS, 10);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_429_or_a_503_before_the_last_attempt_is_sent_again(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let now = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z")?.with_timezone(&Utc);
+        // 0: no status at all, the server never answered.
+        for status in [0, 400, 401, 403, 404, 413, 422, 500, 502, 504] {
+            assert_eq!(
+                (
+                    status,
+                    dsym_upload_retry_wait_seconds(status, Some("10"), 1, now)
+                ),
+                (status, None)
+            );
+        }
+        assert_eq!(DSYM_UPLOAD_MAX_ATTEMPTS, 5);
+        for attempt in 1..DSYM_UPLOAD_MAX_ATTEMPTS {
+            assert_eq!(
+                dsym_upload_retry_wait_seconds(429, Some("10"), attempt, now),
+                Some(10)
+            );
+        }
+        assert_eq!(
+            dsym_upload_retry_wait_seconds(429, Some("10"), DSYM_UPLOAD_MAX_ATTEMPTS, now),
+            None
         );
         Ok(())
     }
