@@ -1589,10 +1589,19 @@ fn decode_form_component(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A request's parameters: the query string's, then the body's, a JSON object
+/// or a form, over them, as Node's `readParams` spreads the body over the
+/// query. Within the body the first of a repeated name is kept.
 fn merge_query_and_body_params(
     mut params: BTreeMap<String, String>,
     body: &Bytes,
 ) -> BTreeMap<String, String> {
+    params.extend(read_body_params(body));
+    params
+}
+
+fn read_body_params(body: &Bytes) -> BTreeMap<String, String> {
+    let mut params = BTreeMap::new();
     if body.is_empty() {
         return params;
     }

@@ -1072,3 +1072,43 @@ async fn a_compatible_read_is_refused_as_nodes_guard_and_handler_refuse_it(
     assert_eq!(mock.request_count(), 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_body_parameter_wins_over_the_query_strings_as_in_node(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let hdrs = owner_headers();
+    let sent = || mock.last_request().unwrap_or_default();
+
+    let (status, _) = send_raw(
+        &router,
+        Method::POST,
+        "/prometheus/api/v1/query?query=from_query_metric",
+        &hdrs,
+        "query=from_body_metric",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        sent().contains("from_body_metric") && !sent().contains("from_query_metric"),
+        "{}",
+        sent()
+    );
+
+    let (status, _) = send_json(
+        &router,
+        Method::POST,
+        "/loki/loki/api/v1/query_range?query=%7Bjob%3D%22from-query%22%7D",
+        &hdrs,
+        Some(json!({"query": "{job=\"from-body\"}"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        sent().contains("from-body") && !sent().contains("from-query"),
+        "{}",
+        sent()
+    );
+    Ok(())
+}
