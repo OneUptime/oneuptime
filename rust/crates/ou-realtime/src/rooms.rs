@@ -103,12 +103,16 @@ impl ModelEventType {
     }
 }
 
-/// Backing database kind carried in `ListenToModelEvent` (`DatabaseType.ts`).
+/// Backing database kind carried in `ListenToModelEvent` (`DatabaseType.ts`), on the wire as
+/// the dashboard sends it: `"Database"` or `"AnalyticsDatabase"`. The variant names are read
+/// too, as earlier Rust clients sent them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DatabaseType {
-    /// PostgreSQL relational model.
+    /// PostgreSQL relational model (`"Database"`).
+    #[serde(rename = "Database", alias = "Postgres")]
     Postgres,
-    /// ClickHouse analytics model.
+    /// ClickHouse analytics model (`"AnalyticsDatabase"`).
+    #[serde(rename = "AnalyticsDatabase", alias = "Clickhouse")]
     Clickhouse,
 }
 
@@ -259,7 +263,7 @@ pub fn room_tenant_id(room: &str) -> Option<String> {
 pub struct ListenToModelEventPayload {
     /// Model name (e.g. `"Incident"`).
     pub model_name: String,
-    /// Database kind (`Postgres` or `Clickhouse`).
+    /// Database kind (`"Database"` or `"AnalyticsDatabase"`).
     pub model_type: DatabaseType,
     /// Event type (`Create`, `Update`, `Delete`).
     pub event_type: ModelEventType,
