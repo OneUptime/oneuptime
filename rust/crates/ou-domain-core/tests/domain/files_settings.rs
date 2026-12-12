@@ -795,3 +795,166 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
     );
     Ok(())
 }
+
+/// An image route answers a token or an id that names no file, or that is
+/// no id at all, as it answers a file nobody may see; a private file is
+/// never served by its id, whoever asks.
+#[tokio::test]
+async fn an_image_route_answers_every_miss_as_a_file_that_does_not_exist() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store.insert_file(private_image(FILE));
+    for call in [
+        fx.get("/api/file/image/access-token/%20"),
+        fx.get("/api/file/image/access-token/no-such-token"),
+        fx.get("/api/file/image/not-an-id"),
+        fx.get(&format!("/api/file/image/{OTHER_FILE}")),
+        fx.get(&format!("/api/file/image/{FILE}")).as_master(),
+        fx.get(&format!("/api/file/image/{FILE}")).as_owner(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+    let reply = fx
+        .get(&format!("/api/file/image/access-token/%20token-{FILE}%20"))
+        .as_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.bytes, b"bytes of draft.png".to_vec());
+    Ok(())
+}
+
+/// A custom field's file goes to whoever may read its record in its
+/// project - a member, a project API key, a master admin - read-only
+/// credentials included, since this is a read.
+#[tokio::test]
+async fn a_custom_fields_file_goes_to_whoever_may_read_its_record() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_custom_field_record(incident_holding(&[FILE]));
+    let mut file = public_file(FILE, "contract.pdf", "application/pdf");
+    file.is_public = false;
+    fx.store.insert_file(file);
+    let uri = custom_field_file(FILE);
+    for call in [
+        fx.get(&uri).as_owner(),
+        fx.get(&uri).as_member(),
+        fx.get(&uri).bearer(&fx.member),
+        fx.get(&uri).as_master(),
+        fx.get(&uri).as_api_key(),
+        fx.get(&uri).as_read_only_api_key(),
+        fx.get(&uri).as_read_only_mcp(),
+        fx.get(&format!(
+            "/api/custom-field-file/{}/incident/{}/{}",
+            PROJECT.to_uppercase(),
+            RECORD.to_uppercase(),
+            FILE.to_uppercase()
+        ))
+        .as_owner(),
+    ] {
+        let reply = call.send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.bytes, b"bytes of contract.pdf".to_vec());
+    }
+    Ok(())
+}
+
+/// Everything else is answered as a file that does not exist, so the route
+/// tells nobody which files are there (Node's `CustomFieldFileAPI`): a
+/// kind of record that has no custom fields, ids that are not ids, a caller
+/// who cannot open the project, a record that is not there or whose custom
+/// fields they may not read, a file no file field of the record holds, and
+/// a file of another project - or of none - whatever the record says.
+#[tokio::test]
+async fn a_custom_fields_file_is_not_found_for_anybody_who_may_not_read_it() -> TestResult {
+    let fx = Fixture::new()?;
+    let held = [FILE, OTHER_FILE, RECORD];
+    fx.store.insert_custom_field_record(incident_holding(&held));
+    fx.store
+        .insert_file(public_file(FILE, "contract.pdf", "application/pdf"));
+    let mut elsewhere = public_file(OTHER_FILE, "other.pdf", "application/pdf");
+    elsewhere.project_id = Some(OTHER_PROJECT.to_string());
+    fx.store.insert_file(elsewhere);
+    let mut nowhere = public_file(RECORD, "orphan.pdf", "application/pdf");
+    nowhere.project_id = None;
+    fx.store.insert_file(nowhere);
+    let held_elsewhere = format!("/api/custom-field-file/{OTHER_PROJECT}/incident/{RECORD}/{FILE}");
+    let missing_record = "1c000000-0000-4000-8000-000000000099";
+    for call in [
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/ticket/{RECORD}/{FILE}"
+        ))
+        .as_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/not-a-project/incident/{RECORD}/{FILE}"
+        ))
+        .as_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/incident/not-a-record/{FILE}"
+        ))
+        .as_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/incident/{RECORD}/not-a-file"
+        ))
+        .as_owner(),
+        fx.get(&custom_field_file(FILE)),
+        fx.get(&custom_field_file(FILE)).bearer("not-a-session"),
+        fx.get(&custom_field_file(FILE)).as_outsider(),
+        fx.get(&held_elsewhere).as_member(),
+        fx.get(&format!(
+            "/api/custom-field-file/{UNKNOWN_PROJECT}/incident/{RECORD}/{FILE}"
+        ))
+        .as_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/alert/{RECORD}/{FILE}"
+        ))
+        .as_owner(),
+        fx.get(&format!(
+            "/api/custom-field-file/{PROJECT}/incident/{missing_record}/{FILE}"
+        ))
+        .as_owner(),
+        fx.get(&custom_field_file("f1000000-0000-4000-8000-000000000099"))
+            .as_owner(),
+        fx.get(&custom_field_file(OTHER_FILE)).as_owner(),
+        fx.get(&custom_field_file(RECORD)).as_owner(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+
+    // Held, but the record's custom fields are not the caller's to read.
+    let mut unreadable = incident_holding(&[FILE]);
+    unreadable.custom_fields_readable = false;
+    fx.store.insert_custom_field_record(unreadable);
+    fx.get(&custom_field_file(FILE))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+
+    // A record its readers are named on opens for them and master admins.
+    let mut restricted = incident_holding(&[FILE]);
+    restricted.allowed_reader_user_ids = Some(vec![OWNER.to_uppercase()]);
+    fx.store.insert_custom_field_record(restricted);
+    fx.get(&custom_field_file(FILE))
+        .as_owner()
+        .send()
+        .await?
+        .assert_ok();
+    fx.get(&custom_field_file(FILE))
+        .as_master()
+        .send()
+        .await?
+        .assert_ok();
+    for call in [
+        fx.get(&custom_field_file(FILE)).as_member(),
+        fx.get(&custom_field_file(FILE)).as_api_key(),
+    ] {
+        call.send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, FILE_NOT_FOUND);
+    }
+    Ok(())
+}
