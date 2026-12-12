@@ -11,6 +11,10 @@
 //! Skip or Limit below zero, the store refusing) takes the Error output
 //! with no values and the reason, as Node's does, and the run goes on.
 //!
+//! A trigger passes on the record its event carried, or, given fields to
+//! pass on, reads them again from the store. A private record, or one that
+//! belongs to one, stops the run.
+//!
 //! A [`BaseModelStore`] stands for the database. Where Node leaves a thing
 //! to the database, this does what the database does with it: a query
 //! reads `"id"` as the `"_id"` column, a step reads and writes the run's
@@ -42,7 +46,7 @@ use serde_json::{json, Map, Value};
 
 use crate::components::{
     pascal_case_to_dashes, workflow_private_record_refusal, BaseModelStore, ComponentCategory,
-    ComponentDescriptor, ComponentRunOutcome,
+    ComponentDescriptor, ComponentRunOutcome, PRIVATE_RECORD_TABLES,
 };
 use crate::js;
 use crate::types::WorkflowError;
@@ -61,6 +65,12 @@ const ERROR_RUNNING_COMPONENT: &str = "Error running component";
 
 /// What JavaScript says when a step reads the keys of a JSON `null`.
 const NULL_DOCUMENT: &str = "Cannot read properties of null (reading '_id')";
+
+/// The return value of On Create or Update that says which it was.
+const WHAT_HAPPENED_ID: &str = "what-happened";
+
+/// How many characters of a value a message quotes (`QUOTED_VALUE_MAX_LENGTH`).
+const QUOTED_VALUE_MAX_LENGTH: usize = 40;
 
 /// What a step's failure does, as Node's database steps fail.
 #[derive(Debug)]
@@ -95,8 +105,10 @@ enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Step(Step),
-    /// On Create, On Update, On Delete or On Create or Update.
+    /// On Create, On Update or On Delete.
     Trigger,
+    /// On Create or Update, which also says which of the two it was.
+    CreateOrUpdateTrigger,
 }
 
 impl Action {
@@ -113,7 +125,8 @@ impl Action {
             "update-many" => Self::Step(Step::UpdateMany),
             "delete-one" => Self::Step(Step::DeleteOne),
             "delete-many" => Self::Step(Step::DeleteMany),
-            "on-create" | "on-update" | "on-delete" | "on-create-or-update" => Self::Trigger,
+            "on-create" | "on-update" | "on-delete" => Self::Trigger,
+            "on-create-or-update" => Self::CreateOrUpdateTrigger,
             _ => return None,
         })
     }
@@ -790,35 +803,162 @@ async fn run_step(
     }
 }
 
-/// A trigger: the record its event carried. One that is private, or part
-/// of a private record, stops the run.
+/// Whether `id` is a UUID (`ObjectID.isValidUUID`).
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.char_indices().all(|(index, c)| match index {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// `quote` of Node's create-or-update messages: the value as text, its
+/// spaces run together, cut to 40 characters.
+fn quote(value: &Value) -> String {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        other => js::json_stringify(other),
+    };
+    let start: String = text
+        .chars()
+        .scan(0, |units, c| {
+            *units += c.len_utf16();
+            Some((*units, c))
+        })
+        .take_while(|(units, _)| *units <= QUOTED_VALUE_MAX_LENGTH * 4)
+        .map(|(_, c)| c)
+        .collect();
+    let mut spaced = String::with_capacity(start.len());
+    for c in start.chars() {
+        if !js::is_js_whitespace(c) {
+            spaced.push(c);
+        } else if !spaced.ends_with(' ') {
+            spaced.push(' ');
+        }
+    }
+    let characters: Vec<char> = js::js_trim(&spaced).chars().collect();
+    if characters.len() > QUOTED_VALUE_MAX_LENGTH {
+        let cut: String = characters[..QUOTED_VALUE_MAX_LENGTH - 1].iter().collect();
+        format!("{cut}…")
+    } else {
+        characters.into_iter().collect()
+    }
+}
+
+/// `getWhatHappenedForRun`: nothing (or blank) is "created"; otherwise
+/// "created" or "updated", whatever their case and spaces.
+fn read_what_happened(value: Option<&Value>) -> Result<&'static str, String> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok("created");
+    };
+    let text = value.as_str().map(|text| js::js_trim(text).to_lowercase());
+    match text.as_deref() {
+        Some("" | "created") => Ok("created"),
+        Some("updated") => Ok("updated"),
+        _ => Err(format!(
+            "What Happened must be \"created\" or \"updated\", not \"{}\".",
+            quote(value)
+        )),
+    }
+}
+
+/// A trigger's failure: logged, and the run stops (Node throws).
+fn stop(
+    message: String,
+    logs: &mut Vec<String>,
+    err: fn(String) -> WorkflowError,
+) -> WorkflowError {
+    logs.push(message.clone());
+    err(message)
+}
+
+/// `OnTriggerBaseModel.run`: the record the event carried, or, when the
+/// trigger names fields to pass on, those fields read again from the
+/// store. A private record (or one that is part of one) stops the run.
 async fn run_trigger(
+    create_or_update: bool,
     table: Table,
     args: &Map<String, Value>,
     store: &dyn BaseModelStore,
+    project_id: &str,
     logs: &mut Vec<String>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let mut data = args
-        .get("data")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if let Some(id_val) = args.get("_id") {
-        data.insert("_id".to_string(), id_val.clone());
+    let what_happened = if create_or_update {
+        let what_happened = read_what_happened(args.get(WHAT_HAPPENED_ID))
+            .map_err(|message| stop(message, logs, WorkflowError::BadData))?;
+        Some(what_happened)
+    } else {
+        None
+    };
+
+    // The event's record is an object; anything else carries nothing.
+    let mut data = match args.get("data") {
+        Some(Value::Object(data)) => data.clone(),
+        _ => Map::new(),
+    };
+    if let Some(id) = args.get("_id").filter(|id| js::is_truthy(id)) {
+        data.insert("_id".to_string(), id.clone());
     }
-    if let Some(record_id) = data.get("_id").and_then(Value::as_str) {
-        if store.is_private_record(table.name(), record_id).await {
-            let msg = workflow_private_record_refusal(table.name());
-            logs.push(msg.clone());
-            return Err(WorkflowError::PrivateRecordRefused(msg));
+    let id = data
+        .get("_id")
+        .filter(|id| js::is_truthy(id))
+        .map(js::value_to_string);
+    if let Some(id) = id.as_deref().filter(|id| is_uuid(id)) {
+        if store.is_private_record(table.name(), id).await {
+            return Err(stop(
+                workflow_private_record_refusal(table.singular_or("record")),
+                logs,
+                WorkflowError::PrivateRecordRefused,
+            ));
         }
     }
-    let mut rv = Map::new();
-    rv.insert("model".to_string(), Value::Object(data));
-    if let Some(wh) = args.get("what-happened") {
-        rv.insert("what-happened".to_string(), wh.clone());
+
+    let mut values = Map::new();
+    let select = args
+        .get("select")
+        .filter(|select| js::is_truthy(select) && !entries_of((*select).clone()).is_empty());
+    match (id, select) {
+        (Some(id), Some(select)) => {
+            // Node throws this without saying it in the log first.
+            let select = match select {
+                Value::String(text) => {
+                    parse_json(text, SELECT_FIELDS_NAME).map_err(WorkflowError::BadData)?
+                }
+                other => other.clone(),
+            };
+            // "true" and "false" written as text are read as true and false.
+            let select = entries_of(select)
+                .into_iter()
+                .map(|(key, value)| match value.as_str() {
+                    Some("true") => (key, Value::Bool(true)),
+                    Some("false") => (key, Value::Bool(false)),
+                    _ => (key, value),
+                })
+                .collect();
+            let select = normalize_keys(select, table);
+            let found = store
+                .find_many(table.name(), project_id, &by_id(json!(id)), 1)
+                .await?;
+            let Some(record) = found.into_iter().next() else {
+                let not_found = if PRIVATE_RECORD_TABLES.contains(&table.name()) {
+                    workflow_private_record_refusal(table.singular_or("record"))
+                } else {
+                    format!("Model not found with id {id}")
+                };
+                return Err(stop(not_found, logs, WorkflowError::BadData));
+            };
+            values.insert("model".to_string(), table.model(record, Some(&select)));
+        }
+        _ => {
+            let misc = data.get("miscData").cloned().unwrap_or(Value::Null);
+            values.insert("model".to_string(), table.model(Value::Object(data), None));
+            values.extend(entries_of(misc));
+        }
     }
-    Ok(ComponentRunOutcome::ok("success", Value::Object(rv)))
+    values.extend(
+        what_happened.map(|what_happened| (WHAT_HAPPENED_ID.to_string(), json!(what_happened))),
+    );
+    Ok(ComponentRunOutcome::ok("success", Value::Object(values)))
 }
 
 /// Runs the database step or trigger `component_id` of `table_name` in the
@@ -836,7 +976,12 @@ pub(crate) async fn run_base_model_component(
         Some((table, Action::Step(step))) => {
             run_step(step, table, args, store, project_id, logs).await
         }
-        Some((table, Action::Trigger)) => run_trigger(table, args, store, logs).await,
+        Some((table, Action::Trigger)) => {
+            run_trigger(false, table, args, store, project_id, logs).await
+        }
+        Some((table, Action::CreateOrUpdateTrigger)) => {
+            run_trigger(true, table, args, store, project_id, logs).await
+        }
         None => Err(WorkflowError::BadData(format!(
             "Unsupported BaseModel component action: {component_id}"
         ))),
@@ -2266,5 +2411,328 @@ mod tests {
         );
         assert!(rows(&store).await?.is_empty());
         Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Triggers
+    // ------------------------------------------------------------------
+
+    const TRIGGERS: [&str; 3] = ["on-create", "on-update", "on-delete"];
+
+    #[tokio::test]
+    async fn a_trigger_passes_on_the_record_the_event_carried() {
+        let store = labels();
+        for (args, values) in [
+            (json!({}), json!({ "model": {} })),
+            // Columns only, and what the event says of it besides.
+            (
+                json!({ "data": {
+                    "_id": uid(1),
+                    "name": "a",
+                    "foo": 1,
+                    "miscData": { "updatedFields": { "name": "a" }, "heardOnlyWhereWatched": true }
+                } }),
+                json!({
+                    "model": { "_id": uid(1), "name": "a" },
+                    "updatedFields": { "name": "a" },
+                    "heardOnlyWhereWatched": true
+                }),
+            ),
+            (
+                json!({ "data": { "_id": uid(1), "miscData": { "model": "x", "list": [1] } } }),
+                json!({ "model": "x", "list": [1] }),
+            ),
+            (
+                json!({ "data": { "_id": uid(1), "miscData": "ab" } }),
+                json!({ "model": { "_id": uid(1) }, "0": "a", "1": "b" }),
+            ),
+            // The ID the run was asked about is the record's.
+            (
+                json!({ "data": { "_id": uid(1), "name": "a" }, "_id": uid(2) }),
+                json!({ "model": { "_id": uid(2), "name": "a" } }),
+            ),
+            (
+                json!({ "data": { "name": "a" }, "_id": "" }),
+                json!({ "model": { "name": "a" } }),
+            ),
+            (
+                json!({ "data": { "_id": 5, "name": "a" } }),
+                json!({ "model": { "_id": 5, "name": "a" } }),
+            ),
+            (json!({ "data": "not a record" }), json!({ "model": {} })),
+            // No fields to pass on: nothing is read again.
+            (
+                json!({ "data": { "_id": uid(2), "name": "kept" }, "select": {} }),
+                json!({ "model": { "_id": uid(2), "name": "kept" } }),
+            ),
+            (
+                json!({ "data": { "_id": uid(2), "name": "kept" }, "select": 5 }),
+                json!({ "model": { "_id": uid(2), "name": "kept" } }),
+            ),
+            (
+                json!({ "data": { "name": "kept" }, "select": { "name": true } }),
+                json!({ "model": { "name": "kept" } }),
+            ),
+        ] {
+            for trigger in TRIGGERS {
+                let (outcome, logs) = run_label(&store, trigger, args.clone()).await;
+                assert_eq!(outcome, success(values.clone()), "{trigger} {args}");
+                assert!(logs.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_trigger_writes_a_list_of_related_records_as_records() {
+        let store = InMemoryBaseModelStore::default();
+        let (outcome, _) = run_on(
+            &store,
+            "Incident",
+            "on-create",
+            json!({ "data": {
+                "_id": uid(30),
+                "labels": [{ "id": uid(50), "foo": 1 }, { "_id": uid(51), "name": "l", "foo": 1 }],
+                "createdByUser": { "id": uid(41), "zzz": 1 }
+            } }),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            success(json!({ "model": {
+                "_id": uid(30),
+                "labels": [{}, { "_id": uid(51), "name": "l" }],
+                "createdByUser": { "id": uid(41), "zzz": 1 }
+            } }))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_trigger_reads_the_fields_to_pass_on_again() {
+        let store = labels();
+        for (args, model) in [
+            (
+                json!({ "data": { "_id": uid(1), "name": "payload" }, "select": { "description": true } }),
+                json!({ "_id": uid(1), "description": "label 1" }),
+            ),
+            // "true" and "false" written as text are true and false.
+            (
+                json!({ "data": { "_id": uid(1) }, "select": { "name": "true", "description": "false" } }),
+                json!({ "_id": uid(1), "name": "a" }),
+            ),
+            (
+                json!({ "data": { "_id": uid(2) }, "select": "{\"description\":true}" }),
+                json!({ "_id": uid(2), "description": "label 2" }),
+            ),
+            (
+                json!({ "_id": uid(6), "select": { "id": true, "name": true } }),
+                json!({ "_id": uid(6), "name": "c" }),
+            ),
+            (
+                json!({ "_id": uid(6), "select": "5" }),
+                json!({ "_id": uid(6) }),
+            ),
+            (
+                json!({ "_id": uid(6), "select": "null" }),
+                json!({ "_id": uid(6) }),
+            ),
+        ] {
+            for trigger in TRIGGERS {
+                let (outcome, logs) = run_label(&store, trigger, args.clone()).await;
+                assert_eq!(
+                    outcome,
+                    success(json!({ "model": model })),
+                    "{trigger} {args}"
+                );
+                assert!(logs.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_trigger_refuses_a_private_record() {
+        let store = labels();
+        let refusal = workflow_private_record_refusal("Label");
+        assert!(refusal.starts_with("This label was not found"));
+        for args in [
+            json!({ "data": { "_id": uid(5), "name": "a" } }),
+            json!({ "data": { "_id": uid(1) }, "_id": uid(5), "select": { "name": true } }),
+        ] {
+            for trigger in TRIGGERS {
+                let (outcome, logs) = run_label(&store, trigger, args.clone()).await;
+                assert_eq!(outcome, json!({ "private": refusal }), "{trigger} {args}");
+                assert_eq!(logs, std::slice::from_ref(&refusal));
+            }
+        }
+        // Only an ID that is a UUID is looked up.
+        store.seed_record("Label", PROJECT, "not-a-uuid", Map::new(), true);
+        let (outcome, logs) = run_label(
+            &store,
+            "on-create",
+            json!({ "data": { "_id": "not-a-uuid", "name": "a" } }),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            success(json!({ "model": { "_id": "not-a-uuid", "name": "a" } }))
+        );
+        assert!(logs.is_empty());
+
+        let incidents = InMemoryBaseModelStore::default();
+        let secret = object(json!({ "title": "secret", "isPrivate": true }));
+        incidents.seed_record("Incident", PROJECT, &uid(31), secret, false);
+        let refusal = workflow_private_record_refusal("Incident");
+        let (outcome, logs) = run_on(
+            &incidents,
+            "Incident",
+            "on-update",
+            json!({ "_id": uid(31) }),
+        )
+        .await;
+        assert_eq!(outcome, json!({ "private": refusal }));
+        assert_eq!(logs, [refusal]);
+    }
+
+    #[tokio::test]
+    async fn a_trigger_stops_the_run_when_it_cannot_read_the_record_again() {
+        let store = labels();
+        let missing = format!("Model not found with id {}", uid(99));
+        let (outcome, logs) = run_label(
+            &store,
+            "on-update",
+            json!({ "data": { "_id": uid(99) }, "select": { "name": true } }),
+        )
+        .await;
+        assert_eq!(outcome, stopped(&missing));
+        assert_eq!(logs, [missing]);
+        // Not found, on a table with private records, may be private.
+        let refusal = workflow_private_record_refusal("Incident");
+        let (outcome, logs) = run_on(
+            &InMemoryBaseModelStore::default(),
+            "Incident",
+            "on-create",
+            json!({ "data": { "_id": uid(99) }, "select": { "title": true } }),
+        )
+        .await;
+        assert_eq!(outcome, stopped(&refusal));
+        assert_eq!(logs, [refusal]);
+        // Node throws these without saying them in the log first.
+        let (outcome, logs) = run_label(
+            &store,
+            "on-create",
+            json!({ "data": { "_id": uid(1) }, "select": "abc" }),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            stopped(
+                "Fields to pass on could not be read as JSON: expected value at line 1 column 1"
+            )
+        );
+        assert!(logs.is_empty());
+        let (outcome, logs) = run_label(
+            &BrokenStore,
+            "on-delete",
+            json!({ "_id": uid(1), "select": { "name": true } }),
+        )
+        .await;
+        assert_eq!(outcome, stopped("the database is down"));
+        assert!(logs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn on_create_or_update_says_which_happened() {
+        let store = labels();
+        let long = format!("{} \n\t {}", "x".repeat(30), "y".repeat(30));
+        for (what_happened, said) in [
+            (None, Ok("created")),
+            (Some(json!(null)), Ok("created")),
+            (Some(json!("")), Ok("created")),
+            (Some(json!("  ")), Ok("created")),
+            (Some(json!("created")), Ok("created")),
+            (Some(json!("CREATED")), Ok("created")),
+            (Some(json!(" Updated ")), Ok("updated")),
+            (Some(json!("\u{00a0}updated\u{00a0}")), Ok("updated")),
+            (Some(json!("deleted")), Err("deleted")),
+            (Some(json!(5)), Err("5")),
+            (Some(json!(true)), Err("true")),
+            (Some(json!({})), Err("{}")),
+            (Some(json!(["a"])), Err("[\"a\"]")),
+            (
+                Some(json!(long)),
+                Err("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yyyyyyyy…"),
+            ),
+        ] {
+            let mut args = json!({ "data": { "_id": uid(1), "miscData": { "what-happened": "the event's" } } });
+            if let Some(value) = what_happened.clone() {
+                args["what-happened"] = value;
+            }
+            let (outcome, logs) = run_label(&store, "on-create-or-update", args).await;
+            match said {
+                Ok(said) => {
+                    let values = json!({ "model": { "_id": uid(1) }, "what-happened": said });
+                    assert_eq!(outcome, success(values), "{what_happened:?}");
+                    assert!(logs.is_empty());
+                }
+                Err(quoted) => {
+                    let refusal = format!(
+                        "What Happened must be \"created\" or \"updated\", not \"{quoted}\"."
+                    );
+                    assert_eq!(outcome, stopped(&refusal), "{what_happened:?}");
+                    assert_eq!(logs, [refusal]);
+                }
+            }
+        }
+        let (outcome, _) = run_label(
+            &store,
+            "on-create-or-update",
+            json!({ "_id": uid(2), "select": { "name": true }, "what-happened": "updated" }),
+        )
+        .await;
+        assert_eq!(
+            outcome,
+            success(json!({ "model": { "_id": uid(2), "name": "b" }, "what-happened": "updated" }))
+        );
+    }
+
+    #[test]
+    fn a_refusal_quotes_the_start_of_a_value_on_one_line() {
+        for (value, quoted) in [
+            (json!("short"), "short".to_string()),
+            (json!("  padded\n"), "padded".to_string()),
+            (json!("w".repeat(40)), "w".repeat(40)),
+            (json!("é".repeat(41)), format!("{}…", "é".repeat(39))),
+            (
+                json!(format!("{}{}", "z".repeat(159), "  tail")),
+                format!("{}…", "z".repeat(39)),
+            ),
+            (json!(1.5), "1.5".to_string()),
+            (json!(null), "null".to_string()),
+        ] {
+            assert_eq!(quote(&value), quoted, "{value}");
+        }
+        // Only the first 160 UTF-16 units are read: an emoji is two.
+        let emoji = "😀".repeat(100);
+        assert_eq!(quote(&json!(emoji)), format!("{}…", "😀".repeat(39)));
+        assert_eq!(
+            quote(&json!(format!("{}😀", "a".repeat(159)))),
+            format!("{}…", "a".repeat(39))
+        );
+    }
+
+    #[test]
+    fn is_uuid_accepts_a_uuid_in_either_case() {
+        assert!(is_uuid(&uid(1)));
+        assert!(is_uuid("ABCDEF00-0000-0000-0000-00000000000a"));
+        for id in [
+            "",
+            "not-a-uuid",
+            "00000000-0000-0000-0000-00000000000",
+            "00000000-0000-0000-0000-0000000000000",
+            "00000000x0000-0000-0000-000000000000",
+            "0000000g-0000-0000-0000-000000000000",
+            "00000000-0000-0000-0000-00000000000é",
+        ] {
+            assert!(!is_uuid(id), "{id}");
+        }
     }
 }

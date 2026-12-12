@@ -1188,6 +1188,9 @@ impl OptStatusExt for Option<WorkflowLogRecord> {
 // 5. All Static Built-In Components + Schema-IR BaseModel Components
 // ============================================================================
 
+/// A private incident's ID: a trigger checks only an ID that is a UUID.
+const PRIVATE_INCIDENT_ID: &str = "00000000-0000-0000-0000-0000000000aa";
+
 #[tokio::test]
 async fn component_registry_static_builtins_schema_ir_models_and_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1318,7 +1321,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
     model_store.seed_record(
         "Incident",
         "proj-1",
-        "inc-private",
+        PRIVATE_INCIDENT_ID,
         Map::from_iter([("title".to_string(), json!("Secret breach"))]),
         true,
     );
@@ -1557,7 +1560,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
         .execute(ExecuteWorkflowRequest {
             workflow_id: "wf-priv-trigger".to_string(),
             workflow_log_id: None,
-            data: json!({ "_id": "inc-private" }),
+            data: json!({ "_id": PRIVATE_INCIDENT_ID }),
             is_test_run: true,
             is_dry_run: false,
             call_chain: vec![],
