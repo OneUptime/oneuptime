@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Mostra a gravidade, o estado, o Comandante do incidente e o título do incidente, e muda quando eles mudam.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "As pessoas são adicionadas à medida que entram, não só quando o canal é criado. Quem o OneUptime não encontra no Mattermost, nem pela conta conectada nem pelo endereço de e-mail, é mencionado no canal em vez disso.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "As pessoas são adicionadas à medida que entram, não só quando o canal é criado. Quem o OneUptime não encontra no Slack, nem pela conta conectada nem pelo endereço de e-mail, é mencionado no canal em vez disso.",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "As pessoas são convidadas à medida que entram, não só quando o canal é criado. Quem não conectou a sua conta Matrix nas Configurações do usuário não é convidado."
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "As pessoas são convidadas à medida que entram, não só quando o canal é criado. Quem não conectou a sua conta Matrix nas Configurações do usuário não é convidado.",
+  "Delivery": "Entrega",
+  "Last Opened At": "Aberto pela última vez em",
+  "License Activity": "Atividade da licença",
+  "License Expiry": "Expiração da licença",
+  "License Page Link": "Link da página da licença",
+  "License Page Links": "Links da página da licença",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "Links para a página de uma licença Enterprise, cada um enviado por e-mail a uma pessoa do cliente.",
+  "Reminder": "Lembrete",
+  "Sent Once Key": "Chave de envio único",
+  "Sent To": "Enviado para",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Os e-mails enviados ao cliente de uma licença Enterprise e o que ele fez na página da licença."
 }

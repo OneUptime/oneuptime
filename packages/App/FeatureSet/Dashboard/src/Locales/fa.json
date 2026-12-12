@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "شدت، حالت، فرمانده حادثه و عنوان حادثه را نشان می‌دهد و با تغییر آن‌ها تغییر می‌کند.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "افراد هم‌زمان با پیوستن اضافه می‌شوند، نه فقط هنگام ایجاد کانال. نام کسی که OneUptime نتواند او را در Mattermost با حساب متصل یا آدرس ایمیلش پیدا کند، به‌جای آن در کانال ذکر می‌شود.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "افراد هم‌زمان با پیوستن اضافه می‌شوند، نه فقط هنگام ایجاد کانال. نام کسی که OneUptime نتواند او را در Slack با حساب متصل یا آدرس ایمیلش پیدا کند، به‌جای آن در کانال ذکر می‌شود.",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "افراد هم‌زمان با پیوستن دعوت می‌شوند، نه فقط هنگام ایجاد کانال. کسی که حساب Matrix خود را در تنظیمات کاربر متصل نکرده باشد، دعوت نمی‌شود."
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "افراد هم‌زمان با پیوستن دعوت می‌شوند، نه فقط هنگام ایجاد کانال. کسی که حساب Matrix خود را در تنظیمات کاربر متصل نکرده باشد، دعوت نمی‌شود.",
+  "Delivery": "تحویل",
+  "Last Opened At": "زمان آخرین باز شدن",
+  "License Activity": "فعالیت پروانه",
+  "License Expiry": "انقضای پروانه",
+  "License Page Link": "پیوند صفحهٔ پروانه",
+  "License Page Links": "پیوندهای صفحهٔ پروانه",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "پیوندهایی به صفحهٔ یک پروانهٔ سازمانی، که هر کدام برای یک نفر در سمت مشتری ایمیل شده است.",
+  "Reminder": "یادآوری",
+  "Sent Once Key": "کلید ارسال یک‌باره",
+  "Sent To": "ارسال‌شده به",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است."
 }

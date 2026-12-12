@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Visar incidentens allvarlighetsgrad, tillstånd, Incidentansvarig och titel, och följer med när de ändras.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "Personer läggs till allteftersom de tillkommer, inte bara när kanalen skapas. Den som OneUptime inte hittar i Mattermost via det anslutna kontot eller e-postadressen nämns i stället i kanalen.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "Personer läggs till allteftersom de tillkommer, inte bara när kanalen skapas. Den som OneUptime inte hittar i Slack via det anslutna kontot eller e-postadressen nämns i stället i kanalen.",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "Personer bjuds in allteftersom de tillkommer, inte bara när kanalen skapas. Den som inte har anslutit sitt Matrix-konto under Användarinställningar bjuds inte in."
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "Personer bjuds in allteftersom de tillkommer, inte bara när kanalen skapas. Den som inte har anslutit sitt Matrix-konto under Användarinställningar bjuds inte in.",
+  "Delivery": "Leverans",
+  "Last Opened At": "Senast öppnad den",
+  "License Activity": "Licensaktivitet",
+  "License Expiry": "Licensens utgångsdatum",
+  "License Page Link": "Länk till licenssidan",
+  "License Page Links": "Länkar till licenssidan",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "Länkar till sidan för en Enterprise-licens, var och en skickad via e-post till en person hos kunden.",
+  "Reminder": "Påminnelse",
+  "Sent Once Key": "Nyckel för engångsutskick",
+  "Sent To": "Skickat till",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postmeddelandena som kunden för en Enterprise-licens fick och vad kunden gjorde på licenssidan."
 }

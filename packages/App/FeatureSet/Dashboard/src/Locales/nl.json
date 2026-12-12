@@ -70247,5 +70247,16 @@
   "Shows the incident's severity, state, Incident Commander and title, and changes when they do.": "Toont de ernst, status, Incidentcommandant en titel van het incident, en verandert mee wanneer die veranderen.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Mattermost, by their connected account or their email address, is named in the channel instead.": "Mensen worden toegevoegd zodra ze erbij komen, niet alleen bij het aanmaken van het kanaal. Wie OneUptime in Mattermost niet vindt via het gekoppelde account of het e-mailadres, wordt in plaats daarvan in het kanaal genoemd.",
   "People are added as they join, not only when the channel is created. Someone OneUptime cannot find in Slack, by their connected account or their email address, is named in the channel instead.": "Mensen worden toegevoegd zodra ze erbij komen, niet alleen bij het aanmaken van het kanaal. Wie OneUptime in Slack niet vindt via het gekoppelde account of het e-mailadres, wordt in plaats daarvan in het kanaal genoemd.",
-  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "Mensen worden uitgenodigd zodra ze erbij komen, niet alleen bij het aanmaken van het kanaal. Wie zijn Matrix-account niet in Gebruikersinstellingen heeft gekoppeld, wordt niet uitgenodigd."
+  "People are invited as they join, not only when the channel is created. Someone who has not connected their Matrix account in User Settings is not invited.": "Mensen worden uitgenodigd zodra ze erbij komen, niet alleen bij het aanmaken van het kanaal. Wie zijn Matrix-account niet in Gebruikersinstellingen heeft gekoppeld, wordt niet uitgenodigd.",
+  "Delivery": "Bezorging",
+  "Last Opened At": "Laatst geopend op",
+  "License Activity": "Licentieactiviteit",
+  "License Expiry": "Vervaldatum van de licentie",
+  "License Page Link": "Link naar de licentiepagina",
+  "License Page Links": "Links naar de licentiepagina",
+  "Links to an enterprise license's page, each emailed to one person at the customer.": "Links naar de pagina van een Enterprise-licentie, elk per e-mail naar één persoon bij de klant gestuurd.",
+  "Reminder": "Herinnering",
+  "Sent Once Key": "Sleutel voor eenmalige verzending",
+  "Sent To": "Verzonden naar",
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "De e-mails die de klant van een Enterprise-licentie kreeg en wat die op de licentiepagina deed."
 }
