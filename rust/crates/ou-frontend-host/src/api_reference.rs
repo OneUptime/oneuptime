@@ -1,0 +1,1088 @@
+//! Full `/reference` APIReference engine driven directly by `ou-schema-ir`
+//! (zero runtime reflection), supporting all 17 locales, MasterAdmin API hiding
+//! when `is_billing_enabled = true`, the 8 pinned featured resources, static
+//! guides, DataTypes, Model CRUD pages with generated JSON/`curl`/JS examples,
+//! `ReferencePageCache`, sitemap, and raw+gzipped ETag `304` search index
+//! (`#13767`).
+
+use crate::docs::{
+    docs_language_direction, is_supported_docs_language, negotiate_docs_language,
+    DEFAULT_DOCS_LANGUAGE, SUPPORTED_DOCS_LANGUAGES,
+};
+use crate::ingress::{
+    accepted_encodings, content_type_for_path, gzip_bytes_level5, PrecompressedEncoding,
+};
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use bytes::Bytes;
+use minijinja::{context, Environment};
+use moka::future::Cache as FutureCache;
+use ou_schema_ir::{ch_tables, pg_tables, ChTableDescriptor, PgTableDescriptor};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Cache-Control header emitted for `/reference/search-index/:lang.json`.
+pub const REFERENCE_SEARCH_INDEX_CACHE_CONTROL: &str =
+    "public, max-age=600, stale-while-revalidate=86400";
+
+/// Static asset cache header for `/reference/static/*` (30 days).
+pub const REFERENCE_STATIC_CACHE_CONTROL: &str = "public, max-age=2592000";
+
+/// The 8 featured APIReference resources pinned by `table_name` (parity with `Resources.ts`).
+pub const FEATURED_RESOURCE_TABLES: &[&str] = &[
+    "Monitor",
+    "ScheduledMaintenance",
+    "StatusPage",
+    "Incident",
+    "Team",
+    "OnCallDutyPolicy",
+    "Label",
+    "TeamMember",
+];
+
+/// Tables whose API Reference documentation is restricted to self-hosted MasterAdmin API keys
+/// and MUST be omitted when `is_billing_enabled = true`.
+pub const MASTER_ADMIN_API_TABLES: &[&str] = &[
+    "Project",
+    "User",
+    "UserTotpAuth",
+    "UserTwoFactorBackupCode",
+    "UserWebAuthn",
+];
+
+/// Static guide slugs always present in `/reference`.
+pub const STATIC_GUIDE_PAGES: &[(&str, &str)] = &[
+    ("introduction", "Introduction"),
+    ("authentication", "Authentication"),
+    ("pagination", "Pagination"),
+    ("errors", "Errors"),
+    ("permissions", "Permissions"),
+    ("openapi", "OpenAPI Specification"),
+    ("status", "API Status"),
+    ("data-types", "Data Types"),
+];
+
+/// Self-hosted-only static guide slug (omitted when `is_billing_enabled = true`).
+pub const MASTER_ADMIN_GUIDE_PAGE: (&str, &str) = ("master-admin-apis", "Master Admin APIs");
+
+/// Converts PascalCase table names to dash-separated API doc slugs (parity with `Text.pascalCaseToDashes`).
+pub fn pascal_case_to_dashes(word: &str) -> String {
+    let mut out = String::with_capacity(word.len() + 8);
+    for ch in word.chars() {
+        if ch.is_ascii_uppercase() {
+            if !out.is_empty() && !out.ends_with('-') {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else if ch == ' ' {
+            out.push('-');
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Returns `true` if a table name is a MasterAdmin-only API doc model.
+pub fn is_master_admin_api_table(table_name: &str) -> bool {
+    MASTER_ADMIN_API_TABLES.contains(&table_name)
+}
+
+/// Metadata for a documented DataType in `/reference`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceDataType {
+    /// Display name (e.g. `"ObjectID"`).
+    pub name: &'static str,
+    /// URL slug (e.g. `"object-id"`).
+    pub path: &'static str,
+    /// Human-readable description.
+    pub description: &'static str,
+    /// Optional sidebar category.
+    pub category: Option<&'static str>,
+}
+
+/// Built-in DataType reference pages.
+pub const REFERENCE_DATA_TYPES: &[ReferenceDataType] = &[
+    ReferenceDataType {
+        name: "ObjectID",
+        path: "object-id",
+        description: "A unique identifier for objects, typically a UUID string.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Decimal",
+        path: "decimal",
+        description: "A decimal number type for precise numeric values.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Name",
+        path: "name",
+        description: "A structured name type representing a text name value.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "EqualTo",
+        path: "equal-to",
+        description: "A query filter matching objects where a field equals the specified value.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "EqualToOrNull",
+        path: "equal-to-or-null",
+        description: "A query filter matching objects where a field equals the value or is null.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "MonitorSteps",
+        path: "monitor-steps",
+        description: "Nested object describing monitor check steps and default status.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "MonitorStep",
+        path: "monitor-step",
+        description: "A single monitor step defining check target, request, and criteria.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "MonitorCriteria",
+        path: "monitor-criteria",
+        description: "A collection of monitor criteria instances used to evaluate check results.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "Recurring",
+        path: "recurring",
+        description: "Object describing a recurring interval schedule.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "RestrictionTimes",
+        path: "restriction-times",
+        description: "Object describing on-call daily or weekly time restrictions.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "PositiveNumber",
+        path: "positive-number",
+        description: "A number type that must be greater than zero.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "DateTime",
+        path: "date-time",
+        description: "ISO-8601 UTC date and time timestamp.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Email",
+        path: "email",
+        description: "A validated email address string.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Phone",
+        path: "phone",
+        description: "An E.164 formatted phone number string.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Color",
+        path: "color",
+        description: "A hex RGB color string (e.g. #2563eb).",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Domain",
+        path: "domain",
+        description: "A validated DNS domain name.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "URL",
+        path: "url",
+        description: "An absolute HTTP or HTTPS URL.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "JSON",
+        path: "json",
+        description: "An arbitrary structured JSON object payload.",
+        category: None,
+    },
+];
+
+/// A documented column extracted from `ou-schema-ir`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceColumnDoc {
+    /// Column / field name.
+    pub name: String,
+    /// Logical type name.
+    pub column_type: String,
+    /// Whether this field is required on creation.
+    pub required: bool,
+    /// Whether this field is nullable.
+    pub nullable: bool,
+    /// Whether this field is a secret (redacted on reads).
+    pub secret: bool,
+}
+
+/// A documented Postgres or ClickHouse resource derived from `ou-schema-ir`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceResource {
+    /// Table name in `ou-schema-ir` (e.g. `"Monitor"`, `"LogItemV3"`).
+    pub table_name: String,
+    /// Human-readable singular name.
+    pub name: String,
+    /// Human-readable plural name.
+    pub plural_name: String,
+    /// API Reference URL slug (e.g. `"monitor"`, `"logs"`).
+    pub path: String,
+    /// REST CRUD API endpoint path under `/api` (e.g. `"/monitor"`, `"/logs"`).
+    pub crud_api_path: String,
+    /// `true` for ClickHouse Analytics models, `false` for Postgres models.
+    pub is_analytics: bool,
+    /// `true` if pinned in `FEATURED_RESOURCE_TABLES`.
+    pub is_featured: bool,
+    /// Documented columns.
+    pub columns: Vec<ReferenceColumnDoc>,
+}
+
+/// Generated CRUD code examples (`JSON`, `curl`, and JavaScript `fetch`) for a resource.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCodeExamples {
+    /// Endpoint base URL (e.g. `"https://oneuptime.com/api/monitor"`).
+    pub endpoint_url: String,
+    /// Example JSON request payload for `POST /get-list`.
+    pub list_request_json: String,
+    /// Example JSON request payload for `POST /` (create).
+    pub create_request_json: String,
+    /// Example JSON response payload.
+    pub response_json: String,
+    /// Copyable `curl` example for listing items.
+    pub curl_list: String,
+    /// Copyable `curl` example for creating an item.
+    pub curl_create: String,
+    /// Copyable JavaScript `fetch` example for listing items.
+    pub js_list: String,
+    /// Copyable JavaScript `fetch` example for creating an item.
+    pub js_create: String,
+}
+
+fn sample_value_for_type(col_name: &str, col_type: &str) -> serde_json::Value {
+    let lower_type = col_type.to_ascii_lowercase();
+    if col_name == "_id"
+        || col_name.ends_with("Id")
+        || lower_type.contains("objectid")
+        || lower_type == "uuid"
+    {
+        return serde_json::json!("01900000-0000-7000-8000-000000000001");
+    }
+    if lower_type.contains("bool") {
+        return serde_json::json!(true);
+    }
+    if lower_type.contains("number")
+        || lower_type.contains("int")
+        || lower_type.contains("float")
+        || lower_type.contains("decimal")
+    {
+        return serde_json::json!(1);
+    }
+    if lower_type.contains("date") || lower_type.contains("time") {
+        return serde_json::json!("2026-01-01T00:00:00.000Z");
+    }
+    if lower_type.contains("email") {
+        return serde_json::json!("ops@example.com");
+    }
+    if lower_type.contains("url") {
+        return serde_json::json!("https://example.com");
+    }
+    if lower_type.contains("color") {
+        return serde_json::json!("#2563eb");
+    }
+    if lower_type.contains("json") || lower_type.contains("map") {
+        return serde_json::json!({});
+    }
+    if lower_type.contains("array") {
+        return serde_json::json!([]);
+    }
+    serde_json::json!(format!("Example {col_name}"))
+}
+
+/// Generates deterministic JSON, `curl`, and JavaScript `fetch` examples directly from `resource`.
+pub fn generate_model_code_examples(
+    resource: &ReferenceResource,
+    public_origin: &str,
+) -> ModelCodeExamples {
+    let base = public_origin.trim_end_matches('/');
+    let endpoint_url = format!("{base}/api{}", resource.crud_api_path);
+
+    let mut select_map = serde_json::Map::new();
+    let mut create_data = serde_json::Map::new();
+    let mut response_item = serde_json::Map::new();
+
+    for col in resource.columns.iter().filter(|c| !c.secret).take(6) {
+        select_map.insert(col.name.clone(), serde_json::Value::Bool(true));
+        let sample = sample_value_for_type(&col.name, &col.column_type);
+        response_item.insert(col.name.clone(), sample.clone());
+        if !matches!(
+            col.name.as_str(),
+            "_id" | "createdAt" | "updatedAt" | "deletedAt" | "version"
+        ) {
+            create_data.insert(col.name.clone(), sample);
+        }
+    }
+    if !select_map.contains_key("_id") {
+        select_map.insert("_id".to_string(), serde_json::Value::Bool(true));
+    }
+
+    let list_req = serde_json::json!({
+        "query": {},
+        "select": select_map,
+        "limit": 10,
+        "skip": 0
+    });
+    let create_req = serde_json::json!({
+        "data": create_data
+    });
+    let resp = serde_json::json!({
+        "data": [response_item],
+        "count": 1
+    });
+
+    let list_request_json =
+        serde_json::to_string_pretty(&list_req).unwrap_or_else(|_| "{}".to_string());
+    let create_request_json =
+        serde_json::to_string_pretty(&create_req).unwrap_or_else(|_| "{}".to_string());
+    let response_json = serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string());
+
+    let curl_list = format!(
+        "curl -X POST \"{endpoint_url}/get-list\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{list_request_json}'"
+    );
+    let curl_create = format!(
+        "curl -X POST \"{endpoint_url}\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{create_request_json}'"
+    );
+    let js_list = format!(
+        "const response = await fetch(\"{endpoint_url}/get-list\", {{\n  method: \"POST\",\n  headers: {{ \"Content-Type\": \"application/json\", \"APIKey\": \"YOUR_API_KEY\" }},\n  body: JSON.stringify({list_request_json}),\n}});\nconst data = await response.json();"
+    );
+    let js_create = format!(
+        "const response = await fetch(\"{endpoint_url}\", {{\n  method: \"POST\",\n  headers: {{ \"Content-Type\": \"application/json\", \"APIKey\": \"YOUR_API_KEY\" }},\n  body: JSON.stringify({create_request_json}),\n}});\nconst data = await response.json();"
+    );
+
+    ModelCodeExamples {
+        endpoint_url,
+        list_request_json,
+        create_request_json,
+        response_json,
+        curl_list,
+        curl_create,
+        js_list,
+        js_create,
+    }
+}
+
+/// Complete catalog of API Reference models built from `ou-schema-ir`.
+#[derive(Debug, Clone)]
+pub struct ReferenceCatalog {
+    /// Whether billing/SaaS mode is active (hides MasterAdmin API docs when `true`).
+    pub is_billing_enabled: bool,
+    /// All documented PG + CH resources sorted alphabetically by `name`.
+    pub resources: Vec<ReferenceResource>,
+    /// Lookup index by slug `path`.
+    pub resources_by_path: HashMap<String, usize>,
+    /// Lookup index for built-in DataTypes by `path`.
+    pub data_types_by_path: HashMap<&'static str, &'static ReferenceDataType>,
+}
+
+fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
+    let path = pascal_case_to_dashes(t.table_name);
+    let crud_api_path = t
+        .crud_api_path
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("/{path}"));
+    let columns = t
+        .columns()
+        .iter()
+        .map(|c| ReferenceColumnDoc {
+            name: c.name.to_string(),
+            column_type: c.column_type.unwrap_or(c.sql_type).to_string(),
+            required: c.required,
+            nullable: c.nullable,
+            secret: c.secret,
+        })
+        .collect();
+    ReferenceResource {
+        table_name: t.table_name.to_string(),
+        name: t.singular_name.to_string(),
+        plural_name: t.plural_name.to_string(),
+        path,
+        crud_api_path,
+        is_analytics: false,
+        is_featured: FEATURED_RESOURCE_TABLES.contains(&t.table_name),
+        columns,
+    }
+}
+
+fn ch_table_to_resource(t: &'static ChTableDescriptor) -> ReferenceResource {
+    let path = t
+        .crud_api_path
+        .map(|p| p.trim_start_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| pascal_case_to_dashes(t.table_name));
+    let crud_api_path = t
+        .crud_api_path
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("/{path}"));
+    let columns = t
+        .columns()
+        .iter()
+        .map(|c| ReferenceColumnDoc {
+            name: c.key.to_string(),
+            column_type: c.column_type.to_string(),
+            required: c.required,
+            nullable: !c.required,
+            secret: false,
+        })
+        .collect();
+    ReferenceResource {
+        table_name: t.table_name.to_string(),
+        name: t.singular_name.to_string(),
+        plural_name: t.plural_name.to_string(),
+        path,
+        crud_api_path,
+        is_analytics: true,
+        is_featured: FEATURED_RESOURCE_TABLES.contains(&t.table_name),
+        columns,
+    }
+}
+
+impl ReferenceCatalog {
+    /// Builds the API Reference resource catalog directly from `ou-schema-ir`.
+    pub fn from_schema_ir(is_billing_enabled: bool) -> Self {
+        let mut resources: Vec<ReferenceResource> = Vec::new();
+
+        for t in pg_tables() {
+            if !t.enable_documentation {
+                continue;
+            }
+            if is_billing_enabled && is_master_admin_api_table(t.table_name) {
+                continue;
+            }
+            resources.push(pg_table_to_resource(t));
+        }
+
+        for t in ch_tables() {
+            if !t.enable_documentation || t.crud_api_path.is_none() || !t.is_exported {
+                continue;
+            }
+            if is_billing_enabled && is_master_admin_api_table(t.table_name) {
+                continue;
+            }
+            resources.push(ch_table_to_resource(t));
+        }
+
+        resources.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
+
+        let mut resources_by_path = HashMap::with_capacity(resources.len());
+        for (idx, res) in resources.iter().enumerate() {
+            resources_by_path.entry(res.path.clone()).or_insert(idx);
+        }
+
+        let mut data_types_by_path = HashMap::with_capacity(REFERENCE_DATA_TYPES.len());
+        for dt in REFERENCE_DATA_TYPES {
+            data_types_by_path.insert(dt.path, dt);
+        }
+
+        Self {
+            is_billing_enabled,
+            resources,
+            resources_by_path,
+            data_types_by_path,
+        }
+    }
+
+    /// Returns the 8 pinned featured resources in `FEATURED_RESOURCE_TABLES` order.
+    pub fn featured_resources(&self) -> Vec<&ReferenceResource> {
+        FEATURED_RESOURCE_TABLES
+            .iter()
+            .filter_map(|&table| self.resources.iter().find(|r| r.table_name == table))
+            .collect()
+    }
+
+    /// Checks whether `page` is a valid static guide, DataType, or documented model slug.
+    pub fn is_valid_page(&self, page: &str) -> bool {
+        if STATIC_GUIDE_PAGES.iter().any(|&(slug, _)| slug == page) {
+            return true;
+        }
+        if !self.is_billing_enabled && page == MASTER_ADMIN_GUIDE_PAGE.0 {
+            return true;
+        }
+        self.data_types_by_path.contains_key(page) || self.resources_by_path.contains_key(page)
+    }
+
+    /// Looks up a documented model by slug `path`.
+    pub fn find_resource(&self, path: &str) -> Option<&ReferenceResource> {
+        self.resources_by_path
+            .get(path)
+            .and_then(|&idx| self.resources.get(idx))
+    }
+}
+
+/// Entry inside `/reference/search-index/:lang.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceSearchEntry {
+    /// Entry display title.
+    pub title: String,
+    /// Section category (`Guides`, `Featured`, `Resources`, `Data Types`).
+    pub section: String,
+    /// URL slug under `/reference/:lang/`.
+    pub path: String,
+    /// Localized href (`/reference/:lang/:path`).
+    pub url: String,
+    /// Optional REST API endpoint path (`/api/...`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_path: Option<String>,
+}
+
+/// Cached raw + gzipped JSON payload with deterministic SHA-256 hash for ETag generation.
+#[derive(Debug, Clone)]
+pub struct CachedSearchIndexPayload {
+    /// Raw UTF-8 JSON bytes.
+    pub body: Bytes,
+    /// Gzip-compressed JSON bytes.
+    pub gzip: Bytes,
+    /// SHA-256 hex digest of `body`.
+    pub hash: String,
+}
+
+impl CachedSearchIndexPayload {
+    /// Returns the exact ETag (`"{hash}"` for raw, `"{hash}-gzip"` for gzip).
+    pub fn etag(&self, gzipped: bool) -> String {
+        if gzipped {
+            format!("\"{}-gzip\"", self.hash)
+        } else {
+            format!("\"{}\"", self.hash)
+        }
+    }
+}
+
+/// Checks if an HTTP `If-None-Match` header matches `etag` (handles `*`, weak `W/` prefix,
+/// and comma-separated lists).
+pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(raw) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let target = etag.strip_prefix("W/").unwrap_or(etag).trim();
+    for candidate in raw.split(',').map(str::trim) {
+        if candidate == "*" {
+            return true;
+        }
+        let clean = candidate.strip_prefix("W/").unwrap_or(candidate).trim();
+        if clean == target {
+            return true;
+        }
+    }
+    false
+}
+
+/// Full `/reference` APIReference engine.
+pub struct ApiReferenceEngine {
+    /// Public origin (`https://oneuptime.com`).
+    pub public_origin: String,
+    /// Resource & DataType catalog derived from `ou-schema-ir`.
+    pub catalog: ReferenceCatalog,
+    /// Optional static asset root (`/reference/static/*`).
+    pub static_root: Option<PathBuf>,
+    /// Help-links cache discriminant (`ReferencePageCache` key component).
+    pub help_links_key: String,
+    /// Cached rendered HTML pages keyed by `(lang, page, help_links_key)`.
+    page_cache: FutureCache<String, String>,
+    /// Cached raw + gzipped search index payloads per language.
+    search_index_cache: RwLock<HashMap<String, Arc<CachedSearchIndexPayload>>>,
+    /// Compiled `minijinja` templates.
+    jinja: Environment<'static>,
+}
+
+impl fmt::Debug for ApiReferenceEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiReferenceEngine")
+            .field("public_origin", &self.public_origin)
+            .field("is_billing_enabled", &self.catalog.is_billing_enabled)
+            .field("resource_count", &self.catalog.resources.len())
+            .finish()
+    }
+}
+
+const REFERENCE_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
+<html lang="{{ lang }}" dir="{{ dir }}">
+<head>
+<meta charset="utf-8">
+<title>{{ title }} | OneUptime API Reference</title>
+<link rel="canonical" href="{{ canonical_url }}">
+{% for alt in hreflang_alternates %}<link rel="alternate" hreflang="{{ alt.code }}" href="{{ alt.href }}">
+{% endfor %}<link rel="alternate" hreflang="x-default" href="{{ x_default_url }}">
+</head>
+<body data-page="{{ page }}" data-billing="{{ is_billing_enabled }}">
+<nav aria-label="API Reference">
+<section data-section="featured">
+{% for res in featured %}<a href="/reference/{{ lang }}/{{ res.path }}">{{ res.name }}</a>
+{% endfor %}</section>
+</nav>
+<main>
+<h1>{{ title }}</h1>
+<p>{{ description }}</p>
+{% if examples %}
+<section data-endpoint="{{ examples.endpoint_url }}">
+<h2>List {{ title }}</h2>
+<pre class="code-curl">{{ examples.curl_list }}</pre>
+<pre class="code-js">{{ examples.js_list }}</pre>
+<h2>Create {{ title }}</h2>
+<pre class="code-curl">{{ examples.curl_create }}</pre>
+<pre class="code-js">{{ examples.js_create }}</pre>
+<h2>Example Response</h2>
+<pre class="code-json">{{ examples.response_json }}</pre>
+</section>
+{% endif %}
+</main>
+</body>
+</html>"#;
+
+impl ApiReferenceEngine {
+    /// Creates a new `ApiReferenceEngine` backed by `ou-schema-ir`.
+    pub fn new(
+        public_origin: impl Into<String>,
+        is_billing_enabled: bool,
+        static_root: Option<PathBuf>,
+    ) -> Self {
+        let mut jinja = Environment::new();
+        let _ = jinja.add_template("reference_page", REFERENCE_PAGE_TEMPLATE);
+        Self {
+            public_origin: public_origin.into().trim_end_matches('/').to_string(),
+            catalog: ReferenceCatalog::from_schema_ir(is_billing_enabled),
+            static_root,
+            help_links_key: "default".to_string(),
+            page_cache: FutureCache::builder()
+                .max_capacity(2000)
+                .time_to_live(Duration::from_secs(600))
+                .build(),
+            search_index_cache: RwLock::new(HashMap::new()),
+            jinja,
+        }
+    }
+
+    /// Generates `/reference/sitemap.xml`.
+    pub fn generate_sitemap_xml(&self) -> String {
+        let mut xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
+        );
+        for &(slug, _) in STATIC_GUIDE_PAGES {
+            xml.push_str(&format!(
+                "<url><loc>{}/reference/en/{slug}</loc></url>",
+                self.public_origin
+            ));
+        }
+        if !self.catalog.is_billing_enabled {
+            xml.push_str(&format!(
+                "<url><loc>{}/reference/en/{}</loc></url>",
+                self.public_origin, MASTER_ADMIN_GUIDE_PAGE.0
+            ));
+        }
+        for dt in REFERENCE_DATA_TYPES {
+            xml.push_str(&format!(
+                "<url><loc>{}/reference/en/{}</loc></url>",
+                self.public_origin, dt.path
+            ));
+        }
+        for res in &self.catalog.resources {
+            xml.push_str(&format!(
+                "<url><loc>{}/reference/en/{}</loc></url>",
+                self.public_origin, res.path
+            ));
+        }
+        xml.push_str("</urlset>");
+        xml
+    }
+
+    /// Builds and caches the raw + gzipped `/reference/search-index/:lang.json` payload.
+    pub fn get_search_index_payload(&self, lang: &str) -> Arc<CachedSearchIndexPayload> {
+        if let Some(cached) = self.search_index_cache.read().get(lang) {
+            return Arc::clone(cached);
+        }
+        let mut entries = Vec::new();
+        for &(slug, title) in STATIC_GUIDE_PAGES {
+            entries.push(ReferenceSearchEntry {
+                title: title.to_string(),
+                section: "Guides".to_string(),
+                path: slug.to_string(),
+                url: format!("/reference/{lang}/{slug}"),
+                api_path: None,
+            });
+        }
+        if !self.catalog.is_billing_enabled {
+            entries.push(ReferenceSearchEntry {
+                title: MASTER_ADMIN_GUIDE_PAGE.1.to_string(),
+                section: "Guides".to_string(),
+                path: MASTER_ADMIN_GUIDE_PAGE.0.to_string(),
+                url: format!("/reference/{lang}/{}", MASTER_ADMIN_GUIDE_PAGE.0),
+                api_path: None,
+            });
+        }
+        for dt in REFERENCE_DATA_TYPES {
+            entries.push(ReferenceSearchEntry {
+                title: dt.name.to_string(),
+                section: "Data Types".to_string(),
+                path: dt.path.to_string(),
+                url: format!("/reference/{lang}/{}", dt.path),
+                api_path: None,
+            });
+        }
+        for res in &self.catalog.resources {
+            entries.push(ReferenceSearchEntry {
+                title: res.name.clone(),
+                section: if res.is_featured {
+                    "Featured".to_string()
+                } else {
+                    "Resources".to_string()
+                },
+                path: res.path.clone(),
+                url: format!("/reference/{lang}/{}", res.path),
+                api_path: Some(format!("/api{}", res.crud_api_path)),
+            });
+        }
+        let body_vec = serde_json::to_vec(&entries).unwrap_or_else(|_| b"[]".to_vec());
+        let gzip_vec = gzip_bytes_level5(&body_vec).unwrap_or_else(|| body_vec.clone());
+        let mut hasher = Sha256::new();
+        hasher.update(&body_vec);
+        let hash = hex::encode(hasher.finalize());
+        let payload = Arc::new(CachedSearchIndexPayload {
+            body: Bytes::from(body_vec),
+            gzip: Bytes::from(gzip_vec),
+            hash,
+        });
+        self.search_index_cache
+            .write()
+            .insert(lang.to_string(), Arc::clone(&payload));
+        payload
+    }
+
+    /// Renders a `/reference/:lang/:page` HTML document via `minijinja` and caches it in `ReferencePageCache`.
+    pub async fn render_page_html(&self, lang: &str, page: &str) -> Option<String> {
+        if !self.catalog.is_valid_page(page) {
+            return None;
+        }
+        let cache_key = format!("{lang}|{page}|{}", self.help_links_key);
+        if let Some(cached) = self.page_cache.get(&cache_key).await {
+            return Some(cached);
+        }
+
+        let dir = docs_language_direction(lang);
+        let (title, description, examples) =
+            if let Some(&(_, guide_title)) = STATIC_GUIDE_PAGES.iter().find(|&&(s, _)| s == page) {
+                (
+                    guide_title.to_string(),
+                    format!("OneUptime API Reference guide for {guide_title}."),
+                    None,
+                )
+            } else if !self.catalog.is_billing_enabled && page == MASTER_ADMIN_GUIDE_PAGE.0 {
+                (
+                    MASTER_ADMIN_GUIDE_PAGE.1.to_string(),
+                    "Self-hosted Master Admin API authentication and endpoints.".to_string(),
+                    None,
+                )
+            } else if let Some(dt) = self.catalog.data_types_by_path.get(page) {
+                (dt.name.to_string(), dt.description.to_string(), None)
+            } else {
+                let res = self.catalog.find_resource(page)?;
+                let kind = if res.is_analytics {
+                    "ClickHouse Analytics"
+                } else {
+                    "Database"
+                };
+                let desc = format!(
+                    "{kind} resource `{}` served at `/api{}`.",
+                    res.table_name, res.crud_api_path
+                );
+                let ex = generate_model_code_examples(res, &self.public_origin);
+                (res.name.clone(), desc, Some(ex))
+            };
+
+        let canonical_url = format!("{}/reference/{lang}/{page}", self.public_origin);
+        let x_default_url = format!("{}/reference/en/{page}", self.public_origin);
+        let hreflang_alternates: Vec<BTreeMap<&str, String>> = SUPPORTED_DOCS_LANGUAGES
+            .iter()
+            .map(|l| {
+                BTreeMap::from([
+                    ("code", l.code.to_string()),
+                    (
+                        "href",
+                        format!("{}/reference/{}/{page}", self.public_origin, l.code),
+                    ),
+                ])
+            })
+            .collect();
+        let featured: Vec<serde_json::Value> = self
+            .catalog
+            .featured_resources()
+            .into_iter()
+            .map(|r| serde_json::json!({ "name": r.name, "path": r.path }))
+            .collect();
+
+        let rendered = self
+            .jinja
+            .get_template("reference_page")
+            .ok()?
+            .render(context! {
+                lang => lang,
+                dir => dir,
+                page => page,
+                title => title,
+                description => description,
+                canonical_url => canonical_url,
+                x_default_url => x_default_url,
+                hreflang_alternates => hreflang_alternates,
+                featured => featured,
+                examples => examples,
+                is_billing_enabled => self.catalog.is_billing_enabled,
+            })
+            .ok()?;
+
+        self.page_cache.insert(cache_key, rendered.clone()).await;
+        Some(rendered)
+    }
+
+    /// Builds the complete `/reference` Axum router.
+    pub fn into_router(self: Arc<Self>) -> Router {
+        Router::new()
+            .route("/reference", get(reference_root_redirect))
+            .route("/reference/sitemap.xml", get(reference_sitemap))
+            .route(
+                "/reference/search-index/{lang_file}",
+                get(reference_search_index),
+            )
+            .route("/reference/static/{*path}", get(reference_static_asset))
+            .route("/reference/page-not-found", get(reference_legacy_not_found))
+            .route("/reference/{seg}", get(reference_single_segment))
+            .route("/reference/{lang}/{page}", get(reference_lang_page))
+            .route(
+                "/reference/{lang}/{page}/{*rest}",
+                get(reference_fallback_not_found),
+            )
+            .with_state(self)
+    }
+}
+
+fn with_query(target: &str, uri: &Uri) -> String {
+    match uri.query() {
+        Some(q) if !q.is_empty() => format!("{target}?{q}"),
+        _ => target.to_string(),
+    }
+}
+
+fn reference_not_found_html(lang: &str) -> Response {
+    let dir = docs_language_direction(lang);
+    let html = format!(
+        r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>Page not found | OneUptime API Reference</title></head><body><h1>404 - Page not found</h1></body></html>"#
+    );
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
+async fn reference_root_redirect(headers: HeaderMap) -> Response {
+    let lang = negotiate_docs_language(
+        headers
+            .get(header::ACCEPT_LANGUAGE)
+            .and_then(|v| v.to_str().ok()),
+    );
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
+    if let Ok(loc) = HeaderValue::from_str(&format!("/reference/{lang}/introduction")) {
+        resp_headers.insert(header::LOCATION, loc);
+    }
+    (StatusCode::FOUND, resp_headers).into_response()
+}
+
+async fn reference_sitemap(State(engine): State<Arc<ApiReferenceEngine>>) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        engine.generate_sitemap_xml(),
+    )
+        .into_response()
+}
+
+async fn reference_search_index(
+    State(engine): State<Arc<ApiReferenceEngine>>,
+    AxumPath(lang_file): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(lang) = lang_file.strip_suffix(".json") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_supported_docs_language(lang) {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            r#"{"error":"Unsupported language"}"#,
+        )
+            .into_response();
+    }
+
+    let payload = engine.get_search_index_payload(lang);
+    let accepts_gzip = accepted_encodings(
+        headers
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+    )
+    .contains(&PrecompressedEncoding::Gzip);
+
+    let etag = payload.etag(accepts_gzip);
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if let Ok(val) = HeaderValue::from_str(&etag) {
+        resp_headers.insert(header::ETAG, val);
+    }
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(REFERENCE_SEARCH_INDEX_CACHE_CONTROL),
+    );
+
+    if if_none_match_matches(&headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
+    }
+
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    if accepts_gzip {
+        resp_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        (
+            StatusCode::OK,
+            resp_headers,
+            Body::from(payload.gzip.clone()),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::OK,
+            resp_headers,
+            Body::from(payload.body.clone()),
+        )
+            .into_response()
+    }
+}
+
+async fn reference_static_asset(
+    State(engine): State<Arc<ApiReferenceEngine>>,
+    AxumPath(rel): AxumPath<String>,
+) -> Response {
+    let Some(ref root) = engine.static_root else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if rel.contains('\0') || rel.split(['/', '\\']).any(|s| s.starts_with('.')) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let full = root.join(&rel);
+    if !full.starts_with(root) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match std::fs::read(&full) {
+        Ok(data) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type_for_path(&full)),
+                (header::CACHE_CONTROL, REFERENCE_STATIC_CACHE_CONTROL),
+            ],
+            data,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn reference_legacy_not_found(headers: HeaderMap) -> Response {
+    let lang = negotiate_docs_language(
+        headers
+            .get(header::ACCEPT_LANGUAGE)
+            .and_then(|v| v.to_str().ok()),
+    );
+    let mut resp_headers = HeaderMap::new();
+    if let Ok(loc) = HeaderValue::from_str(&format!("/reference/{lang}/page-not-found")) {
+        resp_headers.insert(header::LOCATION, loc);
+    }
+    (StatusCode::FOUND, resp_headers).into_response()
+}
+
+async fn reference_single_segment(
+    State(engine): State<Arc<ApiReferenceEngine>>,
+    AxumPath(seg): AxumPath<String>,
+    uri: Uri,
+) -> Response {
+    if is_supported_docs_language(&seg) {
+        let target = with_query(&format!("/reference/{seg}/introduction"), &uri);
+        let mut headers = HeaderMap::new();
+        if let Ok(loc) = HeaderValue::from_str(&target) {
+            headers.insert(header::LOCATION, loc);
+        }
+        return (StatusCode::MOVED_PERMANENTLY, headers).into_response();
+    }
+    if engine.catalog.is_valid_page(&seg) {
+        let target = with_query(&format!("/reference/{DEFAULT_DOCS_LANGUAGE}/{seg}"), &uri);
+        let mut headers = HeaderMap::new();
+        if let Ok(loc) = HeaderValue::from_str(&target) {
+            headers.insert(header::LOCATION, loc);
+        }
+        return (StatusCode::MOVED_PERMANENTLY, headers).into_response();
+    }
+    reference_not_found_html(DEFAULT_DOCS_LANGUAGE)
+}
+
+async fn reference_lang_page(
+    State(engine): State<Arc<ApiReferenceEngine>>,
+    AxumPath((lang, page)): AxumPath<(String, String)>,
+) -> Response {
+    if !is_supported_docs_language(&lang) {
+        return reference_not_found_html(DEFAULT_DOCS_LANGUAGE);
+    }
+    if page == "page-not-found" {
+        return reference_not_found_html(&lang);
+    }
+    match engine.render_page_html(&lang, &page).await {
+        Some(html) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            html,
+        )
+            .into_response(),
+        None => reference_not_found_html(&lang),
+    }
+}
+
+async fn reference_fallback_not_found() -> Response {
+    reference_not_found_html(DEFAULT_DOCS_LANGUAGE)
+}

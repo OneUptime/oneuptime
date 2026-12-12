@@ -1,0 +1,2844 @@
+//! Full `/docs` documentation engine supporting all 17 locales (including RTL `fa`),
+//! load-bearing route order, all 9 permanent `301` redirects, `pulldown-cmark`
+//! rendering with allow-listed `{{PLACEHOLDER}}` substitution, localized callouts,
+//! `screen:<shot>` resolution, French NBSP rules, English anchor aliases on translated
+//! headings, full-text typo-tolerant server search, `/docs/llms.txt` & `/docs/llms-full.txt`,
+//! `X-Robots-Tag: noindex` raw markdown endpoints, and 2 KiB-capped feedback/search reports
+//! (`#13767`).
+
+use crate::ingress::{content_type_for_path, serve_precompressed_file};
+use axum::body::Bytes;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use flate2::read::GzDecoder;
+use minijinja::{context, Environment};
+use moka::future::Cache as FutureCache;
+use parking_lot::RwLock;
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use unicode_normalization::UnicodeNormalization;
+
+// ============================================================================
+// 17 Docs Locales (exact parity with Common/Types/Docs/DocsLanguage.ts)
+// ============================================================================
+
+/// Default docs language (`"en"`).
+pub const DEFAULT_DOCS_LANGUAGE: &str = "en";
+
+/// Strict 2 KiB cap for `/docs/feedback` and `/docs/search/found-nothing` bodies (before & after gzip).
+pub const DOCS_REPORT_MAX_BODY_BYTES: usize = 2048;
+
+/// Maximum query length accepted by `/docs/search/:lang.json`.
+pub const DOCS_SEARCH_QUERY_MAX_LENGTH: usize = 100;
+/// Default search result limit.
+pub const DOCS_SEARCH_DEFAULT_LIMIT: usize = 20;
+/// Maximum search result limit.
+pub const DOCS_SEARCH_MAX_LIMIT: usize = 30;
+/// Maximum results returned from a single page.
+pub const DOCS_SEARCH_RESULTS_PER_PAGE: usize = 3;
+/// Snippet length in characters.
+pub const DOCS_SEARCH_SNIPPET_LENGTH: usize = 160;
+/// Lead-in characters before the first matched word.
+pub const DOCS_SEARCH_SNIPPET_LEAD: usize = 50;
+
+/// Valid one-click "No" reasons for `/docs/feedback`.
+pub const DOCS_FEEDBACK_REASONS: &[&str] = &["unclear", "missing", "wrong", "not_found"];
+
+/// First path segments under `/docs/` that are NOT legacy page categories.
+pub const NOT_PAGE_CATEGORIES: &[&str] = &["static", "as-markdown", "search-index", "search"];
+
+/// Metadata for a single supported documentation locale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsLanguage {
+    /// BCP-47 locale code used in `/docs/:lang/...`.
+    pub code: &'static str,
+    /// Native display name.
+    pub native_name: &'static str,
+    /// English display name.
+    pub english_name: &'static str,
+    /// HTML `dir` attribute (`"ltr"` or `"rtl"`).
+    pub direction: &'static str,
+}
+
+/// All 17 supported documentation locales (`fa` is RTL, all others LTR).
+pub const SUPPORTED_DOCS_LANGUAGES: &[DocsLanguage] = &[
+    DocsLanguage {
+        code: "en",
+        native_name: "English",
+        english_name: "English",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "de",
+        native_name: "Deutsch",
+        english_name: "German",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "fr",
+        native_name: "Français",
+        english_name: "French",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "es",
+        native_name: "Español",
+        english_name: "Spanish",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "it",
+        native_name: "Italiano",
+        english_name: "Italian",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "pt",
+        native_name: "Português",
+        english_name: "Portuguese",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "nl",
+        native_name: "Nederlands",
+        english_name: "Dutch",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "da",
+        native_name: "Dansk",
+        english_name: "Danish",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "no",
+        native_name: "Norsk",
+        english_name: "Norwegian",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "sv",
+        native_name: "Svenska",
+        english_name: "Swedish",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "ru",
+        native_name: "Русский",
+        english_name: "Russian",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "ja",
+        native_name: "日本語",
+        english_name: "Japanese",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "ko",
+        native_name: "한국어",
+        english_name: "Korean",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "zh-CN",
+        native_name: "简体中文",
+        english_name: "Chinese (Simplified)",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "zh-TW",
+        native_name: "繁體中文",
+        english_name: "Chinese (Traditional)",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "hi",
+        native_name: "हिन्दी",
+        english_name: "Hindi",
+        direction: "ltr",
+    },
+    DocsLanguage {
+        code: "fa",
+        native_name: "فارسی",
+        english_name: "Persian",
+        direction: "rtl",
+    },
+];
+
+/// Returns `true` iff `code` is an exact supported docs language code (17 locales).
+pub fn is_supported_docs_language(code: &str) -> bool {
+    SUPPORTED_DOCS_LANGUAGES.iter().any(|l| l.code == code)
+}
+
+/// Returns `"rtl"` for `"fa"`, `"ltr"` for all other locales.
+pub fn docs_language_direction(code: &str) -> &'static str {
+    SUPPORTED_DOCS_LANGUAGES
+        .iter()
+        .find(|l| l.code == code)
+        .map_or("ltr", |l| l.direction)
+}
+
+/// Normalizes a BCP-47 tag into one of the 17 supported docs language codes.
+pub fn match_docs_language_tag(tag: &str) -> Option<&'static str> {
+    let trimmed = tag.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
+        || lower.starts_with("zh-hant-")
+        || lower.starts_with("zh_tw")
+        || lower.starts_with("zh_hk")
+    {
+        return Some("zh-TW");
+    }
+    if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
+        return Some("zh-CN");
+    }
+    if let Some(exact) = SUPPORTED_DOCS_LANGUAGES
+        .iter()
+        .find(|l| l.code.eq_ignore_ascii_case(&lower))
+    {
+        return Some(exact.code);
+    }
+    let base = lower.split(['-', '_']).next().unwrap_or("");
+    if matches!(base, "no" | "nb" | "nn") {
+        return Some("no");
+    }
+    SUPPORTED_DOCS_LANGUAGES
+        .iter()
+        .find(|l| l.code.eq_ignore_ascii_case(base))
+        .map(|l| l.code)
+}
+
+/// Negotiates the best supported docs locale from an HTTP `Accept-Language` header,
+/// falling back to `"en"`.
+pub fn negotiate_docs_language(accept_language: Option<&str>) -> &'static str {
+    let Some(header) = accept_language else {
+        return DEFAULT_DOCS_LANGUAGE;
+    };
+    let mut weighted: Vec<(&str, f64, usize)> = Vec::new();
+    for (idx, part) in header.split(',').take(32).enumerate() {
+        let mut pieces = part.split(';');
+        let tag = pieces.next().unwrap_or("").trim();
+        if tag.is_empty() || tag == "*" {
+            continue;
+        }
+        let mut q = 1.0_f64;
+        for param in pieces {
+            if let Some((k, v)) = param.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("q") {
+                    q = v.trim().parse::<f64>().unwrap_or(0.0);
+                    break;
+                }
+            }
+        }
+        if q.is_finite() && q > 0.0 {
+            weighted.push((tag, q.min(1.0), idx));
+        }
+    }
+    weighted.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+    for (tag, _, _) in weighted {
+        if let Some(lang) = match_docs_language_tag(tag) {
+            return lang;
+        }
+    }
+    DEFAULT_DOCS_LANGUAGE
+}
+
+// ============================================================================
+// Navigation, Locales, Placeholders & Screenshot Manifest
+// ============================================================================
+
+/// A navigation link inside a docs sidebar group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsNavLink {
+    /// Display title (English key).
+    pub title: String,
+    /// Relative page URL (`/docs/<category>/<page>`).
+    pub url: String,
+    /// Guide boost flag for search ranking (`NavLink.isGuide`).
+    #[serde(default)]
+    pub is_guide: bool,
+}
+
+impl DocsNavLink {
+    /// Returns `"<category>/<page>"` stripped of `/docs/`.
+    pub fn page_key(&self) -> Option<&str> {
+        self.url.strip_prefix("/docs/")
+    }
+}
+
+/// A sidebar navigation group containing links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsNavGroup {
+    /// Top-level section name.
+    pub section: String,
+    /// Group display title.
+    pub title: String,
+    /// Links in reading order.
+    pub links: Vec<DocsNavLink>,
+}
+
+/// Screenshot manifest entry resolving `screen:<shot>` in locale or English fallback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenAsset {
+    /// Public image path (e.g. `"/docs/static/screens/en/monitor.png"`).
+    pub src: String,
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+}
+
+/// Screenshot manifest mapping `shot_name -> (lang -> ScreenAsset)`.
+#[derive(Debug, Clone, Default)]
+pub struct DocsScreenManifest {
+    /// Nested map: shot name -> locale code -> asset metadata.
+    pub shots: HashMap<String, HashMap<String, ScreenAsset>>,
+}
+
+impl DocsScreenManifest {
+    /// Resolves `shot` in `content_lang`, falling back to `"en"`.
+    pub fn resolve(&self, shot: &str, content_lang: &str) -> Option<&ScreenAsset> {
+        let by_lang = self.shots.get(shot)?;
+        by_lang
+            .get(content_lang)
+            .or_else(|| by_lang.get(DEFAULT_DOCS_LANGUAGE))
+    }
+}
+
+/// Runtime placeholder context for allow-listed `{{PLACEHOLDER}}` substitution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocsPlaceholderContext {
+    /// Platform release version (e.g. `"18.7.0"` or `"1.0.0"` for dev).
+    pub app_version: String,
+    /// Instance egress IP allowlist (`{{IP_WHITELIST}}`).
+    pub ip_whitelist: String,
+    /// Generated CLI resource commands markdown table (`{{CLI_RESOURCE_COMMANDS}}`).
+    pub cli_resource_commands: String,
+    /// Generated Azure kept metrics markdown table (`{{AZURE_STREAM_KEPT_METRICS}}`).
+    pub azure_stream_kept_metrics: String,
+    /// Role permissions markdown table (`{{ROLE_PERMISSIONS_TABLE}}`).
+    pub role_permissions_table: String,
+    /// Granular permissions markdown table (`{{GRANULAR_PERMISSIONS_TABLE}}`).
+    pub granular_permissions_table: String,
+    /// Scope-exempt roles markdown table (`{{SCOPE_EXEMPT_ROLES_TABLE}}`).
+    pub scope_exempt_roles_table: String,
+    /// Granular permission count (`{{GRANULAR_PERMISSION_COUNT}}`).
+    pub granular_permission_count: String,
+    /// Permission group count (`{{PERMISSION_GROUP_COUNT}}`).
+    pub permission_group_count: String,
+    /// Role permission count (`{{ROLE_PERMISSION_COUNT}}`).
+    pub role_permission_count: String,
+}
+
+impl Default for DocsPlaceholderContext {
+    fn default() -> Self {
+        Self {
+            app_version: "18.7.0".to_string(),
+            ip_whitelist: "No static egress IPs configured.".to_string(),
+            cli_resource_commands: "| Command | Resource |\n| --- | --- |\n| `monitor` | Monitor |"
+                .to_string(),
+            azure_stream_kept_metrics:
+                "| Metric | Unit |\n| --- | --- |\n| `Percentage CPU` | Percent |".to_string(),
+            role_permissions_table: "| Role | Permissions |\n| --- | --- |\n| Owner | All |"
+                .to_string(),
+            granular_permissions_table:
+                "| Permission | Key |\n| --- | --- |\n| Read Monitor | `ProjectMonitorRead` |"
+                    .to_string(),
+            scope_exempt_roles_table: "| Role |\n| --- |\n| Project Owner |".to_string(),
+            granular_permission_count: "120".to_string(),
+            permission_group_count: "20".to_string(),
+            role_permission_count: "5".to_string(),
+        }
+    }
+}
+
+fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
+    let clean = version.trim().strip_prefix('v').unwrap_or(version.trim());
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+impl DocsPlaceholderContext {
+    fn is_release_version(&self) -> Option<(u64, u64, u64)> {
+        let triple = parse_semver_triple(&self.app_version)?;
+        if triple == (1, 0, 0) {
+            None
+        } else {
+            Some(triple)
+        }
+    }
+
+    /// Substitutes ONLY allow-listed `{{PLACEHOLDER}}` tokens, preserving every other
+    /// double-brace expression (such as `{{timestamp}}` or `{{variable}}`) verbatim!
+    pub fn render_placeholders(&self, markdown: &str) -> String {
+        let release = self.is_release_version();
+        let major_str = parse_semver_triple(&self.app_version)
+            .map(|(m, _, _)| m.to_string())
+            .unwrap_or_else(|| "1".to_string());
+        let tf_version = format!("~> {major_str}.0");
+        let tf_matching = match release {
+            Some((maj, min, pat)) => format!(">= {maj}.0, <= {maj}.{min}.{pat}"),
+            None => tf_version.clone(),
+        };
+        let cp_version = match release {
+            Some((maj, min, pat)) => format!("v{maj}.{min}.{pat}"),
+            None => "v<version>".to_string(),
+        };
+        let image_tag = match release {
+            Some((maj, min, pat)) => format!("{maj}.{min}.{pat}"),
+            None => "release".to_string(),
+        };
+        let chart_flag = match release {
+            Some((maj, min, pat)) => format!(" --version {maj}.{min}.{pat}"),
+            None => String::new(),
+        };
+        let git_ref = match release {
+            Some((maj, min, pat)) => format!("{maj}.{min}.{pat}"),
+            None => "main".to_string(),
+        };
+
+        let replacements: &[(&str, &str)] = &[
+            ("{{IP_WHITELIST}}", &self.ip_whitelist),
+            ("{{TERRAFORM_PROVIDER_VERSION}}", &tf_version),
+            ("{{TERRAFORM_PROVIDER_MAJOR}}", &major_str),
+            ("{{TERRAFORM_PROVIDER_MATCHING}}", &tf_matching),
+            ("{{CROSSPLANE_PROVIDER_VERSION}}", &cp_version),
+            ("{{PROBE_IMAGE_TAG}}", &image_tag),
+            ("{{RUNNER_IMAGE_TAG}}", &image_tag),
+            ("{{RESOURCE_AI_AGENT_IMAGE_TAG}}", &image_tag),
+            ("{{KUBERNETES_AGENT_CHART_VERSION_FLAG}}", &chart_flag),
+            ("{{RELEASE_GIT_REF}}", &git_ref),
+            ("{{CLI_RESOURCE_COMMANDS}}", &self.cli_resource_commands),
+            (
+                "{{AZURE_STREAM_KEPT_METRICS}}",
+                &self.azure_stream_kept_metrics,
+            ),
+            ("{{ROLE_PERMISSIONS_TABLE}}", &self.role_permissions_table),
+            (
+                "{{GRANULAR_PERMISSIONS_TABLE}}",
+                &self.granular_permissions_table,
+            ),
+            (
+                "{{SCOPE_EXEMPT_ROLES_TABLE}}",
+                &self.scope_exempt_roles_table,
+            ),
+            (
+                "{{GRANULAR_PERMISSION_COUNT}}",
+                &self.granular_permission_count,
+            ),
+            ("{{PERMISSION_GROUP_COUNT}}", &self.permission_group_count),
+            ("{{ROLE_PERMISSION_COUNT}}", &self.role_permission_count),
+        ];
+
+        let mut result = markdown.to_string();
+        for &(token, val) in replacements {
+            if result.contains(token) {
+                result = result.replace(token, val);
+            }
+        }
+        result
+    }
+}
+
+/// UI locale strings for a docs language (loaded from `Docs/Locales/<lang>.json` or defaults).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsLocaleStrings {
+    /// UI labels (`calloutNote`, `calloutTip`, `notFoundTitle`, etc.).
+    #[serde(default)]
+    pub ui: HashMap<String, String>,
+    /// Nav section titles.
+    #[serde(default)]
+    pub nav_sections: HashMap<String, String>,
+    /// Nav group titles.
+    #[serde(default)]
+    pub nav_groups: HashMap<String, String>,
+    /// Nav link titles.
+    #[serde(default)]
+    pub nav_links: HashMap<String, String>,
+}
+
+// ============================================================================
+// Markdown Rendering, Callouts, Anchor Aliases, French NBSP & Link Localization
+// ============================================================================
+
+/// A heading extracted from markdown (`level`, `text`, `anchor`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedHeading {
+    /// Heading depth (`1..=6`).
+    pub level: u8,
+    /// Plain heading text.
+    pub text: String,
+    /// Computed slug anchor.
+    pub anchor: String,
+}
+
+/// Slugifies a heading text across Latin, Cyrillic, CJK, Devanagari, and Persian/Arabic scripts.
+pub fn slugify_heading(text: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in text.nfc().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() || ch == '_' {
+            out.push(ch);
+            prev_dash = false;
+        } else if (ch.is_whitespace() || ch == '-' || ch == '/') && !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Extracts ATX headings (`#`..`######`) outside fenced code blocks, computing unique slugs.
+pub fn read_markdown_headings(markdown: &str) -> Vec<ExtractedHeading> {
+    let mut headings = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut in_fence = false;
+
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+            let text = trimmed[hashes + 1..].trim().trim_end_matches('#').trim();
+            let base = slugify_heading(text);
+            let count = seen.entry(base.clone()).or_insert(0);
+            let anchor = if *count == 0 {
+                base
+            } else {
+                format!("{base}-{}", *count)
+            };
+            *count += 1;
+            headings.push(ExtractedHeading {
+                level: hashes as u8,
+                text: text.to_string(),
+                anchor,
+            });
+        }
+    }
+    headings
+}
+
+/// Pair mapping a translated heading's anchor to its English counterpart's anchor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocsAnchorAlias {
+    /// Anchor of the heading in the translated markdown.
+    pub anchor: String,
+    /// Anchor of the English heading at the same structural position.
+    pub english_anchor: String,
+}
+
+/// Computes English anchor aliases when the translated page has the exact same heading shape
+/// (same count and level sequence) as the English page. Returns empty vec on shape mismatch.
+pub fn get_english_anchor_aliases(
+    english_markdown: &str,
+    translated_markdown: &str,
+) -> Vec<DocsAnchorAlias> {
+    let english = read_markdown_headings(english_markdown);
+    let translated = read_markdown_headings(translated_markdown);
+    if english.is_empty() || english.len() != translated.len() {
+        return Vec::new();
+    }
+    let same_shape = english
+        .iter()
+        .zip(translated.iter())
+        .all(|(e, t)| e.level == t.level);
+    if !same_shape {
+        return Vec::new();
+    }
+    translated
+        .into_iter()
+        .zip(english)
+        .map(|(t, e)| DocsAnchorAlias {
+            anchor: t.anchor,
+            english_anchor: e.anchor,
+        })
+        .collect()
+}
+
+/// Injects `data-english-anchor="..."` and `<span id="<english>" class="docs-heading__alias" aria-hidden="true"></span>`
+/// onto rendered headings in `html`, avoiding duplicate IDs.
+pub fn add_english_anchor_aliases(html: &str, aliases: &[DocsAnchorAlias]) -> String {
+    if aliases.is_empty() {
+        return html.to_string();
+    }
+    let mut used_ids: HashSet<String> = HashSet::new();
+    let mut scan = html;
+    while let Some(idx) = scan.find(" id=\"") {
+        let after = &scan[idx + 5..];
+        if let Some(end) = after.find('"') {
+            used_ids.insert(after[..end].to_string());
+            scan = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+
+    let mut out = String::with_capacity(html.len() + aliases.len() * 64);
+    let mut rest = html;
+    let mut next_alias = 0usize;
+
+    while let Some(pos) = rest.find("<h") {
+        out.push_str(&rest[..pos]);
+        let after_h = &rest[pos + 2..];
+        let Some(level_ch) = after_h.chars().next().filter(|c| ('1'..='6').contains(c)) else {
+            out.push_str("<h");
+            rest = after_h;
+            continue;
+        };
+        let expected_prefix = format!("<h{level_ch} id=\"");
+        if !rest[pos..].starts_with(&expected_prefix) {
+            out.push_str("<h");
+            rest = after_h;
+            continue;
+        }
+        let after_id = &rest[pos + expected_prefix.len()..];
+        let Some(id_end) = after_id.find('"') else {
+            out.push_str(&rest[pos..]);
+            return out;
+        };
+        let anchor = &after_id[..id_end];
+        let expected_tail = format!("\" class=\"docs-heading docs-h{level_ch}\">");
+        if !after_id[id_end..].starts_with(&expected_tail) {
+            out.push_str("<h");
+            rest = after_h;
+            continue;
+        }
+        let full_tag_len = expected_prefix.len() + id_end + expected_tail.len();
+        let original_tag = &rest[pos..pos + full_tag_len];
+
+        let mut at = next_alias;
+        while at < aliases.len() && aliases[at].anchor != anchor {
+            at += 1;
+        }
+        if at >= aliases.len() || aliases[at].english_anchor.is_empty() {
+            out.push_str(original_tag);
+            rest = &rest[pos + full_tag_len..];
+            continue;
+        }
+        next_alias = at + 1;
+        let english_anchor = &aliases[at].english_anchor;
+        out.push_str(&format!(
+            "<h{level_ch} id=\"{anchor}\" data-english-anchor=\"{english_anchor}\" class=\"docs-heading docs-h{level_ch}\">"
+        ));
+        if english_anchor != anchor && !used_ids.contains(english_anchor) {
+            used_ids.insert(english_anchor.clone());
+            out.push_str(&format!(
+                "<span id=\"{english_anchor}\" class=\"docs-heading__alias\" aria-hidden=\"true\"></span>"
+            ));
+        }
+        rest = &rest[pos + full_tag_len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Applies French typographic non-breaking spaces (`\u{202F}` before `;`, `!`, `?`;
+/// `\u{00A0}` before `:` and `»` and after `«`) to HTML text nodes while leaving
+/// tags and `<code>`/`<pre>` blocks untouched.
+pub fn apply_french_nbsp_in_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 32);
+    let mut in_tag = false;
+    let mut code_depth = 0usize;
+    let mut pre_depth = 0usize;
+    let mut i = 0usize;
+    let bytes = html.as_bytes();
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            in_tag = true;
+            if let Some(close) = html[i..].find('>') {
+                let tag = &html[i..=i + close];
+                let lower = tag.to_ascii_lowercase();
+                if lower.starts_with("<code") {
+                    code_depth += 1;
+                } else if lower.starts_with("</code") {
+                    code_depth = code_depth.saturating_sub(1);
+                } else if lower.starts_with("<pre") {
+                    pre_depth += 1;
+                } else if lower.starts_with("</pre") {
+                    pre_depth = pre_depth.saturating_sub(1);
+                }
+                out.push_str(tag);
+                i += close + 1;
+                in_tag = false;
+                continue;
+            }
+        }
+        if !in_tag {
+            let next_lt = html[i..].find('<').unwrap_or(html.len() - i);
+            let segment = &html[i..i + next_lt];
+            if code_depth == 0 && pre_depth == 0 {
+                let spaced = segment
+                    .replace(" ;", "\u{202F};")
+                    .replace(" !", "\u{202F}!")
+                    .replace(" ?", "\u{202F}?")
+                    .replace(" :", "\u{00A0}:")
+                    .replace(" \u{00BB}", "\u{00A0}\u{00BB}")
+                    .replace("\u{00AB} ", "\u{00AB}\u{00A0}");
+                out.push_str(&spaced);
+            } else {
+                out.push_str(segment);
+            }
+            i += next_lt;
+        } else {
+            out.push_str(&html[i..]);
+            break;
+        }
+    }
+    out
+}
+
+/// Strips the first line (H1 page title rendered in header chrome) from docs markdown.
+pub fn strip_leading_h1_line(markdown: &str) -> String {
+    match markdown.split_once('\n') {
+        Some((_, rest)) => rest.to_string(),
+        None => String::new(),
+    }
+}
+
+/// Rewrites `/docs/<category>/<page>[?query][#anchor]` hrefs to `/docs/<lang>/<category>/<page>...`.
+pub fn localize_docs_href(href: &str, lang: &str) -> String {
+    let Some(rest) = href.strip_prefix("/docs/") else {
+        return href.to_string();
+    };
+    let (path_part, suffix) = match rest.find(['?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let segments: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() != 2 {
+        return href.to_string();
+    }
+    let first = segments[0];
+    if is_supported_docs_language(first)
+        || matches!(
+            first.to_ascii_lowercase().as_str(),
+            "static" | "as-markdown" | "llms.txt" | "llms-full.txt"
+        )
+    {
+        return href.to_string();
+    }
+    let resolved_lang = if is_supported_docs_language(lang) {
+        lang
+    } else {
+        DEFAULT_DOCS_LANGUAGE
+    };
+    format!(
+        "/docs/{resolved_lang}/{}/{}{suffix}",
+        segments[0], segments[1]
+    )
+}
+
+/// Expands `screen:<shot>` image references inside raw markdown (for `/docs/as-markdown/*` and `llms-full.txt`).
+pub fn expand_screen_addresses_in_markdown(
+    markdown: &str,
+    content_lang: &str,
+    screens: &DocsScreenManifest,
+) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some(pos) = rest.find("(screen:") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 8..];
+        let Some(end) = after.find(')') else {
+            out.push_str(&rest[pos..]);
+            return out;
+        };
+        let shot = &after[..end];
+        if let Some(asset) = screens.resolve(shot, content_lang) {
+            out.push('(');
+            out.push_str(&asset.src);
+            out.push(')');
+        } else {
+            out.push_str("(screen:");
+            out.push_str(shot);
+            out.push(')');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn callout_label_for(kind: &str, locale: Option<&DocsLocaleStrings>) -> String {
+    let (ui_key, fallback) = match kind {
+        "note" => ("calloutNote", "Note"),
+        "tip" => ("calloutTip", "Tip"),
+        "info" => ("calloutInfo", "Info"),
+        "important" => ("calloutImportant", "Important"),
+        "warning" => ("calloutWarning", "Warning"),
+        "caution" => ("calloutCaution", "Caution"),
+        "danger" => ("calloutDanger", "Danger"),
+        "details" => ("detailsSummary", "Details"),
+        _ => ("calloutNote", "Note"),
+    };
+    locale
+        .and_then(|l| l.ui.get(ui_key))
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn preprocess_callouts(markdown: &str, locale: Option<&DocsLocaleStrings>) -> String {
+    let mut out = String::with_capacity(markdown.len() + 64);
+    let mut lines = markdown.lines().peekable();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        if let Some(after_gt) = trimmed.strip_prefix("> [!") {
+            if let Some(end_bracket) = after_gt.find(']') {
+                let kind = after_gt[..end_bracket].trim().to_ascii_lowercase();
+                if matches!(
+                    kind.as_str(),
+                    "note"
+                        | "tip"
+                        | "info"
+                        | "important"
+                        | "warning"
+                        | "caution"
+                        | "danger"
+                        | "details"
+                ) {
+                    let label = callout_label_for(&kind, locale);
+                    let mut body_lines = Vec::new();
+                    let trailing = after_gt[end_bracket + 1..].trim();
+                    if !trailing.is_empty() {
+                        body_lines.push(trailing.to_string());
+                    }
+                    while let Some(&next_line) = lines.peek() {
+                        if let Some(stripped) = next_line.trim_start().strip_prefix('>') {
+                            body_lines.push(stripped.trim_start().to_string());
+                            lines.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    out.push_str(&format!(
+                        "<div class=\"docs-callout docs-callout--{kind}\"><span class=\"docs-callout__label\" data-docs-label=\"{kind}\">{}</span><p>{}</p></div>\n\n",
+                        escape_html(&label),
+                        escape_html(&body_lines.join(" "))
+                    ));
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Renders docs markdown to localized HTML:
+/// - Strips line 1 H1,
+/// - Applies allow-listed `{{PLACEHOLDER}}` substitution ONLY,
+/// - Renders GitHub-flavored Markdown via `pulldown-cmark` with heading slugs (`class="docs-heading docs-hN"`),
+/// - Localized callouts (`note/tip/info/important/warning/caution/danger/details`),
+/// - Resolves `screen:<shot>` images from `screens`,
+/// - Localizes in-content `/docs/...` links to `lang`,
+/// - Applies French NBSP typography when `content_lang == "fr"`,
+/// - Injects English anchor aliases when `english_markdown` is provided for a translated page.
+pub fn render_docs_markdown(
+    raw_markdown: &str,
+    lang: &str,
+    content_lang: &str,
+    placeholders: &DocsPlaceholderContext,
+    screens: &DocsScreenManifest,
+    locale_strings: Option<&DocsLocaleStrings>,
+    english_raw_markdown: Option<&str>,
+) -> String {
+    let stripped = strip_leading_h1_line(raw_markdown);
+    let substituted = placeholders.render_placeholders(&stripped);
+    let preprocessed = preprocess_callouts(&substituted, locale_strings);
+
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TASKLISTS);
+
+    let parser = Parser::new_ext(&preprocessed, options);
+    let mut html_out = String::with_capacity(preprocessed.len() * 2);
+
+    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
+    let mut in_heading: Option<u8> = None;
+    let mut heading_text = String::new();
+    let mut heading_inner_html = String::new();
+    let mut in_image: Option<(String, String)> = None;
+    let mut image_alt = String::new();
+
+    for event in parser {
+        if let Some(level) = in_heading {
+            match event {
+                Event::End(TagEnd::Heading(_)) => {
+                    let base = slugify_heading(&heading_text);
+                    let count = seen_slugs.entry(base.clone()).or_insert(0);
+                    let anchor = if *count == 0 {
+                        base
+                    } else {
+                        format!("{base}-{}", *count)
+                    };
+                    *count += 1;
+                    html_out.push_str(&format!(
+                        "<h{level} id=\"{anchor}\" class=\"docs-heading docs-h{level}\">{heading_inner_html}</h{level}>\n"
+                    ));
+                    in_heading = None;
+                    heading_text.clear();
+                    heading_inner_html.clear();
+                }
+                Event::Text(t) => {
+                    heading_text.push_str(&t);
+                    heading_inner_html.push_str(&escape_html(&t));
+                }
+                Event::Code(c) => {
+                    heading_text.push_str(&c);
+                    heading_inner_html.push_str("<code>");
+                    heading_inner_html.push_str(&escape_html(&c));
+                    heading_inner_html.push_str("</code>");
+                }
+                Event::SoftBreak | Event::HardBreak => {
+                    heading_text.push(' ');
+                    heading_inner_html.push(' ');
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        if let Some((dest, title)) = in_image.take() {
+            match event {
+                Event::End(TagEnd::Image) => {
+                    if let Some(shot) = dest.strip_prefix("screen:") {
+                        if let Some(asset) = screens.resolve(shot, content_lang) {
+                            let title_attr = if title.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" title=\"{}\"", escape_html(&title))
+                            };
+                            html_out.push_str(&format!(
+                                "<img src=\"{}\" alt=\"{}\"{title_attr} width=\"{}\" height=\"{}\" class=\"docs-image docs-screen\" loading=\"lazy\" decoding=\"async\" />",
+                                escape_html(&asset.src),
+                                escape_html(&image_alt),
+                                asset.width,
+                                asset.height
+                            ));
+                        } else {
+                            html_out.push_str(&escape_html(&image_alt));
+                        }
+                    } else {
+                        let title_attr = if title.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" title=\"{}\"", escape_html(&title))
+                        };
+                        html_out.push_str(&format!(
+                            "<img src=\"{}\" alt=\"{}\"{title_attr} class=\"docs-image\" loading=\"lazy\" decoding=\"async\" />",
+                            escape_html(&dest),
+                            escape_html(&image_alt)
+                        ));
+                    }
+                    image_alt.clear();
+                }
+                Event::Text(t) | Event::Code(t) => {
+                    image_alt.push_str(&t);
+                    in_image = Some((dest, title));
+                }
+                _ => {
+                    in_image = Some((dest, title));
+                }
+            }
+            continue;
+        }
+
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let num = match level {
+                    HeadingLevel::H1 => 1,
+                    HeadingLevel::H2 => 2,
+                    HeadingLevel::H3 => 3,
+                    HeadingLevel::H4 => 4,
+                    HeadingLevel::H5 => 5,
+                    HeadingLevel::H6 => 6,
+                };
+                in_heading = Some(num);
+                heading_text.clear();
+                heading_inner_html.clear();
+            }
+            Event::Start(Tag::Image {
+                dest_url, title, ..
+            }) => {
+                in_image = Some((dest_url.to_string(), title.to_string()));
+                image_alt.clear();
+            }
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
+                let localized = localize_docs_href(&dest_url, lang);
+                let single = [Event::Start(Tag::Link {
+                    link_type,
+                    dest_url: localized.into(),
+                    title,
+                    id,
+                })];
+                pulldown_cmark::html::push_html(&mut html_out, single.into_iter());
+            }
+            other => {
+                pulldown_cmark::html::push_html(&mut html_out, std::iter::once(other));
+            }
+        }
+    }
+
+    if content_lang != DEFAULT_DOCS_LANGUAGE {
+        if let Some(en_raw) = english_raw_markdown {
+            let en_stripped = placeholders.render_placeholders(&strip_leading_h1_line(en_raw));
+            let aliases = get_english_anchor_aliases(&en_stripped, &substituted);
+            html_out = add_english_anchor_aliases(&html_out, &aliases);
+        }
+    }
+
+    if content_lang == "fr" {
+        html_out = apply_french_nbsp_in_html(&html_out);
+    }
+
+    html_out
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+// ============================================================================
+// Permanent 301 Redirect Table (All 9 Rules — HTML & as-markdown, with/without :lang)
+// ============================================================================
+
+/// Resolves all 9 permanent `301` redirect rules for both `/docs` and `/docs/as-markdown`,
+/// with and without `:lang` prefix. Returns `Some(target_path)` when a 301 redirect applies.
+pub fn resolve_docs_permanent_redirect(path: &str) -> Option<String> {
+    // 1. Legacy zh -> zh-CN redirects
+    if path == "/docs/zh" {
+        return Some("/docs/zh-CN".to_string());
+    }
+    if let Some(rest) = path.strip_prefix("/docs/zh/") {
+        return Some(format!("/docs/zh-CN/{rest}"));
+    }
+    if let Some(rest) = path.strip_prefix("/docs/as-markdown/zh/") {
+        return Some(format!("/docs/as-markdown/zh-CN/{rest}"));
+    }
+
+    // 2..8. Exact category/page legacy moves
+    const EXACT_MOVES: &[(&str, &str)] = &[
+        (
+            "self-hosted/integration-network-access",
+            "integrations/index",
+        ),
+        ("ai/sentinel", "ai/ai-sre"),
+        ("monitor/snmp-monitor", "monitor/network-device-monitor"),
+        ("telemetry/real-user-monitoring", "rum/index"),
+        ("runbooks/credentials", "ai/infrastructure-ai-agents"),
+        ("incidents/forms", "forms/index"),
+        ("monitor/monitor", "monitor/create-monitor"),
+    ];
+
+    let (is_markdown, remainder) = if let Some(r) = path.strip_prefix("/docs/as-markdown/") {
+        (true, r)
+    } else {
+        let r = path.strip_prefix("/docs/")?;
+        (false, r)
+    };
+
+    let (lang_opt, sub_path) = match remainder.split_once('/') {
+        Some((first, rest)) if is_supported_docs_language(first) => (Some(first), rest),
+        _ => (None, remainder),
+    };
+
+    // 9. copilot & copilot/* -> ai/ai-agent
+    if sub_path == "copilot" || sub_path.starts_with("copilot/") {
+        return Some(match (is_markdown, lang_opt) {
+            (true, Some(lang)) => format!("/docs/as-markdown/{lang}/ai/ai-agent"),
+            (true, None) => "/docs/as-markdown/ai/ai-agent".to_string(),
+            (false, Some(lang)) => format!("/docs/{lang}/ai/ai-agent"),
+            (false, None) => "/docs/en/ai/ai-agent".to_string(),
+        });
+    }
+
+    for &(from, to) in EXACT_MOVES {
+        if sub_path == from {
+            return Some(match (is_markdown, lang_opt) {
+                (true, Some(lang)) => format!("/docs/as-markdown/{lang}/{to}"),
+                (true, None) => {
+                    if from == "self-hosted/integration-network-access" {
+                        format!("/docs/as-markdown/{DEFAULT_DOCS_LANGUAGE}/{to}")
+                    } else {
+                        format!("/docs/as-markdown/{to}")
+                    }
+                }
+                (false, Some(lang)) => format!("/docs/{lang}/{to}"),
+                (false, None) => format!("/docs/{DEFAULT_DOCS_LANGUAGE}/{to}"),
+            });
+        }
+    }
+
+    None
+}
+
+// ============================================================================
+// Full-Text Server Search (h2/h3 chunking, typos, prefix, synonyms, weights)
+// ============================================================================
+
+/// A single search hit returned by `/docs/search/:lang.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsSearchResult {
+    /// Page title or section heading.
+    pub title: String,
+    /// Breadcrumb (`group` or `group · page`).
+    pub where_label: String,
+    /// Localized URL (including `#anchor` for section hits).
+    pub url: String,
+    /// Excerpt around the matched term (~160 chars, ~50 char lead).
+    pub snippet: String,
+    /// `true` when this result points to an `h2`/`h3` section.
+    pub is_section: bool,
+    /// `true` when the page is marked `isGuide` in `DocsNav`.
+    pub is_guide: bool,
+}
+
+/// JSON response returned by `/docs/search/:lang.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocsSearchAnswer {
+    /// Trimmed query string.
+    pub query: String,
+    /// Ranked hits (at most `limit`, max 3 per page).
+    pub results: Vec<DocsSearchResult>,
+    /// Matched vocabulary terms for client highlighting.
+    pub words: Vec<String>,
+}
+
+/// Outline entry returned by `/docs/search-index/:lang.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocsSearchOutlineEntry {
+    /// Page title.
+    pub title: String,
+    /// Sidebar group title.
+    pub group: String,
+    /// Localized page URL.
+    pub url: String,
+    /// First-paragraph summary.
+    pub summary: String,
+    /// Heading titles on this page.
+    pub headings: Vec<String>,
+}
+
+/// Glossary entry returned by `/docs/glossary/:lang.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocsGlossaryEntry {
+    /// Shared English anchor ID across all 17 locales.
+    pub id: String,
+    /// Localized term title.
+    pub term: String,
+    /// Definition text.
+    pub definition: String,
+}
+
+/// Glossary response payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocsGlossary {
+    /// Language code.
+    pub lang: String,
+    /// Glossary terms with shared English anchor IDs.
+    pub entries: Vec<DocsGlossaryEntry>,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedSection {
+    heading: String,
+    anchor: String,
+    text: String,
+    tokens: HashSet<String>,
+    heading_tokens: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedPage {
+    page_key: String,
+    title: String,
+    group: String,
+    is_guide: bool,
+    summary: String,
+    full_text: String,
+    title_tokens: HashSet<String>,
+    group_tokens: HashSet<String>,
+    summary_tokens: HashSet<String>,
+    headings_tokens: HashSet<String>,
+    text_tokens: HashSet<String>,
+    sections: Vec<IndexedSection>,
+}
+
+fn tokenize_search_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    for ch in text.nfc().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn is_question_word(word: &str) -> bool {
+    matches!(
+        word,
+        "how"
+            | "what"
+            | "why"
+            | "where"
+            | "when"
+            | "which"
+            | "who"
+            | "can"
+            | "do"
+            | "does"
+            | "did"
+            | "is"
+            | "are"
+            | "to"
+            | "a"
+            | "an"
+            | "the"
+            | "my"
+            | "i"
+            | "in"
+            | "of"
+            | "for"
+            | "on"
+            | "wie"
+            | "was"
+            | "ich"
+            | "meine"
+            | "comment"
+            | "pourquoi"
+            | "une"
+            | "como"
+            | "cómo"
+            | "qué"
+            | "как"
+            | "что"
+            | "мой"
+            | "hvordan"
+    )
+}
+
+fn synonyms_for(word: &str) -> &'static [&'static str] {
+    match word {
+        "pager" | "pagerduty" | "paging" => &["on-call", "oncall", "escalation"],
+        "oncall" => &["on-call", "escalation"],
+        "ssl" | "https" => &["tls", "certificate"],
+        "cert" | "certs" => &["certificate", "tls"],
+        "k8s" => &["kubernetes"],
+        "downtime" | "outage" => &["incident", "monitor"],
+        "alerting" | "alerts" => &["alert", "monitor"],
+        "logs" => &["log", "telemetry"],
+        "metrics" => &["metric", "telemetry"],
+        "traces" => &["trace", "telemetry"],
+        "sso" => &["saml", "oidc", "identity"],
+        _ => &[],
+    }
+}
+
+/// Damerau-Levenshtein edit distance (optimal string alignment) between two words.
+pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let m = a_chars.len();
+    let n = b_chars.len();
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut d = vec![vec![0usize; n + 1]; m + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
+            let del = d[i - 1][j] + 1;
+            let ins = d[i][j - 1] + 1;
+            let sub = d[i - 1][j - 1] + cost;
+            let mut best = del.min(ins).min(sub);
+            if i > 1
+                && j > 1
+                && a_chars[i - 1] == b_chars[j - 2]
+                && a_chars[i - 2] == b_chars[j - 1]
+            {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[m][n]
+}
+
+fn typo_allowance(word: &str) -> usize {
+    let len = word.chars().count();
+    if len >= 8 {
+        2
+    } else if len >= 5 {
+        1
+    } else {
+        0
+    }
+}
+
+fn build_snippet(text: &str, matched_words: &[String]) -> String {
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= DOCS_SEARCH_SNIPPET_LENGTH {
+        return clean;
+    }
+    let lower = clean.to_lowercase();
+    let first_match_byte = matched_words
+        .iter()
+        .filter_map(|w| lower.find(w))
+        .min()
+        .unwrap_or(0);
+    let match_char_idx = lower[..first_match_byte].chars().count();
+    let start_char = match_char_idx.saturating_sub(DOCS_SEARCH_SNIPPET_LEAD);
+    let chars: Vec<char> = clean.chars().collect();
+    let end_char = (start_char + DOCS_SEARCH_SNIPPET_LENGTH).min(chars.len());
+    let slice: String = chars[start_char..end_char].iter().collect();
+    let prefix = if start_char > 0 { "…" } else { "" };
+    let suffix = if end_char < chars.len() { "…" } else { "" };
+    format!("{prefix}{}{suffix}", slice.trim())
+}
+
+fn split_markdown_into_sections(markdown: &str) -> (String, Vec<IndexedSection>) {
+    let body = strip_leading_h1_line(markdown);
+    let mut intro_lines = Vec::new();
+    let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut current: Option<(String, String, Vec<String>)> = None;
+    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
+    let mut in_fence = false;
+
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence && (trimmed.starts_with("## ") || trimmed.starts_with("### ")) {
+            if let Some(prev) = current.take() {
+                sections.push(prev);
+            }
+            let heading = trimmed
+                .trim_start_matches('#')
+                .trim()
+                .trim_end_matches('#')
+                .trim()
+                .to_string();
+            let base = slugify_heading(&heading);
+            let count = seen_slugs.entry(base.clone()).or_insert(0);
+            let anchor = if *count == 0 {
+                base
+            } else {
+                format!("{base}-{}", *count)
+            };
+            *count += 1;
+            current = Some((heading, anchor, Vec::new()));
+        } else if let Some((_, _, ref mut lines)) = current {
+            lines.push(line.to_string());
+        } else {
+            intro_lines.push(line.to_string());
+        }
+    }
+    if let Some(prev) = current {
+        sections.push(prev);
+    }
+
+    let summary = intro_lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let indexed = sections
+        .into_iter()
+        .map(|(heading, anchor, lines)| {
+            let text = lines.join(" ");
+            let heading_tokens: HashSet<String> =
+                tokenize_search_words(&heading).into_iter().collect();
+            let tokens: HashSet<String> = tokenize_search_words(&text).into_iter().collect();
+            IndexedSection {
+                heading,
+                anchor,
+                text,
+                tokens,
+                heading_tokens,
+            }
+        })
+        .collect();
+
+    (summary, indexed)
+}
+
+/// Per-language full-text search index over all docs pages and `h2`/`h3` sections.
+#[derive(Debug, Clone, Default)]
+pub struct DocsLanguageSearchIndex {
+    pages: Vec<IndexedPage>,
+    vocabulary: Vec<String>,
+}
+
+impl DocsLanguageSearchIndex {
+    /// Builds a search index for a set of `(nav_link, group_title, markdown)` tuples.
+    pub fn build(entries: &[(&DocsNavLink, &str, String)]) -> Self {
+        let mut pages = Vec::with_capacity(entries.len());
+        let mut vocab_set = HashSet::new();
+
+        for (link, group, markdown) in entries {
+            let Some(page_key) = link.page_key() else {
+                continue;
+            };
+            let title = markdown
+                .lines()
+                .next()
+                .and_then(|l| l.trim().strip_prefix("# "))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&link.title)
+                .to_string();
+
+            let (summary, sections) = split_markdown_into_sections(markdown);
+            let title_tokens: HashSet<String> = tokenize_search_words(&title).into_iter().collect();
+            let group_tokens: HashSet<String> = tokenize_search_words(group).into_iter().collect();
+            let summary_tokens: HashSet<String> =
+                tokenize_search_words(&summary).into_iter().collect();
+            let mut headings_tokens = HashSet::new();
+            let mut full_parts = vec![summary.clone()];
+            for s in &sections {
+                headings_tokens.extend(s.heading_tokens.iter().cloned());
+                full_parts.push(s.heading.clone());
+                full_parts.push(s.text.clone());
+            }
+            let full_text = full_parts.join(" ");
+            let text_tokens: HashSet<String> =
+                tokenize_search_words(&full_text).into_iter().collect();
+
+            vocab_set.extend(title_tokens.iter().cloned());
+            vocab_set.extend(group_tokens.iter().cloned());
+            vocab_set.extend(summary_tokens.iter().cloned());
+            vocab_set.extend(headings_tokens.iter().cloned());
+            vocab_set.extend(text_tokens.iter().cloned());
+
+            pages.push(IndexedPage {
+                page_key: page_key.to_string(),
+                title,
+                group: (*group).to_string(),
+                is_guide: link.is_guide,
+                summary,
+                full_text,
+                title_tokens,
+                group_tokens,
+                summary_tokens,
+                headings_tokens,
+                text_tokens,
+                sections,
+            });
+        }
+
+        let mut vocabulary: Vec<String> = vocab_set.into_iter().collect();
+        vocabulary.sort();
+        Self { pages, vocabulary }
+    }
+
+    /// Executes full-text search with exact `DocsSearch.ts` weights, typo tolerance,
+    /// prefix matching, synonyms, question-word stripping, guide boost, and max 3 hits/page.
+    pub fn search(&self, raw_query: &str, lang: &str, limit: Option<usize>) -> DocsSearchAnswer {
+        let bounded: String = raw_query
+            .trim()
+            .chars()
+            .take(DOCS_SEARCH_QUERY_MAX_LENGTH)
+            .collect();
+        if bounded.is_empty() {
+            return DocsSearchAnswer {
+                query: String::new(),
+                results: Vec::new(),
+                words: Vec::new(),
+            };
+        }
+
+        let max_results = limit
+            .unwrap_or(DOCS_SEARCH_DEFAULT_LIMIT)
+            .clamp(1, DOCS_SEARCH_MAX_LIMIT);
+
+        let all_tokens = tokenize_search_words(&bounded);
+        let filtered: Vec<String> = all_tokens
+            .iter()
+            .filter(|w| !is_question_word(w))
+            .cloned()
+            .collect();
+        let query_words = if filtered.is_empty() {
+            all_tokens
+        } else {
+            filtered
+        };
+        let phrase_lower = bounded.to_lowercase();
+        let use_phrase_boost = query_words.len() >= 3;
+
+        // Resolve each query word into weighted (vocab_term, match_weight) alternatives
+        let mut resolved_words: Vec<Vec<(String, f64)>> = Vec::with_capacity(query_words.len());
+        for word in &query_words {
+            let mut alts: Vec<(String, f64)> = Vec::new();
+            let syns = synonyms_for(word);
+            let exact_weight = if syns.is_empty() { 1.0 } else { 0.3 };
+
+            if self.vocabulary.binary_search(word).is_ok() {
+                alts.push((word.clone(), exact_weight));
+            }
+            for &syn in syns {
+                for syn_tok in tokenize_search_words(syn) {
+                    if self.vocabulary.binary_search(&syn_tok).is_ok() {
+                        alts.push((syn_tok, 1.0));
+                    } else {
+                        for cand in self
+                            .vocabulary
+                            .iter()
+                            .filter(|v| v.starts_with(&syn_tok))
+                            .take(4)
+                        {
+                            alts.push((cand.clone(), 0.95));
+                        }
+                    }
+                }
+            }
+            // Prefix matches ("kube" -> "kubernetes")
+            if word.chars().count() >= 3 {
+                let prefix_weight = if alts.is_empty() { 0.7 } else { 0.3 };
+                for cand in self
+                    .vocabulary
+                    .iter()
+                    .filter(|v| v.starts_with(word.as_str()) && v.as_str() != word.as_str())
+                    .take(12)
+                {
+                    alts.push((cand.clone(), prefix_weight));
+                }
+            }
+            // Typo edit-distance tolerance
+            let max_edits = typo_allowance(word);
+            if max_edits > 0 && alts.is_empty() {
+                let mut typos: Vec<(usize, &String)> = self
+                    .vocabulary
+                    .iter()
+                    .filter_map(|cand| {
+                        let diff = cand.chars().count().abs_diff(word.chars().count());
+                        if diff > max_edits {
+                            return None;
+                        }
+                        let dist = damerau_levenshtein(word, cand);
+                        (dist >= 1 && dist <= max_edits).then_some((dist, cand))
+                    })
+                    .collect();
+                typos.sort_by_key(|&(d, _)| d);
+                for (dist, cand) in typos.into_iter().take(6) {
+                    let w = if dist == 1 { 0.75 } else { 0.5 };
+                    alts.push((cand.clone(), w));
+                }
+            }
+            resolved_words.push(alts);
+        }
+
+        // Exact weights from DocsSearch.ts
+        const PAGE_TITLE_W: f64 = 10.0;
+        const SECTION_TITLE_W: f64 = 8.0;
+        const SUMMARY_W: f64 = 3.0;
+        const HEADINGS_W: f64 = 3.0;
+        const GROUP_W: f64 = 2.0;
+        const PAGE_TITLE_FOR_SECTION_W: f64 = 2.0;
+        const SECTION_TEXT_W: f64 = 3.0;
+        const PAGE_TEXT_W: f64 = 1.5;
+        const GUIDE_BOOST: f64 = 1.4;
+        const PHRASE_BOOST: f64 = 3.0;
+        const NAME_BOOST: f64 = 3.0;
+
+        struct ScoredHit<'a> {
+            page: &'a IndexedPage,
+            section: Option<&'a IndexedSection>,
+            score: f64,
+            matched_words: usize,
+            terms: Vec<String>,
+        }
+
+        let mut scored: Vec<ScoredHit<'_>> = Vec::new();
+        let active_words = resolved_words.iter().filter(|a| !a.is_empty()).count();
+        if active_words == 0 {
+            return DocsSearchAnswer {
+                query: bounded,
+                results: Vec::new(),
+                words: Vec::new(),
+            };
+        }
+
+        for page in &self.pages {
+            // Score page-level hit
+            let mut page_score = 0.0_f64;
+            let mut page_matched = 0usize;
+            let mut page_terms = Vec::new();
+            for alts in &resolved_words {
+                if alts.is_empty() {
+                    continue;
+                }
+                let mut best_for_word = 0.0_f64;
+                let mut best_term: Option<&str> = None;
+                for (term, mw) in alts {
+                    let mut field_score = 0.0;
+                    if page.title_tokens.contains(term) {
+                        field_score += PAGE_TITLE_W;
+                    }
+                    if page.summary_tokens.contains(term) {
+                        field_score += SUMMARY_W;
+                    }
+                    if page.headings_tokens.contains(term) {
+                        field_score += HEADINGS_W;
+                    }
+                    if page.group_tokens.contains(term) {
+                        field_score += GROUP_W;
+                    }
+                    if page.text_tokens.contains(term) {
+                        field_score += PAGE_TEXT_W;
+                    }
+                    let total = field_score * mw;
+                    if total > best_for_word {
+                        best_for_word = total;
+                        best_term = Some(term.as_str());
+                    }
+                }
+                if best_for_word > 0.0 {
+                    page_score += best_for_word;
+                    page_matched += 1;
+                    if let Some(t) = best_term {
+                        page_terms.push(t.to_string());
+                    }
+                }
+            }
+            if page_score > 0.0 {
+                if page.title.to_lowercase() == phrase_lower {
+                    page_score *= NAME_BOOST;
+                }
+                if use_phrase_boost && page.full_text.to_lowercase().contains(&phrase_lower) {
+                    page_score *= PHRASE_BOOST;
+                }
+                if page.is_guide {
+                    page_score *= GUIDE_BOOST;
+                }
+                scored.push(ScoredHit {
+                    page,
+                    section: None,
+                    score: page_score,
+                    matched_words: page_matched,
+                    terms: page_terms,
+                });
+            }
+
+            // Score each h2/h3 section
+            for sec in &page.sections {
+                let mut sec_score = 0.0_f64;
+                let mut sec_matched = 0usize;
+                let mut sec_terms = Vec::new();
+                for alts in &resolved_words {
+                    if alts.is_empty() {
+                        continue;
+                    }
+                    let mut best_for_word = 0.0_f64;
+                    let mut best_term: Option<&str> = None;
+                    for (term, mw) in alts {
+                        let mut field_score = 0.0;
+                        if sec.heading_tokens.contains(term) {
+                            field_score += SECTION_TITLE_W;
+                        }
+                        if sec.tokens.contains(term) {
+                            field_score += SECTION_TEXT_W;
+                        }
+                        if page.title_tokens.contains(term) {
+                            field_score += PAGE_TITLE_FOR_SECTION_W;
+                        }
+                        let total = field_score * mw;
+                        if total > best_for_word {
+                            best_for_word = total;
+                            best_term = Some(term.as_str());
+                        }
+                    }
+                    if best_for_word > 0.0 {
+                        sec_score += best_for_word;
+                        sec_matched += 1;
+                        if let Some(t) = best_term {
+                            sec_terms.push(t.to_string());
+                        }
+                    }
+                }
+                if sec_score > 0.0 {
+                    if use_phrase_boost && sec.text.to_lowercase().contains(&phrase_lower) {
+                        sec_score *= PHRASE_BOOST;
+                    }
+                    if page.is_guide {
+                        sec_score *= GUIDE_BOOST;
+                    }
+                    scored.push(ScoredHit {
+                        page,
+                        section: Some(sec),
+                        score: sec_score,
+                        matched_words: sec_matched,
+                        terms: sec_terms,
+                    });
+                }
+            }
+        }
+
+        // Prefer results matching all query words; fall back to partial matches if none match all
+        let has_full = scored.iter().any(|h| h.matched_words == active_words);
+        if has_full {
+            scored.retain(|h| h.matched_words == active_words);
+        }
+
+        scored.sort_by(|a, b| {
+            b.matched_words
+                .cmp(&a.matched_words)
+                .then_with(|| b.score.total_cmp(&a.score))
+        });
+
+        let mut per_page_count: HashMap<&str, usize> = HashMap::new();
+        let mut results = Vec::new();
+        let mut words_seen = HashSet::new();
+        let mut words_out = Vec::new();
+
+        for hit in scored {
+            if results.len() >= max_results {
+                break;
+            }
+            let count = per_page_count
+                .entry(hit.page.page_key.as_str())
+                .or_insert(0);
+            if *count >= DOCS_SEARCH_RESULTS_PER_PAGE {
+                continue;
+            }
+            *count += 1;
+
+            for t in &hit.terms {
+                if words_seen.insert(t.clone()) {
+                    words_out.push(t.clone());
+                }
+            }
+
+            let (title, where_label, url, snippet, is_section) = match hit.section {
+                Some(sec) => (
+                    sec.heading.clone(),
+                    format!("{} · {}", hit.page.group, hit.page.title),
+                    format!("/docs/{lang}/{}#{}", hit.page.page_key, sec.anchor),
+                    build_snippet(&sec.text, &hit.terms),
+                    true,
+                ),
+                None => (
+                    hit.page.title.clone(),
+                    hit.page.group.clone(),
+                    format!("/docs/{lang}/{}", hit.page.page_key),
+                    build_snippet(&hit.page.full_text, &hit.terms),
+                    false,
+                ),
+            };
+
+            results.push(DocsSearchResult {
+                title,
+                where_label,
+                url,
+                snippet,
+                is_section,
+                is_guide: hit.page.is_guide,
+            });
+        }
+
+        DocsSearchAnswer {
+            query: bounded,
+            results,
+            words: words_out,
+        }
+    }
+}
+
+// ============================================================================
+// Feedback & Found-Nothing Reporting (2 KiB cap, gzip inflation, PII scrubbing)
+// ============================================================================
+
+/// Scrubs emails, URLs, hostnames, and numbers from a failed search query and truncates to 40 chars.
+pub fn scrub_search_query_pii(raw: &str) -> String {
+    let mut kept = Vec::new();
+    for token in raw.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        let is_email = token.contains('@');
+        let is_url = lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("www.");
+        let is_hostname = token.contains('.') && !token.ends_with('.') && !token.starts_with('.');
+        let has_digit = token.chars().any(|c| c.is_ascii_digit());
+        if is_email || is_url || is_hostname || has_digit {
+            continue;
+        }
+        kept.push(token);
+    }
+    let joined = kept.join(" ");
+    joined.chars().take(40).collect()
+}
+
+/// Validated feedback payload from `POST /docs/feedback`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsFeedbackAnswer {
+    /// Page path (`category/page`) listed in `DocsNav`.
+    pub page: String,
+    /// `true` for Yes, `false` for No.
+    pub is_helpful: bool,
+    /// Optional reason for No (`unclear`, `missing`, `wrong`, `not_found`).
+    pub reason: Option<String>,
+    /// Docs language code.
+    pub language: String,
+}
+
+/// Validated search-found-nothing payload from `POST /docs/search/found-nothing`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocsSearchFoundNothing {
+    /// PII-scrubbed query (max 40 chars).
+    pub scrubbed_query: String,
+    /// Original query length before scrubbing.
+    pub query_length: usize,
+    /// Docs language code.
+    pub language: String,
+}
+
+/// Decodes a request body enforcing the strict `2 KiB` cap BEFORE and AFTER gzip inflation.
+pub fn read_bounded_report_body(headers: &HeaderMap, raw: &[u8]) -> Result<Vec<u8>, StatusCode> {
+    if raw.len() > DOCS_REPORT_MAX_BODY_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let is_gzip = headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
+    if !is_gzip {
+        return Ok(raw.to_vec());
+    }
+    let decoder = GzDecoder::new(raw);
+    let mut inflated = Vec::new();
+    let mut limited = decoder.take((DOCS_REPORT_MAX_BODY_BYTES + 1) as u64);
+    limited
+        .read_to_end(&mut inflated)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if inflated.len() > DOCS_REPORT_MAX_BODY_BYTES {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    Ok(inflated)
+}
+
+// ============================================================================
+// Docs Content Store, Page Cache & Axum Router
+// ============================================================================
+
+/// Source of docs markdown files (supports filesystem `Content/<lang>/<category>/<page>.md`
+/// and/or in-memory overlay pages for standalone tests).
+#[derive(Debug, Clone, Default)]
+pub struct DocsContentStore {
+    /// Optional filesystem root (`packages/App/FeatureSet/Docs/Content`).
+    pub content_root: Option<PathBuf>,
+    /// Optional static assets root (`packages/App/FeatureSet/Docs/Static`).
+    pub static_root: Option<PathBuf>,
+    /// Optional in-memory markdown map keyed by `(lang, "category/page")`.
+    pub memory_pages: HashMap<(String, String), String>,
+}
+
+impl DocsContentStore {
+    /// Reads markdown for `(lang, page_key)`, falling back to English when untranslated.
+    /// Returns `(markdown, actual_content_lang)`.
+    pub fn read_page(&self, lang: &str, page_key: &str) -> Option<(String, &'static str)> {
+        let normalized_key = page_key.to_ascii_lowercase();
+        let req_lang = SUPPORTED_DOCS_LANGUAGES
+            .iter()
+            .find(|l| l.code == lang)
+            .map_or(DEFAULT_DOCS_LANGUAGE, |l| l.code);
+
+        // 1. Requested language in-memory
+        if let Some(md) = self
+            .memory_pages
+            .get(&(req_lang.to_string(), normalized_key.clone()))
+        {
+            return Some((md.clone(), req_lang));
+        }
+        // 2. Requested language on disk
+        if let Some(ref root) = self.content_root {
+            let p = root.join(req_lang).join(format!("{normalized_key}.md"));
+            if let Ok(md) = std::fs::read_to_string(p) {
+                return Some((md, req_lang));
+            }
+        }
+        // 3. English fallback in-memory
+        if req_lang != DEFAULT_DOCS_LANGUAGE {
+            if let Some(md) = self
+                .memory_pages
+                .get(&(DEFAULT_DOCS_LANGUAGE.to_string(), normalized_key.clone()))
+            {
+                return Some((md.clone(), DEFAULT_DOCS_LANGUAGE));
+            }
+            if let Some(ref root) = self.content_root {
+                let p = root
+                    .join(DEFAULT_DOCS_LANGUAGE)
+                    .join(format!("{normalized_key}.md"));
+                if let Ok(md) = std::fs::read_to_string(p) {
+                    return Some((md, DEFAULT_DOCS_LANGUAGE));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Complete configuration & shared state for the `/docs` engine.
+pub struct DocsEngine {
+    /// Public origin (`https://oneuptime.com`).
+    pub public_origin: String,
+    /// Sidebar navigation tree.
+    pub nav: Vec<DocsNavGroup>,
+    /// Content store (filesystem and/or in-memory).
+    pub content: DocsContentStore,
+    /// Runtime placeholder substitution context.
+    pub placeholders: DocsPlaceholderContext,
+    /// Screenshot manifest for `screen:<shot>`.
+    pub screens: DocsScreenManifest,
+    /// Per-locale UI/nav dictionaries.
+    pub locales: HashMap<String, DocsLocaleStrings>,
+    /// Optional glossary entries per language (`lang -> Vec<DocsGlossaryEntry>`).
+    pub glossaries: HashMap<String, Vec<DocsGlossaryEntry>>,
+    /// Feedback mode (`"send"`, `"keep"`, `"local"`).
+    pub feedback_mode: String,
+    /// Whether search-found-nothing reporting is active.
+    pub is_search_reported: bool,
+    /// Active help-links cache discriminant.
+    pub help_links_key: String,
+    /// Whether analytics sink is configured (when false, accepted reports are dropped silently).
+    pub analytics_configured: bool,
+    /// Recorded valid feedback items (only populated when `analytics_configured == true`).
+    pub recorded_feedback: RwLock<Vec<DocsFeedbackAnswer>>,
+    /// Recorded valid scrubbed found-nothing reports (only populated when `analytics_configured == true`).
+    pub recorded_found_nothing: RwLock<Vec<DocsSearchFoundNothing>>,
+    /// Cached `llms.txt` and `llms-full.txt` (10m TTL).
+    llms_cache: FutureCache<&'static str, String>,
+    /// Rendered HTML page cache (`DocsPageCache`).
+    page_cache: FutureCache<String, String>,
+    /// Lazy per-language full-text search index cache.
+    search_indexes: RwLock<HashMap<String, Arc<DocsLanguageSearchIndex>>>,
+    /// Compiled `minijinja` template environment.
+    jinja: Environment<'static>,
+}
+
+impl fmt::Debug for DocsEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DocsEngine")
+            .field("public_origin", &self.public_origin)
+            .field("nav_groups", &self.nav.len())
+            .field("feedback_mode", &self.feedback_mode)
+            .finish()
+    }
+}
+
+const DOCS_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
+<html lang="{{ lang }}" dir="{{ dir }}">
+<head>
+<meta charset="utf-8">
+<title>{{ title }} | OneUptime Docs</title>
+<link rel="canonical" href="{{ canonical_url }}">
+{% for alt in hreflang_alternates %}<link rel="alternate" hreflang="{{ alt.code }}" href="{{ alt.href }}">
+{% endfor %}<link rel="alternate" hreflang="x-default" href="{{ x_default_url }}">
+</head>
+<body data-feedback-mode="{{ feedback_mode }}" data-search-reported="{{ is_search_reported }}">
+<nav aria-label="Docs navigation">
+{% for group in nav %}  <section><h2>{{ group.title }}</h2><ul>{% for link in group.links %}<li><a href="{{ link.url }}">{{ link.title }}</a></li>{% endfor %}</ul></section>
+{% endfor %}</nav>
+<main>
+<article lang="{{ content_lang }}" dir="{{ content_dir }}">
+<h1>{{ title }}</h1>
+{{ article_html | safe }}
+</article>
+</main>
+</body>
+</html>"#;
+
+impl DocsEngine {
+    /// Creates a new `DocsEngine` with compiled `minijinja` templates, 10m `llms.txt` cache,
+    /// and rendered `DocsPageCache`.
+    pub fn new(
+        public_origin: impl Into<String>,
+        nav: Vec<DocsNavGroup>,
+        content: DocsContentStore,
+        placeholders: DocsPlaceholderContext,
+        screens: DocsScreenManifest,
+        locales: HashMap<String, DocsLocaleStrings>,
+    ) -> Self {
+        let mut jinja = Environment::new();
+        let _ = jinja.add_template("docs_page", DOCS_PAGE_TEMPLATE);
+        Self {
+            public_origin: public_origin.into().trim_end_matches('/').to_string(),
+            nav,
+            content,
+            placeholders,
+            screens,
+            locales,
+            glossaries: HashMap::new(),
+            feedback_mode: "local".to_string(),
+            is_search_reported: false,
+            help_links_key: "default".to_string(),
+            analytics_configured: false,
+            recorded_feedback: RwLock::new(Vec::new()),
+            recorded_found_nothing: RwLock::new(Vec::new()),
+            llms_cache: FutureCache::builder()
+                .max_capacity(4)
+                .time_to_live(Duration::from_secs(600))
+                .build(),
+            page_cache: FutureCache::builder()
+                .max_capacity(2000)
+                .time_to_live(Duration::from_secs(600))
+                .build(),
+            search_indexes: RwLock::new(HashMap::new()),
+            jinja,
+        }
+    }
+
+    /// Returns the first nav page (`"category/page"`) matching `category`, if any.
+    pub fn first_page_in_category(&self, category: &str) -> Option<String> {
+        let target = category.to_ascii_lowercase();
+        for group in &self.nav {
+            for link in &group.links {
+                if let Some(key) = link.page_key() {
+                    if let Some((cat, page)) = key.split_once('/') {
+                        if cat.eq_ignore_ascii_case(&target) {
+                            return Some(format!(
+                                "{}/{}",
+                                cat.to_ascii_lowercase(),
+                                page.to_ascii_lowercase()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn all_nav_page_keys(&self) -> HashSet<String> {
+        self.nav
+            .iter()
+            .flat_map(|g| g.links.iter())
+            .filter_map(|l| l.page_key().map(str::to_ascii_lowercase))
+            .collect()
+    }
+
+    /// Returns (or lazily builds) the full-text search index for `lang`.
+    pub fn search_index_for(&self, lang: &str) -> Arc<DocsLanguageSearchIndex> {
+        if let Some(existing) = self.search_indexes.read().get(lang) {
+            return Arc::clone(existing);
+        }
+        let mut entries = Vec::new();
+        for group in &self.nav {
+            for link in &group.links {
+                if let Some(key) = link.page_key() {
+                    if let Some((md, _)) = self.content.read_page(lang, key) {
+                        let rendered_md = self.placeholders.render_placeholders(&md);
+                        entries.push((link, group.title.as_str(), rendered_md));
+                    }
+                }
+            }
+        }
+        let built = Arc::new(DocsLanguageSearchIndex::build(&entries));
+        self.search_indexes
+            .write()
+            .insert(lang.to_string(), Arc::clone(&built));
+        built
+    }
+
+    /// Generates `/docs/llms.txt` (cached 10 minutes).
+    pub async fn get_llms_txt(&self) -> String {
+        if let Some(cached) = self.llms_cache.get("llms.txt").await {
+            return cached;
+        }
+        let mut out = String::from("# OneUptime Documentation\n\n");
+        for group in &self.nav {
+            out.push_str(&format!("## {}\n\n", group.title));
+            for link in &group.links {
+                if let Some(key) = link.page_key() {
+                    out.push_str(&format!(
+                        "- [{}]({}/docs/en/{key}) ([Markdown]({}/docs/as-markdown/en/{key}))\n",
+                        link.title, self.public_origin, self.public_origin
+                    ));
+                }
+            }
+            out.push('\n');
+        }
+        self.llms_cache.insert("llms.txt", out.clone()).await;
+        out
+    }
+
+    /// Generates `/docs/llms-full.txt` concatenating all English nav pages with placeholders
+    /// and `screen:<shot>` addresses expanded (cached 10 minutes).
+    pub async fn get_llms_full_txt(&self) -> String {
+        if let Some(cached) = self.llms_cache.get("llms-full.txt").await {
+            return cached;
+        }
+        let mut out = String::from("# OneUptime Documentation (Full)\n\n");
+        for group in &self.nav {
+            for link in &group.links {
+                if let Some(key) = link.page_key() {
+                    if let Some((md, content_lang)) =
+                        self.content.read_page(DEFAULT_DOCS_LANGUAGE, key)
+                    {
+                        let expanded = expand_screen_addresses_in_markdown(
+                            &self.placeholders.render_placeholders(&md),
+                            content_lang,
+                            &self.screens,
+                        );
+                        out.push_str(&format!(
+                            "---\nSource: {}/docs/en/{key}\n---\n\n{}\n\n",
+                            self.public_origin,
+                            expanded.trim()
+                        ));
+                    }
+                }
+            }
+        }
+        self.llms_cache.insert("llms-full.txt", out.clone()).await;
+        out
+    }
+
+    /// Generates `/docs/sitemap.xml`.
+    pub fn generate_sitemap_xml(&self) -> String {
+        let mut xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
+        );
+        for group in &self.nav {
+            for link in &group.links {
+                if let Some(key) = link.page_key() {
+                    xml.push_str(&format!(
+                        "<url><loc>{}/docs/en/{key}</loc></url>",
+                        escape_html(&self.public_origin)
+                    ));
+                }
+            }
+        }
+        xml.push_str("</urlset>");
+        xml
+    }
+
+    /// Builds the `/docs/search-index/:lang.json` outline.
+    pub fn search_outline_for(&self, lang: &str) -> Vec<DocsSearchOutlineEntry> {
+        let idx = self.search_index_for(lang);
+        idx.pages
+            .iter()
+            .map(|p| DocsSearchOutlineEntry {
+                title: p.title.clone(),
+                group: p.group.clone(),
+                url: format!("/docs/{lang}/{}", p.page_key),
+                summary: p.summary.clone(),
+                headings: p.sections.iter().map(|s| s.heading.clone()).collect(),
+            })
+            .collect()
+    }
+
+    /// Builds the `/docs/glossary/:lang.json` payload with shared English anchor IDs.
+    pub fn glossary_for(&self, lang: &str) -> DocsGlossary {
+        let entries = self
+            .glossaries
+            .get(lang)
+            .or_else(|| self.glossaries.get(DEFAULT_DOCS_LANGUAGE))
+            .cloned()
+            .unwrap_or_default();
+        DocsGlossary {
+            lang: lang.to_string(),
+            entries,
+        }
+    }
+
+    /// Renders a docs HTML page with `DocsPageCache`, `contentLang`/`contentDir` fallback,
+    /// canonical URL, and `hreflang` alternates.
+    pub async fn render_html_page(&self, lang: &str, page_key: &str) -> Option<String> {
+        let cache_key = format!(
+            "{lang}|{page_key}|{}|{}|{}",
+            self.help_links_key, self.feedback_mode, self.is_search_reported
+        );
+        if let Some(cached) = self.page_cache.get(&cache_key).await {
+            return Some(cached);
+        }
+
+        let (raw_md, content_lang) = self.content.read_page(lang, page_key)?;
+        let content_dir = docs_language_direction(content_lang);
+        let dir = docs_language_direction(lang);
+        let title = raw_md
+            .lines()
+            .next()
+            .and_then(|l| l.trim().strip_prefix("# "))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(page_key)
+            .to_string();
+
+        let english_md = if content_lang != DEFAULT_DOCS_LANGUAGE {
+            self.content
+                .read_page(DEFAULT_DOCS_LANGUAGE, page_key)
+                .map(|(m, _)| m)
+        } else {
+            None
+        };
+        let locale_strings = self.locales.get(content_lang);
+        let article_html = render_docs_markdown(
+            &raw_md,
+            lang,
+            content_lang,
+            &self.placeholders,
+            &self.screens,
+            locale_strings,
+            english_md.as_deref(),
+        );
+
+        // Canonical URL points to English when page is untranslated!
+        let canonical_lang = if content_lang == lang {
+            lang
+        } else {
+            DEFAULT_DOCS_LANGUAGE
+        };
+        let canonical_url = format!("{}/docs/{canonical_lang}/{page_key}", self.public_origin);
+        let x_default_url = format!("{}/docs/en/{page_key}", self.public_origin);
+        let hreflang_alternates: Vec<BTreeMap<&str, String>> = SUPPORTED_DOCS_LANGUAGES
+            .iter()
+            .map(|l| {
+                BTreeMap::from([
+                    ("code", l.code.to_string()),
+                    (
+                        "href",
+                        format!("{}/docs/{}/{page_key}", self.public_origin, l.code),
+                    ),
+                ])
+            })
+            .collect();
+
+        let localized_nav: Vec<serde_json::Value> = self
+            .nav
+            .iter()
+            .map(|g| {
+                let g_title = self
+                    .locales
+                    .get(lang)
+                    .and_then(|loc| loc.nav_groups.get(&g.title))
+                    .cloned()
+                    .unwrap_or_else(|| g.title.clone());
+                let links: Vec<serde_json::Value> = g
+                    .links
+                    .iter()
+                    .map(|l| {
+                        let l_title = self
+                            .locales
+                            .get(lang)
+                            .and_then(|loc| loc.nav_links.get(&l.title))
+                            .cloned()
+                            .unwrap_or_else(|| l.title.clone());
+                        serde_json::json!({
+                            "title": l_title,
+                            "url": localize_docs_href(&l.url, lang)
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "title": g_title, "links": links })
+            })
+            .collect();
+
+        let rendered = self
+            .jinja
+            .get_template("docs_page")
+            .ok()?
+            .render(context! {
+                lang => lang,
+                dir => dir,
+                content_lang => content_lang,
+                content_dir => content_dir,
+                title => title,
+                canonical_url => canonical_url,
+                x_default_url => x_default_url,
+                hreflang_alternates => hreflang_alternates,
+                feedback_mode => self.feedback_mode,
+                is_search_reported => self.is_search_reported,
+                nav => localized_nav,
+                article_html => article_html,
+            })
+            .ok()?;
+
+        self.page_cache.insert(cache_key, rendered.clone()).await;
+        Some(rendered)
+    }
+
+    /// Mounts the complete `/docs` Axum router in exact load-bearing route order.
+    pub fn into_router(self: Arc<Self>) -> Router {
+        Router::new()
+            .route("/docs", get(docs_root_redirect))
+            .route("/docs/sitemap.xml", get(docs_sitemap))
+            .route("/docs/llms.txt", get(docs_llms_txt))
+            .route("/docs/llms-full.txt", get(docs_llms_full_txt))
+            .route("/docs/search/{lang_file}", get(docs_search_json))
+            .route(
+                "/docs/search-index/{lang_file}",
+                get(docs_search_index_json),
+            )
+            .route("/docs/glossary/{lang_file}", get(docs_glossary_json))
+            .route("/docs/feedback", post(docs_post_feedback))
+            .route("/docs/search/found-nothing", post(docs_post_found_nothing))
+            .route("/docs/static/{*path}", get(docs_static_asset))
+            .route("/docs/as-markdown/{*rest}", get(docs_as_markdown_dispatch))
+            .route("/docs/{*rest}", get(docs_wildcard_dispatch))
+            .with_state(self)
+    }
+}
+
+fn with_query(target: &str, uri: &Uri) -> String {
+    match uri.query() {
+        Some(q) if !q.is_empty() => format!("{target}?{q}"),
+        _ => target.to_string(),
+    }
+}
+
+fn redirect_response(status: StatusCode, location: &str, extra_noindex: bool) -> Response {
+    let mut headers = HeaderMap::new();
+    if let Ok(val) = HeaderValue::from_str(location) {
+        headers.insert(header::LOCATION, val);
+    }
+    if extra_noindex {
+        headers.insert(
+            HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static("noindex"),
+        );
+    }
+    (status, headers).into_response()
+}
+
+async fn docs_root_redirect(headers: HeaderMap) -> Response {
+    let lang = negotiate_docs_language(
+        headers
+            .get(header::ACCEPT_LANGUAGE)
+            .and_then(|v| v.to_str().ok()),
+    );
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
+    if let Ok(loc) = HeaderValue::from_str(&format!("/docs/{lang}/introduction/getting-started")) {
+        resp_headers.insert(header::LOCATION, loc);
+    }
+    (StatusCode::FOUND, resp_headers).into_response()
+}
+
+async fn docs_sitemap(State(engine): State<Arc<DocsEngine>>) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        engine.generate_sitemap_xml(),
+    )
+        .into_response()
+}
+
+async fn docs_llms_txt(State(engine): State<Arc<DocsEngine>>) -> Response {
+    let text = engine.get_llms_txt().await;
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        text,
+    )
+        .into_response()
+}
+
+async fn docs_llms_full_txt(State(engine): State<Arc<DocsEngine>>) -> Response {
+    let text = engine.get_llms_full_txt().await;
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        text,
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct DocsSearchQueryParams {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn docs_search_json(
+    State(engine): State<Arc<DocsEngine>>,
+    AxumPath(lang_file): AxumPath<String>,
+    Query(params): Query<DocsSearchQueryParams>,
+) -> Response {
+    let Some(lang) = lang_file.strip_suffix(".json") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_supported_docs_language(lang) {
+        let body = serde_json::json!({ "query": "", "results": [], "words": [] }).to_string();
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            body,
+        )
+            .into_response();
+    }
+    let idx = engine.search_index_for(lang);
+    let answer = idx.search(params.q.as_deref().unwrap_or(""), lang, params.limit);
+    let body = serde_json::to_string(&answer).unwrap_or_else(|_| "{}".to_string());
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn docs_search_index_json(
+    State(engine): State<Arc<DocsEngine>>,
+    AxumPath(lang_file): AxumPath<String>,
+) -> Response {
+    let Some(lang) = lang_file.strip_suffix(".json") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_supported_docs_language(lang) {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            "[]",
+        )
+            .into_response();
+    }
+    let outline = engine.search_outline_for(lang);
+    let body = serde_json::to_string(&outline).unwrap_or_else(|_| "[]".to_string());
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn docs_glossary_json(
+    State(engine): State<Arc<DocsEngine>>,
+    AxumPath(lang_file): AxumPath<String>,
+) -> Response {
+    let Some(lang) = lang_file.strip_suffix(".json") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !is_supported_docs_language(lang) {
+        let body = serde_json::json!({ "lang": lang, "entries": [] }).to_string();
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            body,
+        )
+            .into_response();
+    }
+    let glossary = engine.glossary_for(lang);
+    let body = serde_json::to_string(&glossary).unwrap_or_else(|_| "{}".to_string());
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=600"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+async fn docs_post_feedback(
+    State(engine): State<Arc<DocsEngine>>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    let bytes = match read_bounded_report_body(&headers, &raw_body) {
+        Ok(b) => b,
+        Err(code) => {
+            return (
+                code,
+                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                "{}",
+            )
+                .into_response();
+        }
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            "{}",
+        )
+            .into_response();
+    };
+    let Some(obj) = val.as_object() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            "{}",
+        )
+            .into_response();
+    };
+    let Some(page) = obj.get("page").and_then(|v| v.as_str()) else {
+        return (StatusCode::BAD_REQUEST, "{}").into_response();
+    };
+    let Some(is_helpful) = obj.get("isHelpful").and_then(|v| v.as_bool()) else {
+        return (StatusCode::BAD_REQUEST, "{}").into_response();
+    };
+    if !engine
+        .all_nav_page_keys()
+        .contains(&page.to_ascii_lowercase())
+    {
+        return (StatusCode::BAD_REQUEST, "{}").into_response();
+    }
+    let reason = match obj.get("reason") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(r)) => {
+            if is_helpful || !DOCS_FEEDBACK_REASONS.contains(&r.as_str()) {
+                return (StatusCode::BAD_REQUEST, "{}").into_response();
+            }
+            Some(r.clone())
+        }
+        Some(_) => return (StatusCode::BAD_REQUEST, "{}").into_response(),
+    };
+    let language = obj
+        .get("language")
+        .and_then(|v| v.as_str())
+        .filter(|l| is_supported_docs_language(l))
+        .unwrap_or(DEFAULT_DOCS_LANGUAGE)
+        .to_string();
+
+    if engine.analytics_configured {
+        engine.recorded_feedback.write().push(DocsFeedbackAnswer {
+            page: page.to_string(),
+            is_helpful,
+            reason,
+            language,
+        });
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn docs_post_found_nothing(
+    State(engine): State<Arc<DocsEngine>>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    let bytes = match read_bounded_report_body(&headers, &raw_body) {
+        Ok(b) => b,
+        Err(code) => {
+            return (
+                code,
+                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                "{}",
+            )
+                .into_response();
+        }
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return (StatusCode::BAD_REQUEST, "{}").into_response();
+    };
+    let Some(query_str) = val.get("query").and_then(|v| v.as_str()) else {
+        return (StatusCode::BAD_REQUEST, "{}").into_response();
+    };
+    let trimmed: String = query_str
+        .chars()
+        .take(500)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if trimmed.chars().count() < 2 {
+        return (StatusCode::BAD_REQUEST, "{}").into_response();
+    }
+    let language = val
+        .get("language")
+        .and_then(|v| v.as_str())
+        .filter(|l| is_supported_docs_language(l))
+        .unwrap_or(DEFAULT_DOCS_LANGUAGE)
+        .to_string();
+
+    if engine.analytics_configured {
+        let scrubbed_query = scrub_search_query_pii(&trimmed);
+        engine
+            .recorded_found_nothing
+            .write()
+            .push(DocsSearchFoundNothing {
+                scrubbed_query,
+                query_length: trimmed.chars().count(),
+                language,
+            });
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn docs_static_asset(
+    State(engine): State<Arc<DocsEngine>>,
+    AxumPath(rel): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(ref root) = engine.content.static_root else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let accept_encoding = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
+    let is_image = matches!(
+        Path::new(&rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "ico")
+    );
+    let cache_control = if is_image {
+        "public, max-age=86400"
+    } else {
+        "public, max-age=31536000, immutable"
+    };
+    if let Some(resp) = serve_precompressed_file(root, &rel, accept_encoding, cache_control) {
+        return resp;
+    }
+    // Non-compressible static asset (e.g. PNG screenshot)
+    if rel.contains('\0') || rel.split(['/', '\\']).any(|s| s.starts_with('.')) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let full = root.join(&rel);
+    if !full.starts_with(root) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match std::fs::read(&full) {
+        Ok(data) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, content_type_for_path(&full)),
+                (header::CACHE_CONTROL, cache_control),
+            ],
+            data,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn docs_as_markdown_dispatch(
+    State(engine): State<Arc<DocsEngine>>,
+    AxumPath(rest): AxumPath<String>,
+    uri: Uri,
+) -> Response {
+    let full_path = format!("/docs/as-markdown/{rest}");
+    if let Some(target) = resolve_docs_permanent_redirect(&full_path) {
+        return redirect_response(
+            StatusCode::MOVED_PERMANENTLY,
+            &with_query(&target, &uri),
+            true,
+        );
+    }
+
+    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let (lang, category, page) = match segments.as_slice() {
+        [lang, cat, page] if is_supported_docs_language(lang) => (*lang, *cat, *page),
+        [cat, page] => (DEFAULT_DOCS_LANGUAGE, *cat, *page),
+        _ => {
+            return (
+                StatusCode::NOT_FOUND,
+                [(HeaderName::from_static("x-robots-tag"), "noindex")],
+                "",
+            )
+                .into_response();
+        }
+    };
+
+    let page_key = format!(
+        "{}/{}",
+        category.to_ascii_lowercase(),
+        page.to_ascii_lowercase()
+    );
+    let Some((md, content_lang)) = engine.content.read_page(lang, &page_key) else {
+        return (
+            StatusCode::NOT_FOUND,
+            [(HeaderName::from_static("x-robots-tag"), "noindex")],
+            "",
+        )
+            .into_response();
+    };
+    let expanded = expand_screen_addresses_in_markdown(
+        &engine.placeholders.render_placeholders(&md),
+        content_lang,
+        &engine.screens,
+    );
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/markdown; charset=utf-8"),
+            ),
+            (
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex"),
+            ),
+        ],
+        expanded,
+    )
+        .into_response()
+}
+
+async fn docs_wildcard_dispatch(
+    State(engine): State<Arc<DocsEngine>>,
+    AxumPath(rest): AxumPath<String>,
+    uri: Uri,
+) -> Response {
+    let full_path = format!("/docs/{rest}");
+
+    // 1. All 9 permanent 301 redirects
+    if let Some(target) = resolve_docs_permanent_redirect(&full_path) {
+        return redirect_response(
+            StatusCode::MOVED_PERMANENTLY,
+            &with_query(&target, &uri),
+            false,
+        );
+    }
+
+    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    match segments.as_slice() {
+        // GET /docs/:lang (or /docs/:category)
+        [single] => {
+            if is_supported_docs_language(single) {
+                return redirect_response(
+                    StatusCode::FOUND,
+                    &format!("/docs/{single}/introduction/getting-started"),
+                    false,
+                );
+            }
+            if let Some(first_page) = engine.first_page_in_category(single) {
+                let target = format!("/docs/{DEFAULT_DOCS_LANGUAGE}/{first_page}");
+                return redirect_response(
+                    StatusCode::MOVED_PERMANENTLY,
+                    &with_query(&target, &uri),
+                    false,
+                );
+            }
+            docs_not_found_html(DEFAULT_DOCS_LANGUAGE)
+        }
+        // GET /docs/:lang/:category OR legacy GET /docs/:category/:page
+        [first, second] => {
+            if is_supported_docs_language(first) {
+                if let Some(first_page) = engine.first_page_in_category(second) {
+                    let target = format!("/docs/{first}/{first_page}");
+                    return redirect_response(
+                        StatusCode::MOVED_PERMANENTLY,
+                        &with_query(&target, &uri),
+                        false,
+                    );
+                }
+                return docs_not_found_html(first);
+            }
+            let cat_lower = first.to_ascii_lowercase();
+            let page_lower = second.to_ascii_lowercase();
+            if NOT_PAGE_CATEGORIES.contains(&cat_lower.as_str())
+                || matches!(cat_lower.as_str(), "." | "..")
+                || matches!(page_lower.as_str(), "." | "..")
+            {
+                return docs_not_found_html(DEFAULT_DOCS_LANGUAGE);
+            }
+            let target = format!("/docs/{DEFAULT_DOCS_LANGUAGE}/{cat_lower}/{page_lower}");
+            redirect_response(
+                StatusCode::MOVED_PERMANENTLY,
+                &with_query(&target, &uri),
+                false,
+            )
+        }
+        // GET /docs/:lang/:category/:page
+        [lang, category, page] if is_supported_docs_language(lang) => {
+            let page_key = format!(
+                "{}/{}",
+                category.to_ascii_lowercase(),
+                page.to_ascii_lowercase()
+            );
+            match engine.render_html_page(lang, &page_key).await {
+                Some(html) => (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                    html,
+                )
+                    .into_response(),
+                None => docs_not_found_html(lang),
+            }
+        }
+        _ => docs_not_found_html(DEFAULT_DOCS_LANGUAGE),
+    }
+}
+
+fn docs_not_found_html(lang: &str) -> Response {
+    let dir = docs_language_direction(lang);
+    let html = format!(
+        r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>Page not found | OneUptime Docs</title></head><body><h1>404 - Page not found</h1></body></html>"#
+    );
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}

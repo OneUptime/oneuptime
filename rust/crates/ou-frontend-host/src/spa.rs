@@ -1,0 +1,1823 @@
+//! Static frontend SPA host for all 5 OneUptime SPAs (`/accounts`, `/dashboard`,
+//! `/admin`, `/status-page`, `/public-dashboard`), exact segment-boundary
+//! `RouteReservations`, neutral `ProductBranding` hook for `/manifest.json`,
+//! custom-domain fallback dispatch, root feed/discovery endpoints, and static-allowlist
+//! `/install/:name[/:file]` script host (`#13756`).
+
+use crate::ingress::{
+    apply_static_asset_headers, content_type_for_path, is_primary_host, serve_precompressed_file,
+    static_asset_cache_key, EdgeRateLimiter,
+};
+use crate::tls::normalize_hostname;
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+// ============================================================================
+// Exact Segment-Boundary RouteReservations (parity with RouteReservations.ts)
+// ============================================================================
+
+/// All ingest route prefixes reserved against SPA HTML fallbacks.
+pub const INGEST_ROUTE_PREFIXES_TO_SKIP: &[&str] = &[
+    "/telemetry",
+    "/otlp",
+    "/opentelemetry.proto.collector",
+    "/fluentd",
+    "/syslog",
+    "/session-replay",
+    "/source-maps",
+    "/dsyms",
+    "/vercel",
+    "/aws-firehose",
+    "/gcp-pubsub",
+    "/opamp",
+    "/android-agent",
+    "/kubernetes-cost",
+    "/security-events",
+    "/change-events",
+    "/openlineage",
+    "/dbt",
+    "/fivetran",
+    "/airbyte",
+    "/pyroscope",
+    "/prometheus",
+    "/loki",
+    "/services",
+    "/datadog",
+    "/sentry",
+    "/api/v2/logs",
+    "/metrics",
+    "/probe-ingest",
+    "/ingestor",
+    "/probe",
+    "/monitor",
+    "/server-monitor-ingest",
+    "/server-monitor",
+    "/incoming-request-ingest",
+    "/incoming-request",
+    "/heartbeat",
+    "/incoming-email",
+    "/worker",
+    "/runbook",
+];
+
+/// Route prefixes that the Dashboard SPA catch-all fallback MUST NOT answer.
+pub const DASHBOARD_FALLBACK_EXTRA_PREFIXES: &[&str] = &[
+    "/status-page",
+    "/status-page-api",
+    "/status-page-sso-api",
+    "/status-page-oidc-api",
+    "/status-page-identity-api",
+    "/public-dashboard",
+    "/public-dashboard-api",
+    "/api",
+    "/identity",
+    "/notification",
+    "/realtime",
+    "/workflow",
+    "/workers",
+    "/mcp",
+    "/analytics-api",
+    "/file",
+    "/docs",
+    "/reference",
+    "/install",
+    "/oneuptime-assets",
+    "/.well-known",
+    "/l",
+    "/manifest.json",
+    "/service-worker.js",
+    "/sw.js",
+    "/browserconfig.xml",
+    "/rss",
+    "/llms.txt",
+    "/maintenance.ics",
+];
+
+/// Route prefixes that the StatusPage custom-domain catch-all fallback MUST NOT answer.
+pub const STATUS_PAGE_DOMAIN_FALLBACK_EXTRA_PREFIXES: &[&str] = &[
+    "/status-page-api",
+    "/status-page-sso-api",
+    "/status-page-oidc-api",
+    "/status-page-identity-api",
+    "/public-dashboard-api",
+    "/install",
+    "/oneuptime-assets",
+    "/.well-known",
+    "/rss",
+    "/llms.txt",
+    "/maintenance.ics",
+];
+
+/// Static built folders under every SPA prefix where missing files MUST return `404 no-store`.
+pub const FRONTEND_STATIC_FOLDERS: &[&str] = &["dist", "assets"];
+
+/// Prefix match on exact path segment boundaries: `path == prefix || path.starts_with("{prefix}/")`.
+/// Ensures e.g. `/server-monitor` does NOT reserve `/server-monitor-ingest/...` and
+/// `/runbook` does NOT reserve `/runbooks`.
+pub fn is_route_reserved_against_spa_fallback(prefixes: &[&str], path: &str) -> bool {
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    prefixes.iter().any(|&prefix| {
+        clean == prefix
+            || (clean.starts_with(prefix) && clean.as_bytes().get(prefix.len()) == Some(&b'/'))
+    })
+}
+
+/// Returns `true` if `path` must NOT be answered by the Dashboard SPA fallback.
+pub fn should_skip_dashboard_fallback_route(path: &str) -> bool {
+    is_route_reserved_against_spa_fallback(DASHBOARD_FALLBACK_EXTRA_PREFIXES, path)
+        || is_route_reserved_against_spa_fallback(INGEST_ROUTE_PREFIXES_TO_SKIP, path)
+}
+
+/// Returns `true` if `path` must NOT be answered by the custom-domain StatusPage fallback.
+pub fn should_skip_status_page_domain_fallback_route(path: &str) -> bool {
+    is_route_reserved_against_spa_fallback(STATUS_PAGE_DOMAIN_FALLBACK_EXTRA_PREFIXES, path)
+        || is_route_reserved_against_spa_fallback(INGEST_ROUTE_PREFIXES_TO_SKIP, path)
+}
+
+/// Returns `true` if `path` points to a built static file (`/<app>/dist/*` or `/<app>/assets/*`).
+pub fn is_frontend_static_file_path(route_prefix: &str, path: &str) -> bool {
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    FRONTEND_STATIC_FOLDERS
+        .iter()
+        .any(|folder| clean.starts_with(&format!("{route_prefix}/{folder}/")))
+}
+
+// ============================================================================
+// StatusPage Fallback CSP (parity with StatusPageContentSecurityPolicy.ts)
+// ============================================================================
+
+/// Strict fallback Content-Security-Policy applied ONLY to documents served under `/status-page*`
+/// (shared origin with the authenticated app). Intentionally omitted on custom-domain `/`.
+pub const STATUS_PAGE_FALLBACK_CSP: &str =
+    "script-src 'self' 'unsafe-inline' https:; script-src-attr 'none'; object-src 'none'; base-uri 'none'";
+
+/// Returns `true` iff `path` is `/status-page`, `/status-page/`, or `/status-page/*`.
+pub fn is_status_page_fallback_document_path(path: &str) -> bool {
+    let clean = path.split('?').next().unwrap_or(path);
+    clean == "/status-page" || clean == "/status-page/" || clean.starts_with("/status-page/")
+}
+
+// ============================================================================
+// Neutral ProductBranding Hook & Branded Manifest (parity with BrandedManifest.ts)
+// ============================================================================
+
+/// Default upstream product name.
+pub const DEFAULT_PRODUCT_NAME: &str = "OneUptime";
+
+/// Neutral product branding metadata supplied by an enterprise or installation hook.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductBranding {
+    /// Custom installation product name (`"OneUptime"` when unrenamed).
+    pub product_name: Option<String>,
+    /// Optional custom browser favicon URL.
+    pub favicon_url: Option<String>,
+    /// Optional custom light-theme logo URL.
+    pub logo_url: Option<String>,
+    /// Optional custom dark-theme logo URL.
+    pub dark_logo_url: Option<String>,
+}
+
+impl ProductBranding {
+    /// Returns the effective product name (defaults to `"OneUptime"`).
+    pub fn effective_product_name(&self) -> &str {
+        self.product_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_PRODUCT_NAME)
+    }
+
+    /// Returns `true` when the installation has customized the product name.
+    pub fn is_renamed(&self) -> bool {
+        self.effective_product_name() != DEFAULT_PRODUCT_NAME
+    }
+
+    /// Returns `true` when either product name or favicon has been customized.
+    pub fn is_customized(&self) -> bool {
+        self.is_renamed()
+            || self
+                .favicon_url
+                .as_deref()
+                .is_some_and(|u| !u.trim().is_empty())
+    }
+}
+
+/// Trait hook providing active `ProductBranding` for `/manifest.json` and SPA HTML templates.
+#[async_trait]
+pub trait ProductBrandingProvider: Send + Sync + fmt::Debug {
+    /// Resolves active product branding (`None` means default branding).
+    async fn current_branding(&self) -> Option<ProductBranding>;
+}
+
+/// Default branding provider returning `None` (default product branding).
+#[derive(Debug, Default)]
+pub struct DefaultProductBrandingProvider;
+
+#[async_trait]
+impl ProductBrandingProvider for DefaultProductBrandingProvider {
+    async fn current_branding(&self) -> Option<ProductBranding> {
+        None
+    }
+}
+
+/// Static branding provider useful for configured installations and unit tests.
+#[derive(Debug, Clone)]
+pub struct StaticProductBrandingProvider(pub Option<ProductBranding>);
+
+#[async_trait]
+impl ProductBrandingProvider for StaticProductBrandingProvider {
+    async fn current_branding(&self) -> Option<ProductBranding> {
+        self.0.clone()
+    }
+}
+
+/// Replaces whole-word occurrences of `"OneUptime"` with `replacement`.
+pub fn replace_product_name_words(input: &str, replacement: &str) -> String {
+    let needle = DEFAULT_PRODUCT_NAME;
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if input[i..].starts_with(needle) {
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let after_idx = i + needle.len();
+            let after_ok = after_idx == bytes.len() || !bytes[after_idx].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                out.push_str(replacement);
+                i = after_idx;
+                continue;
+            }
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Produces a customized `/manifest.json` matching `BrandedManifest.ts`, or `None` when
+/// the installation uses default branding (in which case the static file is served as-is).
+pub fn apply_product_branding_to_manifest(
+    manifest: &serde_json::Value,
+    branding: Option<&ProductBranding>,
+) -> Option<serde_json::Value> {
+    let branding = branding.filter(|b| b.is_customized())?;
+    let mut obj = manifest.as_object()?.clone();
+    let is_renamed = branding.is_renamed();
+    let product_name = branding.effective_product_name();
+
+    obj.remove("screenshots");
+
+    if is_renamed {
+        obj.insert(
+            "name".to_string(),
+            serde_json::Value::String(product_name.to_string()),
+        );
+        obj.insert(
+            "short_name".to_string(),
+            serde_json::Value::String(product_name.to_string()),
+        );
+        obj.remove("iarc_rating_id");
+        obj.remove("scope_extensions");
+        if let Some(desc) = obj.get("description").and_then(|v| v.as_str()) {
+            obj.insert(
+                "description".to_string(),
+                serde_json::Value::String(replace_product_name_words(desc, product_name)),
+            );
+        }
+    }
+
+    let favicon = branding
+        .favicon_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(url) = favicon {
+        obj.insert(
+            "icons".to_string(),
+            serde_json::json!([{
+                "src": url,
+                "sizes": "any",
+                "purpose": "any"
+            }]),
+        );
+    }
+
+    if let Some(shortcuts) = obj.get("shortcuts").and_then(|v| v.as_array()).cloned() {
+        let updated: Vec<serde_json::Value> = shortcuts
+            .into_iter()
+            .map(|item| {
+                let Some(mut sc) = item.as_object().cloned() else {
+                    return item;
+                };
+                if is_renamed {
+                    for key in ["name", "short_name", "description"] {
+                        if let Some(text) = sc.get(key).and_then(|v| v.as_str()) {
+                            sc.insert(
+                                key.to_string(),
+                                serde_json::Value::String(replace_product_name_words(
+                                    text,
+                                    product_name,
+                                )),
+                            );
+                        }
+                    }
+                }
+                if let Some(url) = favicon {
+                    sc.insert(
+                        "icons".to_string(),
+                        serde_json::json!([{ "src": url, "sizes": "any" }]),
+                    );
+                }
+                serde_json::Value::Object(sc)
+            })
+            .collect();
+        obj.insert("shortcuts".to_string(), serde_json::Value::Array(updated));
+    }
+
+    Some(serde_json::Value::Object(obj))
+}
+
+// ============================================================================
+// Custom-Domain & Public Page Resolution Traits
+// ============================================================================
+
+/// Kind of public page mapped to a custom domain.
+/// Precedence order: `DashboardDomain` -> `FormDomain` (raw `Host` only) -> `StatusPage`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CustomDomainKind {
+    /// Custom domain mapped to a Public Dashboard.
+    DashboardDomain {
+        /// Public dashboard identifier.
+        dashboard_id: String,
+    },
+    /// Custom domain mapped to an intake Form (renders Accounts template as `FormDomainPage`).
+    FormDomain {
+        /// Form identifier.
+        form_id: String,
+        /// Optional custom page title.
+        title: String,
+    },
+    /// Custom domain mapped to a Status Page (default fallback).
+    StatusPage {
+        /// Status page identifier.
+        status_page_id: String,
+    },
+}
+
+/// Metadata used to render a Status Page HTML document, RSS feed, iCal feed, or `llms.txt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageDocumentMeta {
+    /// Status page identifier.
+    pub id: String,
+    /// Page title.
+    pub title: String,
+    /// Page description.
+    pub description: String,
+    /// Whether search engine indexing is allowed (`index, follow` vs `noindex, nofollow`).
+    pub allow_search_engine_indexing: bool,
+    /// Theme (`light` | `dark` | `system`).
+    pub theme: String,
+    /// Visual theme (`modern` | `classic` | `minimal`).
+    pub visual_theme: String,
+    /// Language code (e.g. `"en"`, `"fa"`).
+    pub lang: String,
+    /// Text direction (`"ltr"` | `"rtl"`).
+    pub dir: String,
+    /// Optional inline bootstrap payload embedded as `window.STATUS_PAGE_BOOTSTRAP`.
+    pub bootstrap_json: serde_json::Value,
+    /// Whether this status page is archived or missing (`404`).
+    pub is_archived_or_missing: bool,
+}
+
+/// Metadata used to render a Public Dashboard HTML document or `llms.txt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicDashboardDocumentMeta {
+    /// Public dashboard identifier.
+    pub id: String,
+    /// Dashboard title.
+    pub title: String,
+    /// Dashboard description.
+    pub description: String,
+    /// Theme (`light` | `dark` | `system`).
+    pub theme: String,
+    /// Whether this dashboard is missing or private (`404`).
+    pub is_private_or_missing: bool,
+}
+
+/// Trait resolving custom domains, status page metadata, public dashboards, and first-account state.
+#[async_trait]
+pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
+    /// Resolves custom domain type strictly from raw `Host` header (never `X-Forwarded-Host`).
+    async fn resolve_custom_domain(&self, raw_host: &str) -> Option<CustomDomainKind>;
+
+    /// Loads status page metadata by ID or custom domain host.
+    async fn resolve_status_page(
+        &self,
+        id_or_host: &str,
+        is_preview_path: bool,
+    ) -> Option<StatusPageDocumentMeta>;
+
+    /// Loads public dashboard metadata by ID or custom domain host.
+    async fn resolve_public_dashboard(
+        &self,
+        id_or_host: &str,
+    ) -> Option<PublicDashboardDocumentMeta>;
+
+    /// Returns `true` if a self-hosted installation has zero accounts yet (redirects `/accounts` to register).
+    async fn needs_first_account_setup(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` if caller holds MasterAdmin session access for `/admin`.
+    async fn is_master_admin(&self, _headers: &HeaderMap) -> bool {
+        true
+    }
+}
+
+/// Default in-memory domain resolver for standalone / test setups.
+#[derive(Debug, Default)]
+pub struct InMemoryFrontendResolver {
+    /// Custom domain map (`lowercase host -> CustomDomainKind`).
+    pub custom_domains: HashMap<String, CustomDomainKind>,
+    /// Status page records (`id or host -> StatusPageDocumentMeta`).
+    pub status_pages: HashMap<String, StatusPageDocumentMeta>,
+    /// Public dashboard records (`id or host -> PublicDashboardDocumentMeta`).
+    pub public_dashboards: HashMap<String, PublicDashboardDocumentMeta>,
+    /// Whether first-account setup redirect is active.
+    pub first_account_setup: bool,
+    /// Whether MasterAdmin gate requires `x-master-admin: true` header.
+    pub require_master_admin_header: bool,
+}
+
+#[async_trait]
+impl FrontendDomainResolver for InMemoryFrontendResolver {
+    async fn resolve_custom_domain(&self, raw_host: &str) -> Option<CustomDomainKind> {
+        let host = normalize_hostname(raw_host);
+        self.custom_domains.get(&host).cloned()
+    }
+
+    async fn resolve_status_page(
+        &self,
+        id_or_host: &str,
+        _is_preview_path: bool,
+    ) -> Option<StatusPageDocumentMeta> {
+        let key = normalize_hostname(id_or_host);
+        self.status_pages
+            .get(&key)
+            .or_else(|| self.status_pages.get(id_or_host))
+            .cloned()
+    }
+
+    async fn resolve_public_dashboard(
+        &self,
+        id_or_host: &str,
+    ) -> Option<PublicDashboardDocumentMeta> {
+        let key = normalize_hostname(id_or_host);
+        self.public_dashboards
+            .get(&key)
+            .or_else(|| self.public_dashboards.get(id_or_host))
+            .cloned()
+    }
+
+    async fn needs_first_account_setup(&self) -> bool {
+        self.first_account_setup
+    }
+
+    async fn is_master_admin(&self, headers: &HeaderMap) -> bool {
+        if !self.require_master_admin_header {
+            return true;
+        }
+        headers
+            .get("x-master-admin")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v == "true")
+    }
+}
+
+// ============================================================================
+// All 5 SPA Apps & Static Host Router
+// ============================================================================
+
+/// Identifier for each of the 5 frontend SPAs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpaApp {
+    /// `/accounts` (`primary_host_only = true`, `static_files_on_every_host = true`).
+    Accounts,
+    /// `/dashboard` (`primary_host_only = true`).
+    Dashboard,
+    /// `/admin` (`primary_host_only = true`, MasterAdmin gated).
+    Admin,
+    /// `/status-page` (primary + custom domain).
+    StatusPage,
+    /// `/public-dashboard` (primary + custom domain).
+    PublicDashboard,
+}
+
+impl SpaApp {
+    /// URL mount prefix for this SPA.
+    pub fn route_prefix(self) -> &'static str {
+        match self {
+            Self::Accounts => "/accounts",
+            Self::Dashboard => "/dashboard",
+            Self::Admin => "/admin",
+            Self::StatusPage => "/status-page",
+            Self::PublicDashboard => "/public-dashboard",
+        }
+    }
+
+    /// Whether HTML documents of this SPA are restricted to the primary host.
+    pub fn primary_host_only(self) -> bool {
+        matches!(self, Self::Accounts | Self::Dashboard | Self::Admin)
+    }
+
+    /// Whether built static files (`dist/`, `assets/`, `env.js`) stay accessible on every host
+    /// even when `primary_host_only` is true (required for `FormDomainPage`).
+    pub fn static_files_on_every_host(self) -> bool {
+        matches!(
+            self,
+            Self::Accounts | Self::StatusPage | Self::PublicDashboard
+        )
+    }
+}
+
+/// Configuration for the static SPA host.
+#[derive(Debug, Clone)]
+pub struct SpaHostConfig {
+    /// Normalized primary `HOST` (e.g. `"oneuptime.com"` or `"localhost"`).
+    pub primary_host: String,
+    /// Public HTTP scheme (`"http"` or `"https"`).
+    pub http_protocol: String,
+    /// Whether SaaS billing mode is active (`BILLING_ENABLED`).
+    pub billing_enabled: bool,
+    /// Public environment variables serialized into `env.js` and inlined into SPA HTML.
+    pub public_env: BTreeMap<String, String>,
+    /// Optional root directories containing built `dist/` and `assets/` per SPA.
+    pub app_public_dirs: HashMap<SpaApp, PathBuf>,
+    /// Base `manifest.json` JSON document.
+    pub base_manifest: serde_json::Value,
+    /// Service worker script contents served at `/service-worker.js` and `/sw.js`.
+    pub service_worker_js: String,
+    /// `browserconfig.xml` content served at `/browserconfig.xml`.
+    pub browserconfig_xml: String,
+}
+
+impl Default for SpaHostConfig {
+    fn default() -> Self {
+        Self {
+            primary_host: "localhost".to_string(),
+            http_protocol: "https".to_string(),
+            billing_enabled: false,
+            public_env: BTreeMap::from([
+                ("HOST".to_string(), "localhost".to_string()),
+                ("HTTP_PROTOCOL".to_string(), "https".to_string()),
+            ]),
+            app_public_dirs: HashMap::new(),
+            base_manifest: serde_json::json!({
+                "id": "/dashboard",
+                "name": "OneUptime",
+                "short_name": "OneUptime",
+                "description": "OneUptime - Open-source observability and status page platform.",
+                "start_url": "/dashboard",
+                "display": "standalone",
+                "iarc_rating_id": "oneuptime-rating",
+                "scope_extensions": [{"origin": "https://*.oneuptime.com"}],
+                "screenshots": [{"src": "/dashboard/assets/img/screenshot.png"}],
+                "icons": [{"src": "/dashboard/assets/img/OneUptimePNG/1.png", "sizes": "192x192"}],
+                "shortcuts": [
+                    {
+                        "name": "OneUptime Incidents",
+                        "short_name": "Incidents",
+                        "description": "Open OneUptime incidents",
+                        "url": "/dashboard"
+                    }
+                ]
+            }),
+            service_worker_js: "self.addEventListener('fetch', () => {});\n".to_string(),
+            browserconfig_xml: r#"<?xml version="1.0" encoding="utf-8"?><browserconfig><msapplication><tile><TileColor>#000000</TileColor></tile></msapplication></browserconfig>"#.to_string(),
+        }
+    }
+}
+
+/// Shared runtime state for the SPA host.
+#[derive(Debug, Clone)]
+pub struct SpaHostState {
+    /// SPA configuration.
+    pub config: Arc<SpaHostConfig>,
+    /// Neutral branding hook.
+    pub branding: Arc<dyn ProductBrandingProvider>,
+    /// Custom-domain & public page resolver.
+    pub resolver: Arc<dyn FrontendDomainResolver>,
+    /// Rate limiter protecting RSS feeds.
+    pub rss_limiter: Arc<EdgeRateLimiter>,
+}
+
+impl SpaHostState {
+    /// Renders the inline/served `env.js` payload (`window.process = { env: ... };`).
+    pub fn render_env_js(&self) -> String {
+        let json =
+            serde_json::to_string(&self.config.public_env).unwrap_or_else(|_| "{}".to_string());
+        format!("window.process = window.process || {{}}; window.process.env = {json};")
+    }
+
+    fn apply_private_spa_headers(headers: &mut HeaderMap) {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+        );
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        headers.insert(
+            HeaderName::from_static("x-xss-protection"),
+            HeaderValue::from_static("1; mode=block"),
+        );
+    }
+
+    fn render_spa_html(
+        &self,
+        title: &str,
+        app_id: &str,
+        lang: &str,
+        dir: &str,
+        extra_head: &str,
+        extra_script: &str,
+    ) -> String {
+        let env_js = self.render_env_js();
+        let safe_title = escape_html(title);
+        format!(
+            r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>{safe_title}</title>{extra_head}<script>{env_js}</script>{extra_script}</head><body><div id="root" data-app="{app_id}"></div></body></html>"#
+        )
+    }
+
+    /// Serves a static file under `/<app>/dist/*` or `/<app>/assets/*`.
+    /// Missing files ALWAYS answer `404 text/plain` with `Cache-Control: no-store` (NEVER SPA HTML).
+    pub fn serve_spa_static_file(
+        &self,
+        app: SpaApp,
+        host: &str,
+        full_path: &str,
+        accept_encoding: Option<&str>,
+    ) -> Response {
+        let is_primary = is_primary_host(Some(host), &self.config.primary_host);
+        if app.primary_host_only() && !app.static_files_on_every_host() && !is_primary {
+            return missing_static_file_response();
+        }
+        let prefix = app.route_prefix();
+        let rel = full_path
+            .strip_prefix(prefix)
+            .unwrap_or(full_path)
+            .trim_start_matches('/');
+        let Some(root) = self.config.app_public_dirs.get(&app) else {
+            return missing_static_file_response();
+        };
+
+        let is_hashed_immutable = static_asset_cache_key(host, full_path).is_some();
+        let cache_control = if is_hashed_immutable {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=0, must-revalidate"
+        };
+
+        // Try precompressed sibling first for compressible extensions
+        if let Some(mut resp) = serve_precompressed_file(root, rel, accept_encoding, cache_control)
+        {
+            if is_hashed_immutable {
+                apply_static_asset_headers(resp.status(), resp.headers_mut(), is_primary);
+            } else {
+                resp.headers_mut().insert(
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                );
+            }
+            return resp;
+        }
+
+        // Serve non-compressible files (e.g. woff2/png) directly if safely inside root
+        let Some(path) = safe_join(root, rel) else {
+            return missing_static_file_response();
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return missing_static_file_response();
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(content_type_for_path(&path)),
+        );
+        if let Ok(cc) = HeaderValue::from_str(cache_control) {
+            headers.insert(header::CACHE_CONTROL, cc);
+        }
+        if is_hashed_immutable {
+            apply_static_asset_headers(StatusCode::OK, &mut headers, is_primary);
+        } else {
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+        }
+        (StatusCode::OK, headers, Bytes::from(bytes)).into_response()
+    }
+
+    /// Handles a request for a specific SPA path or custom-domain fallback.
+    pub async fn handle_request(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        client_ip: IpAddr,
+    ) -> Response {
+        let path = uri.path();
+        // FormDomainPage & host dispatch strictly use raw `Host` header — NEVER `X-Forwarded-Host`!
+        let raw_host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let is_primary = is_primary_host(Some(raw_host), &self.config.primary_host);
+        let accept_encoding = headers
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok());
+
+        // Root static/feed/discovery endpoints
+        match path {
+            "/manifest.json" => return self.handle_manifest().await,
+            "/service-worker.js" | "/sw.js" => return self.handle_service_worker(),
+            "/browserconfig.xml" => return self.handle_browserconfig(),
+            "/rss" => return self.handle_rss(raw_host, client_ip).await,
+            "/maintenance.ics" => return self.handle_maintenance_ics(raw_host).await,
+            "/llms.txt" => return self.handle_root_llms_txt(raw_host).await,
+            _ => {}
+        }
+
+        // Subpath status-page / public-dashboard feeds & llms.txt
+        if let Some(rest) = path.strip_prefix("/status-page/") {
+            if let Some(id) = rest.strip_suffix("/rss") {
+                if !id.is_empty() && !id.contains('/') {
+                    return self.handle_rss(id, client_ip).await;
+                }
+            }
+            if let Some(id) = rest.strip_suffix("/maintenance.ics") {
+                if !id.is_empty() && !id.contains('/') {
+                    return self.handle_maintenance_ics(id).await;
+                }
+            }
+            if let Some(id) = rest.strip_suffix("/llms.txt") {
+                if !id.is_empty() && !id.contains('/') {
+                    return self.handle_status_page_llms_txt(id, true).await;
+                }
+            }
+        }
+        if let Some(rest) = path.strip_prefix("/public-dashboard/") {
+            if let Some(id) = rest.strip_suffix("/llms.txt") {
+                if !id.is_empty() && !id.contains('/') {
+                    return self.handle_public_dashboard_llms_txt(id).await;
+                }
+            }
+        }
+
+        // Direct SPA prefix dispatch
+        for app in [
+            SpaApp::Accounts,
+            SpaApp::Dashboard,
+            SpaApp::Admin,
+            SpaApp::StatusPage,
+            SpaApp::PublicDashboard,
+        ] {
+            let prefix = app.route_prefix();
+            if path == format!("{prefix}/env.js") {
+                if app.primary_host_only() && !app.static_files_on_every_host() && !is_primary {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                return self.env_js_response();
+            }
+            if is_frontend_static_file_path(prefix, path) {
+                return self.serve_spa_static_file(app, raw_host, path, accept_encoding);
+            }
+            if path == prefix || path.starts_with(&format!("{prefix}/")) {
+                return self
+                    .handle_spa_document(app, headers, path, raw_host, is_primary)
+                    .await;
+            }
+        }
+
+        // Primary host `/` fallback to Dashboard when !billing_enabled
+        if is_primary {
+            if should_skip_dashboard_fallback_route(path) {
+                return (
+                    StatusCode::NOT_FOUND,
+                    [(header::CACHE_CONTROL, "no-store")],
+                    "Not Found",
+                )
+                    .into_response();
+            }
+            return self
+                .handle_spa_document(SpaApp::Dashboard, headers, path, raw_host, true)
+                .await;
+        }
+
+        // Custom-domain fallback dispatch:
+        // 1. Skip reserved prefixes
+        if should_skip_status_page_domain_fallback_route(path) {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CACHE_CONTROL, "no-store")],
+                "Not Found",
+            )
+                .into_response();
+        }
+        // 2. Custom-domain missing /dist/* or /assets/* -> 404 text/plain no-store
+        if path.starts_with("/dist/") || path.starts_with("/assets/") {
+            return self.serve_spa_static_file(
+                SpaApp::StatusPage,
+                raw_host,
+                &format!("/status-page{path}"),
+                accept_encoding,
+            );
+        }
+        // 3. Dispatch order: DashboardDomain -> FormDomain (raw Host only!) -> StatusPage
+        match self.resolver.resolve_custom_domain(raw_host).await {
+            Some(CustomDomainKind::DashboardDomain { dashboard_id }) => {
+                self.render_public_dashboard_document(&dashboard_id).await
+            }
+            Some(CustomDomainKind::FormDomain { form_id, title }) => {
+                self.render_form_domain_document(&form_id, &title)
+            }
+            Some(CustomDomainKind::StatusPage { status_page_id }) => {
+                self.render_status_page_document(&status_page_id, path, false)
+                    .await
+            }
+            None => {
+                self.render_status_page_document(raw_host, path, false)
+                    .await
+            }
+        }
+    }
+
+    fn env_js_response(&self) -> Response {
+        (
+            StatusCode::OK,
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/javascript; charset=utf-8",
+                ),
+                (header::CACHE_CONTROL, "private, no-store, max-age=0"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            self.render_env_js(),
+        )
+            .into_response()
+    }
+
+    async fn handle_manifest(&self) -> Response {
+        let branding = self.branding.current_branding().await;
+        if let Some(branded) =
+            apply_product_branding_to_manifest(&self.config.base_manifest, branding.as_ref())
+        {
+            let body = serde_json::to_string(&branded).unwrap_or_else(|_| "{}".to_string());
+            return (
+                StatusCode::OK,
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        "application/manifest+json; charset=utf-8",
+                    ),
+                    (header::CACHE_CONTROL, "private, no-store, max-age=0"),
+                ],
+                body,
+            )
+                .into_response();
+        }
+        let body =
+            serde_json::to_string(&self.config.base_manifest).unwrap_or_else(|_| "{}".to_string());
+        (
+            StatusCode::OK,
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/manifest+json; charset=utf-8",
+                ),
+                (header::CACHE_CONTROL, "public, max-age=3600"),
+            ],
+            body,
+        )
+            .into_response()
+    }
+
+    fn handle_service_worker(&self) -> Response {
+        (
+            StatusCode::OK,
+            [
+                (
+                    header::CONTENT_TYPE,
+                    "application/javascript; charset=utf-8",
+                ),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            self.config.service_worker_js.clone(),
+        )
+            .into_response()
+    }
+
+    fn handle_browserconfig(&self) -> Response {
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/xml; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=3600"),
+            ],
+            self.config.browserconfig_xml.clone(),
+        )
+            .into_response()
+    }
+
+    async fn handle_rss(&self, id_or_host: &str, client_ip: IpAddr) -> Response {
+        if !self.rss_limiter.check(client_ip, Instant::now()) {
+            return EdgeRateLimiter::too_many_requests_response();
+        }
+        let Some(meta) = self.resolver.resolve_status_page(id_or_host, false).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if meta.is_archived_or_missing {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let title = escape_html(&meta.title);
+        let desc = escape_html(&meta.description);
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>{title}</title><description>{desc}</description></channel></rss>"#
+        );
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
+            xml,
+        )
+            .into_response()
+    }
+
+    async fn handle_maintenance_ics(&self, id_or_host: &str) -> Response {
+        let Some(meta) = self.resolver.resolve_status_page(id_or_host, false).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if meta.is_archived_or_missing {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//OneUptime//StatusPage//EN\r\nX-WR-CALNAME:{}\r\nEND:VCALENDAR\r\n",
+            meta.title.replace(['\r', '\n'], " ")
+        );
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/calendar; charset=utf-8")],
+            ics,
+        )
+            .into_response()
+    }
+
+    async fn handle_root_llms_txt(&self, raw_host: &str) -> Response {
+        match self.resolver.resolve_custom_domain(raw_host).await {
+            Some(CustomDomainKind::DashboardDomain { dashboard_id }) => {
+                self.handle_public_dashboard_llms_txt(&dashboard_id).await
+            }
+            Some(CustomDomainKind::StatusPage { status_page_id }) => {
+                self.handle_status_page_llms_txt(&status_page_id, false)
+                    .await
+            }
+            _ => self.handle_status_page_llms_txt(raw_host, false).await,
+        }
+    }
+
+    async fn handle_status_page_llms_txt(&self, id_or_host: &str, is_preview: bool) -> Response {
+        let Some(meta) = self
+            .resolver
+            .resolve_status_page(id_or_host, is_preview)
+            .await
+        else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if meta.is_archived_or_missing {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let body = format!("# {}\n\n{}\n", meta.title, meta.description);
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=300"),
+            ],
+            body,
+        )
+            .into_response()
+    }
+
+    async fn handle_public_dashboard_llms_txt(&self, id_or_host: &str) -> Response {
+        let Some(meta) = self.resolver.resolve_public_dashboard(id_or_host).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if meta.is_private_or_missing {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let body = format!("# {}\n\n{}\n", meta.title, meta.description);
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=300"),
+            ],
+            body,
+        )
+            .into_response()
+    }
+
+    async fn handle_spa_document(
+        &self,
+        app: SpaApp,
+        headers: &HeaderMap,
+        path: &str,
+        raw_host: &str,
+        is_primary: bool,
+    ) -> Response {
+        if app.primary_host_only() && !is_primary {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+
+        let branding = self.branding.current_branding().await;
+        let product_name = branding.as_ref().map_or(
+            DEFAULT_PRODUCT_NAME,
+            ProductBranding::effective_product_name,
+        );
+
+        match app {
+            SpaApp::Accounts => {
+                if !self.config.billing_enabled
+                    && path == "/accounts"
+                    && self.resolver.needs_first_account_setup().await
+                {
+                    return (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "/accounts/register")],
+                    )
+                        .into_response();
+                }
+                let html = self.render_spa_html(
+                    &format!("{product_name} Accounts"),
+                    "accounts",
+                    "en",
+                    "ltr",
+                    "",
+                    "",
+                );
+                let mut resp_headers = HeaderMap::new();
+                resp_headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                Self::apply_private_spa_headers(&mut resp_headers);
+                (StatusCode::OK, resp_headers, html).into_response()
+            }
+            SpaApp::Dashboard => {
+                let html = self.render_spa_html(
+                    &format!("{product_name} Dashboard"),
+                    "dashboard",
+                    "en",
+                    "ltr",
+                    "",
+                    "",
+                );
+                let mut resp_headers = HeaderMap::new();
+                resp_headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                Self::apply_private_spa_headers(&mut resp_headers);
+                (StatusCode::OK, resp_headers, html).into_response()
+            }
+            SpaApp::Admin => {
+                if !self.resolver.is_master_admin(headers).await {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        [(header::CACHE_CONTROL, "no-store")],
+                        "MasterAdmin access required",
+                    )
+                        .into_response();
+                }
+                let html = self.render_spa_html(
+                    &format!("{product_name} Admin"),
+                    "admin",
+                    "en",
+                    "ltr",
+                    "",
+                    "",
+                );
+                let mut resp_headers = HeaderMap::new();
+                resp_headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                Self::apply_private_spa_headers(&mut resp_headers);
+                (StatusCode::OK, resp_headers, html).into_response()
+            }
+            SpaApp::StatusPage => {
+                let id_or_host = path
+                    .strip_prefix("/status-page/")
+                    .and_then(|rest| rest.split('/').next())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(raw_host);
+                self.render_status_page_document(id_or_host, path, true)
+                    .await
+            }
+            SpaApp::PublicDashboard => {
+                let id_or_host = path
+                    .strip_prefix("/public-dashboard/")
+                    .and_then(|rest| rest.split('/').next())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(raw_host);
+                self.render_public_dashboard_document(id_or_host).await
+            }
+        }
+    }
+
+    async fn render_status_page_document(
+        &self,
+        id_or_host: &str,
+        request_path: &str,
+        is_preview_path: bool,
+    ) -> Response {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store, max-age=0"),
+        );
+        // Apply fallback StatusPage CSP ONLY on /status-page* (shared origin).
+        // Omitted on custom-domain `/` so isolated custom JS remains supported!
+        if is_status_page_fallback_document_path(request_path) {
+            resp_headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(STATUS_PAGE_FALLBACK_CSP),
+            );
+        }
+
+        let Some(meta) = self
+            .resolver
+            .resolve_status_page(id_or_host, is_preview_path)
+            .await
+        else {
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+            let html =
+                self.render_spa_html("Status Page Not Found", "status-page", "en", "ltr", "", "");
+            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
+        };
+
+        if meta.is_archived_or_missing {
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+            let html =
+                self.render_spa_html("Status Page Not Found", "status-page", "en", "ltr", "", "");
+            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
+        }
+
+        let robots = if meta.allow_search_engine_indexing && !is_preview_path {
+            "index, follow"
+        } else {
+            "noindex, nofollow"
+        };
+        resp_headers.insert(
+            HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static(robots),
+        );
+
+        let bootstrap =
+            serde_json::to_string(&meta.bootstrap_json).unwrap_or_else(|_| "{}".to_string());
+        let safe_bootstrap = bootstrap.replace("</", "<\\/");
+        let extra_head = format!(
+            r#"<meta name="oneuptime-theme" content="{}"><meta name="oneuptime-visual-theme" content="{}">"#,
+            escape_html(&meta.theme),
+            escape_html(&meta.visual_theme)
+        );
+        let extra_script =
+            format!(r#"<script>window.STATUS_PAGE_BOOTSTRAP = {safe_bootstrap};</script>"#);
+        let html = self.render_spa_html(
+            &meta.title,
+            "status-page",
+            &meta.lang,
+            &meta.dir,
+            &extra_head,
+            &extra_script,
+        );
+        (StatusCode::OK, resp_headers, html).into_response()
+    }
+
+    async fn render_public_dashboard_document(&self, id_or_host: &str) -> Response {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        resp_headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store, max-age=0"),
+        );
+        let Some(meta) = self.resolver.resolve_public_dashboard(id_or_host).await else {
+            let html = self.render_spa_html(
+                "Dashboard Not Found",
+                "public-dashboard",
+                "en",
+                "ltr",
+                "",
+                "",
+            );
+            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
+        };
+        if meta.is_private_or_missing {
+            let html = self.render_spa_html(
+                "Dashboard Not Found",
+                "public-dashboard",
+                "en",
+                "ltr",
+                "",
+                "",
+            );
+            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
+        }
+        let extra_head = format!(
+            r#"<meta name="oneuptime-dashboard-theme" content="{}">"#,
+            escape_html(&meta.theme)
+        );
+        let html = self.render_spa_html(
+            &meta.title,
+            "public-dashboard",
+            "en",
+            "ltr",
+            &extra_head,
+            "",
+        );
+        (StatusCode::OK, resp_headers, html).into_response()
+    }
+
+    fn render_form_domain_document(&self, form_id: &str, title: &str) -> Response {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        Self::apply_private_spa_headers(&mut resp_headers);
+        let extra_head = format!(
+            r#"<meta name="oneuptime-form-domain-id" content="{}">"#,
+            escape_html(form_id)
+        );
+        let html =
+            self.render_spa_html(title, "accounts-form-domain", "en", "ltr", &extra_head, "");
+        (StatusCode::OK, resp_headers, html).into_response()
+    }
+}
+
+fn missing_static_file_response() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        "Not Found",
+    )
+        .into_response()
+}
+
+fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.contains('\0') {
+        return None;
+    }
+    let segments: Vec<&str> = rel.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() || segments.iter().any(|s| s.starts_with('.')) {
+        return None;
+    }
+    let mut joined = root.to_path_buf();
+    for seg in segments {
+        joined.push(seg);
+    }
+    joined.starts_with(root).then_some(joined)
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+// ============================================================================
+// Static-Allowlist Install Script Host (`/install/:name[/:file]`)
+// ============================================================================
+
+/// Route prefix where install scripts are served.
+pub const INSTALL_SCRIPTS_ROUTE: &str = "/install";
+/// Default script filename inside agent folders.
+pub const INSTALL_SCRIPT_FILE: &str = "install.sh";
+/// Default troubleshoot script filename.
+pub const TROUBLESHOOT_SCRIPT_FILE: &str = "troubleshoot.sh";
+/// Helm diagnostic script filename stamped with `SCRIPT_RELEASE`.
+pub const DIAGNOSE_SCRIPT_FILE: &str = "diagnose.sh";
+/// 404 headline printed for unknown install script requests (deliberately brand-neutral).
+pub const INSTALL_NOT_FOUND_HEADLINE: &str = "Not found. These install scripts are served here:";
+
+/// One statically allowlisted install script entry (exact parity with `InstallScripts.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstallScriptEntry {
+    /// Entry URL segment (`/install/<name>`).
+    pub name: &'static str,
+    /// Human-readable title (brand-neutral).
+    pub title: &'static str,
+    /// Source directory relative to repository/image root.
+    pub source_directory: &'static str,
+    /// Primary script served at `/install/<name>`, or `None` if files-only.
+    pub script: Option<&'static str>,
+    /// Exact allowlisted relative filenames served at `/install/<name>/<file>`.
+    pub files: &'static [&'static str],
+}
+
+/// All 17 statically allowlisted install script entries.
+pub const INSTALL_SCRIPTS: &[InstallScriptEntry] = &[
+    InstallScriptEntry {
+        name: "air-gapped",
+        title: "Air-gapped image bundle",
+        source_directory: "HelmChart/AirGap",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[INSTALL_SCRIPT_FILE],
+    },
+    InstallScriptEntry {
+        name: "ceph-agent",
+        title: "Ceph agent",
+        source_directory: "agents/CephAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "otel-collector-config.yaml",
+            "systemd/oneuptime-ceph-agent.service",
+            TROUBLESHOOT_SCRIPT_FILE,
+        ],
+    },
+    InstallScriptEntry {
+        name: "cli",
+        title: "CLI",
+        source_directory: "packages/CLI/Install",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[INSTALL_SCRIPT_FILE],
+    },
+    InstallScriptEntry {
+        name: "database-agent",
+        title: "Database agent",
+        source_directory: "agents/DatabaseAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "configs/elasticsearch.yaml",
+            "configs/memcached.yaml",
+            "configs/mongodb.yaml",
+            "configs/mysql.yaml",
+            "configs/oracledb.yaml",
+            "configs/postgresql.yaml",
+            "configs/redis.yaml",
+            "configs/sqlserver.yaml",
+            "systemd/oneuptime-database-agent.service",
+            TROUBLESHOOT_SCRIPT_FILE,
+        ],
+    },
+    InstallScriptEntry {
+        name: "diagnose",
+        title: "Helm install diagnostics",
+        source_directory: "HelmChart/Public",
+        script: Some(DIAGNOSE_SCRIPT_FILE),
+        files: &[DIAGNOSE_SCRIPT_FILE],
+    },
+    InstallScriptEntry {
+        name: "docker-agent",
+        title: "Docker agent",
+        source_directory: "agents/DockerAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "systemd/oneuptime-docker-agent.service",
+        ],
+    },
+    InstallScriptEntry {
+        name: "docker-swarm-agent",
+        title: "Docker Swarm agent",
+        source_directory: "agents/DockerSwarmAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "otel-collector-config.yaml",
+            "inventory-snapshot.sh",
+            "systemd/oneuptime-docker-swarm-agent.service",
+            TROUBLESHOOT_SCRIPT_FILE,
+        ],
+    },
+    InstallScriptEntry {
+        name: "host-ai-agent",
+        title: "Host AI agent",
+        source_directory: "agents/HostAIAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "systemd/oneuptime-host-ai-agent.service",
+        ],
+    },
+    InstallScriptEntry {
+        name: "kubernetes-agent",
+        title: "Kubernetes agent",
+        source_directory: "HelmChart/Public/kubernetes-agent",
+        script: None,
+        files: &[TROUBLESHOOT_SCRIPT_FILE],
+    },
+    InstallScriptEntry {
+        name: "openstack-agent",
+        title: "OpenStack agent",
+        source_directory: "agents/OpenStackAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "otel-collector-config.yaml",
+            "systemd/oneuptime-openstack-agent.service",
+            "systemd/oneuptime-openstack-agent-native.service",
+            "systemd/oneuptime-openstack-exporter-native.service",
+            "systemd/oneuptime-openstack-quota-exporter-native.service",
+            "access/application-credential-access-rules.json",
+            "access/access-rules-for-cloud.py",
+            "access/policy/keystone.yaml",
+            "access/policy/neutron.yaml",
+            "access/policy/nova.yaml",
+            "access/policy/placement.yaml",
+            "access/write-application-credential-access-rules.json",
+            "access/policy/write-nova.yaml",
+            "control-plane-targets.py",
+            "install-logs.sh",
+            "docker-compose.logs.yml",
+            "otel-collector-logs-files.yaml",
+            "otel-collector-logs-journald.yaml",
+            "systemd/oneuptime-openstack-logs-native.service",
+            "install-traces.sh",
+            "docker-compose.traces.yml",
+            "otel-collector-traces.yaml",
+            "systemd/oneuptime-openstack-traces-native.service",
+            TROUBLESHOOT_SCRIPT_FILE,
+        ],
+    },
+    InstallScriptEntry {
+        name: "podman-agent",
+        title: "Podman agent",
+        source_directory: "agents/PodmanAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "systemd/oneuptime-podman-agent.service",
+        ],
+    },
+    InstallScriptEntry {
+        name: "probe",
+        title: "Custom probe",
+        source_directory: "packages/Probe/Install",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[INSTALL_SCRIPT_FILE],
+    },
+    InstallScriptEntry {
+        name: "proxmox-agent",
+        title: "Proxmox agent",
+        source_directory: "agents/ProxmoxAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "otel-collector-config.yaml",
+            "systemd/oneuptime-proxmox-agent.service",
+            TROUBLESHOOT_SCRIPT_FILE,
+        ],
+    },
+    InstallScriptEntry {
+        name: "runner",
+        title: "Self-hosted runner",
+        source_directory: "packages/Runner/Install",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[INSTALL_SCRIPT_FILE],
+    },
+    InstallScriptEntry {
+        name: "storage-array-agent",
+        title: "Storage Array agent",
+        source_directory: "agents/StorageArrayAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "otel-collector-config.yaml",
+            "otel-collector-config.flasharray-exporter.yaml",
+            "otel-collector-config.flashblade.yaml",
+            "otel-collector-config.powerstore.yaml",
+            "powerstore-exporter.Dockerfile",
+            "powerstore-syslog.yaml",
+            "otel-collector-config.netapp-ontap.yaml",
+            "netapp-harvest.yml",
+            "netapp-harvest-rest.yaml",
+            "netapp-harvest-keyperf.yaml",
+            "netapp-harvest-restperf.yaml",
+            "otel-collector-config.powerscale.yaml",
+            "systemd/oneuptime-storage-array-agent.service",
+            TROUBLESHOOT_SCRIPT_FILE,
+        ],
+    },
+    InstallScriptEntry {
+        name: "vmware-agent",
+        title: "VMware agent",
+        source_directory: "agents/VMwareAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "otel-collector-config.yaml",
+            "systemd/oneuptime-vmware-agent.service",
+            "systemd/oneuptime-vmware-agent-native.service",
+            TROUBLESHOOT_SCRIPT_FILE,
+        ],
+    },
+    InstallScriptEntry {
+        name: "xcp-ng-agent",
+        title: "XCP-ng agent",
+        source_directory: "agents/XcpNgAgent",
+        script: Some(INSTALL_SCRIPT_FILE),
+        files: &[
+            INSTALL_SCRIPT_FILE,
+            "docker-compose.yml",
+            "otel-collector-config.yaml",
+            "systemd/oneuptime-xcp-ng-agent.service",
+            TROUBLESHOOT_SCRIPT_FILE,
+        ],
+    },
+];
+
+/// Looks up an install script entry by exact `name`.
+pub fn get_install_script_entry(name: &str) -> Option<&'static InstallScriptEntry> {
+    INSTALL_SCRIPTS.iter().find(|e| e.name == name)
+}
+
+/// Looks up a listed file of `entry` by exact string equality (never path-normalized).
+pub fn get_install_script_file(
+    entry: &'static InstallScriptEntry,
+    file: &str,
+) -> Option<&'static str> {
+    entry.files.iter().copied().find(|&f| f == file)
+}
+
+/// Normalizes `version` for `X-OneUptime-Version` (omits empty or `"unknown"`).
+pub fn served_version(version: &str) -> Option<&str> {
+    let trimmed = version.trim();
+    if trimmed.is_empty() || trimmed == "unknown" {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn is_safe_release_version(version: &str) -> bool {
+    let mut bytes = version.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+}
+
+/// Stamps `SCRIPT_RELEASE="<version>"` into `diagnose.sh` once at startup if `version` is safe.
+pub fn stamp_diagnose_script(content: &[u8], version: &str) -> Bytes {
+    let Some(served) = served_version(version) else {
+        return Bytes::copy_from_slice(content);
+    };
+    if !is_safe_release_version(served) {
+        return Bytes::copy_from_slice(content);
+    }
+    let Ok(text) = std::str::from_utf8(content) else {
+        return Bytes::copy_from_slice(content);
+    };
+    let mut replaced = false;
+    let mut out = String::with_capacity(text.len() + served.len());
+    for line in text.split_inclusive('\n') {
+        let stripped = line.strip_suffix('\n').unwrap_or(line);
+        let stripped_cr = stripped.strip_suffix('\r').unwrap_or(stripped);
+        if !replaced && stripped_cr == "SCRIPT_RELEASE=\"\"" {
+            replaced = true;
+            out.push_str(&format!("SCRIPT_RELEASE=\"{served}\""));
+            if line.ends_with("\r\n") {
+                out.push_str("\r\n");
+            } else if line.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    if replaced {
+        Bytes::from(out)
+    } else {
+        Bytes::copy_from_slice(content)
+    }
+}
+
+/// Builds the brand-neutral 404 listing of served install scripts.
+pub fn install_not_found_text() -> String {
+    let scripts: Vec<&InstallScriptEntry> = INSTALL_SCRIPTS
+        .iter()
+        .filter(|e| e.script.is_some())
+        .collect();
+    let width = scripts
+        .iter()
+        .map(|e| INSTALL_SCRIPTS_ROUTE.len() + 1 + e.name.len())
+        .max()
+        .unwrap_or(0);
+    let mut lines = vec![INSTALL_NOT_FOUND_HEADLINE.to_string(), String::new()];
+    for entry in scripts {
+        let addr = format!("{INSTALL_SCRIPTS_ROUTE}/{}", entry.name);
+        lines.push(format!("  {addr:<width$}   {}", entry.title));
+    }
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// Preloaded in-memory `/install` script host.
+#[derive(Debug, Clone)]
+pub struct InstallScriptHost {
+    version: String,
+    files: Arc<HashMap<String, Option<Bytes>>>,
+}
+
+impl InstallScriptHost {
+    /// Preloads every allowlisted install script from `root` once at startup,
+    /// stamping `SCRIPT_RELEASE` into `diagnose.sh`.
+    pub fn load_from_root(root: &Path, version: impl Into<String>) -> Self {
+        let version = version.into();
+        let mut files = HashMap::new();
+        for entry in INSTALL_SCRIPTS {
+            for &file in entry.files {
+                let full_path = root.join(entry.source_directory).join(file);
+                let key = format!("{}/{file}", entry.name);
+                let data = std::fs::read(&full_path).ok().map(|raw| {
+                    if entry.name == "diagnose" && file == DIAGNOSE_SCRIPT_FILE {
+                        stamp_diagnose_script(&raw, &version)
+                    } else {
+                        Bytes::from(raw)
+                    }
+                });
+                files.insert(key, data);
+            }
+        }
+        Self {
+            version,
+            files: Arc::new(files),
+        }
+    }
+
+    /// Creates an in-memory `InstallScriptHost` from explicit `(key, content)` pairs
+    /// (key format: `"<name>/<file>"`). Stamps `diagnose.sh` automatically.
+    pub fn from_in_memory(version: impl Into<String>, entries: HashMap<String, Bytes>) -> Self {
+        let version = version.into();
+        let mut files = HashMap::new();
+        for entry in INSTALL_SCRIPTS {
+            for &file in entry.files {
+                let key = format!("{}/{file}", entry.name);
+                let data = entries.get(&key).map(|raw| {
+                    if entry.name == "diagnose" && file == DIAGNOSE_SCRIPT_FILE {
+                        stamp_diagnose_script(raw, &version)
+                    } else {
+                        raw.clone()
+                    }
+                });
+                files.insert(key, data);
+            }
+        }
+        Self {
+            version,
+            files: Arc::new(files),
+        }
+    }
+
+    fn common_headers(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        if let Some(ver) = served_version(&self.version) {
+            if let Ok(val) = HeaderValue::from_str(ver) {
+                headers.insert(HeaderName::from_static("x-oneuptime-version"), val);
+            }
+        }
+        headers
+    }
+
+    fn not_found_response(&self) -> Response {
+        (
+            StatusCode::NOT_FOUND,
+            self.common_headers(),
+            install_not_found_text(),
+        )
+            .into_response()
+    }
+
+    fn send_file(&self, entry: &'static InstallScriptEntry, file: &'static str) -> Response {
+        let key = format!("{}/{file}", entry.name);
+        let mut headers = self.common_headers();
+        let Some(Some(content)) = self.files.get(&key) else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                headers,
+                format!(
+                    "This OneUptime cannot read {INSTALL_SCRIPTS_ROUTE}/{}/{file}. Its logs say why.\n",
+                    entry.name
+                ),
+            )
+                .into_response();
+        };
+        let basename = file.rsplit('/').next().unwrap_or(file);
+        if let Ok(disp) = HeaderValue::from_str(&format!("inline; filename=\"{basename}\"")) {
+            headers.insert(header::CONTENT_DISPOSITION, disp);
+        }
+        (StatusCode::OK, headers, Body::from(content.clone())).into_response()
+    }
+
+    /// Builds an Axum router mounted at `/install`.
+    pub fn into_router(self) -> Router {
+        let state = Arc::new(self);
+        Router::new()
+            .route("/install", get(install_root_not_found))
+            .route("/install/{name}", get(install_script_handler))
+            .route("/install/{name}/{*file}", get(install_file_handler))
+            .with_state(state)
+    }
+}
+
+async fn install_root_not_found(State(host): State<Arc<InstallScriptHost>>) -> Response {
+    host.not_found_response()
+}
+
+async fn install_script_handler(
+    State(host): State<Arc<InstallScriptHost>>,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    let Some(entry) = get_install_script_entry(&name) else {
+        return host.not_found_response();
+    };
+    let Some(script) = entry.script else {
+        return host.not_found_response();
+    };
+    host.send_file(entry, script)
+}
+
+async fn install_file_handler(
+    State(host): State<Arc<InstallScriptHost>>,
+    AxumPath((name, file)): AxumPath<(String, String)>,
+) -> Response {
+    let Some(entry) = get_install_script_entry(&name) else {
+        return host.not_found_response();
+    };
+    let Some(listed) = get_install_script_file(entry, &file) else {
+        return host.not_found_response();
+    };
+    host.send_file(entry, listed)
+}
