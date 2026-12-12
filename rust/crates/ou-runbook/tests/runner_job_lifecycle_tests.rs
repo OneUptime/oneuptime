@@ -337,3 +337,74 @@ async fn a_step_whose_job_is_gone_is_not_run_and_says_so_once() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_step_the_runner_refuses_is_refused_in_nodes_words_before_the_server_is_asked(
+) -> TestResult {
+    let global = {
+        let mut config = RunnerConfig::from_env(&EnvSource::new())?;
+        config.is_global_runner = true;
+        RunnerStepExecutor::new(config, "gk")
+    };
+    let cases = [
+        (
+            &global,
+            bash_job("echo hi"),
+            "This is a global Runner: it runs JavaScript steps for every project, in a sandbox, and never Bash steps. Pick one of your own Runners for this step (Runbooks > Runners).",
+        ),
+        (
+            &global,
+            ClaimedRunnerJob {
+                step_type: RunbookStepType::Ssh,
+                ..bash_job("uptime")
+            },
+            "This is a global Runner: it runs JavaScript steps for every project, in a sandbox, and never SSH steps. Pick one of your own Runners for this step (Runbooks > Runners).",
+        ),
+        (
+            &global,
+            ClaimedRunnerJob {
+                step_type: RunbookStepType::JavaScript,
+                origin: RunnerJobOrigin::AiRemediation,
+                ..bash_job("return 1;")
+            },
+            "This is a global Runner: it runs a runbook's own steps only, never commands composed by OneUptime AI.",
+        ),
+        (
+            &global,
+            ClaimedRunnerJob {
+                step_type: RunbookStepType::JavaScript,
+                credential: Some(json!({"token": "t"})),
+                ..bash_job("return 1;")
+            },
+            "This is a global Runner: it is never handed a credential. Pick one of your own Runners for a step that needs one (Runbooks > Runners).",
+        ),
+    ];
+    let project = executor()?;
+    let manual = ClaimedRunnerJob {
+        step_type: RunbookStepType::Manual,
+        ..bash_job("")
+    };
+    let all = cases
+        .into_iter()
+        .chain([(&project, manual, "Unsupported step type: Manual")]);
+    for (runner, job, message) in all {
+        let (base, calls) =
+            serve(Arc::new(|_: &str, _: usize| ok(json!({"accepted": true})))).await?;
+        let client = RunnerIngestClient::new(&base, Uuid::new_v4(), "key")?;
+        assert!(
+            run_claimed_job_lifecycle(&client, runner, job.clone(), Duration::from_secs(10))
+                .await?
+        );
+        assert!(calls.to("/heartbeat").is_empty(), "{message}");
+        let results = calls.to("/result");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].body["success"], json!(false));
+        assert_eq!(results[0].body["errorMessage"], json!(message));
+        // Run directly, the step is refused the same way.
+        assert_eq!(
+            runner.execute(&job).await.error_message.as_deref(),
+            Some(message)
+        );
+    }
+    Ok(())
+}

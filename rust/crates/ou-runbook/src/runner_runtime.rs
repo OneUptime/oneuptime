@@ -1015,39 +1015,56 @@ impl RunnerStepExecutor {
         }
     }
 
+    /// Why this Runner refuses `job` without running it, in Node's words
+    /// (`GlobalRunnerMode.getJobRefusal` and `prepareStep`,
+    /// RunbookExecutor.ts): a Global Runner runs only a runbook's own
+    /// JavaScript steps, never with a credential; no Runner runs a step
+    /// type the server runs itself.
+    fn refusal(&self, job: &ClaimedRunnerJob) -> Option<String> {
+        let step_type = serde_json::to_value(job.step_type)
+            .ok()
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        if self.config.is_global_runner {
+            if !job.step_type.is_global_runner_allowed() {
+                return Some(format!(
+                    "This is a global Runner: it runs JavaScript steps for every project, in a sandbox, and never {step_type} steps. Pick one of your own Runners for this step (Runbooks > Runners)."
+                ));
+            }
+            if job.origin != RunnerJobOrigin::Runbook {
+                return Some("This is a global Runner: it runs a runbook's own steps only, never commands composed by OneUptime AI.".to_string());
+            }
+            if job
+                .credential
+                .as_ref()
+                .is_some_and(|credential| !credential.is_null())
+            {
+                return Some("This is a global Runner: it is never handed a credential. Pick one of your own Runners for a step that needs one (Runbooks > Runners).".to_string());
+            }
+        }
+        (!job.step_type.is_runner_side()).then(|| format!("Unsupported step type: {step_type}"))
+    }
+
     /// Executes a claimed job and guarantees Runner-side secret redaction of output & error.
     pub async fn execute(&self, job: &ClaimedRunnerJob) -> RunnerJobResult {
-        // Global runners may ONLY execute JavaScript Runbook steps.
-        if self.config.is_global_runner
-            && (!job.step_type.is_global_runner_allowed() || job.origin.is_ai_origin())
-        {
+        if let Some(refusal) = self.refusal(job) {
             return RunnerJobResult {
                 success: false,
                 output: String::new(),
                 exit_code: None,
-                error_message: Some(format!(
-                    "Global Runner refused {:?} job of step type {:?}.",
-                    job.origin, job.step_type
-                )),
+                error_message: Some(refusal),
             };
         }
 
         let mut raw = match job.step_type {
             RunbookStepType::Bash => self.execute_bash(job).await,
             RunbookStepType::JavaScript => self.execute_javascript(job).await,
-            RunbookStepType::Kubectl | RunbookStepType::Kubernetes => {
-                self.execute_kubectl(job).await
-            }
             RunbookStepType::Ssh => self.execute_ssh(job).await,
             RunbookStepType::McpProxy => self.execute_mcp_proxy(job).await,
-            other => RunnerJobResult {
-                success: false,
-                output: String::new(),
-                exit_code: None,
-                error_message: Some(format!(
-                    "Step type {other:?} is not executed by oneuptime-runner."
-                )),
-            },
+            // `refusal` leaves only runner-side step types; the rest run kubectl.
+            _ => self.execute_kubectl(job).await,
         };
 
         // Runner-side pass of the double-redaction invariant (scrubs secretValues AND runnerKey).
@@ -1591,6 +1608,39 @@ impl JobLease {
     }
 }
 
+/// Tells the server a step is starting (Node's `markStepStarting`, 5s
+/// timeout); returns why the step must not run, if the answer says so. A
+/// heartbeat that goes unanswered does not keep the step from running: the
+/// server may only be slow.
+async fn mark_step_starting(
+    client: &RunnerIngestClient,
+    job_id: Uuid,
+    lease: &Mutex<JobLease>,
+) -> Option<String> {
+    let sent_at = Instant::now();
+    match client
+        .heartbeat_job(
+            job_id,
+            Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS),
+        )
+        .await
+    {
+        Ok(JobHeartbeatOutcome::Renewed) => {
+            lease.lock().renew(sent_at);
+            None
+        }
+        Ok(JobHeartbeatOutcome::Stop(reason)) => {
+            lease.lock().renew(sent_at);
+            Some(format!("{NOT_RUN_STOPPED_MESSAGE}: {reason}"))
+        }
+        Ok(JobHeartbeatOutcome::LeaseLost) => {
+            lease.lock().is_lost = true;
+            Some(NOT_RUN_LEASE_LOST_MESSAGE.to_string())
+        }
+        Err(_) => None,
+    }
+}
+
 /// Executes a claimed job with:
 /// 1. Pre-spawn heartbeat (`5s` timeout); aborts without spawning if `Stop` or `LeaseLost`.
 /// 2. Concurrent lease renewal every `job_heartbeat_interval` (default `10s`), immediately
@@ -1604,30 +1654,12 @@ pub async fn run_claimed_job_lifecycle(
 ) -> Result<bool, RunnerRuntimeError> {
     let lease = Mutex::new(JobLease::starting_now());
 
-    // 1. Tell the server the step is starting (Node's `markStepStarting`,
-    //    5s timeout). A heartbeat that goes unanswered does not keep the
-    //    step from running: the server may only be slow.
-    let sent_at = Instant::now();
-    let not_run = match client
-        .heartbeat_job(
-            job.job_id,
-            Duration::from_millis(PRE_SPAWN_HEARTBEAT_TIMEOUT_MS),
-        )
-        .await
-    {
-        Ok(JobHeartbeatOutcome::Renewed) => {
-            lease.lock().renew(sent_at);
-            None
-        }
-        Err(_) => None,
-        Ok(JobHeartbeatOutcome::Stop(reason)) => {
-            lease.lock().renew(sent_at);
-            Some(format!("{NOT_RUN_STOPPED_MESSAGE}: {reason}"))
-        }
-        Ok(JobHeartbeatOutcome::LeaseLost) => {
-            lease.lock().is_lost = true;
-            Some(NOT_RUN_LEASE_LOST_MESSAGE.to_string())
-        }
+    // 1. A step this Runner refuses is reported without asking the server,
+    //    as Node's `prepareStep` refuses before `markStepStarting`; any
+    //    other is announced, and may turn out not to be the Runner's to run.
+    let not_run = match executor.refusal(&job) {
+        Some(refusal) => Some(refusal),
+        None => mark_step_starting(client, job.job_id, &lease).await,
     };
     if let Some(message) = not_run {
         let result = RunnerJobResult {
