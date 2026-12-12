@@ -931,9 +931,10 @@ async fn customer_balance_handler(
         return (StatusCode::OK, Json(serde_json::json!({ "balance": 0 }))).into_response();
     };
     match state.provider.get_customer_balance(&cid).await {
-        Ok(balance) => (
+        // Stripe counts cents; the route answers dollars, as Node's getCustomerBalance does.
+        Ok(balance_in_cents) => (
             StatusCode::OK,
-            Json(serde_json::json!({ "balance": balance })),
+            Json(serde_json::json!({ "balance": balance_in_cents as f64 / 100.0 })),
         )
             .into_response(),
         Err(err) => (

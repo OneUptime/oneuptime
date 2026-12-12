@@ -1423,6 +1423,25 @@ async fn the_balance_is_read_by_owners_billing_managers_and_billing_roles() -> T
 }
 
 #[tokio::test]
+async fn the_customer_balance_is_answered_in_dollars() -> TestResult {
+    // Node's getCustomerBalance answers Stripe's balance (cents) divided by 100.
+    for (cents, dollars) in [(-1_250, -12.5), (4_200, 42.0), (0, 0.0)] {
+        let app = build_billing_router(billing_state(true, Ok(cents)));
+        let (status, body) = send(
+            &app,
+            get(
+                "/billing/customer-balance",
+                &[("x-master-admin", "true"), ("projectid", "proj-payg")],
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["balance"].as_f64(), Some(dollars), "{cents} cents");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_stripe_failure_reading_the_balance_is_a_bad_gateway() -> TestResult {
     let app = build_billing_router(billing_state(
         true,
