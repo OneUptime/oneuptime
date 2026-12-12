@@ -9,9 +9,11 @@ use crate::wire::{
     PingFallbackCause, PingMonitorResponse, PortMonitorTimings, ProbeAttempt, RequestFailedDetails,
     RequestFailedPhase, TraceRoute, TraceRouteHop,
 };
+use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rand::Rng;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -30,6 +32,43 @@ pub const NTP_MODE_CLIENT: u8 = 3;
 pub const NTP_MODE_SERVER: u8 = 4;
 /// Default TCP port used when ICMP ping falls back to TCP (`80`).
 pub const PING_FALLBACK_PORT: u16 = 80;
+/// Executable used for native ICMP pings.
+const PING_PROGRAM: &str = "ping";
+/// How long the ping process may run past the probe timeout before it is abandoned.
+const PING_GRACE: Duration = Duration::from_secs(2);
+/// Executable used for path diagnostics.
+const TRACEROUTE_PROGRAM: &str = "traceroute";
+
+// ---------------------------------------------------------------------------
+// Host resolution & sockets shared by the network monitors
+// ---------------------------------------------------------------------------
+
+/// Host name resolution used by the network monitors (tests substitute fakes).
+#[async_trait]
+trait HostResolver: Send + Sync {
+    /// Resolves `host` into socket addresses carrying `port`.
+    async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>>;
+}
+
+/// The operating system resolver (`getaddrinfo`).
+#[derive(Debug)]
+struct SystemResolver;
+
+#[async_trait]
+impl HostResolver for SystemResolver {
+    async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        Ok(lookup_host((host, port)).await?.collect())
+    }
+}
+
+/// Wildcard local address (ephemeral port) of the same IP family as `peer`, for UDP clients.
+pub(crate) fn wildcard_bind_addr(peer: SocketAddr) -> SocketAddr {
+    if peer.is_ipv6() {
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+    } else {
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+    }
+}
 
 // ---------------------------------------------------------------------------
 // PortMonitor
@@ -63,6 +102,16 @@ pub async fn check_port(
     timeout: Duration,
     retries: u32,
 ) -> PortMonitorOutcome {
+    check_port_with(&SystemResolver, host, port, timeout, retries).await
+}
+
+async fn check_port_with(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    retries: u32,
+) -> PortMonitorOutcome {
     let mut attempts = Vec::new();
     let max_attempts = retries.saturating_add(1);
     let mut attempt_num = 1u32;
@@ -75,10 +124,10 @@ pub async fn check_port(
             (Ok(SocketAddr::new(ip, port)), None)
         } else {
             let dns_start = Instant::now();
-            let resolved = tokio::time::timeout(timeout, lookup_host((host, port))).await;
+            let resolved = tokio::time::timeout(timeout, resolver.lookup(host, port)).await;
             let elapsed = dns_start.elapsed().as_secs_f64() * 1000.0;
             match resolved {
-                Ok(Ok(mut iter)) => match iter.next() {
+                Ok(Ok(addrs)) => match addrs.into_iter().next() {
                     Some(sa) => (Ok(sa), Some(elapsed)),
                     None => (
                         Err((
@@ -365,6 +414,28 @@ pub async fn check_ping(
     icmp_enabled: bool,
     fallback_port: u16,
 ) -> PingMonitorOutcome {
+    check_ping_with(
+        Path::new(PING_PROGRAM),
+        PING_GRACE,
+        host,
+        count,
+        timeout,
+        icmp_enabled,
+        fallback_port,
+    )
+    .await
+}
+
+/// [`check_ping`] running `program` as `ping`, abandoned (and killed) `grace` after `timeout`.
+async fn check_ping_with(
+    program: &Path,
+    grace: Duration,
+    host: &str,
+    count: u32,
+    timeout: Duration,
+    icmp_enabled: bool,
+    fallback_port: u16,
+) -> PingMonitorOutcome {
     let packet_count = count.clamp(1, 10);
     if !icmp_enabled {
         return ping_tcp_fallback(
@@ -379,14 +450,15 @@ pub async fn check_ping(
 
     let timeout_secs = timeout.as_secs().max(1);
     let cmd_res = tokio::time::timeout(
-        timeout + Duration::from_secs(2),
-        tokio::process::Command::new("ping")
+        timeout + grace,
+        tokio::process::Command::new(program)
             .arg("-n")
             .arg("-c")
             .arg(packet_count.to_string())
             .arg("-W")
             .arg(timeout_secs.to_string())
             .arg(host)
+            .kill_on_drop(true)
             .output(),
     )
     .await;
@@ -560,13 +632,7 @@ impl NtpPacket {
 
     /// Generates a non-zero random 64-bit transmit nonce (RFC 5905 / data minimization).
     pub fn random_transmit_nonce() -> [u8; 8] {
-        let mut rng = rand::thread_rng();
-        loop {
-            let nonce: [u8; 8] = rng.gen();
-            if nonce != [0u8; 8] {
-                return nonce;
-            }
-        }
+        rand::thread_rng().gen_range(1..=u64::MAX).to_be_bytes()
     }
 
     /// Parses and validates an NTP server reply against `expected_nonce`.
@@ -756,110 +822,141 @@ impl NtpPacket {
 
 /// Executes a live UDP SNTP v4 query against `host:port` (default 123).
 pub async fn check_ntp(host: &str, port: u16, timeout: Duration) -> NtpMonitorResponse {
+    check_ntp_with(&SystemResolver, host, port, timeout).await
+}
+
+async fn check_ntp_with(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> NtpMonitorResponse {
+    match ntp_exchange(resolver, host, port, timeout).await {
+        Ok(response) => response,
+        Err(NtpFailure {
+            cause,
+            is_timeout,
+            phase,
+        }) => ntp_error_response(cause, is_timeout, phase),
+    }
+}
+
+/// Why an SNTP exchange failed (reported through [`ntp_error_response`]).
+struct NtpFailure {
+    cause: String,
+    is_timeout: bool,
+    phase: RequestFailedPhase,
+}
+
+impl NtpFailure {
+    fn new(cause: String, is_timeout: bool, phase: RequestFailedPhase) -> Self {
+        Self {
+            cause,
+            is_timeout,
+            phase,
+        }
+    }
+}
+
+/// Resolves `host` and runs one SNTP exchange.
+async fn ntp_exchange(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<NtpMonitorResponse, NtpFailure> {
     let (target_addr, dns_ms) = if let Ok(ip) = host.parse::<IpAddr>() {
         (SocketAddr::new(ip, port), None)
     } else {
         let dns_start = Instant::now();
-        match tokio::time::timeout(timeout, lookup_host((host, port))).await {
-            Ok(Ok(mut iter)) => match iter.next() {
+        match tokio::time::timeout(timeout, resolver.lookup(host, port)).await {
+            Ok(Ok(addrs)) => match addrs.into_iter().next() {
                 Some(sa) => (sa, Some(dns_start.elapsed().as_secs_f64() * 1000.0)),
                 None => {
-                    return ntp_error_response(
+                    return Err(NtpFailure::new(
                         format!("DNS returned no addresses for '{host}'"),
                         false,
                         RequestFailedPhase::DnsResolution,
-                    );
+                    ));
                 }
             },
             Ok(Err(e)) => {
-                return ntp_error_response(
+                return Err(NtpFailure::new(
                     format!("DNS resolution failed for '{host}': {e}"),
                     false,
                     RequestFailedPhase::DnsResolution,
-                );
+                ));
             }
             Err(_) => {
-                return ntp_error_response(
+                return Err(NtpFailure::new(
                     format!("DNS resolution timed out for '{host}'"),
                     true,
                     RequestFailedPhase::RequestTimeout,
-                );
+                ));
             }
         }
     };
 
-    let bind_addr = if target_addr.is_ipv6() {
-        "[::]:0"
-    } else {
-        "0.0.0.0:0"
-    };
-    let socket = match UdpSocket::bind(bind_addr).await {
-        Ok(s) => s,
-        Err(e) => {
-            return ntp_error_response(
-                format!("UDP bind failed: {e}"),
-                false,
-                RequestFailedPhase::NetworkError,
-            );
-        }
-    };
+    let socket = UdpSocket::bind(wildcard_bind_addr(target_addr))
+        .await
+        .map_err(ntp_socket_error("bind"))?;
 
     let nonce = NtpPacket::random_transmit_nonce();
     let req_bytes = NtpPacket::build_client_request(nonce);
     let t1_ms = Utc::now().timestamp_millis() as f64;
     let send_start = Instant::now();
 
-    if let Err(e) = socket.send_to(&req_bytes, target_addr).await {
-        return ntp_error_response(
-            format!("UDP send failed: {e}"),
-            false,
-            RequestFailedPhase::NetworkError,
-        );
-    }
+    socket
+        .send_to(&req_bytes, target_addr)
+        .await
+        .map_err(ntp_socket_error("send"))?;
 
     let deadline = Instant::now() + timeout;
     let mut recv_buf = [0u8; 256];
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return ntp_error_response(
+            return Err(NtpFailure::new(
                 format!("NTP server {target_addr} did not reply within timeout"),
                 true,
                 RequestFailedPhase::RequestTimeout,
-            );
+            ));
         }
-        match tokio::time::timeout(remaining, socket.recv_from(&mut recv_buf)).await {
-            Ok(Ok((len, _src))) => {
-                let t4_ms = Utc::now().timestamp_millis() as f64;
-                let rtt_ms = send_start.elapsed().as_secs_f64() * 1000.0;
-                if let Ok(reply) = NtpPacket::parse_server_reply(&recv_buf[..len], &nonce) {
-                    return reply.evaluate(
-                        &nonce,
-                        t1_ms,
-                        t4_ms,
-                        rtt_ms,
-                        target_addr.ip().to_string(),
-                        port,
-                        dns_ms,
-                    );
-                }
-                // Ignore stale/spoofed datagrams and keep waiting until deadline
-            }
-            Ok(Err(e)) => {
-                return ntp_error_response(
-                    format!("UDP recv failed: {e}"),
-                    false,
-                    RequestFailedPhase::NetworkError,
-                );
-            }
-            Err(_) => {
-                return ntp_error_response(
+        let (len, _src) = tokio::time::timeout(remaining, socket.recv_from(&mut recv_buf))
+            .await
+            .map_err(|_| {
+                NtpFailure::new(
                     format!("NTP server {target_addr} timed out"),
                     true,
                     RequestFailedPhase::RequestTimeout,
-                );
-            }
+                )
+            })?
+            .map_err(ntp_socket_error("recv"))?;
+        let t4_ms = Utc::now().timestamp_millis() as f64;
+        let rtt_ms = send_start.elapsed().as_secs_f64() * 1000.0;
+        if let Ok(reply) = NtpPacket::parse_server_reply(&recv_buf[..len], &nonce) {
+            return Ok(reply.evaluate(
+                &nonce,
+                t1_ms,
+                t4_ms,
+                rtt_ms,
+                target_addr.ip().to_string(),
+                port,
+                dns_ms,
+            ));
         }
+        // Ignore stale/spoofed datagrams and keep waiting until deadline
+    }
+}
+
+/// Maps a UDP socket error during `step` (`bind`, `send`, `recv`) to an NTP failure.
+fn ntp_socket_error(step: &'static str) -> impl FnOnce(std::io::Error) -> NtpFailure {
+    move |e| {
+        NtpFailure::new(
+            format!("UDP {step} failed: {e}"),
+            false,
+            RequestFailedPhase::NetworkError,
+        )
     }
 }
 
@@ -926,6 +1023,25 @@ impl NetworkPathMonitor {
         run_traceroute: bool,
         timeout: Duration,
     ) -> NetworkPathTrace {
+        self.diagnose_with(
+            &SystemResolver,
+            Path::new(TRACEROUTE_PROGRAM),
+            destination,
+            run_traceroute,
+            timeout,
+        )
+        .await
+    }
+
+    /// [`Self::diagnose`] resolving through `resolver` and running `traceroute` as traceroute.
+    async fn diagnose_with(
+        &self,
+        resolver: &dyn HostResolver,
+        traceroute: &Path,
+        destination: &str,
+        run_traceroute: bool,
+        timeout: Duration,
+    ) -> NetworkPathTrace {
         let _permit = self.concurrency_sem.acquire().await.ok();
         let dns_start = Instant::now();
         let dns_lookup = if let Ok(ip) = destination.parse::<IpAddr>() {
@@ -937,7 +1053,7 @@ impl NetworkPathMonitor {
                 error_message: None,
             }
         } else {
-            match tokio::time::timeout(timeout, lookup_host((destination, 80))).await {
+            match tokio::time::timeout(timeout, resolver.lookup(destination, 80)).await {
                 Ok(Ok(addrs)) => {
                     let mut ips: Vec<String> = Vec::new();
                     for sa in addrs {
@@ -975,34 +1091,32 @@ impl NetworkPathMonitor {
             }
         };
 
-        let trace_route = if run_traceroute && dns_lookup.is_success {
-            let dest_ip = dns_lookup
-                .resolved_addresses
-                .first()
-                .cloned()
-                .unwrap_or_else(|| destination.to_string());
-            let out = tokio::time::timeout(
-                timeout,
-                tokio::process::Command::new("traceroute")
-                    .arg("-n")
-                    .arg("-m")
-                    .arg("15")
-                    .arg("-w")
-                    .arg("1")
-                    .arg(&dest_ip)
-                    .output(),
-            )
-            .await;
-            match out {
-                Ok(Ok(cmd_out)) => Some(parse_traceroute_output(
-                    &String::from_utf8_lossy(&cmd_out.stdout),
-                    &dest_ip,
-                    Some(destination.to_string()),
-                )),
-                _ => None,
+        // A successful lookup always has at least one address to trace.
+        let trace_route = match dns_lookup.resolved_addresses.first() {
+            Some(dest_ip) if run_traceroute => {
+                let out = tokio::time::timeout(
+                    timeout,
+                    tokio::process::Command::new(traceroute)
+                        .arg("-n")
+                        .arg("-m")
+                        .arg("15")
+                        .arg("-w")
+                        .arg("1")
+                        .arg(dest_ip)
+                        .kill_on_drop(true)
+                        .output(),
+                )
+                .await;
+                match out {
+                    Ok(Ok(cmd_out)) => Some(parse_traceroute_output(
+                        &String::from_utf8_lossy(&cmd_out.stdout),
+                        dest_ip,
+                        Some(destination.to_string()),
+                    )),
+                    _ => None,
+                }
             }
-        } else {
-            None
+            _ => None,
         };
 
         NetworkPathTrace {
@@ -1091,84 +1205,617 @@ pub fn parse_traceroute_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::unix::pipe;
+    use tokio::net::{TcpListener, TcpSocket};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    /// Resolver answering every lookup after `delay` with `answer` (addresses get the port).
+    struct FakeResolver {
+        delay: Duration,
+        answer: Result<Vec<IpAddr>, &'static str>,
+    }
+
+    impl FakeResolver {
+        fn answering(ips: &[IpAddr]) -> Self {
+            Self {
+                delay: Duration::ZERO,
+                answer: Ok(ips.to_vec()),
+            }
+        }
+
+        fn failing(message: &'static str) -> Self {
+            Self {
+                delay: Duration::ZERO,
+                answer: Err(message),
+            }
+        }
+
+        fn hanging() -> Self {
+            Self {
+                delay: Duration::from_secs(3600),
+                answer: Ok(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl HostResolver for FakeResolver {
+        async fn lookup(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+            tokio::time::sleep(self.delay).await;
+            match &self.answer {
+                Ok(ips) => Ok(ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect()),
+                Err(message) => Err(std::io::Error::new(std::io::ErrorKind::NotFound, *message)),
+            }
+        }
+    }
+
+    /// A listener whose accept queue (backlog 0) is already full: Linux drops further SYNs,
+    /// so a new connection attempt hangs until the caller gives up. Keep both values alive.
+    async fn saturated_listener() -> std::io::Result<(TcpListener, TcpStream)> {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let listener = socket.listen(0)?;
+        let queued = TcpStream::connect(listener.local_addr()?).await?;
+        Ok((listener, queued))
+    }
+
+    /// Writes an executable `/bin/sh` script `name` into `dir`.
+    fn write_script(dir: &Path, name: &str, body: &str) -> std::io::Result<PathBuf> {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
+
+    /// A script that announces itself on the FIFO `$0.fifo`, then hangs holding it open.
+    const HANGING_SCRIPT: &str = "exec 3> \"$0.fifo\"\necho started >&3\nexec sleep 30";
+
+    /// Creates the FIFO of a [`HANGING_SCRIPT`] at `script` and opens its read end, which
+    /// reaches end-of-file once the script has started and its process is gone.
+    fn hanging_script_fifo(script: &Path) -> std::io::Result<pipe::Receiver> {
+        let fifo = PathBuf::from(format!("{}.fifo", script.display()));
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()?
+            .success()
+            .then_some(())
+            .ok_or(std::io::Error::other("mkfifo failed"))?;
+        pipe::OpenOptions::new().open_receiver(&fifo)
+    }
+
+    /// Reads everything a [`HANGING_SCRIPT`] wrote to `fifo`, waiting up to 10 s for its exit.
+    async fn read_until_script_exits(
+        fifo: &mut pipe::Receiver,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let mut announced = String::new();
+        tokio::time::timeout(Duration::from_secs(10), fifo.read_to_string(&mut announced))
+            .await
+            .ok()
+            .ok_or("the script process outlived the check")??;
+        Ok(announced)
+    }
+
+    #[test]
+    fn udp_clients_bind_a_wildcard_socket_of_the_peer_family() -> TestResult {
+        assert_eq!(
+            wildcard_bind_addr("192.0.2.53:53".parse()?),
+            "0.0.0.0:0".parse::<SocketAddr>()?
+        );
+        assert_eq!(
+            wildcard_bind_addr("[2001:db8::53]:53".parse()?),
+            "[::]:0".parse::<SocketAddr>()?
+        );
+        Ok(())
+    }
 
     #[tokio::test]
-    async fn port_ping_ntp_and_network_path_monitors() -> Result<(), Box<dyn std::error::Error>> {
-        // 1. PortMonitor against local TCP listener & closed port
-        let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = tcp_listener.local_addr()?.port();
-        let ok = check_port("127.0.0.1", port, Duration::from_secs(2), 1).await;
-        assert!(ok.is_online);
-        assert!(ok.port_timings.dns_lookup_in_ms.is_none());
+    async fn system_resolver_returns_ip_literals_with_the_port() -> TestResult {
+        assert_eq!(
+            SystemResolver.lookup("127.0.0.1", 8080).await?,
+            vec![SocketAddr::from(([127, 0, 0, 1], 8080))]
+        );
+        Ok(())
+    }
+
+    // -- PortMonitor ---------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn check_port_reports_open_ports_with_timings() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let ok = check_port("127.0.0.1", port, Duration::from_secs(5), 1).await;
+        assert!(ok.is_online, "{}", ok.failure_cause);
+        assert!(!ok.is_timeout);
+        assert_eq!(ok.total_attempts, 1);
+        // IP literals skip DNS.
+        assert_eq!(ok.port_timings.dns_lookup_in_ms, None);
         assert!(ok.port_timings.tcp_connect_in_ms.is_some());
+        assert_eq!(ok.probe_attempts.len(), 1);
+        assert!(ok.probe_attempts[0].is_online);
+        Ok(())
+    }
 
-        // Hostname resolution captures dnsLookupInMs
-        let ok_host = check_port("localhost", port, Duration::from_secs(2), 0).await;
-        assert!(ok_host.is_online);
-        assert!(ok_host.port_timings.dns_lookup_in_ms.is_some());
+    #[tokio::test]
+    async fn check_port_resolves_host_names_and_times_the_lookup() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let res = check_port_with(
+            &FakeResolver::answering(&[LOOPBACK]),
+            "db.internal",
+            port,
+            Duration::from_secs(5),
+            0,
+        )
+        .await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert!(res.port_timings.dns_lookup_in_ms.is_some());
+        Ok(())
+    }
 
-        drop(tcp_listener);
-        let closed = check_port("127.0.0.1", 1, Duration::from_millis(500), 1).await;
+    #[tokio::test]
+    async fn check_port_retries_refused_connections() -> TestResult {
+        let closed = check_port("127.0.0.1", 1, Duration::from_secs(5), 1).await;
         assert!(!closed.is_online);
+        assert!(!closed.is_timeout);
         assert_eq!(closed.total_attempts, 2);
+        assert_eq!(closed.probe_attempts.len(), 2);
+        let details = closed
+            .request_failed_details
+            .ok_or("missing failure details")?;
+        assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
+        assert_eq!(details.error_code.as_deref(), Some("OS_111"));
+        Ok(())
+    }
 
-        // 2. PingMonitor TCP fallback when ICMP disabled
-        let fallback_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let fb_port = fallback_listener.local_addr()?.port();
-        let fb = check_ping("127.0.0.1", 3, Duration::from_secs(2), false, fb_port).await;
-        assert!(fb.is_online);
-        assert!(fb.ping_response.is_none());
-        let fb_meta = fb.ping_fallback.ok_or("missing pingFallback")?;
-        assert_eq!(fb_meta.port, fb_port);
-        assert_eq!(fb_meta.cause, PingFallbackCause::NoIcmpOnProbe);
+    #[tokio::test]
+    async fn check_port_times_out_connecting_to_an_unresponsive_server() -> TestResult {
+        let (listener, _queued) = saturated_listener().await?;
+        let addr = listener.local_addr()?;
+        let res = check_port("127.0.0.1", addr.port(), Duration::from_millis(100), 1).await;
+        assert!(!res.is_online);
+        assert!(res.is_timeout);
+        assert_eq!(res.total_attempts, 2);
+        assert_eq!(
+            res.failure_cause,
+            format!("TCP connect to {addr} timed out")
+        );
+        assert_eq!(res.port_timings.tcp_connect_in_ms, None);
+        let details = res
+            .request_failed_details
+            .ok_or("missing failure details")?;
+        assert_eq!(details.failed_phase, RequestFailedPhase::RequestTimeout);
+        assert_eq!(details.error_code.as_deref(), Some("ETIMEDOUT"));
+        Ok(())
+    }
 
-        // Ping sample math & stdout parser
+    #[tokio::test]
+    async fn check_port_retries_failed_dns_lookups() {
+        let res = check_port_with(
+            &FakeResolver::failing("Name or service not known"),
+            "nx.invalid",
+            80,
+            Duration::from_secs(5),
+            1,
+        )
+        .await;
+        assert!(!res.is_online);
+        assert!(!res.is_timeout);
+        assert_eq!(res.total_attempts, 2);
+        assert_eq!(
+            res.failure_cause,
+            "DNS resolution failed for 'nx.invalid': Name or service not known"
+        );
+        assert!(res.port_timings.dns_lookup_in_ms.is_some());
+        assert_eq!(
+            res.request_failed_details.map(|d| d.failed_phase),
+            Some(RequestFailedPhase::DnsResolution)
+        );
+    }
+
+    #[tokio::test]
+    async fn check_port_treats_an_empty_dns_answer_as_a_failure() {
+        let res = check_port_with(
+            &FakeResolver::answering(&[]),
+            "empty.example",
+            80,
+            Duration::from_secs(5),
+            0,
+        )
+        .await;
+        assert!(!res.is_online);
+        assert_eq!(
+            res.failure_cause,
+            "DNS returned no addresses for 'empty.example'"
+        );
+        assert_eq!(
+            res.request_failed_details.map(|d| d.failed_phase),
+            Some(RequestFailedPhase::DnsResolution)
+        );
+    }
+
+    #[tokio::test]
+    async fn check_port_times_out_slow_dns_lookups() {
+        let res = check_port_with(
+            &FakeResolver::hanging(),
+            "slow.example",
+            80,
+            Duration::from_millis(50),
+            0,
+        )
+        .await;
+        assert!(!res.is_online);
+        assert!(res.is_timeout);
+        assert_eq!(
+            res.failure_cause,
+            "DNS resolution timed out for 'slow.example'"
+        );
+        assert_eq!(
+            res.request_failed_details.map(|d| d.failed_phase),
+            Some(RequestFailedPhase::RequestTimeout)
+        );
+    }
+
+    // -- PingMonitor ---------------------------------------------------------------------
+
+    #[test]
+    fn ping_output_parsing_and_statistics() {
         let parsed_rtts = parse_ping_stdout_rtts(
             "64 bytes from 1.1.1.1: icmp_seq=1 ttl=57 time=10.0 ms\n64 bytes from 1.1.1.1: icmp_seq=2 ttl=57 time=20.0 ms\n",
         );
         assert_eq!(parsed_rtts, vec![10.0, 20.0]);
+        // Non-finite, negative and unparsable times are ignored.
+        assert!(parse_ping_stdout_rtts("time=NaN ms\ntime=-1 ms\ntime=<1 ms\n").is_empty());
+
         let stats = summarize_icmp_samples(3, &parsed_rtts);
         assert_eq!(stats.packets_sent, 3);
         assert_eq!(stats.packets_received, 2);
         assert!((stats.avg_round_trip_time_in_ms.unwrap_or(0.0) - 15.0).abs() < 0.01);
         assert!((stats.jitter_in_ms.unwrap_or(0.0) - 5.0).abs() < 0.01);
         assert_eq!(summarize_icmp_samples(2, &[]).packet_loss_percent, 100.0);
+    }
 
-        // 3. Live UDP SNTP v4 server exchange
-        let ntp_server = UdpSocket::bind("127.0.0.1:0").await?;
-        let ntp_port = ntp_server.local_addr()?.port();
-        let server_task = tokio::spawn(async move {
-            let mut buf = [0u8; 64];
-            if let Ok((len, peer)) = ntp_server.recv_from(&mut buf).await {
-                if len >= NTP_PACKET_LENGTH {
-                    let mut reply = [0u8; NTP_PACKET_LENGTH];
-                    reply[0] = (4 << 3) | NTP_MODE_SERVER;
-                    reply[1] = 1; // Stratum 1
-                    reply[2] = 6; // Poll 2^6 = 64s
-                    reply[3] = (-20i8) as u8;
-                    reply[12..16].copy_from_slice(b"GPS\0");
-                    let now_ms = Utc::now().timestamp_millis() + 25; // Server 25ms ahead
-                    let ntp_now = NtpPacket::unix_ms_to_ntp_timestamp(now_ms);
-                    reply[16..24].copy_from_slice(&ntp_now);
-                    reply[24..32].copy_from_slice(&buf[40..48]); // echo client transmit nonce
-                    reply[32..40].copy_from_slice(&ntp_now);
-                    reply[40..48].copy_from_slice(&ntp_now);
-                    let _ = ntp_server.send_to(&reply, peer).await;
-                }
-            }
-        });
-        let ntp_res = check_ntp("127.0.0.1", ntp_port, Duration::from_secs(2)).await;
-        let _ = server_task.await;
-        assert!(ntp_res.is_online);
+    #[test]
+    fn icmp_statistics_find_extremes_in_unordered_samples() {
+        let stats = summarize_icmp_samples(4, &[20.0, 10.0, 30.0]);
+        assert_eq!(stats.min_round_trip_time_in_ms, Some(10.0));
+        assert_eq!(stats.max_round_trip_time_in_ms, Some(30.0));
+        assert_eq!(stats.avg_round_trip_time_in_ms, Some(20.0));
+        assert_eq!(stats.packets_received, 3);
+        assert_eq!(stats.packet_loss_percent, 25.0);
+    }
+
+    #[test]
+    fn ping_output_classification() -> TestResult {
+        // Missing ICMP permission -> None (the caller falls back to TCP)
+        assert!(classify_ping_output(
+            "1.1.1.1",
+            1,
+            false,
+            "",
+            "ping: socket: Operation not permitted"
+        )
+        .is_none());
+        let loss = classify_ping_output("1.1.1.1", 2, false, "0 received", "").ok_or("loss")?;
+        assert!(
+            !loss.is_online && loss.is_timeout && loss.failure_cause.contains("100% packet loss")
+        );
+        let stderr_err = classify_ping_output("bad", 1, false, "", "Name or service not known")
+            .ok_or("stderr")?;
+        assert!(!stderr_err.is_online && stderr_err.failure_cause.contains("Name or service"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ping_falls_back_to_tcp_when_icmp_is_disabled() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let fb = check_ping("127.0.0.1", 3, Duration::from_secs(5), false, port).await;
+        assert!(fb.is_online, "{}", fb.failure_cause);
+        assert!(fb.ping_response.is_none());
+        assert!(fb.port_timings.is_some());
+        let meta = fb.ping_fallback.ok_or("missing pingFallback")?;
+        assert_eq!(meta.port, port);
+        assert_eq!(meta.cause, PingFallbackCause::NoIcmpOnProbe);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ping_reports_round_trip_statistics_from_the_ping_command() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let ping = write_script(
+            dir.path(),
+            "ping",
+            "printf '%s\\n' \"$*\" > \"$0.args\"\n\
+             echo 'PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.'\n\
+             echo '64 bytes from 127.0.0.1: icmp_seq=1 ttl=64 time=0.040 ms'\n\
+             echo '64 bytes from 127.0.0.1: icmp_seq=2 ttl=64 time=0.060 ms'",
+        )?;
+
+        let res = check_ping_with(
+            &ping,
+            Duration::from_secs(5),
+            "127.0.0.1",
+            2,
+            Duration::from_millis(1500),
+            true,
+            1,
+        )
+        .await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert!(res.ping_fallback.is_none());
+        assert!((res.response_time_in_ms - 0.05).abs() < 1e-9);
+        let stats = res.ping_response.ok_or("missing ping statistics")?;
+        assert_eq!(stats.packets_received, 2);
+        assert_eq!(stats.packet_loss_percent, 0.0);
+        // Numeric output, the packet count, and the timeout in whole seconds.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("ping.args"))?.trim(),
+            "-n -c 2 -W 1 127.0.0.1"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ping_falls_back_to_tcp_when_icmp_sockets_are_not_permitted() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let ping = write_script(
+            dir.path(),
+            "ping",
+            "echo 'ping: socket: Operation not permitted' >&2\nexit 2",
+        )?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+
+        let res = check_ping_with(
+            &ping,
+            Duration::from_secs(5),
+            "127.0.0.1",
+            1,
+            Duration::from_secs(5),
+            true,
+            port,
+        )
+        .await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert!(res.ping_response.is_none());
+        let meta = res.ping_fallback.ok_or("missing pingFallback")?;
+        assert_eq!(meta.port, port);
+        assert_eq!(meta.reason, "ping: socket: Operation not permitted");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ping_falls_back_to_tcp_when_the_ping_binary_is_missing() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+
+        let res = check_ping_with(
+            &dir.path().join("no-such-ping"),
+            Duration::from_secs(5),
+            "127.0.0.1",
+            1,
+            Duration::from_secs(5),
+            true,
+            port,
+        )
+        .await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        let meta = res.ping_fallback.ok_or("missing pingFallback")?;
+        assert!(
+            meta.reason.starts_with("ping binary unavailable: "),
+            "{}",
+            meta.reason
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ping_gives_up_on_a_hung_ping_command_and_kills_it() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let ping = write_script(dir.path(), "ping", HANGING_SCRIPT)?;
+        let mut fifo = hanging_script_fifo(&ping)?;
+
+        let res = check_ping_with(
+            &ping,
+            Duration::from_millis(900),
+            "127.0.0.1",
+            1,
+            Duration::from_millis(100),
+            true,
+            1,
+        )
+        .await;
+
+        assert!(!res.is_online);
+        assert!(res.is_timeout);
+        assert_eq!(res.failure_cause, "ICMP ping to 127.0.0.1 timed out");
+        assert_eq!(
+            res.ping_response.map(|r| r.packet_loss_percent),
+            Some(100.0)
+        );
+        // Regression: the abandoned ping process used to keep running.
+        assert_eq!(read_until_script_exits(&mut fifo).await?, "started\n");
+        Ok(())
+    }
+
+    // -- NtpMonitor ----------------------------------------------------------------------
+
+    /// Reply of a stratum-1 "GPS" server running 25 ms ahead to client `request`.
+    fn ntp_server_reply(request: &[u8]) -> Vec<u8> {
+        let mut reply = vec![0u8; NTP_PACKET_LENGTH];
+        reply[0] = (4 << 3) | NTP_MODE_SERVER;
+        reply[1] = 1; // Stratum 1
+        reply[2] = 6; // Poll 2^6 = 64s
+        reply[3] = (-20i8) as u8;
+        reply[12..16].copy_from_slice(b"GPS\0");
+        let ntp_now = NtpPacket::unix_ms_to_ntp_timestamp(Utc::now().timestamp_millis() + 25);
+        reply[16..24].copy_from_slice(&ntp_now);
+        reply[24..32].copy_from_slice(&request[40..48]); // echo the client transmit nonce
+        reply[32..40].copy_from_slice(&ntp_now);
+        reply[40..48].copy_from_slice(&ntp_now);
+        reply
+    }
+
+    fn valid_reply(request: &[u8]) -> Vec<Vec<u8>> {
+        vec![ntp_server_reply(request)]
+    }
+
+    /// A datagram too short to be an NTP packet.
+    fn runt_reply(_request: &[u8]) -> Vec<Vec<u8>> {
+        vec![vec![0u8; 10]]
+    }
+
+    /// Receives one SNTP request and sends `datagrams(request)` back in order.
+    async fn serve_ntp(
+        socket: UdpSocket,
+        datagrams: fn(&[u8]) -> Vec<Vec<u8>>,
+    ) -> std::io::Result<()> {
+        let mut buf = [0u8; 64];
+        let (len, peer) = socket.recv_from(&mut buf).await?;
+        for datagram in datagrams(&buf[..len]) {
+            socket.send_to(&datagram, peer).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_ntp_measures_a_synchronized_server() -> TestResult {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let port = socket.local_addr()?.port();
+        let server = tokio::spawn(serve_ntp(socket, valid_reply));
+
+        let ntp_res = check_ntp("127.0.0.1", port, Duration::from_secs(5)).await;
+
+        server.await??;
+        assert!(ntp_res.is_online, "{}", ntp_res.failure_cause);
         assert!(ntp_res.is_synchronized);
         assert_eq!(ntp_res.stratum, Some(1));
         assert_eq!(ntp_res.reference_id.as_deref(), Some("GPS"));
         assert_eq!(ntp_res.leap_indicator, Some(NtpLeapIndicator::NoWarning));
+        assert_eq!(ntp_res.server_address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(ntp_res.dns_lookup_in_ms, None);
         assert!(ntp_res.clock_offset_in_ms.is_some());
         assert!(ntp_res.round_trip_delay_in_ms.is_some());
+        Ok(())
+    }
 
-        // NTP packet error cases & Kiss-o'-Death
+    #[tokio::test]
+    async fn check_ntp_resolves_host_names_and_times_the_lookup() -> TestResult {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let port = socket.local_addr()?.port();
+        let server = tokio::spawn(serve_ntp(socket, valid_reply));
+
+        let ntp_res = check_ntp_with(
+            &FakeResolver::answering(&[LOOPBACK]),
+            "time.example",
+            port,
+            Duration::from_secs(5),
+        )
+        .await;
+
+        server.await??;
+        assert!(ntp_res.is_online, "{}", ntp_res.failure_cause);
+        assert!(ntp_res.dns_lookup_in_ms.is_some());
+        assert_eq!(ntp_res.server_address.as_deref(), Some("127.0.0.1"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_ntp_ignores_invalid_datagrams_until_the_timeout() -> TestResult {
+        let socket = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = socket.local_addr()?;
+        let server = tokio::spawn(serve_ntp(socket, runt_reply));
+
+        let ntp_res = check_ntp("127.0.0.1", addr.port(), Duration::from_millis(100)).await;
+
+        server.await??;
+        assert!(!ntp_res.is_online);
+        assert_eq!(ntp_res.is_timeout, Some(true));
+        assert_eq!(
+            ntp_res.failure_cause,
+            format!("NTP server {addr} timed out")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_ntp_with_no_time_left_reports_no_reply() -> TestResult {
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = silent.local_addr()?;
+        let ntp_res = check_ntp("127.0.0.1", addr.port(), Duration::ZERO).await;
+        assert_eq!(ntp_res.is_timeout, Some(true));
+        assert_eq!(
+            ntp_res.failure_cause,
+            format!("NTP server {addr} did not reply within timeout")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_ntp_reports_send_failures() {
+        // Sending to the limited broadcast address without SO_BROADCAST is refused locally.
+        let ntp_res = check_ntp("255.255.255.255", 123, Duration::from_secs(5)).await;
+        assert!(!ntp_res.is_online);
+        assert_eq!(ntp_res.is_timeout, Some(false));
+        assert!(
+            ntp_res.failure_cause.starts_with("UDP send failed: "),
+            "{}",
+            ntp_res.failure_cause
+        );
+        assert_eq!(
+            ntp_res.request_failed_details.map(|d| d.failed_phase),
+            Some(RequestFailedPhase::NetworkError)
+        );
+    }
+
+    #[tokio::test]
+    async fn check_ntp_reports_dns_failures() {
+        for (resolver, timeout, cause, is_timeout, phase) in [
+            (
+                FakeResolver::answering(&[]),
+                Duration::from_secs(5),
+                "DNS returned no addresses for 'time.example'",
+                false,
+                RequestFailedPhase::DnsResolution,
+            ),
+            (
+                FakeResolver::failing("Name or service not known"),
+                Duration::from_secs(5),
+                "DNS resolution failed for 'time.example': Name or service not known",
+                false,
+                RequestFailedPhase::DnsResolution,
+            ),
+            (
+                FakeResolver::hanging(),
+                Duration::from_millis(50),
+                "DNS resolution timed out for 'time.example'",
+                true,
+                RequestFailedPhase::RequestTimeout,
+            ),
+        ] {
+            let res = check_ntp_with(&resolver, "time.example", 123, timeout).await;
+            assert!(!res.is_online);
+            assert_eq!(res.failure_cause, cause);
+            assert_eq!(res.is_timeout, Some(is_timeout));
+            assert_eq!(
+                res.request_failed_details.map(|d| d.failed_phase),
+                Some(phase)
+            );
+        }
+    }
+
+    #[test]
+    fn ntp_packet_validation_kiss_of_death_and_reference_ids() -> TestResult {
         let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
         assert!(matches!(
             NtpPacket::parse_server_reply(&[0u8; 10], &nonce),
@@ -1192,9 +1839,11 @@ mod tests {
             NtpPacket::parse_server_reply(&wrong_origin, &nonce),
             Err(NtpError::OriginMismatch)
         ));
+
+        // Kiss-o'-Death (stratum 0)
         let mut kod = [0u8; 48];
         kod[0] = (3 << 6) | (4 << 3) | NTP_MODE_SERVER;
-        kod[1] = 0; // stratum 0 KoD
+        kod[1] = 0;
         kod[12..16].copy_from_slice(b"RATE");
         kod[24..32].copy_from_slice(&nonce);
         let parsed_kod = NtpPacket::parse_server_reply(&kod, &nonce)?;
@@ -1204,84 +1853,11 @@ mod tests {
         assert!(!kod_res.is_synchronized);
         assert_eq!(kod_res.kiss_code.as_deref(), Some("RATE"));
 
-        // 4. NetworkPathMonitor & traceroute parser
-        let path_mon = NetworkPathMonitor::new(2);
-        let trace = path_mon
-            .diagnose("127.0.0.1", false, Duration::from_secs(1))
-            .await;
-        assert!(trace.dns_lookup.as_ref().is_some_and(|d| d.is_success));
-
-        let parsed_tr = parse_traceroute_output(
-            "traceroute to 8.8.8.8 (8.8.8.8), 15 hops max\n 1  10.0.0.1  1.123 ms  1.200 ms\n 2  * * *\n 3  8.8.8.8  12.5 ms\n",
-            "8.8.8.8",
-            Some("dns.google".to_string()),
-        );
-        assert!(parsed_tr.is_complete);
-        assert_eq!(parsed_tr.total_hops, 3);
-        assert!(parsed_tr.hops[1].is_timeout);
-        assert_eq!(parsed_tr.hops[2].round_trip_time_in_ms, Some(12.5));
-
-        let incomplete_tr = parse_traceroute_output(
-            " 1  10.0.0.1  1.0 ms\nnot-a-hop line\n 2  * * *\n",
-            "8.8.8.8",
-            None,
-        );
-        assert!(!incomplete_tr.is_complete);
-        assert_eq!(incomplete_tr.failed_hop, Some(2));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn network_monitors_cover_dns_errors_timeouts_era1_and_path_diagnostics(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // PortMonitor: DNS failure with retry + zero-duration DNS timeout + zero-duration TCP timeout
-        let bad_dns = check_port(
-            "definitely-nonexistent-host.invalid",
-            80,
-            Duration::from_millis(500),
-            1,
-        )
-        .await;
-        assert!(!bad_dns.is_online);
-        assert_eq!(bad_dns.total_attempts, 2);
-        assert_eq!(
-            bad_dns
-                .request_failed_details
-                .as_ref()
-                .map(|d| d.failed_phase),
-            Some(RequestFailedPhase::DnsResolution)
-        );
-
-        let dns_timeout = check_port("localhost", 80, Duration::ZERO, 0).await;
-        assert!(!dns_timeout.is_online);
-
-        let tcp_timeout = check_port("127.0.0.1", 1, Duration::ZERO, 1).await;
-        assert!(!tcp_timeout.is_online);
-        assert_eq!(tcp_timeout.total_attempts, 2);
-
-        // PingMonitor with icmp_enabled=true on localhost (native ICMP or fallback) + invalid host
-        let native_ping = check_ping("127.0.0.1", 1, Duration::from_secs(2), true, 80).await;
-        assert!(native_ping.ping_response.is_some() || native_ping.ping_fallback.is_some());
-
-        let bad_ping = check_ping(
-            "definitely-nonexistent-host.invalid",
-            1,
-            Duration::from_secs(1),
-            true,
-            1,
-        )
-        .await;
-        assert!(!bad_ping.is_online);
-
-        // NtpPacket: Era 1 timestamp (MSB=0, year > 2036) & Stratum 2 IPv4 referenceId
-        let era1_ms = NtpPacket::ntp_timestamp_to_unix_ms(&[0x00, 0x00, 0x00, 0x10, 0, 0, 0, 0]);
-        assert!(era1_ms.is_some_and(|ms| ms > 2_000_000_000_000.0));
-        assert!(NtpPacket::ntp_timestamp_to_unix_ms(&[0u8; 8]).is_none());
-
+        // Stratum 2: the reference ID is the upstream server's IPv4 address
         let nonce = [9u8; 8];
         let mut s2 = [0u8; 48];
         s2[0] = (4 << 3) | NTP_MODE_SERVER;
-        s2[1] = 2; // Stratum 2 -> IPv4 refId
+        s2[1] = 2;
         s2[12..16].copy_from_slice(&[10, 20, 30, 40]);
         s2[24..32].copy_from_slice(&nonce);
         let ts = NtpPacket::unix_ms_to_ntp_timestamp(Utc::now().timestamp_millis());
@@ -1291,107 +1867,155 @@ mod tests {
         let eval_s2 =
             parsed_s2.evaluate(&nonce, 1000.0, 1005.0, 5.0, "127.0.0.1".into(), 123, None);
         assert_eq!(eval_s2.reference_id.as_deref(), Some("10.20.30.40"));
+        Ok(())
+    }
 
-        // check_ntp: DNS error, DNS zero-timeout, localhost success, spoofed packet + silent UDP timeout
-        let ntp_bad_dns = check_ntp(
-            "definitely-nonexistent-host.invalid",
-            123,
-            Duration::from_millis(500),
-        )
-        .await;
-        assert!(!ntp_bad_dns.is_online);
+    #[test]
+    fn ntp_timestamps_and_nonces() {
+        // Era 1 timestamp (MSB=0, year > 2036)
+        let era1_ms = NtpPacket::ntp_timestamp_to_unix_ms(&[0x00, 0x00, 0x00, 0x10, 0, 0, 0, 0]);
+        assert!(era1_ms.is_some_and(|ms| ms > 2_000_000_000_000.0));
+        assert!(NtpPacket::ntp_timestamp_to_unix_ms(&[0u8; 8]).is_none());
+        // The all-zero nonce means "no timestamp" and is never used.
+        assert_ne!(NtpPacket::random_transmit_nonce(), [0u8; 8]);
+    }
 
-        let ntp_dns_to = check_ntp("localhost", 123, Duration::ZERO).await;
-        assert!(!ntp_dns_to.is_online);
+    // -- NetworkPathMonitor --------------------------------------------------------------
 
-        let silent_udp = UdpSocket::bind("127.0.0.1:0").await?;
-        let silent_port = silent_udp.local_addr()?.port();
-        let spoof_task = tokio::spawn(async move {
-            let mut buf = [0u8; 64];
-            if let Ok((_n, peer)) = silent_udp.recv_from(&mut buf).await {
-                // Send invalid short datagram so client ignores it and eventually times out
-                let _ = silent_udp.send_to(&[0u8; 10], peer).await;
-            }
-        });
-        let ntp_to = check_ntp("127.0.0.1", silent_port, Duration::from_millis(60)).await;
-        let _ = spoof_task.await;
-        assert!(!ntp_to.is_online);
-        assert_eq!(ntp_to.is_timeout, Some(true));
-
-        let ntp_localhost_srv = UdpSocket::bind("127.0.0.1:0").await?;
-        let ntp_lh_port = ntp_localhost_srv.local_addr()?.port();
-        let lh_task = tokio::spawn(async move {
-            let mut buf = [0u8; 64];
-            if let Ok((n, peer)) = ntp_localhost_srv.recv_from(&mut buf).await {
-                if n >= 48 {
-                    let mut reply = [0u8; 48];
-                    reply[0] = (4 << 3) | NTP_MODE_SERVER;
-                    reply[1] = 2;
-                    reply[24..32].copy_from_slice(&buf[40..48]);
-                    let now_ts = NtpPacket::unix_ms_to_ntp_timestamp(Utc::now().timestamp_millis());
-                    reply[32..40].copy_from_slice(&now_ts);
-                    reply[40..48].copy_from_slice(&now_ts);
-                    let _ = ntp_localhost_srv.send_to(&reply, peer).await;
-                }
-            }
-        });
-        let ntp_lh = check_ntp("localhost", ntp_lh_port, Duration::from_secs(2)).await;
-        let _ = lh_task.await;
-        assert!(ntp_lh.is_online);
-        assert!(ntp_lh.dns_lookup_in_ms.is_some());
-
-        // NetworkPathMonitor: hostname lookup, DNS failure, zero timeout, and run_traceroute=true
-        let path_mon = NetworkPathMonitor::new(2);
-        let lh_trace = path_mon
-            .diagnose("localhost", false, Duration::from_secs(2))
+    #[tokio::test]
+    async fn diagnose_uses_ip_literals_without_dns_or_traceroute() -> TestResult {
+        // Zero concurrency is clamped to one permit.
+        let trace = NetworkPathMonitor::new(0)
+            .diagnose("127.0.0.1", false, Duration::from_secs(1))
             .await;
-        assert!(lh_trace.dns_lookup.as_ref().is_some_and(|d| d.is_success));
+        let dns = trace.dns_lookup.ok_or("missing DNS lookup")?;
+        assert!(dns.is_success);
+        assert_eq!(dns.resolved_addresses, vec!["127.0.0.1".to_string()]);
+        assert_eq!(dns.resolved_in_ms, 0.0);
+        assert!(trace.trace_route.is_none());
+        Ok(())
+    }
 
-        let err_trace = path_mon
-            .diagnose(
-                "definitely-nonexistent-host.invalid",
-                false,
-                Duration::from_millis(500),
+    #[tokio::test]
+    async fn diagnose_traces_the_first_resolved_address() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let traceroute = write_script(
+            dir.path(),
+            "traceroute",
+            "printf '%s\\n' \"$*\" > \"$0.args\"\n\
+             echo 'traceroute to 10.0.0.9 (10.0.0.9), 15 hops max, 60 byte packets'\n\
+             echo ' 1  192.168.1.1  0.512 ms  0.433 ms  0.401 ms'\n\
+             echo ' 2  10.0.0.9  1.234 ms  1.100 ms  1.050 ms'",
+        )?;
+        let resolver = FakeResolver::answering(&[
+            "10.0.0.9".parse()?,
+            "10.0.0.9".parse()?,
+            "2001:db8::9".parse()?,
+        ]);
+
+        let trace = NetworkPathMonitor::new(1)
+            .diagnose_with(
+                &resolver,
+                &traceroute,
+                "app.example",
+                true,
+                Duration::from_secs(5),
             )
             .await;
-        assert!(err_trace.dns_lookup.as_ref().is_some_and(|d| !d.is_success));
 
-        let to_trace = path_mon.diagnose("localhost", false, Duration::ZERO).await;
-        assert!(to_trace.dns_lookup.is_some());
-
-        let tr_trace = path_mon
-            .diagnose("127.0.0.1", true, Duration::from_millis(500))
-            .await;
-        assert!(tr_trace.dns_lookup.as_ref().is_some_and(|d| d.is_success));
-
-        // classify_ping_output branches: permission denied -> None (triggers TCP fallback), 100% loss, stderr error
-        assert!(classify_ping_output(
-            "1.1.1.1",
-            1,
-            false,
-            "",
-            "ping: socket: Operation not permitted"
-        )
-        .is_none());
-        let loss = classify_ping_output("1.1.1.1", 2, false, "0 received", "").ok_or("loss")?;
-        assert!(
-            !loss.is_online && loss.is_timeout && loss.failure_cause.contains("100% packet loss")
+        let dns = trace.dns_lookup.ok_or("missing DNS lookup")?;
+        assert!(dns.is_success);
+        // Duplicate addresses are reported once.
+        assert_eq!(
+            dns.resolved_addresses,
+            vec!["10.0.0.9".to_string(), "2001:db8::9".to_string()]
         );
-        let stderr_err = classify_ping_output("bad", 1, false, "", "Name or service not known")
-            .ok_or("stderr")?;
-        assert!(!stderr_err.is_online && stderr_err.failure_cause.contains("Name or service"));
-        assert!(parse_ping_stdout_rtts("time=NaN ms\ntime=-1 ms\n").is_empty());
-
-        // IPv6 check_ntp against silent IPv6 loopback UDP socket (covers bind "[::]:0")
-        if let Ok(v6_sock) = UdpSocket::bind("[::1]:0").await {
-            let v6_port = v6_sock.local_addr()?.port();
-            let v6_ntp = check_ntp("::1", v6_port, Duration::from_millis(30)).await;
-            assert!(!v6_ntp.is_online);
-        }
-
-        // TEST-NET-1 port connect timeout (or immediate network error if unroutable)
-        let tn = check_port("192.0.2.1", 81, Duration::from_millis(25), 1).await;
-        assert!(!tn.is_online);
+        let route = trace.trace_route.ok_or("missing trace route")?;
+        assert!(route.is_complete);
+        assert_eq!(route.total_hops, 2);
+        assert_eq!(route.destination_address, "10.0.0.9");
+        assert_eq!(route.destination_host_name.as_deref(), Some("app.example"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("traceroute.args"))?.trim(),
+            "-n -m 15 -w 1 10.0.0.9"
+        );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn diagnose_gives_up_on_a_hung_traceroute_and_kills_it() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let traceroute = write_script(dir.path(), "traceroute", HANGING_SCRIPT)?;
+        let mut fifo = hanging_script_fifo(&traceroute)?;
+
+        let trace = NetworkPathMonitor::new(1)
+            .diagnose_with(
+                &SystemResolver,
+                &traceroute,
+                "127.0.0.1",
+                true,
+                Duration::from_secs(1),
+            )
+            .await;
+
+        assert!(trace.dns_lookup.is_some_and(|d| d.is_success));
+        assert!(trace.trace_route.is_none());
+        // Regression: abandoned traceroutes kept running past the concurrency bound.
+        assert_eq!(read_until_script_exits(&mut fifo).await?, "started\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn diagnose_reports_dns_failures_without_tracing() -> TestResult {
+        let monitor = NetworkPathMonitor::new(1);
+        let traceroute = Path::new(TRACEROUTE_PROGRAM);
+        for (resolver, timeout, error) in [
+            (
+                FakeResolver::answering(&[]),
+                Duration::from_secs(5),
+                "DNS returned no addresses",
+            ),
+            (
+                FakeResolver::failing("Name or service not known"),
+                Duration::from_secs(5),
+                "Name or service not known",
+            ),
+            (
+                FakeResolver::hanging(),
+                Duration::from_millis(50),
+                "DNS lookup timed out",
+            ),
+        ] {
+            let trace = monitor
+                .diagnose_with(&resolver, traceroute, "nx.example", true, timeout)
+                .await;
+            let dns = trace.dns_lookup.ok_or("missing DNS lookup")?;
+            assert!(!dns.is_success);
+            assert!(dns.resolved_addresses.is_empty());
+            assert_eq!(dns.error_message.as_deref(), Some(error));
+            assert!(trace.trace_route.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn traceroute_output_parsing() {
+        let parsed_tr = parse_traceroute_output(
+            "traceroute to 8.8.8.8 (8.8.8.8), 15 hops max\n 1 10.0.0.1 1.123 ms 1.200 ms\n 2 * * *\n 3 8.8.8.8 12.5 ms\n",
+            "8.8.8.8",
+            Some("dns.google".to_string()),
+        );
+        assert!(parsed_tr.is_complete);
+        assert_eq!(parsed_tr.total_hops, 3);
+        assert!(parsed_tr.hops[1].is_timeout);
+        assert_eq!(parsed_tr.hops[2].round_trip_time_in_ms, Some(12.5));
+
+        let incomplete_tr = parse_traceroute_output(
+            " 1 10.0.0.1 1.0 ms\nnot-a-hop line\n 2 * * *\n",
+            "8.8.8.8",
+            None,
+        );
+        assert!(!incomplete_tr.is_complete);
+        assert_eq!(incomplete_tr.failed_hop, Some(2));
     }
 }

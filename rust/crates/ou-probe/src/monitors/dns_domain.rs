@@ -6,6 +6,7 @@
 //! - `DomainMonitor`: domain normalization, RDAP JSON parser (RFC 9083), WHOIS text parser
 //!   + live TCP WHOIS / HTTP RDAP client.
 
+use crate::monitors::network::wildcard_bind_addr;
 use crate::wire::{
     DnsMonitorResponse, DnsRecordResponse, DnsRecordType, DnssecDsRecord, DnssecKeyRecord,
     DnssecMonitorResponse, DnssecNameserverCheck, DnssecResolverCheck, DnssecRrsigRecord,
@@ -456,15 +457,6 @@ pub fn parse_rrsig_rdata(rdata: &[u8]) -> Option<DnssecRrsigRecord> {
 /// Wraps a socket error as a [`DnsWireError::Transport`].
 fn transport_error(err: std::io::Error) -> DnsWireError {
     DnsWireError::Transport(err.to_string())
-}
-
-/// Wildcard local address (ephemeral port) of the same IP family as `peer`.
-fn wildcard_bind_addr(peer: SocketAddr) -> SocketAddr {
-    if peer.is_ipv6() {
-        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
-    } else {
-        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
-    }
 }
 
 /// Sends a DNS wire query over UDP, falling back to TCP if the `TC` (truncated) bit is set.
@@ -1922,19 +1914,6 @@ mod tests {
             matches!(res, Err(DnsWireError::Transport(ref e)) if !e.contains("timed out")),
             "{res:?}"
         );
-    }
-
-    #[test]
-    fn udp_queries_bind_a_wildcard_socket_of_the_resolver_family() -> TestResult {
-        assert_eq!(
-            wildcard_bind_addr("192.0.2.53:53".parse()?),
-            "0.0.0.0:0".parse::<SocketAddr>()?
-        );
-        assert_eq!(
-            wildcard_bind_addr("[2001:db8::53]:53".parse()?),
-            "[::]:0".parse::<SocketAddr>()?
-        );
-        Ok(())
     }
 
     fn sample_query() -> Result<Vec<u8>, DnsWireError> {
