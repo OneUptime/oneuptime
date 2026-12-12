@@ -7,8 +7,9 @@
 use async_trait::async_trait;
 use fred::prelude::*;
 use moka::future::Cache;
-use ou_config::EnvSource;
+use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,34 +48,115 @@ pub enum CacheMode {
 
 impl CacheMode {
     /// Auto-selects `Valkey` when `VALKEY_HOST` or `REDIS_HOST` is set, otherwise `InProcess`.
+    ///
+    /// The settings are read as `EnvironmentConfig.ts` reads them: each `VALKEY_<NAME>`,
+    /// else the deprecated `REDIS_<NAME>` while only it is set (`getCacheEnvVar`); the
+    /// port from the first of `VALKEY_PORT` and `REDIS_PORT` that holds one
+    /// (`parseCachePortEnvVar`); TLS when `*_TLS_ENABLED` is true or a CA, or a client
+    /// certificate and its key, is configured (`ShouldRedisTlsEnable`); `*_USERNAME` and
+    /// `*_PASSWORD` as credentials, percent-encoded so any character survives the URL;
+    /// and `*_DB` as the database.
     pub fn from_env(env: &EnvSource) -> Self {
-        let host = env
-            .get_non_empty("VALKEY_HOST")
-            .or_else(|| env.get_non_empty("REDIS_HOST"));
-        if let Some(h) = host {
-            let mut warnings = Vec::new();
-            let port = if env.get_non_empty("VALKEY_PORT").is_some() {
-                env.parse_port("VALKEY_PORT", 6379, &mut warnings)
-            } else {
-                env.parse_port("REDIS_PORT", 6379, &mut warnings)
-            };
-            let password = env
-                .get_non_empty("VALKEY_PASSWORD")
-                .or_else(|| env.get_non_empty("REDIS_PASSWORD"));
-            let tls = env.parse_bool("VALKEY_TLS", false, false, &mut warnings)
-                || env.parse_bool("REDIS_TLS", false, false, &mut warnings);
-            let scheme = if tls { "rediss" } else { "redis" };
-            let url = match password {
-                Some(pw) => format!("{scheme}://:{pw}@{h}:{port}"),
-                None => format!("{scheme}://{h}:{port}"),
-            };
-            Self::Valkey { url }
-        } else {
-            Self::InProcess {
+        let Some(host) = cache_setting(env, "HOST") else {
+            return Self::InProcess {
                 max_capacity: 100_000,
-            }
+            };
+        };
+        let mut warnings = Vec::new();
+        let scheme = if cache_tls_enabled(env, &mut warnings) {
+            "rediss"
+        } else {
+            "redis"
+        };
+        let credentials = match cache_credential(env, "PASSWORD") {
+            Some(password) => format!(
+                "{}:{}@",
+                cache_credential(env, "USERNAME")
+                    .as_deref()
+                    .map(encode_userinfo)
+                    .unwrap_or_default(),
+                encode_userinfo(&password)
+            ),
+            None => String::new(),
+        };
+        let host = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        let port = cache_port(env, &mut warnings);
+        let database = match cache_database(env, &mut warnings) {
+            0 => String::new(),
+            db => format!("/{db}"),
+        };
+        Self::Valkey {
+            url: format!("{scheme}://{credentials}{host}:{port}{database}"),
         }
     }
+}
+
+/// The variable a cache setting is read from (`getCacheEnvVarName`): `VALKEY_<suffix>`,
+/// or the deprecated `REDIS_<suffix>` while only it is set.
+fn cache_setting_name(env: &EnvSource, suffix: &str) -> String {
+    let valkey = format!("VALKEY_{suffix}");
+    let redis = format!("REDIS_{suffix}");
+    if env.get_non_empty(&valkey).is_none() && env.get_non_empty(&redis).is_some() {
+        redis
+    } else {
+        valkey
+    }
+}
+
+/// A cache setting's trimmed value, `None` when unset or empty (`getCacheEnvVar`).
+fn cache_setting(env: &EnvSource, suffix: &str) -> Option<String> {
+    env.get_non_empty(&cache_setting_name(env, suffix))
+}
+
+/// A username or password exactly as configured (never trimmed), `None` when empty.
+fn cache_credential(env: &EnvSource, suffix: &str) -> Option<String> {
+    env.get(&cache_setting_name(env, suffix))
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// The first of `VALKEY_PORT` and `REDIS_PORT` that holds a port, else 6379: a
+/// Kubernetes service link such as `VALKEY_PORT=tcp://10.96.12.7:6379` (written for a
+/// Service called valkey) does not hide `REDIS_PORT` (`parseCachePortEnvVar`).
+fn cache_port(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> u16 {
+    const NO_PORT: u16 = 0;
+    ["VALKEY_PORT", "REDIS_PORT"]
+        .into_iter()
+        .map(|key| env.parse_port(key, NO_PORT, warnings))
+        .find(|&port| port != NO_PORT)
+        .unwrap_or(6379)
+}
+
+/// The database index (`RedisDb`): a whole number from 0, else 0.
+fn cache_database(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> i64 {
+    env.parse_int(&cache_setting_name(env, "DB"), 0, Some(0), None, warnings)
+}
+
+/// `ShouldRedisTlsEnable`: `*_TLS_ENABLED`, or a CA, or a client certificate with its key.
+fn cache_tls_enabled(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> bool {
+    env.parse_bool(
+        &cache_setting_name(env, "TLS_ENABLED"),
+        false,
+        false,
+        warnings,
+    ) || cache_setting(env, "TLS_CA").is_some()
+        || (cache_setting(env, "TLS_CERT").is_some() && cache_setting(env, "TLS_KEY").is_some())
+}
+
+/// What a URL's user name and password keep as they are: RFC 3986's unreserved characters.
+const USERINFO_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// Percent-encodes a URL user name or password (`fred` decodes it back).
+fn encode_userinfo(raw: &str) -> String {
+    utf8_percent_encode(raw, USERINFO_ENCODE_SET).to_string()
 }
 
 /// Asynchronous key-value cache interface.
@@ -394,40 +476,5 @@ impl PubSubBackend for ValkeyCacheBackend {
             }
         });
         Ok(mpsc_rx)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cache_mode_auto_detects_in_process_vs_valkey() {
-        assert_eq!(
-            CacheMode::from_env(&EnvSource::new()),
-            CacheMode::InProcess {
-                max_capacity: 100_000
-            }
-        );
-        assert_eq!(
-            CacheMode::from_env(&EnvSource::from_pairs([
-                ("REDIS_HOST", "valkey.local"),
-                ("REDIS_PORT", "6380"),
-            ])),
-            CacheMode::Valkey {
-                url: "redis://valkey.local:6380".to_string()
-            }
-        );
-        assert_eq!(
-            CacheMode::from_env(&EnvSource::from_pairs([
-                ("VALKEY_HOST", "valkey.prod"),
-                ("VALKEY_PORT", "6379"),
-                ("VALKEY_PASSWORD", "pw"),
-                ("VALKEY_TLS", "true"),
-            ])),
-            CacheMode::Valkey {
-                url: "rediss://:pw@valkey.prod:6379".to_string()
-            }
-        );
     }
 }

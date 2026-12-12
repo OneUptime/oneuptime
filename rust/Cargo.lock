@@ -2044,6 +2044,7 @@ dependencies = [
  "moka",
  "ou-config",
  "parking_lot",
+ "percent-encoding",
  "thiserror",
  "tokio",
  "uuid",
