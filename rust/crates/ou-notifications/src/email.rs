@@ -1225,14 +1225,16 @@ fn build_tls_connector() -> Result<TlsConnector, rustls::Error> {
     Ok(TlsConnector::from(Arc::new(cfg)))
 }
 
-/// Secures `stream` with TLS for `server_name`; `what` names the step in an error.
+/// Secures `stream` with TLS for `server_name` through `connector` (made by
+/// [`build_tls_connector`]); `what` names the step in an error.
 async fn smtp_tls(
+    connector: Result<TlsConnector, rustls::Error>,
     server_name: ServerName<'static>,
     stream: Box<dyn SmtpStream>,
     what: &str,
 ) -> Result<SmtpConnection, EmailError> {
     let handshake = async {
-        build_tls_connector()
+        connector
             .map_err(std::io::Error::other)?
             .connect(server_name, stream)
             .await
@@ -1430,7 +1432,13 @@ impl MailTransport for SmtpTransport {
         );
         let mut reader = match &security {
             SmtpSecurity::ImplicitTls(name) => {
-                smtp_tls(name.clone(), tcp, "SMTP TLS handshake").await?
+                smtp_tls(
+                    build_tls_connector(),
+                    name.clone(),
+                    tcp,
+                    "SMTP TLS handshake",
+                )
+                .await?
             }
             SmtpSecurity::Plain | SmtpSecurity::StartTls(_) => BufReader::new(tcp),
         };
@@ -1438,7 +1446,8 @@ impl MailTransport for SmtpTransport {
         if let SmtpSecurity::StartTls(name) = security {
             smtp_command(&mut reader, &format!("EHLO {}", self.ehlo_domain), 2).await?;
             smtp_command(&mut reader, "STARTTLS", 2).await?;
-            reader = smtp_tls(name, reader.into_inner(), "STARTTLS handshake").await?;
+            let tcp = reader.into_inner();
+            reader = smtp_tls(build_tls_connector(), name, tcp, "STARTTLS handshake").await?;
         }
         run_smtp_session(reader, &self.ehlo_domain, &login, message).await
     }
@@ -2786,5 +2795,70 @@ pub async fn send_broadcast_email(
         batches,
         delivered,
         failures,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A self-signed certificate for 127.0.0.1, valid until 2126 (DER, base64).
+    const CERT_DER: &str = "MIIBtTCCAVqgAwIBAgIUaSpVTOANQ4JdryNx7KJkpEo2CqkwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MTIxMjA3NTc0OVoYDzIxMjYxMTE4MDc1NzQ5WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATitSFfxjXk4ElNwxYLAeN9VX/sflGCwtnohDsl/BY8HNdvfnpI86vbvsHpLo7+vUCKlKX8qmyREX3LWje20etto4GHMIGEMB0GA1UdDgQWBBTADSsCg6kBbZBNw/4i0FtDg/NEKDAfBgNVHSMEGDAWgBTADSsCg6kBbZBNw/4i0FtDg/NEKDAPBgNVHREECDAGhwR/AAABMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0kAMEYCIQD8hPCH2CCQ0zyB4aAKMHQozH8sfSkwWmKkbJDehNO2fwIhAMWddGPbAOQjZrJL/RSnXbBxyPhyMKbiX2ljZsAUwxL4";
+    /// Its P-256 private key (PKCS#8 DER, base64).
+    const KEY_DER: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgdNrNaljO47m56EaTH+VtsfLytwgOhDKaxNJCOFwdSAShRANCAATitSFfxjXk4ElNwxYLAeN9VX/sflGCwtnohDsl/BY8HNdvfnpI86vbvsHpLo7+vUCKlKX8qmyREX3LWje20ett";
+
+    /// A TLS client trusting only the test certificate.
+    fn client_trusting(cert: CertificateDer<'static>) -> Result<TlsConnector, rustls::Error> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = RootCertStore::empty();
+        roots.add(cert)?;
+        let cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(TlsConnector::from(Arc::new(cfg)))
+    }
+
+    #[tokio::test]
+    async fn smtp_replies_are_read_over_an_established_tls_connection() -> TestResult {
+        let cert = CertificateDer::from(STANDARD.decode(CERT_DER)?);
+        let key = PrivatePkcs8KeyDer::from(STANDARD.decode(KEY_DER)?);
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], PrivateKeyDer::Pkcs8(key))?;
+        let acceptor = TlsAcceptor::from(Arc::new(server));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let served = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await?;
+            let mut tls = acceptor.accept(tcp).await?;
+            tls.write_all(b"220 secure ESMTP\r\n").await?;
+            tls.shutdown().await
+        });
+
+        let tcp: Box<dyn SmtpStream> = Box::new(TcpStream::connect(addr).await?);
+        let name = ServerName::try_from("127.0.0.1")?;
+        let mut reader = smtp_tls(client_trusting(cert), name, tcp, "TLS").await?;
+        let reply = smtp_read_reply(&mut reader).await?;
+        assert_eq!(reply, (220, "220 secure ESMTP".to_owned()));
+        served.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_command_to_a_server_that_hung_up_is_a_write_error() {
+        let (client, server) = tokio::io::duplex(64);
+        drop(server);
+        let mut reader: SmtpConnection = BufReader::new(Box::new(client));
+        let result = smtp_command(&mut reader, "NOOP", 2).await;
+        let message = result.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(message.starts_with("email transport error: SMTP write error:"));
     }
 }

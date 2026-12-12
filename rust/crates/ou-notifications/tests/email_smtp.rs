@@ -3,8 +3,15 @@
 
 mod email_support;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use email_support::{accept_all, closed_port, message, one_shot_server, smtp_server, TestResult};
-use ou_notifications::email::{EmailError, MailTransport, SmtpAuth, SmtpTlsMode, SmtpTransport};
+use ou_cache::LocalCacheBackend;
+use ou_notifications::email::{
+    EmailError, MailTransport, SmtpAuth, SmtpOAuthConfig, SmtpOAuthGrant, SmtpOAuthService,
+    SmtpTlsMode, SmtpTransport,
+};
+use std::sync::Arc;
 
 fn smtp(host: &str, port: u16, tls_mode: SmtpTlsMode, auth: SmtpAuth) -> SmtpTransport {
     SmtpTransport {
@@ -256,5 +263,52 @@ async fn a_starttls_server_that_hangs_up_fails_the_handshake() -> TestResult {
     let error = transport_error(&result).ok_or("a transport error")?;
     assert!(error.starts_with("STARTTLS handshake:"), "{error}");
     assert_eq!(*lines.lock(), ["EHLO oneuptime.local", "STARTTLS"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn xoauth2_with_a_static_token_authenticates_with_it() -> TestResult {
+    let (port, lines) = smtp_server("220 mock ESMTP\r\n", accept_all).await?;
+    let auth = SmtpAuth::XOAuth2 {
+        username: "ops@example.com".to_owned(),
+        access_token: Some("static-token".to_owned()),
+        oauth_config: None,
+    };
+    smtp("127.0.0.1", port, SmtpTlsMode::None, auth)
+        .send_mail(&message("<p>Hi</p>"))
+        .await?;
+    let expected = format!(
+        "AUTH XOAUTH2 {}",
+        STANDARD.encode("user=ops@example.com\x01auth=Bearer static-token\x01\x01")
+    );
+    assert!(lines.lock().contains(&expected));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_token_that_cannot_be_fetched_fails_the_send_before_connecting() -> TestResult {
+    let (port, lines) = smtp_server("220 mock ESMTP\r\n", accept_all).await?;
+    let config = SmtpOAuthConfig {
+        token_url: format!("http://127.0.0.1:{}/token", closed_port().await?),
+        client_id: "client".to_owned(),
+        scope: "https://outlook.office365.com/.default".to_owned(),
+        grant: SmtpOAuthGrant::ClientCredentials {
+            client_secret: "secret".to_owned(),
+        },
+    };
+    let mut transport = smtp(
+        "127.0.0.1",
+        port,
+        SmtpTlsMode::None,
+        SmtpAuth::XOAuth2 {
+            username: "ops@example.com".to_owned(),
+            access_token: None,
+            oauth_config: Some(config),
+        },
+    );
+    transport.oauth_service = Some(SmtpOAuthService::new(Arc::new(LocalCacheBackend::new(10))));
+    let result = transport.send_mail(&message("<p>Hi</p>")).await;
+    assert!(matches!(result, Err(EmailError::OAuth(_))), "{result:?}");
+    assert!(lines.lock().is_empty());
     Ok(())
 }
