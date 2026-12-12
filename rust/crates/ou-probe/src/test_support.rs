@@ -148,6 +148,14 @@ impl FakeResolver {
         }
     }
 
+    /// Resolves every name to `ips`, `delay` after being asked.
+    pub(crate) fn answering_after(delay: std::time::Duration, ips: &[std::net::IpAddr]) -> Self {
+        Self {
+            delay,
+            answer: Ok(ips.to_vec()),
+        }
+    }
+
     /// Fails every lookup with `message`.
     pub(crate) fn failing(message: &'static str) -> Self {
         Self {

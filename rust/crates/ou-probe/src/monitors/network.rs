@@ -70,6 +70,151 @@ pub(crate) fn wildcard_bind_addr(peer: SocketAddr) -> SocketAddr {
     }
 }
 
+/// How long Node's `net.connect` gives each of a name's addresses but the last before it
+/// moves on to the next: `net.getDefaultAutoSelectFamilyAttemptTimeout()` on Node 26, which
+/// the TS probe ran on (`node:26-bookworm-slim`).
+pub(crate) const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The order Node's `net.connect` tries a name's addresses in (`lookupAndConnectMultiple`,
+/// automatic family selection): each address once, the two families taking turns, starting
+/// with the family of the resolver's first answer.
+pub(crate) fn connection_order(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
+    let Some(first) = addrs.first() else {
+        return Vec::new();
+    };
+    let mut first_family: Vec<SocketAddr> = Vec::new();
+    let mut other_family: Vec<SocketAddr> = Vec::new();
+    for addr in addrs {
+        let family = if addr.is_ipv4() == first.is_ipv4() {
+            &mut first_family
+        } else {
+            &mut other_family
+        };
+        if !family.iter().any(|seen| seen.ip() == addr.ip()) {
+            family.push(*addr);
+        }
+    }
+    let mut order = Vec::with_capacity(first_family.len() + other_family.len());
+    let mut others = other_family.into_iter();
+    for addr in first_family {
+        order.push(addr);
+        order.extend(others.next());
+    }
+    order.extend(others);
+    order
+}
+
+/// An address a connect tried, and why it did not connect.
+#[derive(Debug)]
+pub(crate) struct ConnectAttemptError {
+    /// The address tried.
+    pub(crate) addr: SocketAddr,
+    /// Why it did not connect (`TimedOut` when its attempt's time ran out).
+    pub(crate) error: std::io::Error,
+}
+
+/// Connects to the first of `addrs` (in [`connection_order`]) that accepts, as Node's
+/// `net.connect` does (`internalConnectMultiple`): a lone address gets a plain connect; of
+/// several, each but the last gets `attempt_timeout`, and a refusal or any other error moves
+/// straight on to the next address. The caller bounds the whole connect.
+pub(crate) async fn connect_in_order(
+    addrs: &[SocketAddr],
+    attempt_timeout: Duration,
+) -> Result<TcpStream, Vec<ConnectAttemptError>> {
+    let mut errors = Vec::new();
+    for (index, &addr) in addrs.iter().enumerate() {
+        let attempt = TcpStream::connect(addr);
+        let result = if index + 1 < addrs.len() {
+            tokio::time::timeout(attempt_timeout, attempt)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("no answer within {} ms", attempt_timeout.as_millis()),
+                    ))
+                })
+        } else {
+            attempt.await
+        };
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(error) => errors.push(ConnectAttemptError { addr, error }),
+        }
+    }
+    Err(errors)
+}
+
+/// Each failed attempt as `address: error`, in the order they were made.
+pub(crate) fn describe_attempts(errors: &[ConnectAttemptError]) -> String {
+    errors
+        .iter()
+        .map(|attempt| format!("{}: {}", attempt.addr, attempt.error))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Why connecting to a host's port failed.
+#[derive(Debug)]
+pub(crate) enum HostConnectError {
+    /// The lookup of the host's name failed.
+    Lookup(std::io::Error),
+    /// The lookup answered no addresses.
+    NoAddresses,
+    /// The lookup did not finish before the deadline.
+    LookupTimedOut,
+    /// Every address failed, in the order tried.
+    Refused(Vec<ConnectAttemptError>),
+    /// The deadline passed while connecting; `addrs` are the addresses there were to try.
+    TimedOut { addrs: Vec<SocketAddr> },
+}
+
+/// A connected stream and when each phase of getting it ended.
+pub(crate) struct HostConnection {
+    pub(crate) stream: TcpStream,
+    /// When the lookup finished (`None` for an IP literal, which needs none).
+    pub(crate) resolved_at: Option<Instant>,
+    /// When the first connection attempt started.
+    pub(crate) first_attempt_at: Instant,
+}
+
+/// Connects to `host` (an IP literal, or a name resolved through `resolver`) on `port` by
+/// `deadline`, trying its addresses as Node's `net.connect` does.
+pub(crate) async fn connect_host(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    deadline: tokio::time::Instant,
+) -> Result<HostConnection, HostConnectError> {
+    let (addrs, resolved_at) = match host.parse::<IpAddr>() {
+        Ok(ip) => (vec![SocketAddr::new(ip, port)], None),
+        Err(_) => match tokio::time::timeout_at(deadline, resolver.lookup(host, port)).await {
+            Ok(Ok(addrs)) => (addrs, Some(Instant::now())),
+            Ok(Err(e)) => return Err(HostConnectError::Lookup(e)),
+            Err(_) => return Err(HostConnectError::LookupTimedOut),
+        },
+    };
+    let order = connection_order(&addrs);
+    if order.is_empty() {
+        return Err(HostConnectError::NoAddresses);
+    }
+    let first_attempt_at = Instant::now();
+    match tokio::time::timeout_at(deadline, connect_in_order(&order, CONNECT_ATTEMPT_TIMEOUT)).await
+    {
+        Ok(Ok(stream)) => Ok(HostConnection {
+            stream,
+            resolved_at,
+            first_attempt_at,
+        }),
+        Ok(Err(errors)) => Err(HostConnectError::Refused(errors)),
+        Err(_) => Err(HostConnectError::TimedOut { addrs: order }),
+    }
+}
+
+/// `elapsed` in whole milliseconds, rounded up, as the TS probe's `durationInMilliseconds`.
+fn whole_ms(elapsed: Duration) -> f64 {
+    (elapsed.as_nanos() as f64 / 1_000_000.0).ceil()
+}
+
 // ---------------------------------------------------------------------------
 // PortMonitor
 // ---------------------------------------------------------------------------
@@ -81,10 +226,10 @@ pub struct PortMonitorOutcome {
     pub is_online: bool,
     /// Whether check timed out.
     pub is_timeout: bool,
-    /// Total connection time in ms.
-    pub response_time_in_ms: f64,
-    /// Phase timings (`dnsLookupInMs` absent for IP literals).
-    pub port_timings: PortMonitorTimings,
+    /// Total connection time in ms, when the port accepted.
+    pub response_time_in_ms: Option<f64>,
+    /// Phase timings when the port accepted (`dnsLookupInMs` absent for IP literals).
+    pub port_timings: Option<PortMonitorTimings>,
     /// Failure summary string.
     pub failure_cause: String,
     /// Structured failure phase metadata.
@@ -105,6 +250,109 @@ pub async fn check_port(
     check_port_with(&SystemResolver, host, port, timeout, retries).await
 }
 
+/// Why one port-check attempt did not connect.
+struct PortFailure {
+    cause: String,
+    is_timeout: bool,
+    phase: RequestFailedPhase,
+    error_code: Option<String>,
+}
+
+impl PortFailure {
+    /// The attempt's failure for `error`, connecting to `host:port`.
+    fn new(host: &str, port: u16, error: HostConnectError) -> Self {
+        let timed_out = |cause: String| Self {
+            cause,
+            is_timeout: true,
+            phase: RequestFailedPhase::RequestTimeout,
+            error_code: Some("ETIMEDOUT".to_string()),
+        };
+        let dns_failure = |cause: String| Self {
+            cause,
+            is_timeout: false,
+            phase: RequestFailedPhase::DnsResolution,
+            error_code: None,
+        };
+        match error {
+            HostConnectError::Lookup(e) => {
+                dns_failure(format!("DNS resolution failed for '{host}': {e}"))
+            }
+            HostConnectError::NoAddresses => {
+                dns_failure(format!("DNS returned no addresses for '{host}'"))
+            }
+            HostConnectError::LookupTimedOut => Self {
+                error_code: None,
+                ..timed_out(format!("DNS resolution timed out for '{host}'"))
+            },
+            HostConnectError::TimedOut { addrs } => timed_out(format!(
+                "TCP connect to {} timed out",
+                target(host, port, &addrs)
+            )),
+            HostConnectError::Refused(errors) => {
+                let cause = match errors.as_slice() {
+                    [only] => format!("TCP connect to {} failed: {}", only.addr, only.error),
+                    _ => format!(
+                        "TCP connect to {host}:{port} failed on every address: {}",
+                        describe_attempts(&errors)
+                    ),
+                };
+                // The first attempt's error stands for them all, as Node's AggregateError
+                // classification takes its first child's.
+                let first = errors.first().map(|attempt| &attempt.error);
+                if first.is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) {
+                    timed_out(cause)
+                } else {
+                    Self {
+                        cause,
+                        is_timeout: false,
+                        phase: RequestFailedPhase::TcpConnection,
+                        error_code: first
+                            .and_then(std::io::Error::raw_os_error)
+                            .map(|c| format!("OS_{c}")),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How a connect to `host:port` that had `addrs` to try names its target: the address when
+/// there was one, the host and port when there were several.
+fn target(host: &str, port: u16, addrs: &[SocketAddr]) -> String {
+    match addrs {
+        [only] => only.to_string(),
+        _ => format!("{host}:{port}"),
+    }
+}
+
+/// One port-check attempt: the lookup and every connection attempt share one deadline, as in
+/// the TS `PortMonitor`. Timings are measured as it measures them: DNS up to the first
+/// connection attempt, TCP from there to the connect (across every address tried).
+async fn port_attempt(
+    resolver: &dyn HostResolver,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<PortMonitorTimings, PortFailure> {
+    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let HostConnection {
+        stream,
+        resolved_at,
+        first_attempt_at,
+    } = connect_host(resolver, host, port, deadline)
+        .await
+        .map_err(|error| PortFailure::new(host, port, error))?;
+    let connected = Instant::now();
+    // The check only needed the handshake.
+    drop(stream);
+    Ok(PortMonitorTimings {
+        dns_lookup_in_ms: resolved_at.map(|_| whole_ms(first_attempt_at - started)),
+        tcp_connect_in_ms: Some(whole_ms(connected - first_attempt_at)),
+        total_connection_in_ms: Some(whole_ms(connected - started)),
+    })
+}
+
 async fn check_port_with(
     resolver: &dyn HostResolver,
     host: &str,
@@ -112,102 +360,21 @@ async fn check_port_with(
     timeout: Duration,
     retries: u32,
 ) -> PortMonitorOutcome {
-    let mut attempts = Vec::new();
     let max_attempts = retries.saturating_add(1);
-    let mut attempt_num = 1u32;
-
+    let mut attempts = Vec::new();
+    let mut attempt_number = 1u32;
     loop {
         let attempted_at = Utc::now();
-        let total_start = Instant::now();
-
-        let (addr, dns_ms) = if let Ok(ip) = host.parse::<IpAddr>() {
-            (Ok(SocketAddr::new(ip, port)), None)
-        } else {
-            let dns_start = Instant::now();
-            let resolved = tokio::time::timeout(timeout, resolver.lookup(host, port)).await;
-            let elapsed = dns_start.elapsed().as_secs_f64() * 1000.0;
-            match resolved {
-                Ok(Ok(addrs)) => match addrs.into_iter().next() {
-                    Some(sa) => (Ok(sa), Some(elapsed)),
-                    None => (
-                        Err((
-                            RequestFailedPhase::DnsResolution,
-                            false,
-                            format!("DNS returned no addresses for '{host}'"),
-                        )),
-                        Some(elapsed),
-                    ),
-                },
-                Ok(Err(e)) => (
-                    Err((
-                        RequestFailedPhase::DnsResolution,
-                        false,
-                        format!("DNS resolution failed for '{host}': {e}"),
-                    )),
-                    Some(elapsed),
-                ),
-                Err(_) => (
-                    Err((
-                        RequestFailedPhase::RequestTimeout,
-                        true,
-                        format!("DNS resolution timed out for '{host}'"),
-                    )),
-                    Some(elapsed),
-                ),
-            }
-        };
-
-        let target_addr = match addr {
-            Ok(sa) => sa,
-            Err((phase, is_timeout, cause)) => {
-                let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+        let started = Instant::now();
+        let result = port_attempt(resolver, host, port, timeout).await;
+        let elapsed_ms = whole_ms(started.elapsed());
+        match result {
+            Ok(timings) => {
                 attempts.push(ProbeAttempt {
-                    attempt_number: attempt_num,
+                    attempt_number,
                     attempted_at,
                     response_received_at: Utc::now(),
-                    response_time_in_ms: Some(total_ms),
-                    response_code: None,
-                    is_online: false,
-                    failure_cause: Some(cause.clone()),
-                });
-                if attempt_num < max_attempts {
-                    attempt_num += 1;
-                    continue;
-                }
-                return PortMonitorOutcome {
-                    is_online: false,
-                    is_timeout,
-                    response_time_in_ms: total_ms,
-                    port_timings: PortMonitorTimings {
-                        dns_lookup_in_ms: dns_ms,
-                        tcp_connect_in_ms: None,
-                        total_connection_in_ms: Some(total_ms),
-                    },
-                    failure_cause: cause.clone(),
-                    request_failed_details: Some(RequestFailedDetails {
-                        failed_phase: phase,
-                        error_code: None,
-                        error_description: cause,
-                        raw_error_message: None,
-                    }),
-                    probe_attempts: attempts,
-                    total_attempts: attempt_num,
-                };
-            }
-        };
-
-        let tcp_start = Instant::now();
-        let conn = tokio::time::timeout(timeout, TcpStream::connect(target_addr)).await;
-        let tcp_ms = tcp_start.elapsed().as_secs_f64() * 1000.0;
-        let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
-
-        match conn {
-            Ok(Ok(_stream)) => {
-                attempts.push(ProbeAttempt {
-                    attempt_number: attempt_num,
-                    attempted_at,
-                    response_received_at: Utc::now(),
-                    response_time_in_ms: Some(total_ms),
+                    response_time_in_ms: timings.total_connection_in_ms,
                     response_code: None,
                     is_online: true,
                     failure_cause: None,
@@ -215,86 +382,42 @@ async fn check_port_with(
                 return PortMonitorOutcome {
                     is_online: true,
                     is_timeout: false,
-                    response_time_in_ms: total_ms,
-                    port_timings: PortMonitorTimings {
-                        dns_lookup_in_ms: dns_ms,
-                        tcp_connect_in_ms: Some(tcp_ms),
-                        total_connection_in_ms: Some(total_ms),
-                    },
+                    response_time_in_ms: timings.total_connection_in_ms,
+                    port_timings: Some(timings),
                     failure_cause: String::new(),
                     request_failed_details: None,
                     probe_attempts: attempts,
-                    total_attempts: attempt_num,
+                    total_attempts: attempt_number,
                 };
             }
-            Ok(Err(e)) => {
-                let cause = format!("TCP connect to {target_addr} failed: {e}");
+            Err(failure) => {
                 attempts.push(ProbeAttempt {
-                    attempt_number: attempt_num,
+                    attempt_number,
                     attempted_at,
                     response_received_at: Utc::now(),
-                    response_time_in_ms: Some(total_ms),
+                    response_time_in_ms: Some(elapsed_ms),
                     response_code: None,
                     is_online: false,
-                    failure_cause: Some(cause.clone()),
+                    failure_cause: Some(failure.cause.clone()),
                 });
-                if attempt_num < max_attempts {
-                    attempt_num += 1;
+                if attempt_number < max_attempts {
+                    attempt_number += 1;
                     continue;
                 }
                 return PortMonitorOutcome {
                     is_online: false,
-                    is_timeout: false,
-                    response_time_in_ms: total_ms,
-                    port_timings: PortMonitorTimings {
-                        dns_lookup_in_ms: dns_ms,
-                        tcp_connect_in_ms: Some(tcp_ms),
-                        total_connection_in_ms: Some(total_ms),
-                    },
-                    failure_cause: cause.clone(),
+                    is_timeout: failure.is_timeout,
+                    response_time_in_ms: None,
+                    port_timings: None,
+                    failure_cause: failure.cause.clone(),
                     request_failed_details: Some(RequestFailedDetails {
-                        failed_phase: RequestFailedPhase::TcpConnection,
-                        error_code: e.raw_os_error().map(|c| format!("OS_{c}")),
-                        error_description: cause,
+                        failed_phase: failure.phase,
+                        error_code: failure.error_code,
+                        error_description: failure.cause,
                         raw_error_message: None,
                     }),
                     probe_attempts: attempts,
-                    total_attempts: attempt_num,
-                };
-            }
-            Err(_) => {
-                let cause = format!("TCP connect to {target_addr} timed out");
-                attempts.push(ProbeAttempt {
-                    attempt_number: attempt_num,
-                    attempted_at,
-                    response_received_at: Utc::now(),
-                    response_time_in_ms: Some(total_ms),
-                    response_code: None,
-                    is_online: false,
-                    failure_cause: Some(cause.clone()),
-                });
-                if attempt_num < max_attempts {
-                    attempt_num += 1;
-                    continue;
-                }
-                return PortMonitorOutcome {
-                    is_online: false,
-                    is_timeout: true,
-                    response_time_in_ms: total_ms,
-                    port_timings: PortMonitorTimings {
-                        dns_lookup_in_ms: dns_ms,
-                        tcp_connect_in_ms: None,
-                        total_connection_in_ms: Some(total_ms),
-                    },
-                    failure_cause: cause.clone(),
-                    request_failed_details: Some(RequestFailedDetails {
-                        failed_phase: RequestFailedPhase::RequestTimeout,
-                        error_code: Some("ETIMEDOUT".to_string()),
-                        error_description: cause,
-                        raw_error_message: None,
-                    }),
-                    probe_attempts: attempts,
-                    total_attempts: attempt_num,
+                    total_attempts: attempt_number,
                 };
             }
         }
@@ -312,8 +435,8 @@ pub struct PingMonitorOutcome {
     pub is_online: bool,
     /// Whether check timed out.
     pub is_timeout: bool,
-    /// Representative RTT in ms.
-    pub response_time_in_ms: f64,
+    /// Representative RTT in ms (none when the TCP fallback did not connect).
+    pub response_time_in_ms: Option<f64>,
     /// Failure summary string.
     pub failure_cause: String,
     /// Packet-level ICMP statistics (present on native ICMP pings).
@@ -500,7 +623,7 @@ async fn check_ping_with(
         Err(_) => PingMonitorOutcome {
             is_online: false,
             is_timeout: true,
-            response_time_in_ms: timeout.as_secs_f64() * 1000.0,
+            response_time_in_ms: Some(timeout.as_secs_f64() * 1000.0),
             failure_cause: format!("ICMP ping to {host} timed out"),
             ping_response: Some(summarize_icmp_samples(packet_count, &[])),
             ping_fallback: None,
@@ -532,7 +655,7 @@ fn classify_ping_output(
     Some(PingMonitorOutcome {
         is_online,
         is_timeout: !is_online && stderr.trim().is_empty(),
-        response_time_in_ms: avg_ms,
+        response_time_in_ms: Some(avg_ms),
         failure_cause: if is_online {
             String::new()
         } else if !stderr.trim().is_empty() {
@@ -565,7 +688,7 @@ async fn ping_tcp_fallback(
             cause,
             reason: reason.chars().take(500).collect(),
         }),
-        port_timings: Some(port_res.port_timings),
+        port_timings: port_res.port_timings,
     }
 }
 
@@ -1298,6 +1421,46 @@ mod tests {
 
     // -- PortMonitor ---------------------------------------------------------------------
 
+    /// A port on `ip` that nothing listens on (the kernel just handed it out and took it back).
+    async fn closed_port(ip: IpAddr) -> std::io::Result<u16> {
+        let listener = TcpListener::bind(SocketAddr::new(ip, 0)).await?;
+        Ok(listener.local_addr()?.port())
+    }
+
+    #[test]
+    fn connection_order_alternates_families_from_the_first_answer() -> TestResult {
+        let addrs: Vec<SocketAddr> = [
+            "[2001:db8::1]:443",
+            "[2001:db8::2]:443",
+            "192.0.2.1:443",
+            "192.0.2.1:443",
+            "[2001:db8::1]:443",
+            "192.0.2.2:443",
+            "192.0.2.3:443",
+        ]
+        .iter()
+        .map(|addr| addr.parse())
+        .collect::<Result<_, _>>()?;
+        let order: Vec<String> = connection_order(&addrs)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        // Node: each address once, families taking turns, IPv6 first because it came first.
+        assert_eq!(
+            order,
+            [
+                "[2001:db8::1]:443",
+                "192.0.2.1:443",
+                "[2001:db8::2]:443",
+                "192.0.2.2:443",
+                "192.0.2.3:443"
+            ]
+        );
+        assert_eq!(connection_order(&addrs[2..4]), vec![addrs[2]]);
+        assert!(connection_order(&[]).is_empty());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn check_port_reports_open_ports_with_timings() -> TestResult {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -1306,20 +1469,26 @@ mod tests {
         assert!(ok.is_online, "{}", ok.failure_cause);
         assert!(!ok.is_timeout);
         assert_eq!(ok.total_attempts, 1);
+        let timings = ok.port_timings.ok_or("missing port timings")?;
         // IP literals skip DNS.
-        assert_eq!(ok.port_timings.dns_lookup_in_ms, None);
-        assert!(ok.port_timings.tcp_connect_in_ms.is_some());
+        assert_eq!(timings.dns_lookup_in_ms, None);
+        assert!(timings.tcp_connect_in_ms.is_some());
+        assert_eq!(ok.response_time_in_ms, timings.total_connection_in_ms);
         assert_eq!(ok.probe_attempts.len(), 1);
         assert!(ok.probe_attempts[0].is_online);
+        assert_eq!(
+            ok.probe_attempts[0].response_time_in_ms,
+            timings.total_connection_in_ms
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn check_port_resolves_host_names_and_times_the_lookup() -> TestResult {
+    async fn check_port_times_the_lookup_up_to_the_first_connection_attempt() -> TestResult {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let res = check_port_with(
-            &FakeResolver::answering(&[LOOPBACK]),
+            &FakeResolver::answering_after(Duration::from_millis(60), &[LOOPBACK]),
             "db.internal",
             port,
             Duration::from_secs(5),
@@ -1327,7 +1496,121 @@ mod tests {
         )
         .await;
         assert!(res.is_online, "{}", res.failure_cause);
-        assert!(res.port_timings.dns_lookup_in_ms.is_some());
+        let timings = res.port_timings.ok_or("missing port timings")?;
+        let dns = timings.dns_lookup_in_ms.ok_or("missing DNS time")?;
+        let tcp = timings.tcp_connect_in_ms.ok_or("missing TCP time")?;
+        let total = timings.total_connection_in_ms.ok_or("missing total time")?;
+        assert!(dns >= 60.0, "{dns}");
+        assert!(tcp < 60.0, "{tcp}");
+        // Whole milliseconds, each rounded up, as the TS probe reports them.
+        for ms in [dns, tcp, total] {
+            assert_eq!(ms.fract(), 0.0);
+        }
+        assert!(
+            total >= dns && total <= dns + tcp,
+            "{dns} + {tcp} vs {total}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_dual_stack_name_whose_ipv6_refuses_is_reached_over_ipv4() -> TestResult {
+        // GitHub's runners resolve localhost to ::1 first; Node then falls back to 127.0.0.1.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let res = check_port_with(
+            &FakeResolver::answering(&[IpAddr::V6(Ipv6Addr::LOCALHOST), LOOPBACK]),
+            "localhost",
+            port,
+            Duration::from_secs(5),
+            0,
+        )
+        .await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.total_attempts, 1);
+        assert_eq!(res.probe_attempts.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_address_that_does_not_answer_is_left_after_500_ms_for_the_next() -> TestResult {
+        let (silent, _queued) = saturated_listener().await?;
+        let port = silent.local_addr()?.port();
+        let _open = TcpListener::bind(("127.0.0.2", port)).await?;
+        let res = check_port_with(
+            &FakeResolver::answering(&[LOOPBACK, "127.0.0.2".parse()?]),
+            "db.internal",
+            port,
+            Duration::from_secs(5),
+            0,
+        )
+        .await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.total_attempts, 1);
+        let timings = res.port_timings.ok_or("missing port timings")?;
+        // TCP time runs from the first attempt, so it includes the one that was given up on.
+        let tcp = timings.tcp_connect_in_ms.ok_or("missing TCP time")?;
+        assert!((500.0..5000.0).contains(&tcp), "{tcp}");
+        assert!(timings.dns_lookup_in_ms.is_some_and(|dns| dns < 500.0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_port_lists_every_address_when_all_of_them_refuse() -> TestResult {
+        let port = closed_port(LOOPBACK).await?;
+        let res = check_port_with(
+            &FakeResolver::answering(&[LOOPBACK, "127.0.0.2".parse()?]),
+            "db.internal",
+            port,
+            Duration::from_secs(5),
+            0,
+        )
+        .await;
+        assert!(!res.is_online);
+        assert!(!res.is_timeout);
+        assert_eq!(
+            res.failure_cause,
+            format!(
+                "TCP connect to db.internal:{port} failed on every address: \
+                 127.0.0.1:{port}: Connection refused (os error 111); \
+                 127.0.0.2:{port}: Connection refused (os error 111)"
+            )
+        );
+        let details = res
+            .request_failed_details
+            .ok_or("missing failure details")?;
+        assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
+        assert_eq!(details.error_code.as_deref(), Some("OS_111"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_first_address_that_timed_out_makes_the_failure_a_timeout() -> TestResult {
+        let (silent, _queued) = saturated_listener().await?;
+        let port = silent.local_addr()?.port();
+        let res = check_port_with(
+            &FakeResolver::answering(&[LOOPBACK, "127.0.0.2".parse()?]),
+            "db.internal",
+            port,
+            Duration::from_secs(5),
+            0,
+        )
+        .await;
+        assert!(!res.is_online);
+        assert!(res.is_timeout);
+        assert_eq!(
+            res.failure_cause,
+            format!(
+                "TCP connect to db.internal:{port} failed on every address: \
+                 127.0.0.1:{port}: no answer within 500 ms; \
+                 127.0.0.2:{port}: Connection refused (os error 111)"
+            )
+        );
+        let details = res
+            .request_failed_details
+            .ok_or("missing failure details")?;
+        assert_eq!(details.failed_phase, RequestFailedPhase::RequestTimeout);
+        assert_eq!(details.error_code.as_deref(), Some("ETIMEDOUT"));
         Ok(())
     }
 
@@ -1338,6 +1621,13 @@ mod tests {
         assert!(!closed.is_timeout);
         assert_eq!(closed.total_attempts, 2);
         assert_eq!(closed.probe_attempts.len(), 2);
+        assert_eq!(
+            closed.failure_cause,
+            "TCP connect to 127.0.0.1:1 failed: Connection refused (os error 111)"
+        );
+        // A port that did not connect has no response time or timings, as in the TS probe.
+        assert_eq!(closed.response_time_in_ms, None);
+        assert!(closed.port_timings.is_none());
         let details = closed
             .request_failed_details
             .ok_or("missing failure details")?;
@@ -1358,12 +1648,55 @@ mod tests {
             res.failure_cause,
             format!("TCP connect to {addr} timed out")
         );
-        assert_eq!(res.port_timings.tcp_connect_in_ms, None);
+        assert!(res.port_timings.is_none());
         let details = res
             .request_failed_details
             .ok_or("missing failure details")?;
         assert_eq!(details.failed_phase, RequestFailedPhase::RequestTimeout);
         assert_eq!(details.error_code.as_deref(), Some("ETIMEDOUT"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn one_deadline_covers_the_lookup_and_every_connection_attempt() -> TestResult {
+        let (silent, _queued) = saturated_listener().await?;
+        let port = silent.local_addr()?.port();
+        let started = Instant::now();
+        let res = check_port_with(
+            &FakeResolver::answering_after(Duration::from_millis(400), &[LOOPBACK, LOOPBACK]),
+            "slow-dns.example",
+            port,
+            Duration::from_millis(600),
+            0,
+        )
+        .await;
+        // The lookup took 400 ms of the 600 ms, so connecting got the other 200 ms.
+        assert!(started.elapsed() < Duration::from_millis(1000));
+        assert!(res.is_timeout);
+        assert_eq!(
+            res.failure_cause,
+            format!("TCP connect to 127.0.0.1:{port} timed out")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_name_whose_addresses_all_hang_times_out_naming_the_host() -> TestResult {
+        let (silent, _queued) = saturated_listener().await?;
+        let port = silent.local_addr()?.port();
+        let res = check_port_with(
+            &FakeResolver::answering(&[LOOPBACK, "127.0.0.2".parse()?]),
+            "db.internal",
+            port,
+            Duration::from_millis(200),
+            0,
+        )
+        .await;
+        assert!(res.is_timeout);
+        assert_eq!(
+            res.failure_cause,
+            format!("TCP connect to db.internal:{port} timed out")
+        );
         Ok(())
     }
 
@@ -1384,7 +1717,7 @@ mod tests {
             res.failure_cause,
             "DNS resolution failed for 'nx.invalid': Name or service not known"
         );
-        assert!(res.port_timings.dns_lookup_in_ms.is_some());
+        assert!(res.port_timings.is_none());
         assert_eq!(
             res.request_failed_details.map(|d| d.failed_phase),
             Some(RequestFailedPhase::DnsResolution)
@@ -1428,10 +1761,12 @@ mod tests {
             res.failure_cause,
             "DNS resolution timed out for 'slow.example'"
         );
+        let details = res.request_failed_details;
         assert_eq!(
-            res.request_failed_details.map(|d| d.failed_phase),
+            details.as_ref().map(|d| d.failed_phase),
             Some(RequestFailedPhase::RequestTimeout)
         );
+        assert_eq!(details.and_then(|d| d.error_code), None);
     }
 
     // -- PingMonitor ---------------------------------------------------------------------
@@ -1523,7 +1858,8 @@ mod tests {
 
         assert!(res.is_online, "{}", res.failure_cause);
         assert!(res.ping_fallback.is_none());
-        assert!((res.response_time_in_ms - 0.05).abs() < 1e-9);
+        let rtt = res.response_time_in_ms.ok_or("missing round trip time")?;
+        assert!((rtt - 0.05).abs() < 1e-9);
         let stats = res.ping_response.ok_or("missing ping statistics")?;
         assert_eq!(stats.packets_received, 2);
         assert_eq!(stats.packet_loss_percent, 0.0);

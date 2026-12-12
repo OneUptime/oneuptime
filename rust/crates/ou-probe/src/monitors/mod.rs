@@ -236,8 +236,8 @@ impl MonitorExecutor {
                 let out = check_port(&host, port, self.default_timeout, self.retry_limit).await;
                 resp.is_online = Some(out.is_online);
                 resp.is_timeout = Some(out.is_timeout);
-                resp.response_time_in_ms = Some(out.response_time_in_ms);
-                resp.port_timings = Some(out.port_timings);
+                resp.response_time_in_ms = out.response_time_in_ms;
+                resp.port_timings = out.port_timings;
                 resp.failure_cause = out.failure_cause;
                 resp.request_failed_details = out.request_failed_details;
                 resp.probe_attempts = Some(out.probe_attempts);
@@ -257,7 +257,7 @@ impl MonitorExecutor {
                     check_ping(&host, 3, self.default_timeout, true, PING_FALLBACK_PORT).await;
                 resp.is_online = Some(out.is_online);
                 resp.is_timeout = Some(out.is_timeout);
-                resp.response_time_in_ms = Some(out.response_time_in_ms);
+                resp.response_time_in_ms = out.response_time_in_ms;
                 resp.failure_cause = out.failure_cause;
                 resp.ping_response = out.ping_response;
                 resp.ping_fallback = out.ping_fallback;
