@@ -11,6 +11,8 @@ use moka::future::Cache;
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,7 +46,22 @@ pub enum CacheMode {
     Valkey {
         /// Connection URL.
         url: String,
+        /// What a `rediss://` connection trusts and presents.
+        tls: ValkeyTls,
     },
+}
+
+/// The PEM a TLS connection to Valkey uses, as `Redis.ts` hands it to ioredis
+/// (`tls: { ca, cert, key }`); each `None` when unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ValkeyTls {
+    /// The certificates to trust in place of the web PKI roots (`*_TLS_CA`), as Node's
+    /// `ca` replaces its bundled roots rather than adding to them.
+    pub ca: Option<String>,
+    /// The client certificate chain (`*_TLS_CERT`), presented with `key`.
+    pub cert: Option<String>,
+    /// The client certificate's private key (`*_TLS_KEY`).
+    pub key: Option<String>,
 }
 
 impl CacheMode {
@@ -54,9 +71,9 @@ impl CacheMode {
     /// else the deprecated `REDIS_<NAME>` while only it is set (`getCacheEnvVar`); the
     /// port from the first of `VALKEY_PORT` and `REDIS_PORT` that holds one
     /// (`parseCachePortEnvVar`); TLS when `*_TLS_ENABLED` is true or a CA, or a client
-    /// certificate and its key, is configured (`ShouldRedisTlsEnable`); `*_USERNAME` and
-    /// `*_PASSWORD` as credentials, percent-encoded so any character survives the URL;
-    /// and `*_DB` as the database.
+    /// certificate and its key, is configured (`ShouldRedisTlsEnable`), with that CA,
+    /// certificate and key; `*_USERNAME` and `*_PASSWORD` as credentials, percent-encoded
+    /// so any character survives the URL; and `*_DB` as the database.
     ///
     /// # Errors
     ///
@@ -69,7 +86,12 @@ impl CacheMode {
             });
         };
         let mut warnings = Vec::new();
-        let scheme = if cache_tls_enabled(env, &mut warnings) {
+        let tls = ValkeyTls {
+            ca: cache_setting(env, "TLS_CA"),
+            cert: cache_setting(env, "TLS_CERT"),
+            key: cache_setting(env, "TLS_KEY"),
+        };
+        let scheme = if cache_tls_enabled(env, &tls, &mut warnings) {
             "rediss"
         } else {
             "redis"
@@ -97,6 +119,7 @@ impl CacheMode {
         };
         Ok(Self::Valkey {
             url: format!("{scheme}://{credentials}{host}:{port}{database}"),
+            tls,
         })
     }
 }
@@ -149,14 +172,14 @@ fn cache_database(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Result<
 }
 
 /// `ShouldRedisTlsEnable`: `*_TLS_ENABLED`, or a CA, or a client certificate with its key.
-fn cache_tls_enabled(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> bool {
+fn cache_tls_enabled(env: &EnvSource, tls: &ValkeyTls, warnings: &mut Vec<ConfigWarning>) -> bool {
     env.parse_bool(
         &cache_setting_name(env, "TLS_ENABLED"),
         false,
         false,
         warnings,
-    ) || cache_setting(env, "TLS_CA").is_some()
-        || (cache_setting(env, "TLS_CERT").is_some() && cache_setting(env, "TLS_KEY").is_some())
+    ) || tls.ca.is_some()
+        || (tls.cert.is_some() && tls.key.is_some())
 }
 
 /// What a URL's user name and password keep as they are: RFC 3986's unreserved characters.
@@ -393,9 +416,24 @@ impl std::fmt::Debug for ValkeyCacheBackend {
 
 impl ValkeyCacheBackend {
     /// Connects to Valkey/Redis at `url` (e.g. `redis://127.0.0.1:6379`, or
-    /// `rediss://...` for TLS).
+    /// `rediss://...` for TLS, trusting the web PKI roots).
     pub async fn connect(url: &str) -> Result<Self, CacheError> {
-        let config = valkey_config(url)?;
+        Self::connect_with_tls(url, &ValkeyTls::default()).await
+    }
+
+    /// Connects as [`connect`](Self::connect) does, a TLS `url` using `tls` as Node's
+    /// `tls.connect` uses the options `Redis.ts` passes it: trusting the CA alone when one
+    /// is set, else the web PKI roots (Mozilla's, as Node's bundled roots are), and
+    /// presenting the client certificate when its key is set too, with or without a CA.
+    /// A plaintext `url` leaves `tls` unused.
+    ///
+    /// # Errors
+    ///
+    /// Besides a URL `fred` does not read or a server it cannot reach, a TLS `url` fails
+    /// when a CA or client certificate holds no PEM certificate, or a key no PEM private
+    /// key.
+    pub async fn connect_with_tls(url: &str, tls: &ValkeyTls) -> Result<Self, CacheError> {
+        let config = valkey_config(url, tls)?;
         let client = Builder::from_config(config.clone()).build()?;
         client.init().await?;
         let subscriber = Builder::from_config(config).build()?;
@@ -408,14 +446,13 @@ impl ValkeyCacheBackend {
 /// `ClientConfig::builder()`, which panics in a binary holding both of rustls' crypto
 /// providers (ring comes with reqwest) when none was installed: a TLS URL is read with
 /// its plaintext scheme instead, and connects through a client on aws-lc-rs named
-/// outright, trusting the web PKI roots (as Node trusts its bundled roots when no CA
-/// is configured).
-fn valkey_config(url: &str) -> Result<Config, CacheError> {
+/// outright, made from `tls`.
+fn valkey_config(url: &str, tls: &ValkeyTls) -> Result<Config, CacheError> {
     let Some(plaintext_url) = without_tls_scheme(url) else {
         return Ok(Config::from_url(url)?);
     };
     let mut config = Config::from_url(&plaintext_url)?;
-    config.tls = Some(TlsConnector::from(tls_client_config()?).into());
+    config.tls = Some(TlsConnector::from(tls_client_config(tls)?).into());
     Ok(config)
 }
 
@@ -431,15 +468,65 @@ fn without_tls_scheme(url: &str) -> Option<String> {
     Some(format!("{plaintext}://{rest}"))
 }
 
-/// A TLS client on aws-lc-rs, the workspace's provider, trusting the web PKI roots.
-fn tls_client_config() -> Result<rustls::ClientConfig, fred::error::Error> {
+/// A TLS client on aws-lc-rs, the workspace's provider, trusting and presenting what
+/// `tls` holds. OpenSSL, under Node, presents a client certificate only with its key.
+fn tls_client_config(tls: &ValkeyTls) -> Result<rustls::ClientConfig, fred::error::Error> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    Ok(rustls::ClientConfig::builder_with_provider(provider)
+    let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+        .with_root_certificates(trusted_roots(tls.ca.as_deref())?);
+    match (tls.cert.as_deref(), tls.key.as_deref()) {
+        (Some(cert), Some(key)) => {
+            Ok(config.with_client_auth_cert(client_certificates(cert)?, client_key(key)?)?)
+        }
+        _ => Ok(config.with_no_client_auth()),
+    }
+}
+
+/// The certificates `ca` holds when it is set, else the web PKI roots.
+fn trusted_roots(ca: Option<&str>) -> Result<rustls::RootCertStore, fred::error::Error> {
+    let mut roots = rustls::RootCertStore::empty();
+    match ca {
+        Some(pem) => {
+            roots.add_parsable_certificates(pem_certificates(pem));
+        }
+        None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+    }
+    if roots.is_empty() {
+        return Err(tls_setting_error("VALKEY_TLS_CA holds no PEM certificate"));
+    }
+    Ok(roots)
+}
+
+/// The client certificate chain in `pem`, leaf first.
+fn client_certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>, fred::error::Error> {
+    let chain = pem_certificates(pem);
+    if chain.is_empty() {
+        return Err(tls_setting_error(
+            "VALKEY_TLS_CERT holds no PEM certificate",
+        ));
+    }
+    Ok(chain)
+}
+
+/// The first private key in `pem` (PKCS #8, PKCS #1 or SEC 1, as OpenSSL reads them).
+fn client_key(pem: &str) -> Result<PrivateKeyDer<'static>, fred::error::Error> {
+    PrivateKeyDer::from_pem_slice(pem.as_bytes())
+        .map_err(|_| tls_setting_error("VALKEY_TLS_KEY holds no PEM private key"))
+}
+
+/// The certificates in `pem`: sections of other kinds are skipped, as OpenSSL skips them
+/// for Node, and reading stops at a section that does not decode.
+fn pem_certificates(pem: &str) -> Vec<CertificateDer<'static>> {
+    CertificateDer::pem_slice_iter(pem.as_bytes())
+        .map_while(Result::ok)
+        .collect()
+}
+
+/// An error naming a TLS setting that cannot be used, by its VALKEY_ name (which stands
+/// for its deprecated REDIS_ one too).
+fn tls_setting_error(details: &'static str) -> fred::error::Error {
+    fred::error::Error::new(ErrorKind::Tls, details)
 }
 
 #[async_trait]
@@ -527,5 +614,61 @@ impl PubSubBackend for ValkeyCacheBackend {
             }
         });
         Ok(mpsc_rx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A certificate made for one test, and its key, as PEM.
+    fn certificate(name: &str) -> Result<(String, String), rcgen::Error> {
+        let made = rcgen::generate_simple_self_signed(vec![name.to_string()])?;
+        Ok((made.cert.pem(), made.signing_key.serialize_pem()))
+    }
+
+    #[test]
+    fn a_ca_replaces_the_web_pki_roots_rather_than_adding_to_them() -> TestResult {
+        assert_eq!(
+            trusted_roots(None)?.len(),
+            webpki_roots::TLS_SERVER_ROOTS.len()
+        );
+        let (first, _) = certificate("first.ca.test")?;
+        let (second, _) = certificate("second.ca.test")?;
+        assert_eq!(trusted_roots(Some(&format!("{first}{second}")))?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_client_certificate_is_presented_with_its_key_whether_or_not_a_ca_is_set() -> TestResult {
+        let (ca, _) = certificate("ca.test")?;
+        let (cert, key) = certificate("client.test")?;
+        let presents = |tls: ValkeyTls| -> Result<bool, fred::error::Error> {
+            Ok(tls_client_config(&tls)?
+                .client_auth_cert_resolver
+                .has_certs())
+        };
+        assert!(presents(ValkeyTls {
+            ca: None,
+            cert: Some(cert.clone()),
+            key: Some(key.clone()),
+        })?);
+        assert!(presents(ValkeyTls {
+            ca: Some(ca),
+            cert: Some(cert.clone()),
+            key: Some(key.clone()),
+        })?);
+        // Half a pair presents nothing: OpenSSL presents no certificate without its key.
+        assert!(!presents(ValkeyTls {
+            cert: Some(cert),
+            ..ValkeyTls::default()
+        })?);
+        assert!(!presents(ValkeyTls {
+            key: Some(key),
+            ..ValkeyTls::default()
+        })?);
+        Ok(())
     }
 }

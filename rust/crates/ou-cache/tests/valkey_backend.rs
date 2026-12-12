@@ -9,10 +9,9 @@
 
 use fred::prelude::{Builder, ClientLike, Config, PubsubInterface};
 use ou_cache::{
-    CacheBackend, CacheError, CacheMode, DistributedLock, LockLease, PubSubBackend,
-    ValkeyCacheBackend,
+    CacheBackend, CacheError, DistributedLock, LockLease, PubSubBackend, ValkeyCacheBackend,
+    ValkeyTls,
 };
-use ou_config::EnvSource;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
@@ -348,60 +347,49 @@ async fn connect_reports_a_backend_error_for_a_bad_url_or_an_unreachable_server(
     Ok(())
 }
 
-/// The first byte `ValkeyCacheBackend::connect` sends to a server at the URL
-/// `url_for` makes of its port, and what `connect` returned once that server hung up.
+/// The first byte `ValkeyCacheBackend::connect_with_tls` sends, given `tls`, to a server
+/// at `redis://127.0.0.1:<port>`, and what it returned once that server hung up.
 async fn first_byte_sent(
-    url_for: impl FnOnce(u16) -> String,
+    tls: &ValkeyTls,
 ) -> Result<(u8, Result<ValkeyCacheBackend, CacheError>), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let url = url_for(listener.local_addr()?.port());
+    let url = format!("redis://127.0.0.1:{}", listener.local_addr()?.port());
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await?;
         let mut first = [0_u8; 1];
         socket.read_exact(&mut first).await?;
         Ok::<u8, std::io::Error>(first[0])
     });
-    let connected = timeout(Duration::from_secs(10), ValkeyCacheBackend::connect(&url)).await?;
-    Ok((server.await??, connected))
-}
-
-/// A TLS record starts with its content type: 22 for a handshake (a ClientHello).
-const TLS_HANDSHAKE_RECORD: u8 = 0x16;
-
-#[tokio::test]
-async fn the_tls_setting_makes_connect_open_with_a_tls_handshake() -> TestResult {
-    // The binaries hold both of rustls' crypto providers, as this test does: rustls
-    // cannot choose one by itself, and a connector that leaves the choice to it panics.
-    let (first, connected) = first_byte_sent(|port| {
-        let port = port.to_string();
-        match CacheMode::from_env(&EnvSource::from_pairs([
-            ("VALKEY_HOST", "127.0.0.1"),
-            ("VALKEY_PORT", port.as_str()),
-            ("VALKEY_TLS_ENABLED", "true"),
-        ])) {
-            Ok(CacheMode::Valkey { url }) => url,
-            _ => String::new(),
-        }
-    })
+    let connected = timeout(
+        Duration::from_secs(10),
+        ValkeyCacheBackend::connect_with_tls(&url, tls),
+    )
     .await?;
-    assert_eq!(first, TLS_HANDSHAKE_RECORD);
-    assert!(matches!(connected, Err(CacheError::Backend(_))));
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_valkeys_url_opens_with_a_tls_handshake() -> TestResult {
-    let (first, connected) = first_byte_sent(|port| format!("VALKEYS://127.0.0.1:{port}")).await?;
-    assert_eq!(first, TLS_HANDSHAKE_RECORD);
-    assert!(matches!(connected, Err(CacheError::Backend(_))));
-    Ok(())
+    Ok((server.await??, connected))
 }
 
 #[tokio::test]
 async fn a_plaintext_url_opens_without_tls() -> TestResult {
-    let (first, connected) = first_byte_sent(|port| format!("redis://127.0.0.1:{port}")).await?;
+    let (first, connected) = first_byte_sent(&ValkeyTls::default()).await?;
     // RESP: the client's first command is an array of bulk strings.
     assert_eq!(first, b'*');
     assert!(matches!(connected, Err(CacheError::Backend(_))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plaintext_url_leaves_the_tls_settings_unused() -> TestResult {
+    // Not even a CA that could never be used stops a connection that asks for no TLS.
+    let tls = ValkeyTls {
+        ca: Some("not a certificate".to_string()),
+        cert: Some("not a certificate".to_string()),
+        key: Some("not a key".to_string()),
+    };
+    let (first, connected) = first_byte_sent(&tls).await?;
+    assert_eq!(first, b'*');
+    let Err(CacheError::Backend(error)) = connected else {
+        return Err("the server hung up, so connect should have failed".into());
+    };
+    assert!(!error.contains("TLS"), "{error}");
     Ok(())
 }

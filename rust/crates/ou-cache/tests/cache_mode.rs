@@ -3,17 +3,21 @@
 //! that `fred` (what `ValkeyCacheBackend::connect` parses it with) reads back exactly.
 
 use fred::prelude::Config;
-use ou_cache::CacheMode;
+use ou_cache::{CacheMode, ValkeyTls};
 use ou_config::{ConfigError, EnvSource};
 use std::net::SocketAddr;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn valkey_url(pairs: &[(&str, &str)]) -> Result<String, Box<dyn std::error::Error>> {
+fn valkey_mode(pairs: &[(&str, &str)]) -> Result<(String, ValkeyTls), Box<dyn std::error::Error>> {
     match CacheMode::from_env(&EnvSource::from_pairs(pairs.iter().copied()))? {
-        CacheMode::Valkey { url } => Ok(url),
+        CacheMode::Valkey { url, tls } => Ok((url, tls)),
         other => Err(format!("expected Valkey mode, got {other:?}").into()),
     }
+}
+
+fn valkey_url(pairs: &[(&str, &str)]) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(valkey_mode(pairs)?.0)
 }
 
 #[test]
@@ -112,6 +116,42 @@ fn tls_follows_the_tls_settings_the_server_ships() -> TestResult {
         pairs.extend(plain_settings.iter().copied());
         assert_eq!(valkey_url(&pairs)?, "redis://cache.example.com:6379");
     }
+    Ok(())
+}
+
+#[test]
+fn the_tls_ca_certificate_and_key_are_handed_on_for_the_connection() -> TestResult {
+    let (_, tls) = valkey_mode(&[
+        ("VALKEY_HOST", "cache.example.com"),
+        ("VALKEY_TLS_CA", "ca pem"),
+        ("VALKEY_TLS_CERT", "cert pem"),
+        ("VALKEY_TLS_KEY", "key pem"),
+    ])?;
+    assert_eq!(
+        tls,
+        ValkeyTls {
+            ca: Some("ca pem".to_string()),
+            cert: Some("cert pem".to_string()),
+            key: Some("key pem".to_string()),
+        }
+    );
+    // The deprecated names, while the new ones are unset or empty (getCacheEnvVar).
+    let (_, tls) = valkey_mode(&[
+        ("VALKEY_HOST", "cache.example.com"),
+        ("VALKEY_TLS_CA", ""),
+        ("REDIS_TLS_CA", "old ca pem"),
+        ("REDIS_TLS_CERT", "old cert pem"),
+    ])?;
+    assert_eq!(
+        tls,
+        ValkeyTls {
+            ca: Some("old ca pem".to_string()),
+            cert: Some("old cert pem".to_string()),
+            key: None,
+        }
+    );
+    let (_, tls) = valkey_mode(&[("VALKEY_HOST", "cache.example.com")])?;
+    assert_eq!(tls, ValkeyTls::default());
     Ok(())
 }
 
