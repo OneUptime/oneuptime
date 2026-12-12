@@ -409,3 +409,33 @@ async fn a_report_that_is_none_is_answered_400_with_an_empty_json_object() -> Te
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_category_opens_its_first_nav_page_of_the_shape_docs_category_page() -> TestResult {
+    // Redirects.ts getDocsCategoryFirstPage: only a nav URL that is, lower-cased,
+    // exactly /docs/<category>/<page> (no deeper path, no query) names a page.
+    let guides = vec![group(
+        "Guides",
+        "Guides",
+        vec![
+            link("Deep", "/docs/guides/deep/page", false),
+            link("Query", "/docs/guides/second?tab=1", false),
+            link("Third", "/DOCS/Guides/Third", false),
+        ],
+    )];
+    let engine = engine_with(guides, &[]);
+    assert_eq!(
+        engine.first_page_in_category("GUIDES").as_deref(),
+        Some("guides/third")
+    );
+    let app = router(engine);
+    let english = get(&app, "/docs/guides?x=1").await?;
+    assert_eq!(english.status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(
+        english.header("location"),
+        Some("/docs/en/guides/third?x=1")
+    );
+    let german = get(&app, "/docs/de/Guides").await?;
+    assert_eq!(german.header("location"), Some("/docs/de/guides/third"));
+    Ok(())
+}

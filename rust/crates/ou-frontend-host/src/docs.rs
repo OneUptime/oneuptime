@@ -2110,25 +2110,21 @@ impl DocsEngine {
         }
     }
 
-    /// Returns the first nav page (`"category/page"`) matching `category`, if any.
+    /// The first page of `category` in the nav, as `"category/page"`, as Redirects.ts's
+    /// getDocsCategoryFirstPage finds it: the first link whose URL, lower-cased, is
+    /// exactly `/docs/<category>/<page>` (two names, no query or fragment), the category
+    /// matched in any case.
     pub fn first_page_in_category(&self, category: &str) -> Option<String> {
-        let target = category.to_ascii_lowercase();
-        for group in &self.nav {
-            for link in &group.links {
-                if let Some(key) = link.page_key() {
-                    if let Some((cat, page)) = key.split_once('/') {
-                        if cat.eq_ignore_ascii_case(&target) {
-                            return Some(format!(
-                                "{}/{}",
-                                cat.to_ascii_lowercase(),
-                                page.to_ascii_lowercase()
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        None
+        let target = category.to_lowercase();
+        let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '?', '#']);
+        self.nav
+            .iter()
+            .flat_map(|g| g.links.iter())
+            .find_map(|link| {
+                let url = link.url.to_lowercase();
+                let (cat, page) = url.strip_prefix("/docs/")?.split_once('/')?;
+                (is_name(cat) && is_name(page) && cat == target).then(|| format!("{cat}/{page}"))
+            })
     }
 
     /// Whether DocsNav lists the page `"category/page"`, in any case, as Node's page
