@@ -345,6 +345,16 @@ fn billing_errors_say_what_failed() {
 // The Stripe client against a scripted Stripe
 // ---------------------------------------------------------------------------
 
+#[test]
+fn the_stripe_client_never_prints_its_secret_key() -> TestResult {
+    let stripe = StripeBillingProvider::new("sk_live_never_printed", None)?;
+    let printed = format!("{stripe:?}");
+    assert!(!printed.contains("sk_live_never_printed"), "{printed}");
+    // What it does print: where it calls, by default Stripe's own API.
+    assert!(printed.contains("https://api.stripe.com/v1"), "{printed}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn every_stripe_call_is_authenticated_and_pinned_to_the_api_version() -> TestResult {
     let mock = MockStripe::default();

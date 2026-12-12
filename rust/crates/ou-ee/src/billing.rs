@@ -307,12 +307,22 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
 
 /// Real HTTP Stripe Billing client with pinned `Stripe-Version: 2022-08-01`,
 /// 20s timeout, network retries, 429 retry ladder, and cancel retries.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct StripeBillingProvider {
     api_base: String,
     secret_key: String,
     client: reqwest::Client,
     retry_scale_ms: u64,
+}
+
+/// Never prints the Stripe secret key: a client written to a log must not carry it there.
+impl fmt::Debug for StripeBillingProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StripeBillingProvider")
+            .field("api_base", &self.api_base)
+            .field("retry_scale_ms", &self.retry_scale_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StripeBillingProvider {
