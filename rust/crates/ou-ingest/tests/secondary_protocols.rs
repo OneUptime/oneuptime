@@ -1234,22 +1234,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         StatusCode::PAYLOAD_TOO_LARGE
     );
 
-    // 8. dSYMs upload & Android agent log sessions
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/dsyms/v1/upload")
-                .header("authorization", "Bearer srv-secret")
-                .body(Body::from(
-                    r#"{"serviceName":"ios-app","symbols":[{"uuid":"u1"}]}"#
-                ))?,
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+    // 8. Android agent log sessions (dSYM uploads: tests/dsym_upload.rs)
     assert_eq!(
         send(
             &app,
@@ -2855,54 +2840,7 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         StatusCode::OK
     );
 
-    // 8. dSYMs multipart (valid + missing svc/file), JSON empty symbols / invalid, Android invalid JSON
-    let dsym_mp = "--d1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nios-app\r\n\
-                   --d1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"app.dSYM\"\r\n\r\nDATA\r\n--d1--\r\n";
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/dsyms/v1/upload")
-                .header("x-oneuptime-token", "srv-spec")
-                .header("content-type", "multipart/form-data; boundary=d1")
-                .body(Body::from(dsym_mp))?,
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    let dsym_mp_bad =
-        "--d1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nios-app\r\n--d1--\r\n";
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/dsyms/v1/upload")
-                .header("x-oneuptime-token", "srv-spec")
-                .header("content-type", "multipart/form-data; boundary=d1")
-                .body(Body::from(dsym_mp_bad))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    for body in [r#"{"serviceName":"x","symbols":[]}"#, "42"] {
-        assert_eq!(
-            send(
-                &app,
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/dsyms/v1/upload")
-                    .header("x-oneuptime-token", "srv-spec")
-                    .body(Body::from(body))?,
-            )
-            .await?
-            .0,
-            StatusCode::BAD_REQUEST
-        );
-    }
+    // 8. Android invalid JSON
     assert_eq!(
         send(
             &app,

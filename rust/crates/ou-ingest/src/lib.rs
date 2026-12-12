@@ -11,6 +11,7 @@
 
 pub mod auth;
 pub mod compatible;
+pub mod dsym;
 pub mod monitor_ingest;
 pub mod probe_ingest;
 pub mod secondary;

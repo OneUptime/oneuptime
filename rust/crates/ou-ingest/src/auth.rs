@@ -1,6 +1,7 @@
 //! Shared authentication, shedding, deduplication, job-queue, and ClickHouse
 //! buffer abstractions for `ou-ingest`.
 
+use crate::dsym::DsymStore;
 use crate::wire::{ct_eq_bytes, header_str, json_error, json_error_with_retry_after, sha256_hex};
 use async_trait::async_trait;
 use axum::http::{HeaderMap, StatusCode};
@@ -278,6 +279,14 @@ impl TelemetryAuthPolicy {
         allow_mobile_key: false,
         forbid_pinned_service: false,
         surface_name: "this ingest endpoint",
+    };
+
+    /// dSYM upload: server keys only.
+    pub const DSYM: Self = Self {
+        allow_browser_key: false,
+        allow_mobile_key: false,
+        forbid_pinned_service: false,
+        surface_name: "dSYM upload",
     };
 
     /// Browser + Mobile + Server surface (Session Replay).
@@ -979,10 +988,12 @@ pub struct TelemetryState {
     pub pubsub_dedup: Arc<DeduplicationLedger>,
     /// Product Analytics `batchId` deduplication ledger.
     pub analytics_dedup: Arc<DeduplicationLedger>,
-    /// Optional OpenLineage / dbt / dSYM / Android session store for inspection.
+    /// Optional OpenLineage / dbt / Android session store for inspection.
     pub side_effects: Arc<Mutex<Vec<SideEffectRecord>>>,
     /// Configured product analytics application gates keyed by lowercase `appIdentifier`.
     pub analytics_apps: Arc<RwLock<HashMap<String, ProductAnalyticsAppPolicy>>>,
+    /// The dSYMs each project uploaded, by binary UUID.
+    pub dsyms: Arc<DsymStore>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -994,10 +1005,10 @@ impl std::fmt::Debug for TelemetryState {
     }
 }
 
-/// Recorded side-effect event from specialized feeds (OpenLineage, dbt, Fivetran, Airbyte, dSYMs, Android).
+/// Recorded side-effect event from specialized feeds (OpenLineage, dbt, Fivetran, Airbyte, Android).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SideEffectRecord {
-    /// Feed name (e.g. `"openlineage"`, `"dbt"`, `"fivetran"`, `"airbyte"`, `"dsym"`, `"android-log-sessions"`).
+    /// Feed name (e.g. `"openlineage"`, `"dbt"`, `"fivetran"`, `"airbyte"`, `"android-log-sessions"`).
     pub kind: String,
     /// Project ID.
     pub project_id: String,
@@ -1046,6 +1057,7 @@ impl TelemetryState {
             analytics_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
             side_effects: Arc::new(Mutex::new(Vec::new())),
             analytics_apps: Arc::new(RwLock::new(HashMap::new())),
+            dsyms: Arc::new(DsymStore::new()),
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
