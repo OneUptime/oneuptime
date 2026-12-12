@@ -2742,11 +2742,8 @@ mod tests {
             .iter()
             .filter(|row| !(row["productColumn"] == "tick" && row["oneuptimeColumn"] == "tick"))
             .count();
-        let comp_pct = if total > 0 {
-            (competitor_full as f64 / total as f64 * 100.0).round()
-        } else {
-            0.0
-        };
+        // EJS gives 0 for a page with no rows; dividing 0 ticks by 1 row gives it too.
+        let comp_pct = (competitor_full as f64 / total.max(1) as f64 * 100.0).round();
         let tour = experience["tour"].as_array().unwrap_or(&empty);
         let initial = tour
             .iter()
