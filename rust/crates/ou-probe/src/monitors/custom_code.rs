@@ -1377,8 +1377,9 @@ fn js_number(n: f64) -> Value {
 }
 
 fn values_equal(a: &Value, b: &Value) -> bool {
+    // Numbers compare exactly, as `===` compares them: 0.1 + 0.2 is not 0.3.
     if let (Some(na), Some(nb)) = (a.as_f64(), b.as_f64()) {
-        return (na - nb).abs() < f64::EPSILON;
+        return na == nb;
     }
     a == b
 }
@@ -1609,6 +1610,14 @@ mod tests {
             assert_eq!(js_number_to_string(literal.parse()?), expected, "{literal}");
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn numbers_are_equal_only_when_they_are_the_same_double() {
+        // Node: [false, true, true, false].
+        let res = run("return [0.1 + 0.2 === 0.3, 0.5 + 0.25 === 0.75, 0 === 0 * -1, 1 === 1.0000000000000002];")
+            .await;
+        assert_eq!(res.result, Some(json!([false, true, true, false])));
     }
 
     #[tokio::test]
