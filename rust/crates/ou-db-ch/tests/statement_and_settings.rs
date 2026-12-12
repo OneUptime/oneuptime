@@ -361,3 +361,23 @@ fn statement_identifiers_patterns_dates_and_hex_scrubbing() -> Result<(), Box<dy
 
     Ok(())
 }
+
+/// What `holdsSecurityScanWord` in Node's `SecurityScanWords.ts` answers for
+/// each text (run through ts-node): a text holding one of Node's words is sent
+/// hex encoded, and a text holding none is sent as it is.
+#[test]
+fn security_scan_words_are_the_ones_node_hex_encodes() {
+    for (text, node_answer) in [
+        ("SELECT sleep(5)", true),
+        ("benchmark(1000000,md5(1))", true),
+        ("information_schema.tables", true),
+        ("GET /../etc/passwd", true),
+        ("Failed none for root from 10.0.0.1", true),
+        ("Accepted gssapi for bob", true),
+        ("enter developer mode", true),
+        ("exec xp_cmdshell 'dir'", false),
+        ("<script>alert(1)</script>", false),
+    ] {
+        assert_eq!(holds_security_scan_word(text), node_answer, "{text:?}");
+    }
+}
