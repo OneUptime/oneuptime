@@ -693,7 +693,9 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
                     headers: {{ "x-custom": "abc" }},
                     httpsAgent: agent
                 }});
-                const r2 = await axios.get("http://sandbox.pinned.test:{port}/redirect");
+                const r2 = await axios.get("http://sandbox.pinned.test:{port}/redirect", {{
+                    validateStatus: null
+                }});
                 return {{ s1: r1.status, echo: r1.data.echo, tag: r1.data.query.tag, s2: r2.status }};
                 "#
             ),
@@ -707,7 +709,8 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
     assert_eq!(ok_res.return_value["s1"], json!(200));
     assert_eq!(ok_res.return_value["echo"], json!({ "hi": 1 }));
     assert_eq!(ok_res.return_value["tag"], json!("v1"));
-    // Redirects are NEVER followed (302 returned directly)
+    // Redirects are NEVER followed: the 302 itself is the response, which
+    // only resolves because `validateStatus: null` accepts every status.
     assert_eq!(ok_res.return_value["s2"], json!(302));
 
     // 2. Strict SSRF policy blocks loopback, metadata IMDS, private RFC1918, and file://
@@ -738,7 +741,7 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
         );
     }
 
-    // 3. Reject function callbacks & maxRedirects > 0
+    // 3. Reject function callbacks; `maxRedirects` is forced to 0, not refused
     let cb_res = runner
         .run_code(
             r#"return await axios.get("https://example.com/", { validateStatus: (s) => s < 500 });"#,
@@ -770,10 +773,8 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
             },
         )
         .await;
-    assert!(redir_cfg
-        .script_error
-        .as_deref()
-        .is_some_and(|e| e.contains("redirects are disabled")));
+    assert_eq!(redir_cfg.script_error, None, "{redir_cfg:?}");
+    assert_eq!(redir_cfg.return_value["status"], json!(200));
 
     // 4. URL > 16 KiB, Config > 256 KiB, cumulative request > 10 MiB, cumulative response > 10 MiB, > 100 concurrent
     let tracker = Arc::new(HttpBudgetTracker::default());
@@ -834,10 +835,10 @@ async fn sandbox_axios_ssrf_dns_pinning_callbacks_and_10mib_caps(
         resolve_effective_request_url("get", Some("/items"), Some(&cfg))?,
         "https://base.example/v1/items"
     );
+    // A callback key can only hold plain JSON here, which is dropped.
     let mut bad_cfg = Map::new();
     bad_cfg.insert("transformRequest".to_string(), json!("fn"));
-    assert!(validate_and_strip_config(Some(&bad_cfg), true).is_err());
-    let stripped = validate_and_strip_config(Some(&bad_cfg), false)?;
+    let stripped = validate_and_strip_config(Some(&bad_cfg))?;
     assert!(!stripped.clean_config.contains_key("transformRequest"));
     assert_eq!(MAX_HTTP_RESPONSE_BYTES, 10 * 1024 * 1024);
 

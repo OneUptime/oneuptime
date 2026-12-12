@@ -9,6 +9,7 @@ use crate::error::SandboxError;
 use crate::host::{HostRuntime, MAX_LOG_MESSAGE_CHARACTERS};
 use crate::http_bridge::{
     resolve_effective_request_url, validate_and_strip_config, HttpBridgeRequest,
+    SanitizedAxiosConfig,
 };
 use crate::js::ast::{
     ArrayItem, AssignOp, BinOp, BindingPattern, Expr, ObjEntry, Stmt, TemplatePart, UnaryOp,
@@ -1919,6 +1920,14 @@ impl Evaluator {
         method_name: &str,
         args: Vec<JsValue>,
     ) -> Result<JsValue, SandboxError> {
+        if method_name == "isAxiosError" {
+            // VMRunner's shim: `Boolean(payload && payload.isAxiosError === true)`.
+            return Ok(JsValue::Bool(matches!(
+                args.first(),
+                Some(JsValue::Object(map))
+                    if matches!(map.get("isAxiosError"), Some(JsValue::Bool(true)))
+            )));
+        }
         let lower_method = method_name.to_ascii_lowercase();
         let valid_methods = [
             "get", "head", "options", "post", "put", "patch", "delete", "request",
@@ -1955,9 +1964,11 @@ impl Evaluator {
         let config_map: Option<&Map<String, Value>> =
             config_json.as_ref().and_then(Value::as_object);
 
-        let sanitized = validate_and_strip_config(config_map, true)?;
+        let mut sanitized = validate_and_strip_config(config_map)?;
         let effective_url =
             resolve_effective_request_url(&lower_method, positional_url.as_deref(), config_map)?;
+        let response_config =
+            axios_response_config(&lower_method, config_map, &effective_url, &sanitized);
 
         let final_url = if sanitized.query_params.is_empty() {
             effective_url
@@ -1989,7 +2000,7 @@ impl Evaluator {
             raw_body_val.and_then(JsValue::to_json)
         };
 
-        let mut headers = sanitized.headers;
+        let mut headers = std::mem::take(&mut sanitized.headers);
         let body_bytes: Option<Vec<u8>> = match body_value {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => Some(s.into_bytes()),
@@ -2024,6 +2035,16 @@ impl Evaluator {
             config_bytes,
         )?;
 
+        // axios refuses a body over `maxBodyLength` once the call is counted, before it sends anything.
+        if body_bytes
+            .as_ref()
+            .is_some_and(|body| body.len() > sanitized.max_body_length)
+        {
+            return Err(SandboxError::HttpError(
+                "Request body larger than maxBodyLength limit".to_string(),
+            ));
+        }
+
         let remaining_ms = self.host.remaining_duration().as_millis() as u64;
         if remaining_ms == 0 {
             return Err(SandboxError::Timeout {
@@ -2041,7 +2062,7 @@ impl Evaluator {
             headers,
             body: body_bytes,
             timeout_ms: req_timeout_ms.max(1),
-            max_response_bytes: remaining_resp,
+            max_response_bytes: remaining_resp.min(sanitized.max_content_length),
             reject_unauthorized: sanitized.reject_unauthorized,
         };
 
@@ -2051,20 +2072,24 @@ impl Evaluator {
             .charge_response_bytes(resp.raw_bytes)?;
         self.host.memory.ensure_room(resp.raw_bytes)?;
 
+        let status = resp.status;
         let mut hdr_obj = BTreeMap::new();
         for (k, v) in resp.headers {
             hdr_obj.insert(k, JsValue::string(v));
         }
 
         let mut out = BTreeMap::new();
-        out.insert(
-            "status".to_string(),
-            JsValue::Number(f64::from(resp.status)),
-        );
+        out.insert("status".to_string(), JsValue::Number(f64::from(status)));
         out.insert("statusText".to_string(), JsValue::string(resp.status_text));
         out.insert("headers".to_string(), JsValue::object(hdr_obj));
+        out.insert("config".to_string(), response_config.clone());
+        out.insert("request".to_string(), opaque_axios_request());
         out.insert("data".to_string(), JsValue::from_json(&resp.data));
-        Ok(JsValue::object(out))
+        let response = JsValue::object(out);
+        if sanitized.accepts_status(status) {
+            return Ok(response);
+        }
+        Err(self.throw_value(axios_status_error(status, response_config, response)))
     }
 
     fn call_bytes_method(
@@ -2488,6 +2513,82 @@ fn cut_to_utf16_units(text: String, limit: usize) -> String {
         }
     }
     text
+}
+
+/// The `config` VMRunner's axios shim gives a response and its error
+/// (`VMHttpBridge`'s `serializedResponseConfig`): the method, the URL the
+/// request went to (without its `params`), the byte limits it ran under, and
+/// the response type and encoding the script asked for, if it asked.
+fn axios_response_config(
+    method: &str,
+    config: Option<&Map<String, Value>>,
+    url: &str,
+    sanitized: &SanitizedAxiosConfig,
+) -> JsValue {
+    let method = if method == "request" {
+        config
+            .and_then(|config| config.get("method"))
+            .and_then(Value::as_str)
+            .filter(|method| !method.is_empty())
+            .unwrap_or("get")
+            .to_lowercase()
+    } else {
+        method.to_string()
+    };
+    let mut fields = BTreeMap::new();
+    fields.insert("method".to_string(), JsValue::string(method));
+    fields.insert(
+        "url".to_string(),
+        JsValue::string(Url::parse(url).map_or_else(|_| url.to_string(), String::from)),
+    );
+    fields.insert(
+        "maxContentLength".to_string(),
+        JsValue::Number(sanitized.max_content_length as f64),
+    );
+    fields.insert(
+        "maxBodyLength".to_string(),
+        JsValue::Number(sanitized.max_body_length as f64),
+    );
+    for key in ["responseType", "responseEncoding"] {
+        if let Some(Value::String(value)) = config.and_then(|config| config.get(key)) {
+            fields.insert(key.to_string(), JsValue::string(value.clone()));
+        }
+    }
+    JsValue::object(fields)
+}
+
+/// The `request` VMRunner's axios shim gives a response and its error: an
+/// opaque marker, never the host's request.
+fn opaque_axios_request() -> JsValue {
+    JsValue::object(BTreeMap::from([(
+        "__oneuptimeOpaqueRequest".to_string(),
+        JsValue::Bool(true),
+    )]))
+}
+
+/// The AxiosError a response of a status `validateStatus` refuses rejects
+/// with, as VMRunner's shim rebuilds it: axios's message and code (4xx
+/// `ERR_BAD_REQUEST`, any other `ERR_BAD_RESPONSE`), the request's config,
+/// and the response itself.
+fn axios_status_error(status: u16, config: JsValue, response: JsValue) -> JsValue {
+    let code = if (400..500).contains(&status) {
+        "ERR_BAD_REQUEST"
+    } else {
+        "ERR_BAD_RESPONSE"
+    };
+    JsValue::object(BTreeMap::from([
+        ("name".to_string(), JsValue::string("AxiosError")),
+        (
+            "message".to_string(),
+            JsValue::string(format!("Request failed with status code {status}")),
+        ),
+        ("code".to_string(), JsValue::string(code)),
+        ("config".to_string(), config),
+        ("request".to_string(), opaque_axios_request()),
+        ("response".to_string(), response),
+        ("isAxiosError".to_string(), JsValue::Bool(true)),
+        ("status".to_string(), JsValue::Number(f64::from(status))),
+    ]))
 }
 
 /// The message VMRunner reports a thrown value by: a string itself, an

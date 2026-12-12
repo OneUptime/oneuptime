@@ -282,17 +282,28 @@ fn is_axios_absolute_url(url: &str) -> bool {
     false
 }
 
-/// Validates and sanitizes an `axios` config JSON object: strips/rejects callback keys,
-/// checks `maxRedirects`, extracts headers, params, timeout, and TLS agent options.
+/// Validates and sanitizes an `axios` config JSON object, as `VMHttpBridge`
+/// takes one: it strips the keys that would hook or steer the request,
+/// extracts headers, params, timeout and TLS agent options, and reads
+/// `validateStatus` and the byte limits.
+///
+/// A script cannot hand a function across (the caller refuses one before
+/// this), so a callback key holds plain JSON here. `VMHttpBridge` passes such
+/// values to axios, where the shim's own reading of the response makes them
+/// no-ops; they are dropped. `maxRedirects` is whatever the script asks, but
+/// `VMHttpBridge` forces it to 0 and so does the transport here: a redirect
+/// is a response like any other, which `validateStatus` decides.
 pub fn validate_and_strip_config(
     raw: Option<&Map<String, Value>>,
-    reject_callbacks: bool,
 ) -> Result<SanitizedAxiosConfig, SandboxError> {
     let mut sanitized = SanitizedAxiosConfig {
         headers: BTreeMap::new(),
         query_params: Vec::new(),
         timeout_ms: None,
         reject_unauthorized: true,
+        accepts_every_status: false,
+        max_content_length: MAX_HTTP_RESPONSE_BYTES,
+        max_body_length: MAX_HTTP_REQUEST_BYTES,
         clean_config: Map::new(),
     };
     let Some(map) = raw else {
@@ -301,35 +312,26 @@ pub fn validate_and_strip_config(
 
     for (key, val) in map {
         if FORBIDDEN_CONFIG_KEYS.contains(&key.as_str()) {
-            if reject_callbacks
-                && matches!(
-                    key.as_str(),
-                    "adapter"
-                        | "transformRequest"
-                        | "transformResponse"
-                        | "validateStatus"
-                        | "paramsSerializer"
-                        | "onUploadProgress"
-                        | "onDownloadProgress"
-                )
-            {
-                return Err(SandboxError::HttpError(format!(
-                    "Callback option '{key}' is not permitted in sandbox HTTP requests."
-                )));
-            }
             continue;
         }
         sanitized.clean_config.insert(key.clone(), val.clone());
     }
 
-    if let Some(max_redir) = map.get("maxRedirects").and_then(Value::as_i64) {
-        if max_redir > 0 {
-            return Err(SandboxError::HttpError(
-                "HTTP redirects are disabled in sandbox requests (maxRedirects must be 0)."
-                    .to_string(),
+    // axios accepts every status when `validateStatus` is falsy. A truthy
+    // value that is no function is called all the same: V8's TypeError.
+    match map.get("validateStatus") {
+        None => {}
+        Some(value) if !json_is_truthy(value) => sanitized.accepts_every_status = true,
+        Some(_) => {
+            return Err(SandboxError::RuntimeError(
+                "TypeError: validateStatus is not a function".to_string(),
             ));
         }
     }
+    sanitized.max_content_length =
+        effective_byte_limit(map.get("maxContentLength"), MAX_HTTP_RESPONSE_BYTES);
+    sanitized.max_body_length =
+        effective_byte_limit(map.get("maxBodyLength"), MAX_HTTP_REQUEST_BYTES);
 
     if let Some(hdrs) = map.get("headers").and_then(Value::as_object) {
         for (k, v) in hdrs {
@@ -375,6 +377,26 @@ fn value_to_header_string(val: &Value) -> Option<String> {
     }
 }
 
+/// JavaScript's truthiness of a JSON value.
+fn json_is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// `VMHttpBridge.getEffectiveByteLimit`: a finite, non-negative number
+/// floored and held to `security_limit`; anything else is `security_limit`.
+fn effective_byte_limit(configured: Option<&Value>, security_limit: usize) -> usize {
+    match configured.and_then(Value::as_f64) {
+        Some(limit) if limit >= 0.0 => (limit.floor().min(security_limit as f64)) as usize,
+        _ => security_limit,
+    }
+}
+
 /// Sanitized subset of Axios configuration safe to hand to the host `HttpBridge`.
 #[derive(Debug, Clone)]
 pub struct SanitizedAxiosConfig {
@@ -386,8 +408,25 @@ pub struct SanitizedAxiosConfig {
     pub timeout_ms: Option<u64>,
     /// Whether TLS certificate verification is enforced.
     pub reject_unauthorized: bool,
+    /// Whether every status resolves: `validateStatus` given as a falsy value
+    /// (`null`, `false`, `0`, `""`). Otherwise only a 2xx status does, as
+    /// axios's default `validateStatus` says, and any other rejects.
+    pub accepts_every_status: bool,
+    /// The response bytes the script allows (`maxContentLength`), at most
+    /// [`MAX_HTTP_RESPONSE_BYTES`].
+    pub max_content_length: usize,
+    /// The request body bytes the script allows (`maxBodyLength`), at most
+    /// [`MAX_HTTP_REQUEST_BYTES`].
+    pub max_body_length: usize,
     /// Cleaned config map (stripped of forbidden keys).
     pub clean_config: Map<String, Value>,
+}
+
+impl SanitizedAxiosConfig {
+    /// Whether a response of `status` resolves; axios rejects any other.
+    pub fn accepts_status(&self, status: u16) -> bool {
+        self.accepts_every_status || (200..300).contains(&status)
+    }
 }
 
 /// Per-execution monotonic HTTP resource budget tracker enforcing `VMHttpBridge.ts` limits.
