@@ -82,7 +82,7 @@ pub const PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS: &[&str] = &[
 ];
 
 /// Billing error taxonomy.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Error, Clone, PartialEq, Eq)]
 pub enum BillingError {
     /// Billing is disabled on this installation (`IsBillingEnabled == false`).
     #[error("billing is disabled")]
@@ -106,9 +106,39 @@ pub enum BillingError {
     StripeApi {
         /// HTTP status code (0 for transport error).
         status: u16,
-        /// Error detail.
+        /// What Stripe said went wrong ([`stripe_error_message`]), never its
+        /// whole answer.
         message: String,
     },
+}
+
+/// Printing an error never shows a PaymentIntent's client secret: errors are
+/// logged, and the secret completes the cardholder's payment.
+impl fmt::Debug for BillingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Disabled => f.write_str("Disabled"),
+            Self::InvalidInput(detail) => f.debug_tuple("InvalidInput").field(detail).finish(),
+            Self::InvalidWebhookSignature(detail) => f
+                .debug_tuple("InvalidWebhookSignature")
+                .field(detail)
+                .finish(),
+            Self::RequiresAction {
+                payment_intent_client_secret,
+            } => f
+                .debug_struct("RequiresAction")
+                .field(
+                    "has_payment_intent_client_secret",
+                    &payment_intent_client_secret.is_some(),
+                )
+                .finish_non_exhaustive(),
+            Self::StripeApi { status, message } => f
+                .debug_struct("StripeApi")
+                .field("status", status)
+                .field("message", message)
+                .finish(),
+        }
+    }
 }
 
 // ============================================================================
@@ -394,7 +424,7 @@ impl StripeBillingProvider {
             if !status.is_success() {
                 return Err(BillingError::StripeApi {
                     status: status.as_u16(),
-                    message: body_text,
+                    message: stripe_error_message(&body_text),
                 });
             }
             return stripe_json(status, &body_text);
@@ -434,7 +464,7 @@ impl StripeBillingProvider {
                     }
                     let err = BillingError::StripeApi {
                         status: status.as_u16(),
-                        message: body_text,
+                        message: stripe_error_message(&body_text),
                     };
                     (err, status.is_server_error())
                 }
@@ -457,6 +487,21 @@ fn stripe_transport_error(err: reqwest::Error) -> BillingError {
     BillingError::StripeApi {
         status: 0,
         message: err.to_string(),
+    }
+}
+
+/// What a refusal from Stripe says went wrong, as stripe-node reads it into a
+/// `StripeError`'s message: the `error.message` of Stripe's JSON, or "Invalid
+/// JSON received from the Stripe API" for an answer that is not JSON. Never the
+/// answer itself, which can hold a PaymentIntent's client secret
+/// (`error.payment_intent.client_secret`) and ends up in logs.
+fn stripe_error_message(body_text: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(body_text) {
+        Ok(body) => body["error"]["message"]
+            .as_str()
+            .unwrap_or("Stripe gave no reason")
+            .to_string(),
+        Err(_) => "Invalid JSON received from the Stripe API".to_string(),
     }
 }
 
@@ -692,10 +737,10 @@ impl BillingProvider for StripeBillingProvider {
                 Ok(resp) if resp.status().is_success() => return Ok(()),
                 Ok(resp) => {
                     let code = resp.status().as_u16();
-                    let msg = resp.text().await.unwrap_or_default();
+                    let body_text = resp.text().await.unwrap_or_default();
                     last_err = BillingError::StripeApi {
                         status: code,
-                        message: msg,
+                        message: stripe_error_message(&body_text),
                     };
                 }
                 Err(e) => {

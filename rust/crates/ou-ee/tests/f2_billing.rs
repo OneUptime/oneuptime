@@ -350,9 +350,93 @@ fn a_requires_action_error_never_prints_the_client_secret() {
     // The PaymentIntent's client secret completes the payment: it is handed
     // to the cardholder's browser, never written where errors are logged.
     let err = BillingError::RequiresAction {
-        payment_intent_client_secret: Some("pi_1_secret_abc".to_string()),
+        payment_intent_client_secret: Some(CLIENT_SECRET.to_string()),
     };
     assert_eq!(err.to_string(), "invoice requires customer authentication");
+    // Nor when the error itself is printed, as `{:?}` in a log line or a
+    // failed assertion prints it.
+    assert_eq!(
+        format!("{err:?}"),
+        "RequiresAction { has_payment_intent_client_secret: true, .. }"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            BillingError::RequiresAction {
+                payment_intent_client_secret: None
+            }
+        ),
+        "RequiresAction { has_payment_intent_client_secret: false, .. }"
+    );
+    // The other errors print as they read.
+    assert_eq!(format!("{:?}", BillingError::Disabled), "Disabled");
+    assert_eq!(
+        format!("{:?}", BillingError::InvalidInput("x".to_string())),
+        r#"InvalidInput("x")"#
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            BillingError::InvalidWebhookSignature("y".to_string())
+        ),
+        r#"InvalidWebhookSignature("y")"#
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            BillingError::StripeApi {
+                status: 402,
+                message: "Your card was declined.".to_string()
+            }
+        ),
+        r#"StripeApi { status: 402, message: "Your card was declined." }"#
+    );
+}
+
+/// A PaymentIntent's client secret, as a Stripe refusal can carry it.
+const CLIENT_SECRET: &str = "never-print-this-client-secret-5f1a";
+
+#[tokio::test]
+async fn a_stripe_refusal_keeps_what_stripe_said_and_never_its_whole_answer() -> TestResult {
+    // A declined invoice payment answers with the PaymentIntent, client
+    // secret included. The error keeps only Stripe's sentence, as
+    // stripe-node's StripeError does.
+    let mock = MockStripe::default();
+    let declined = json!({"error": {
+        "code": "card_declined",
+        "message": "Your card was declined.",
+        "payment_intent": {"id": "pi_1", "client_secret": CLIENT_SECRET},
+    }});
+    mock.on(
+        "POST /subscriptions",
+        vec![
+            reply(402, declined),
+            reply(400, json!({"error": {"code": "x"}})),
+        ],
+    );
+    let stripe = stripe_with(&mock).await?;
+    let err = match stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await {
+        Err(err) => err,
+        Ok(other) => return Err(format!("expected a refusal, got {other:?}").into()),
+    };
+    assert_eq!(
+        err,
+        BillingError::StripeApi {
+            status: 402,
+            message: "Your card was declined.".to_string()
+        }
+    );
+    assert!(!err.to_string().contains(CLIENT_SECRET));
+    assert!(!format!("{err:?}").contains(CLIENT_SECRET));
+    // A refusal that gives no sentence says so.
+    assert_eq!(
+        stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await,
+        Err(BillingError::StripeApi {
+            status: 400,
+            message: "Stripe gave no reason".to_string()
+        })
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -465,7 +549,7 @@ async fn a_5xx_on_every_attempt_returns_the_last_answer() -> TestResult {
         stripe.subscribe_to_metered_plan("cus_1", "price_m").await,
         Err(BillingError::StripeApi {
             status: 503,
-            message: "third".to_string()
+            message: "Invalid JSON received from the Stripe API".to_string()
         })
     );
     assert_eq!(mock.calls().len(), 3);
@@ -482,7 +566,7 @@ async fn a_4xx_is_final_and_never_retried() -> TestResult {
         stripe.subscribe_to_plan("cus_x", "price_p", 3, None).await,
         Err(BillingError::StripeApi {
             status: 400,
-            message: refusal.to_string()
+            message: "No such customer".to_string()
         })
     );
     assert_eq!(mock.calls().len(), 1);
@@ -957,7 +1041,7 @@ async fn a_cancellation_is_tried_three_times_on_the_1s_3s_ladder() -> TestResult
         stripe.cancel_subscription("sub_gone").await,
         Err(BillingError::StripeApi {
             status: 404,
-            message: "z".to_string()
+            message: "Invalid JSON received from the Stripe API".to_string()
         })
     );
     assert_eq!(mock.take_calls().len(), 3);
@@ -1016,7 +1100,7 @@ async fn a_balance_read_gives_up_after_four_429_retries() -> TestResult {
         stripe.get_customer_balance("cus_1").await,
         Err(BillingError::StripeApi {
             status: 429,
-            message: "still throttled".to_string()
+            message: "Invalid JSON received from the Stripe API".to_string()
         })
     );
     assert_eq!(mock.calls().len(), 1 + STRIPE_READ_429_MAX_RETRIES);
@@ -1029,7 +1113,10 @@ async fn a_balance_read_reports_refusals_and_bad_json() -> TestResult {
     mock.on(
         "GET /customers/cus_1",
         vec![
-            raw_reply(404, "No such customer"),
+            reply(
+                404,
+                json!({"error": {"code": "resource_missing", "message": "No such customer: 'cus_1'"}}),
+            ),
             raw_reply(200, "not json"),
         ],
     );
@@ -1038,7 +1125,7 @@ async fn a_balance_read_reports_refusals_and_bad_json() -> TestResult {
         stripe.get_customer_balance("cus_1").await,
         Err(BillingError::StripeApi {
             status: 404,
-            message: "No such customer".to_string()
+            message: "No such customer: 'cus_1'".to_string()
         })
     );
     assert!(matches!(
