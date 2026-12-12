@@ -402,7 +402,6 @@ struct ReasoningTags {
     open: &'static str,
     close: &'static str,
     case_sensitive: bool,
-    closes_template_block: bool,
 }
 
 const REASONING_TAGS: &[ReasoningTags] = &[
@@ -410,57 +409,63 @@ const REASONING_TAGS: &[ReasoningTags] = &[
         open: "<think>",
         close: "</think>",
         case_sensitive: false,
-        closes_template_block: true,
     },
     ReasoningTags {
         open: "<thinking>",
         close: "</thinking>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<thought>",
         close: "</thought>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<reasoning>",
         close: "</reasoning>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<reason>",
         close: "</reason>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<seed:think>",
         close: "</seed:think>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "<|begin_of_thought|>",
         close: "<|end_of_thought|>",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "◁think▷",
         close: "◁/think▷",
         case_sensitive: false,
-        closes_template_block: false,
     },
     ReasoningTags {
         open: "[THINK]",
         close: "[/THINK]",
         case_sensitive: true,
-        closes_template_block: false,
     },
 ];
+
+/// The one wrapper whose closing tag ends a block the model's chat template
+/// opened (Node's `closesTemplateBlock`): only `</think>` is left behind by a
+/// template or a reasoning parser.
+const TEMPLATE_BLOCK_TAGS: ReasoningTags = REASONING_TAGS[0];
+
+/// The text a wrapper's tags are looked for in: as written for the tags that
+/// match only as written, in ASCII lower case for the rest.
+fn search_text_for<'a>(tags: ReasoningTags, as_written: &'a str, folded: &'a str) -> &'a str {
+    if tags.case_sensitive {
+        as_written
+    } else {
+        folded
+    }
+}
 
 /// Parsed outcome of stripping reasoning wrappers from a model's text output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,45 +496,30 @@ impl ModelReasoning {
         }
 
         let folded = text.to_ascii_lowercase();
-        let mut code_ranges: Option<Vec<(usize, usize)>> = None;
         let mut reasoning_parts: Vec<String> = Vec::new();
         let mut closed_block_it_never_opened = false;
         let mut answer_start = skip_whitespace(text, 0);
 
-        let opens_with_block = opening_at(text, &folded, answer_start).is_some();
-        if opens_with_block {
+        if opening_at(text, &folded, answer_start).is_some() {
             let line_start = line_start_of(text, answer_start);
             if is_indented_code_prefix(&text[line_start..answer_start]) {
                 return Self::no_reasoning(text);
             }
         } else {
-            let mut first_close: Option<(usize, ReasoningTags)> = None;
-            for &tags in REASONING_TAGS {
-                if !tags.closes_template_block {
-                    continue;
-                }
-                let ranges = code_ranges.get_or_insert_with(|| find_code_ranges(text));
-                if let Some(close_at) = find_unopened_close(text, &folded, tags, ranges) {
-                    if first_close.is_none_or(|(best, _)| close_at < best) {
-                        first_close = Some((close_at, tags));
-                    }
-                }
-            }
-            let Some((close_at, tags)) = first_close else {
+            let ranges = find_code_ranges(text);
+            let Some(close_at) = find_unopened_close(text, &folded, &ranges) else {
                 return Self::no_reasoning(text);
             };
             reasoning_parts.push(text[..close_at].to_string());
             closed_block_it_never_opened = true;
-            answer_start = skip_whitespace(text, close_at + tags.close.len());
+            answer_start = skip_whitespace(text, close_at + TEMPLATE_BLOCK_TAGS.close.len());
         }
 
+        // Either the reply opens with a block, which the loop reads, or it
+        // closed one its template opened: there is a part from here on.
         while let Some(tags) = opening_at(text, &folded, answer_start) {
             let block_start = answer_start + tags.open.len();
-            let search = if tags.case_sensitive {
-                text
-            } else {
-                folded.as_str()
-            };
+            let search = search_text_for(tags, text, &folded);
             match search[block_start..].find(tags.close) {
                 None => {
                     reasoning_parts.push(text[block_start..].to_string());
@@ -547,10 +537,6 @@ impl ModelReasoning {
                     answer_start = skip_whitespace(text, close_at + tags.close.len());
                 }
             }
-        }
-
-        if reasoning_parts.is_empty() {
-            return Self::no_reasoning(text);
         }
 
         ModelReasoningReading {
@@ -607,33 +593,18 @@ fn line_start_of(text: &str, offset: usize) -> usize {
     text[..offset].rfind('\n').map_or(0, |idx| idx + 1)
 }
 
+/// Node's `/^(?: {4}|[ ]{0,3}\t)/`: four spaces, or a tab after at most three.
 fn is_indented_code_prefix(prefix: &str) -> bool {
-    if prefix.starts_with("    ") {
-        return true;
-    }
-    let bytes = prefix.as_bytes();
-    let mut spaces = 0usize;
-    for &b in bytes {
-        if b == b' ' {
-            spaces += 1;
-            if spaces >= 4 {
-                return true;
-            }
-        } else {
-            return b == b'\t';
-        }
-    }
-    false
+    let spaces = prefix.bytes().take_while(|&b| b == b' ').count();
+    spaces >= 4 || prefix.as_bytes().get(spaces) == Some(&b'\t')
 }
 
 fn opening_at(as_written: &str, folded: &str, pos: usize) -> Option<ReasoningTags> {
     for &tags in REASONING_TAGS {
-        let haystack = if tags.case_sensitive {
-            as_written
-        } else {
-            folded
-        };
-        if haystack.get(pos..)?.starts_with(tags.open) {
+        if search_text_for(tags, as_written, folded)
+            .get(pos..)?
+            .starts_with(tags.open)
+        {
             return Some(tags);
         }
     }
@@ -752,17 +723,15 @@ fn add_line_code_spans(line: &str, line_start: usize, ranges: &mut Vec<(usize, u
     }
 }
 
+/// Where a `</think>` the reply never opened is, outside code: the first one
+/// outside code, if no `<think>` outside code comes before it.
 fn find_unopened_close(
     as_written: &str,
     folded: &str,
-    tags: ReasoningTags,
     code_ranges: &[(usize, usize)],
 ) -> Option<usize> {
-    let search = if tags.case_sensitive {
-        as_written
-    } else {
-        folded
-    };
+    let tags = TEMPLATE_BLOCK_TAGS;
+    let search = search_text_for(tags, as_written, folded);
     let mut from = 0usize;
     while let Some(rel_close) = search[from..].find(tags.close) {
         let close_at = from + rel_close;
@@ -1073,11 +1042,7 @@ impl LLMStreamedAnswer {
         }
         match func.get("arguments") {
             Some(Value::String(chunk)) => call.arguments.push_str(chunk),
-            Some(obj @ Value::Object(_)) => {
-                if let Ok(serialized) = serde_json::to_string(obj) {
-                    call.arguments = serialized;
-                }
-            }
+            Some(obj @ Value::Object(_)) => call.arguments = obj.to_string(),
             _ => {}
         }
     }
