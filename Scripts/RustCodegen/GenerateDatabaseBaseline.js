@@ -88,6 +88,8 @@ const DISTRIBUTED_ENGINE = /ENGINE = Distributed\('([^']*)', '([^']*)', /;
 
 // A table of Rust's own (ou_ prefix) and everything that belongs to it.
 const RUST_OWN_OBJECT = /^-- Name: (ou_[A-Za-z0-9_]*)[ ;]/;
+const RUST_OWN_INDEX_TARGET =
+  /\bINDEX \S+ ON (?:ONLY )?public\.ou_[A-Za-z0-9_]* /;
 
 function run(command, args, options) {
   const result = spawnSync(command, args, {
@@ -388,15 +390,16 @@ function withoutRustOwnObjects(schema) {
       if (!name) {
         return true;
       }
+      // An object of its own, or one of an ou_ table that pg_dump names
+      // after the table: "-- Name: ou_jobs ou_jobs_pkey; Type: CONSTRAINT".
       if (RUST_OWN_OBJECT.test(name)) {
         return false;
       }
-      // A constraint or index of an ou_ table: "-- Name: ou_jobs ou_jobs_pkey; ..."
-      const table =
-        /^-- Name: (\S+) \S+; Type: (CONSTRAINT|INDEX|FK CONSTRAINT|TRIGGER)/.exec(
-          name,
-        );
-      return !(table && table[1].startsWith("ou_"));
+      // An index pg_dump names on its own: "-- Name: idx_ou_jobs_active_idem;
+      // Type: INDEX", over "CREATE ... INDEX ... ON public.ou_jobs ...".
+      return !(
+        /; Type: INDEX;/.test(name) && RUST_OWN_INDEX_TARGET.test(section)
+      );
     })
     .join("\n");
 }
