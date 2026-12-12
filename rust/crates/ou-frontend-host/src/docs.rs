@@ -405,6 +405,15 @@ impl Default for DocsPlaceholderContext {
     }
 }
 
+/// The major version as Placeholders.ts's MAJOR_VERSION_PATTERN, `^v?(\d+)\.\d+`, reads it.
+fn terraform_major_version(version: &str) -> Option<&str> {
+    let unprefixed = version.strip_prefix('v').unwrap_or(version);
+    let digits = unprefixed.bytes().take_while(u8::is_ascii_digit).count();
+    let minor = unprefixed[digits..].strip_prefix('.')?;
+    (digits > 0 && minor.bytes().next().is_some_and(|b| b.is_ascii_digit()))
+        .then(|| &unprefixed[..digits])
+}
+
 fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
     let clean = version.trim().strip_prefix('v').unwrap_or(version.trim());
     let mut parts = clean.split('.');
@@ -431,10 +440,12 @@ impl DocsPlaceholderContext {
     /// double-brace expression (such as `{{timestamp}}` or `{{variable}}`) verbatim!
     pub fn render_placeholders(&self, markdown: &str) -> String {
         let release = self.is_release_version();
-        let major_str = parse_semver_triple(&self.app_version)
-            .map(|(m, _, _)| m.to_string())
-            .unwrap_or_else(|| "1".to_string());
-        let tf_version = format!("~> {major_str}.0");
+        // Placeholders.ts: the major version is MAJOR_VERSION_PATTERN's, `^v?(\d+)\.\d+`;
+        // with none, "N" and ">= 1.0". (Node then tries package.json's version, which
+        // this host does not have: the configured version is the only one.)
+        let major = terraform_major_version(&self.app_version);
+        let major_str = major.unwrap_or("N").to_string();
+        let tf_version = major.map_or_else(|| ">= 1.0".to_string(), |m| format!("~> {m}.0"));
         let tf_matching = match release {
             Some((maj, min, pat)) => format!(">= {maj}.0, <= {maj}.{min}.{pat}"),
             None => tf_version.clone(),

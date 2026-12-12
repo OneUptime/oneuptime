@@ -676,3 +676,27 @@ async fn a_link_to_a_docs_page_stays_in_the_reader_s_language_as_render_ts_keeps
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn terraform_placeholders_read_the_version_as_placeholders_ts_reads_it() -> TestResult {
+    // Placeholders.ts: the major version is MAJOR_VERSION_PATTERN's,
+    // `^v?(\d+)\.\d+`, so a pre-release has one; with none it is "N" and the
+    // constraint ">= 1.0". The matching constraint names a release x.y.z only.
+    let tokens = "{{TERRAFORM_PROVIDER_VERSION}}|{{TERRAFORM_PROVIDER_MAJOR}}|{{TERRAFORM_PROVIDER_MATCHING}}";
+    for (version, rendered) in [
+        ("18.7.0", "~> 18.0|18|>= 18.0, <= 18.7.0"),
+        ("v18.7.0", "~> 18.0|18|>= 18.0, <= 18.7.0"),
+        ("18.7.0-beta.1", "~> 18.0|18|~> 18.0"),
+        ("v19.2", "~> 19.0|19|~> 19.0"),
+        ("1.0.0", "~> 1.0|1|~> 1.0"),
+        ("unknown", ">= 1.0|N|>= 1.0"),
+        ("18.", ">= 1.0|N|>= 1.0"),
+    ] {
+        let context = DocsPlaceholderContext {
+            app_version: version.to_string(),
+            ..DocsPlaceholderContext::default()
+        };
+        assert_eq!(context.render_placeholders(tokens), rendered, "{version}");
+    }
+    Ok(())
+}
