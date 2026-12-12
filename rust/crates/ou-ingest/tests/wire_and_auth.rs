@@ -1,0 +1,658 @@
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use flate2::write::{GzEncoder, ZlibEncoder};
+use flate2::Compression;
+use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
+use ou_ingest::auth::{
+    authenticate_http, authenticate_telemetry_token, check_signal_shed_429, CloudStreamConnection,
+    DeduplicationLedger, GcpOidcVerifier, IngestSignal, IoTDeviceCredential, JobEnqueuer, KeyType,
+    OidcClaims, PgJobEnqueuer, SheddingController, TelemetryAuthPolicy, TelemetryKeyPolicy,
+    TelemetryKeyStore, TelemetryState,
+};
+use ou_ingest::wire::{
+    ct_eq_bytes, decode_body_http, decode_http_body, extract_basic_credentials,
+    extract_bearer_token, extract_multipart_boundary, extract_splunk_token, gunzip_bounded,
+    hmac_sha1_hex, hmac_sha256_hex, inflate_bounded, is_gzip_magic, is_valid_uuid,
+    map_wire_codec_error, parse_multipart_form, sha256_hex, snappy_compress_block,
+    snappy_decompress, verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows,
+    write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
+};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use serde_json::json;
+use std::io::Write;
+use std::time::Duration;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn snappy_roundtrip_copies_and_error_bounds() -> TestResult {
+    // Empty round-trip
+    let empty_comp = snappy_compress_block(b"");
+    assert_eq!(snappy_decompress(&empty_comp, 1024)?, b"");
+
+    // Multi-size literal encoding (<60, 60..=255, >255)
+    for size in [12usize, 120, 400] {
+        let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let compressed = snappy_compress_block(&data);
+        let decoded = snappy_decompress(&compressed, size + 64)?;
+        assert_eq!(decoded, data);
+    }
+
+    // Hand-crafted Snappy block exercising copy-1, copy-2, copy-4, and overlapping run copy
+    // Uncompressed length = 20:
+    // literal "ABCD" (4 bytes: tag=(3<<2)=0x0c)
+    // copy-1 offset=4 len=4 -> "ABCD" (tag=((4-4)<<2)|1 = 0x01, lo=4)
+    // copy-2 offset=1 len=4 -> "DDDD" overlapping run (tag=(3<<2)|2 = 0x0e, offset=1u16 LE)
+    // copy-4 offset=8 len=8 -> "ABCDDDDD" (tag=(7<<2)|3 = 0x1f, offset=8u32 LE)
+    let mut block = vec![20u8]; // varint len 20
+    block.extend_from_slice(&[0x0c, b'A', b'B', b'C', b'D']);
+    block.extend_from_slice(&[0x01, 4]);
+    block.extend_from_slice(&[0x0e, 1, 0]);
+    block.extend_from_slice(&[0x1f, 8, 0, 0, 0]);
+    assert_eq!(snappy_decompress(&block, 64)?, b"ABCDABCDDDDDABCDDDDD");
+
+    // Error cases
+    assert!(matches!(
+        snappy_decompress(&[], 64),
+        Err(WireCodecError::InvalidSnappy(_))
+    ));
+    assert!(matches!(
+        snappy_decompress(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01], 64),
+        Err(WireCodecError::InvalidSnappy(_))
+    ));
+    assert!(matches!(
+        snappy_decompress(&[0xff, 0xff, 0xff, 0xff, 0x10], 1024),
+        Err(WireCodecError::InvalidSnappy(_))
+    ));
+    assert!(matches!(
+        snappy_decompress(&[100, 0x00, b'a'], 10),
+        Err(WireCodecError::TooLarge { max_bytes: 10 })
+    ));
+    // Claims huge output from 1 literal byte -> expansion bound check
+    assert!(matches!(
+        snappy_decompress(&[0x80, 0x08, 0x00, b'a'], 100_000),
+        Err(WireCodecError::InvalidSnappy(_))
+    ));
+    // Truncated literal length, literal past end, literal > declared
+    assert!(snappy_decompress(&[10, 60 << 2], 64).is_err());
+    assert!(snappy_decompress(&[10, 0x10, b'a'], 64).is_err());
+    assert!(snappy_decompress(&[2, 0x0c, b'a', b'b', b'c', b'd'], 64).is_err());
+    // Truncated copy offsets & bad copy offset (0 / past start / past declared)
+    assert!(snappy_decompress(&[5, 0x00, b'a', 0x01], 64).is_err());
+    assert!(snappy_decompress(&[5, 0x00, b'a', 0x02, 1], 64).is_err());
+    assert!(snappy_decompress(&[5, 0x00, b'a', 0x03, 1, 0], 64).is_err());
+    assert!(snappy_decompress(&[5, 0x00, b'a', 0x01, 0], 64).is_err());
+    assert!(snappy_decompress(&[5, 0x00, b'a', 0x01, 5], 64).is_err());
+    assert!(snappy_decompress(&[3, 0x00, b'a', 0x01, 1], 64).is_err());
+    // Output shorter than declared
+    assert!(snappy_decompress(&[5, 0x00, b'a'], 64).is_err());
+    Ok(())
+}
+
+#[test]
+fn protobuf_reader_writer_and_depth_guard() -> TestResult {
+    let mut inner = ProtoWriter::new();
+    inner.write_string_field(1, "nested");
+    inner.write_varint_field(2, 300);
+
+    let mut w = ProtoWriter::new();
+    w.write_varint_field(1, 42);
+    w.write_f64_field(2, 3.25);
+    w.write_bytes_field(3, &inner.into_bytes());
+    // sint64 = -7 -> zigzag = 13
+    w.write_varint_field(4, 13);
+    // fixed32 field 5
+    w.write_tag(5, 5);
+    let mut raw = w.into_bytes();
+    raw.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+    // unknown fields to exercise skip_field(0/1/2/5)
+    let mut extra = ProtoWriter::new();
+    extra.write_varint_field(90, 7);
+    extra.write_f64_field(91, 1.5);
+    extra.write_string_field(92, "skip-me");
+    extra.write_tag(93, 5);
+    raw.extend_from_slice(&extra.into_bytes());
+    raw.extend_from_slice(&99u32.to_le_bytes());
+
+    let mut r = ProtoReader::new(&raw);
+    assert_eq!(r.read_tag()?, (1, 0));
+    assert_eq!(r.read_varint()?, 42);
+    assert_eq!(r.read_tag()?, (2, 1));
+    assert!((r.read_f64()? - 3.25).abs() < f64::EPSILON);
+    assert_eq!(r.read_tag()?, (3, 2));
+    let mut sub = r.read_submessage()?;
+    assert_eq!(sub.read_tag()?, (1, 2));
+    assert_eq!(sub.read_string()?, "nested");
+    assert_eq!(sub.read_tag()?, (2, 0));
+    assert_eq!(sub.read_varint()?, 300);
+    assert!(!sub.has_remaining());
+
+    assert_eq!(r.read_tag()?, (4, 0));
+    assert_eq!(r.read_sint64()?, -7);
+    assert_eq!(r.read_tag()?, (5, 5));
+    assert_eq!(r.read_fixed32()?, 0x1234_5678);
+
+    while r.has_remaining() {
+        let (_, wt) = r.read_tag()?;
+        r.skip_field(wt)?;
+    }
+
+    // fixed64 directly
+    let mut f64_w = ProtoWriter::new();
+    f64_w.write_f64_field(1, 0.0);
+    let f64_bytes = f64_w.into_bytes();
+    let mut f64_r = ProtoReader::new(&f64_bytes);
+    assert_eq!(f64_r.read_tag()?, (1, 1));
+    assert_eq!(f64_r.read_fixed64()?, 0);
+
+    // Error paths: field 0, unsupported wire type, truncated varint, overlong varint, bad UTF-8
+    assert!(ProtoReader::new(&[0x00]).read_tag().is_err());
+    assert!(ProtoReader::new(&[0x80]).read_varint().is_err());
+    assert!(ProtoReader::new(&[0x80; 11]).read_varint().is_err());
+    assert!(ProtoReader::new(&[0x0b]).skip_field(3).is_err());
+    assert!(ProtoReader::new(&[0x0a, 0x05, 1, 2]).read_bytes().is_err());
+    let mut bad_utf8 = ProtoWriter::new();
+    bad_utf8.write_bytes_field(1, &[0xff, 0xfe]);
+    let bad_utf8_bytes = bad_utf8.into_bytes();
+    let mut bu = ProtoReader::new(&bad_utf8_bytes);
+    let _ = bu.read_tag()?;
+    assert!(bu.read_string().is_err());
+
+    // Nesting depth limit > MAX_PROTO_DEPTH
+    let mut nested_bytes = Vec::new();
+    for _ in 0..70 {
+        let mut wrap = ProtoWriter::new();
+        wrap.write_bytes_field(1, &nested_bytes);
+        nested_bytes = wrap.into_bytes();
+    }
+    let mut cur = ProtoReader::new(&nested_bytes);
+    let mut depth_err = false;
+    for _ in 0..70 {
+        let _ = cur.read_tag()?;
+        match cur.read_submessage() {
+            Ok(next) => cur = next,
+            Err(_) => {
+                depth_err = true;
+                break;
+            }
+        }
+    }
+    assert!(depth_err);
+    Ok(())
+}
+
+#[test]
+fn compression_multipart_crypto_and_header_helpers() -> TestResult {
+    // Gzip + deflate + snappy decode_http_body
+    let payload = b"hello oneuptime ingest compression test";
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(payload)?;
+    let gz_bytes = gz.finish()?;
+    assert!(is_gzip_magic(&gz_bytes));
+    assert!(!is_gzip_magic(b"no"));
+    assert_eq!(gunzip_bounded(&gz_bytes, 1024)?, payload);
+    assert!(matches!(
+        gunzip_bounded(&gz_bytes, 5),
+        Err(WireCodecError::TooLarge { max_bytes: 5 })
+    ));
+
+    let mut zl = ZlibEncoder::new(Vec::new(), Compression::fast());
+    zl.write_all(payload)?;
+    let zl_bytes = zl.finish()?;
+    assert_eq!(inflate_bounded(&zl_bytes, 1024)?, payload);
+
+    let mut hdrs = HeaderMap::new();
+    hdrs.insert("content-encoding", HeaderValue::from_static("gzip"));
+    assert_eq!(
+        decode_http_body(&hdrs, &gz_bytes, 1024, 1024, false)?,
+        payload
+    );
+    assert!(matches!(
+        decode_http_body(&hdrs, &gz_bytes, 4, 1024, false),
+        Err(WireCodecError::TooLarge { max_bytes: 4 })
+    ));
+
+    hdrs.insert("content-encoding", HeaderValue::from_static("deflate"));
+    assert_eq!(
+        decode_http_body(&hdrs, &zl_bytes, 1024, 1024, false)?,
+        payload
+    );
+
+    let sn_bytes = snappy_compress_block(payload);
+    hdrs.insert("content-encoding", HeaderValue::from_static("snappy"));
+    assert_eq!(
+        decode_http_body(&hdrs, &sn_bytes, 1024, 1024, true)?,
+        payload
+    );
+    assert!(matches!(
+        decode_http_body(&hdrs, &sn_bytes, 1024, 1024, false),
+        Err(WireCodecError::UnsupportedEncoding(_))
+    ));
+
+    hdrs.insert("content-encoding", HeaderValue::from_static("identity"));
+    assert!(matches!(
+        decode_http_body(&hdrs, payload, 1024, 4, false),
+        Err(WireCodecError::TooLarge { max_bytes: 4 })
+    ));
+
+    // Multipart form-data (both CRLF & LF, boundary quoted, max_files error, malformed errors)
+    let ct = "multipart/form-data; boundary=\"----ouBound\"";
+    assert_eq!(
+        extract_multipart_boundary(ct).as_deref(),
+        Some("----ouBound")
+    );
+    assert_eq!(extract_multipart_boundary("application/json"), None);
+
+    let mp_body = concat!(
+        "------ouBound\r\n",
+        "Content-Disposition: form-data; name=\"serviceName\"\r\n\r\n",
+        "web-app\r\n",
+        "------ouBound\r\n",
+        "Content-Disposition: form-data; name=\"file\"; filename=\"main.js.map\"\r\n",
+        "Content-Type: application/json\r\n\r\n",
+        "{\"version\":3}\r\n",
+        "------ouBound--\r\n"
+    );
+    let parsed = parse_multipart_form(ct, mp_body.as_bytes(), 5)?;
+    assert_eq!(parsed.field("serviceName"), Some("web-app"));
+    assert_eq!(parsed.files.len(), 1);
+    assert_eq!(parsed.files[0].file_name, "main.js.map");
+    assert_eq!(parsed.files[0].bytes, b"{\"version\":3}");
+
+    // Exceeds max_files
+    assert!(matches!(
+        parse_multipart_form(ct, mp_body.as_bytes(), 0),
+        Err(WireCodecError::TooLarge { .. })
+    ));
+    // Malformed multipart cases
+    assert!(parse_multipart_form("text/plain", b"x", 1).is_err());
+    assert!(parse_multipart_form(ct, b"no boundary here", 1).is_err());
+    assert!(parse_multipart_form(ct, b"------ouBoundXXX", 1).is_err());
+    assert!(parse_multipart_form(ct, b"------ouBound\r\nno closing", 1).is_err());
+    assert!(parse_multipart_form(ct, b"------ouBound\nno header sep\n------ouBound--", 1).is_err());
+    assert!(
+        parse_multipart_form(ct, b"------ouBound\nX-Hdr: 1\n\nval\n------ouBound--", 1).is_err()
+    );
+
+    // Crypto helpers
+    assert!(ct_eq_bytes(b"abc", b"abc"));
+    assert!(!ct_eq_bytes(b"abc", b"abd"));
+    assert!(!ct_eq_bytes(b"abc", b"ab"));
+    assert_eq!(sha256_hex(b"").len(), 64);
+
+    let s1 = hmac_sha1_hex(b"sec", b"msg");
+    assert!(verify_hmac_sha1_hex(b"sec", b"msg", &s1));
+    assert!(!verify_hmac_sha1_hex(b"wrong", b"msg", &s1));
+    assert!(!verify_hmac_sha1_hex(b"sec", b"msg", "not-hex!"));
+
+    let s256 = hmac_sha256_hex(b"sec", b"msg");
+    assert!(verify_hmac_sha256_hex(b"sec", b"msg", &s256));
+    assert!(verify_hmac_sha256_hex(
+        b"sec",
+        b"msg",
+        &format!("sha256={s256}")
+    ));
+    assert!(!verify_hmac_sha256_hex(b"wrong", b"msg", &s256));
+    assert!(!verify_hmac_sha256_hex(b"sec", b"msg", "bad-hex"));
+
+    // Header auth extraction & UUID validation
+    let mut auth_h = HeaderMap::new();
+    auth_h.insert("authorization", HeaderValue::from_static("Bearer tok-123"));
+    assert_eq!(extract_bearer_token(&auth_h).as_deref(), Some("tok-123"));
+    auth_h.insert("authorization", HeaderValue::from_static("Splunk sp-999"));
+    assert_eq!(extract_splunk_token(&auth_h).as_deref(), Some("sp-999"));
+    let basic_val = format!("Basic {}", BASE64_STD.encode("user:pass"));
+    auth_h.insert("authorization", HeaderValue::from_str(&basic_val)?);
+    assert_eq!(
+        extract_basic_credentials(&auth_h),
+        Some(("user".to_string(), "pass".to_string()))
+    );
+    assert!(is_valid_uuid("11111111-1111-4111-8111-111111111111"));
+    assert!(!is_valid_uuid("not-a-uuid"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
+    let (state, store, buffer, jobs, oidc) = TelemetryState::in_memory();
+    let _ = format!("{state:?}");
+    let _ = format!("{store:?}");
+
+    let mut srv = TelemetryKeyPolicy::server("k-1", "proj-1", "srv-secret");
+    srv.allowed_origins = vec!["https://app.example.com".to_string()];
+    store.upsert_key(srv);
+
+    let mut pinned = TelemetryKeyPolicy::server("k-pin", "proj-1", "pin-secret");
+    pinned.pinned_service_name = Some("checkout".to_string());
+    store.upsert_key(pinned);
+
+    let mut disabled = TelemetryKeyPolicy::server("k-dis", "proj-1", "dis-secret");
+    disabled.enabled = false;
+    store.upsert_key(disabled);
+
+    let mut expired = TelemetryKeyPolicy::server("k-exp", "proj-1", "exp-secret");
+    expired.expired = true;
+    store.upsert_key(expired);
+
+    store.upsert_key(TelemetryKeyPolicy::browser("k-br", "proj-1", "br-secret"));
+    let mut mob = TelemetryKeyPolicy::server("k-mob", "proj-1", "mob-secret");
+    mob.key_type = KeyType::Mobile;
+    store.upsert_key(mob);
+
+    // Token auth checks
+    assert_eq!(
+        authenticate_telemetry_token(store.as_ref(), None, TelemetryAuthPolicy::SERVER_ONLY, None)
+            .await
+            .err()
+            .map(|r| r.status),
+        Some(StatusCode::UNAUTHORIZED)
+    );
+    assert_eq!(
+        authenticate_telemetry_token(
+            store.as_ref(),
+            Some("unknown"),
+            TelemetryAuthPolicy::SERVER_ONLY,
+            None
+        )
+        .await
+        .err()
+        .map(|r| r.status),
+        Some(StatusCode::UNAUTHORIZED)
+    );
+    assert_eq!(
+        authenticate_telemetry_token(
+            store.as_ref(),
+            Some("exp-secret"),
+            TelemetryAuthPolicy::SERVER_ONLY,
+            None
+        )
+        .await
+        .err()
+        .map(|r| r.status),
+        Some(StatusCode::UNAUTHORIZED)
+    );
+    assert_eq!(
+        authenticate_telemetry_token(
+            store.as_ref(),
+            Some("dis-secret"),
+            TelemetryAuthPolicy::SERVER_ONLY,
+            None
+        )
+        .await
+        .err()
+        .map(|r| r.status),
+        Some(StatusCode::UNPROCESSABLE_ENTITY)
+    );
+    assert_eq!(
+        authenticate_telemetry_token(
+            store.as_ref(),
+            Some("br-secret"),
+            TelemetryAuthPolicy::SERVER_ONLY,
+            None
+        )
+        .await
+        .err()
+        .map(|r| r.status),
+        Some(StatusCode::FORBIDDEN)
+    );
+    assert!(authenticate_telemetry_token(
+        store.as_ref(),
+        Some("br-secret"),
+        TelemetryAuthPolicy::BROWSER_ALLOWED,
+        None
+    )
+    .await
+    .is_ok());
+    assert!(authenticate_telemetry_token(
+        store.as_ref(),
+        Some("mob-secret"),
+        TelemetryAuthPolicy::BROWSER_ALLOWED,
+        None
+    )
+    .await
+    .is_ok());
+    assert_eq!(
+        authenticate_telemetry_token(
+            store.as_ref(),
+            Some("pin-secret"),
+            TelemetryAuthPolicy::OPAMP,
+            None
+        )
+        .await
+        .err()
+        .map(|r| r.status),
+        Some(StatusCode::UNPROCESSABLE_ENTITY)
+    );
+    assert_eq!(
+        authenticate_telemetry_token(
+            store.as_ref(),
+            Some("srv-secret"),
+            TelemetryAuthPolicy::SERVER_ONLY,
+            Some("https://evil.example")
+        )
+        .await
+        .err()
+        .map(|r| r.status),
+        Some(StatusCode::FORBIDDEN)
+    );
+    assert!(authenticate_telemetry_token(
+        store.as_ref(),
+        Some("srv-secret"),
+        TelemetryAuthPolicy::SERVER_ONLY,
+        Some("https://app.example.com")
+    )
+    .await
+    .is_ok());
+
+    // Cluster key, IoT device, CloudStream, OIDC
+    assert!(!store.verify_cluster_key("anything"));
+    store.set_cluster_key("secret"); // shipped placeholder refused
+    assert!(!store.verify_cluster_key("secret"));
+    store.set_cluster_key("prod-cluster+key/99");
+    assert!(store.verify_cluster_key("prod-cluster%2Bkey%2F99"));
+    assert!(!store.verify_cluster_key("wrong"));
+
+    let cred = IoTDeviceCredential::new("c1", "proj-1", "fleet-a", "dev-1", "dev-secret");
+    store.upsert_iot_device(cred);
+    assert!(store.find_iot_device("C1").await.is_some());
+
+    store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-key"));
+    store.upsert_cloud_stream(CloudStreamConnection::gcp(
+        "gcp-1",
+        "proj-1",
+        "gcp-aud",
+        "sa@proj.iam.gserviceaccount.com",
+    ));
+    assert!(store
+        .find_cloud_stream("aws", &sha256_hex(b"fh-key"))
+        .await
+        .is_some());
+    assert!(store
+        .find_cloud_stream("gcp", &sha256_hex(b"gcp-aud"))
+        .await
+        .is_some());
+
+    oidc.register_token(
+        "valid-jwt",
+        OidcClaims {
+            audience: "gcp-aud".to_string(),
+            email: "sa@proj.iam.gserviceaccount.com".to_string(),
+        },
+    );
+    assert!(oidc.verify("valid-jwt").await.is_ok());
+    assert!(oidc.verify("bad-jwt").await.is_err());
+
+    // SheddingController
+    let shed = SheddingController::default();
+    shed.set_ingestion_disabled(true);
+    assert!(shed.is_ingestion_disabled());
+    shed.set_shed(IngestSignal::Logs, Some(15));
+    assert_eq!(shed.shed_retry_after(IngestSignal::Logs), Some(15));
+    shed.set_shed(IngestSignal::Logs, None);
+    assert_eq!(shed.shed_retry_after(IngestSignal::Logs), None);
+    shed.set_writer_limits(1, 100);
+    let g = shed.try_acquire_writer(50);
+    assert!(g.is_some());
+    assert!(shed.try_acquire_writer(10).is_none());
+    assert_eq!(shed.writer_shed_count(), 1);
+    drop(g);
+    assert!(shed.try_acquire_writer(10).is_some());
+
+    // DeduplicationLedger expiry + capacity eviction + release
+    let ledger = DeduplicationLedger::new(Duration::from_millis(20), 16);
+    assert!(ledger.claim("a"));
+    assert!(!ledger.claim("a"));
+    ledger.release("a");
+    assert!(ledger.claim("a"));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(ledger.claim("a"));
+    for i in 0..20 {
+        let _ = ledger.claim(&format!("k-{i}"));
+    }
+
+    // MemoryJobEnqueuer idempotency + failure toggle
+    let mut job = EnqueueJob::new("q1", json!({"x": 1}));
+    job.idempotency_key = Some("idem-1".to_string());
+    assert_eq!(jobs.enqueue(&job).await?, Some(1));
+    assert_eq!(jobs.enqueue(&job).await?, None);
+    assert_eq!(jobs.backlog_size().await?, 1);
+    assert_eq!(jobs.snapshot().len(), 1);
+    jobs.set_fail_enqueue(true);
+    assert!(jobs
+        .enqueue(&EnqueueJob::new("q1", json!({})))
+        .await
+        .is_err());
+    jobs.clear();
+    assert_eq!(jobs.backlog_size().await?, 0);
+
+    // MemoryIngestBuffer + write_ch_rows + backpressure
+    write_ch_rows(buffer.as_ref(), "LogItemV3", &[]).await?;
+    write_ch_rows(buffer.as_ref(), "LogItemV3", &[json!({"body": "hi"})]).await?;
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+    assert_eq!(buffer.read_pending().await?.len(), 1);
+    assert!(buffer.buffered_bytes() > 0);
+    buffer.set_backpressure(Some(503));
+    assert!(matches!(
+        buffer
+            .append(&WalRecord {
+                table: "LogItemV3".to_string(),
+                payload: b"{}".to_vec(),
+            })
+            .await,
+        Err(ClickHouseError::Backpressure {
+            status_code: 503,
+            ..
+        })
+    ));
+    buffer.clear();
+    assert_eq!(buffer.buffered_bytes(), 0);
+
+    // Extra coverage: wire helpers, PgJobEnqueuer, non-matching table & bad JSON lines
+    assert!(inflate_bounded(b"not-valid-zlib", 1024).is_err());
+
+    // Protobuf tag overflow > u32 & length checked_add overflow
+    assert!(ProtoReader::new(&[0x80, 0x80, 0x80, 0x80, 0x10])
+        .read_tag()
+        .is_err());
+
+    let big_len_bytes = [
+        0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01,
+    ];
+    let mut blr = ProtoReader::new(&big_len_bytes);
+    let _ = blr.read_tag()?;
+    assert!(blr.read_bytes().is_err());
+
+    // Multipart edge cases: missing/empty boundary, non-UTF-8 part headers, empty filename, extra param
+    assert!(extract_multipart_boundary("multipart/form-data; foo=bar").is_none());
+    assert!(extract_multipart_boundary("multipart/form-data; boundary=\"\"").is_none());
+    let bad_utf8_mp =
+        b"--b1\r\nContent-Disposition: form-data; name=\"a\"; \xff\xfe\r\n\r\nval\r\n--b1--\r\n";
+    assert!(parse_multipart_form("multipart/form-data; boundary=b1", bad_utf8_mp, 4).is_err());
+    let edge_mp = b"--b2\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"; extra=\"x\"\r\nX-Custom: 1\r\n\r\nhello\r\n--b2--\r\n";
+    let parsed_edge = parse_multipart_form("multipart/form-data; boundary=b2", edge_mp, 4)?;
+    assert_eq!(parsed_edge.files.len(), 1);
+    assert_eq!(parsed_edge.files[0].bytes, b"hello");
+
+    // Auth header edge cases: empty bearer, wrong scheme for basic, empty splunk
+    let mut edge_hdrs = HeaderMap::new();
+    edge_hdrs.insert("authorization", HeaderValue::from_static("Bearer   "));
+    assert!(extract_bearer_token(&edge_hdrs).is_none());
+    assert!(extract_basic_credentials(&edge_hdrs).is_none());
+    edge_hdrs.insert("authorization", HeaderValue::from_static("Splunk   "));
+    assert!(extract_splunk_token(&edge_hdrs).is_none());
+
+    // map_wire_codec_error + decode_body_http + write_rows_http
+    assert_eq!(
+        map_wire_codec_error(WireCodecError::TooLarge { max_bytes: 10 }).status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        map_wire_codec_error(WireCodecError::UnsupportedEncoding("zstd".to_string())).status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        map_wire_codec_error(WireCodecError::InvalidMultipart("bad".to_string())).status(),
+        StatusCode::BAD_REQUEST
+    );
+    let mut enc_hdrs = HeaderMap::new();
+    enc_hdrs.insert("content-encoding", HeaderValue::from_static("br"));
+    assert!(decode_body_http(&enc_hdrs, b"abc", 1024, 1024, false).is_err());
+    buffer.set_backpressure(Some(503));
+    assert!(
+        write_rows_http(buffer.as_ref(), "LogItemV3", &[json!({"a": 1})])
+            .await
+            .is_err()
+    );
+    buffer.set_backpressure(None);
+    // Append invalid JSON line + another table so MemoryIngestBuffer::rows_for_table filters both
+    buffer
+        .append(&WalRecord {
+            table: "OtherTable".to_string(),
+            payload: b"{\"a\":1}\n".to_vec(),
+        })
+        .await?;
+    buffer
+        .append(&WalRecord {
+            table: "LogItemV3".to_string(),
+            payload: b"not-json\n{\"ok\":true}\n".to_vec(),
+        })
+        .await?;
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+
+    // authenticate_http & check_signal_shed_429
+    let empty_hdrs = HeaderMap::new();
+    assert!(authenticate_http(
+        store.as_ref(),
+        &empty_hdrs,
+        Some("srv-secret"),
+        TelemetryAuthPolicy::SERVER_ONLY
+    )
+    .await
+    .is_ok());
+    assert!(authenticate_http(
+        store.as_ref(),
+        &empty_hdrs,
+        None,
+        TelemetryAuthPolicy::SERVER_ONLY
+    )
+    .await
+    .is_err());
+    shed.set_shed(IngestSignal::Metrics, Some(7));
+    assert!(check_signal_shed_429(&shed, IngestSignal::Metrics, "busy").is_err());
+    shed.set_shed(IngestSignal::Metrics, None);
+    assert!(check_signal_shed_429(&shed, IngestSignal::Metrics, "busy").is_ok());
+
+    // PgJobEnqueuer wrapper (lazy pool exercises constructor, backlog_size, and JobError -> JobEnqueueError)
+    let lazy_pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(20))
+        .connect_lazy("postgres://user:pass@127.0.0.1:1/test")?;
+    let pg_enq = PgJobEnqueuer::new(PgJobQueue::new(lazy_pool));
+    assert_eq!(pg_enq.backlog_size().await?, 0);
+    assert!(pg_enq
+        .enqueue(&EnqueueJob::new("q-test", json!({"k": "v"})))
+        .await
+        .is_err());
+
+    Ok(())
+}

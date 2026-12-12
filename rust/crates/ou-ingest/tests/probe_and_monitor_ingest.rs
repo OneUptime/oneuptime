@@ -1,0 +1,1819 @@
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use chrono::Utc;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use http_body_util::BodyExt;
+use ou_blob::{BlobBackendConfig, BlobStore};
+use ou_http_kit::{sign_oneuptime_webhook, sign_timestamped_v1};
+use ou_ingest::auth::TelemetryState;
+use ou_ingest::build_combined_router;
+use ou_ingest::monitor_ingest::{
+    self, recognize_webhook_verification, sanitize_incoming_headers, IncomingRequestMonitorPolicy,
+    MonitorIngestState, ServerMonitorRecord, REDACTED_VALUE,
+};
+use ou_ingest::probe_ingest::{
+    self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
+    ProbeSchedulingLane, ProbeSchedulingLimiter, WrongKeyLimiter, WRONG_PROBE_ID_OR_KEY_MESSAGE,
+};
+use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
+use ou_ingest::source_maps::SourceMapState;
+use ou_ingest::wire::hmac_sha256_hex;
+use serde_json::{json, Value};
+use std::io::Write;
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn send(
+    app: &axum::Router,
+    req: Request<Body>,
+) -> Result<(StatusCode, axum::http::HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await?.to_bytes().to_vec();
+    Ok((status, headers, bytes))
+}
+
+#[tokio::test]
+async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_and_scheduling(
+) -> TestResult {
+    // Mode 3 opening-bytes JSON parser (both field orders, escapes, unicode, rejects extra first key / control char)
+    let open1 = br#"{"probeKey":"pk-\"1\"\\\/","probeId":"pid-\u0031","hugeData":[1,2,3"#;
+    let creds1 = parse_probe_report_opening(open1).ok_or("parse opening 1")?;
+    assert_eq!(creds1.probe_key, "pk-\"1\"\\/");
+    assert_eq!(creds1.probe_id, "pid-1");
+
+    let open2 = b"  { \n \"probeId\" : \"id2\" , \"probeKey\" : \"k\t\n\" } ";
+    assert!(parse_probe_report_opening(open2).is_none()); // unescaped control char
+    let open3 = b"{\"probeId\":\"id3\",\"probeKey\":\"k\\b\\f\\n\\r\\t\"}";
+    let creds3 = parse_probe_report_opening(open3).ok_or("parse opening 3")?;
+    assert_eq!(creds3.probe_id, "id3");
+    assert!(parse_probe_report_opening(b"{\"other\":\"x\",\"probeId\":\"a\"}").is_none());
+    assert!(parse_probe_report_opening(b"[]").is_none());
+
+    // Mode 2 URI-encoded headers
+    let mut hmap = axum::http::HeaderMap::new();
+    assert!(read_probe_key_headers(&hmap).is_none());
+    hmap.insert(
+        "x-oneuptime-probe-id",
+        axum::http::HeaderValue::from_static("probe-1"),
+    );
+    hmap.insert(
+        "x-oneuptime-probe-key",
+        axum::http::HeaderValue::from_static("my%2Bkey%2F1%3D"),
+    );
+    assert_eq!(
+        read_probe_key_headers(&hmap),
+        Some((Some("probe-1".to_string()), Some("my+key/1=".to_string())))
+    );
+
+    let (mut state, jobs, _buf) = ProbeIngestState::in_memory();
+    state.scheduling_limiter = Arc::new(ProbeSchedulingLimiter::new(1, 1, 1));
+    let _ = format!("{state:?}");
+    state.register_probe(ProbeRecord {
+        id: "probe-1".to_string(),
+        key: "real-random-probe-key-999".to_string(),
+        project_id: Some("proj-1".to_string()),
+        name: "EU-West".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let app = probe_ingest::router(state.clone());
+
+    // Anti-enumeration: unknown probeId and wrong probeKey return IDENTICAL 400 message!
+    let (st_unk, _, b_unk) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/alive")
+            .body(Body::from(
+                r#"{"probeId":"does-not-exist","probeKey":"some-random-key-123"}"#,
+            ))?,
+    )
+    .await?;
+    let (st_wrong, _, b_wrong) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/alive")
+            .body(Body::from(
+                r#"{"probeId":"probe-1","probeKey":"wrong-random-key-123"}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st_unk, StatusCode::BAD_REQUEST);
+    assert_eq!(st_wrong, StatusCode::BAD_REQUEST);
+    assert_eq!(b_unk, b_wrong);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b_wrong)?["message"],
+        WRONG_PROBE_ID_OR_KEY_MESSAGE
+    );
+
+    // Placeholder / shipped secret refused even if probe had it
+    let (st_ship, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/alive")
+            .body(Body::from(r#"{"probeId":"probe-1","probeKey":"secret"}"#))?,
+    )
+    .await?;
+    assert_eq!(st_ship, StatusCode::BAD_REQUEST);
+
+    // Repeating the SAME wrong key does NOT trigger 429, while 5 DISTINCT wrong keys DOES!
+    for _ in 0..8 {
+        let (st, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/alive")
+                .header("x-forwarded-for", "10.0.0.1")
+                .body(Body::from(
+                    r#"{"probeId":"probe-1","probeKey":"same-old-stale-key"}"#,
+                ))?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+    let mut hit_429 = false;
+    for i in 0..6 {
+        let (st, hdrs, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/alive")
+                .header("x-forwarded-for", "10.0.0.2")
+                .body(Body::from(format!(
+                    r#"{{"probeId":"probe-1","probeKey":"guess-{i}-unique"}}"#
+                )))?,
+        )
+        .await?;
+        if st == StatusCode::TOO_MANY_REQUESTS {
+            assert!(hdrs.get("retry-after").is_some());
+            hit_429 = true;
+            break;
+        }
+    }
+    assert!(hit_429);
+
+    // Throttled fire-and-forget lastAlive (2 requests within 30s -> only 1 write!)
+    for _ in 0..2 {
+        let (st, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe-ingest/alive")
+                .body(Body::from(
+                    r#"{"probeId":"probe-1","probeKey":"real-random-probe-key-999"}"#,
+                ))?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(
+        state.last_alive_write_count.lock().get("probe-1").copied(),
+        Some(1)
+    );
+
+    // Collection auth Mode 2 (headers) & Mode 3 (opening bytes BEFORE parsing rest)
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/probe/host/collection")
+            .header("x-oneuptime-probe-id", "probe-1")
+            .header("x-oneuptime-probe-key", "real-random-probe-key-999")
+            .body(Body::from(r#"{"hosts":[]}"#))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Mode 3 opening bytes auth works without headers
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/ingestor/probe/vmware/collection")
+            .body(Body::from(
+                r#"{"probeKey":"real-random-probe-key-999","probeId":"probe-1","vms":[]}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    // Mode 3 rejects body without opening credentials even if malformed tail
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/openstack/collection")
+                .body(Body::from(r#"{"data":"huge"}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // ProbeSchedulingLimiter busy behavior: RetryWhenBusy -> 429 + Retry-After, else empty 200 []
+    let held_slot = state
+        .scheduling_limiter
+        .try_acquire(ProbeSchedulingLane::MonitorList)
+        .ok_or("expected slot")?;
+    assert_eq!(
+        state
+            .scheduling_limiter
+            .active_count(ProbeSchedulingLane::MonitorList),
+        1
+    );
+
+    let (st_busy_429, hdrs_busy, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/monitor/list")
+            .body(Body::from(
+                r#"{"probeId":"probe-1","probeKey":"real-random-probe-key-999","probeCapabilities":["RetryWhenBusy"]}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st_busy_429, StatusCode::TOO_MANY_REQUESTS);
+    assert!(hdrs_busy.get("retry-after").is_some());
+
+    let (st_busy_empty, _, b_empty) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/monitor/list")
+            .body(Body::from(
+                r#"{"probeId":"probe-1","probeKey":"real-random-probe-key-999"}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st_busy_empty, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b_empty)?, json!([]));
+    drop(held_slot);
+    assert_eq!(jobs.snapshot().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn probe_all_19_route_groups_queue_503_and_incoming_email() -> TestResult {
+    let (state, jobs, buffer) = ProbeIngestState::in_memory();
+    state.set_register_probe_key(Some("install-reg-key-random-888".to_string()));
+    state.register_probe(ProbeRecord {
+        id: "probe-1".to_string(),
+        key: "probe-secret-888".to_string(),
+        project_id: Some("proj-1".to_string()),
+        name: "US-East".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let app = probe_ingest::router(state.clone());
+
+    // 1. Register (new + duplicate idempotent + bad register key + shipped probeKey)
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/register")
+            .body(Body::from(
+                r#"{"registerProbeKey":"install-reg-key-random-888","probeKey":"global-key-random-1","probeName":"Global-1"}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let reg_id = serde_json::from_slice::<Value>(&b)?["_id"]
+        .as_str()
+        .ok_or("missing _id")?
+        .to_string();
+    assert!(!reg_id.is_empty());
+
+    // Re-register returns same ID
+    let (st2, _, b2) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/register")
+            .body(Body::from(
+                r#"{"registerProbeKey":"install-reg-key-random-888","probeKey":"global-key-random-1","probeName":"Global-1"}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b2)?["_id"], reg_id);
+
+    // Shipped probeKey refused
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/register")
+                .body(Body::from(
+                    r#"{"registerProbeKey":"install-reg-key-random-888","probeKey":"secret"}"#,
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let auth_body = |extra: Value| -> String {
+        let mut obj = extra.as_object().cloned().unwrap_or_default();
+        obj.insert("probeId".to_string(), json!("probe-1"));
+        obj.insert("probeKey".to_string(), json!("probe-secret-888"));
+        Value::Object(obj).to_string()
+    };
+
+    // Exercise ALL remaining ProbeIngest routes across /probe-ingest, /ingestor, and /
+    for (uri, payload) in [
+        ("/probe/pending-work", auth_body(json!({}))),
+        (
+            "/probe/status-report/offline",
+            auth_body(json!({"statusReport": {"reason": "timeout"}})),
+        ),
+        (
+            "/probe/response/ingest",
+            auth_body(json!({"probeMonitorResponse": {"monitorId": "m1"}})),
+        ),
+        (
+            "/probe/snmp-trap",
+            auth_body(json!({"snmpTrap": {"oid": "1.3.6"}})),
+        ),
+        (
+            "/probe/snmp-trap/batch",
+            auth_body(json!({"snmpTraps": [{"oid": "1.3.6"}]})),
+        ),
+        (
+            "/probe/response/monitor-test-ingest/test-42",
+            auth_body(json!({"ok": true})),
+        ),
+        ("/metrics/queue-size", auth_body(json!({}))),
+        ("/monitor/pending-count", auth_body(json!({}))),
+        ("/monitor/list", auth_body(json!({}))),
+        ("/monitor-test/list", auth_body(json!({}))),
+        ("/probe/network-device/list", auth_body(json!({}))),
+        (
+            "/probe/network-device/response/ingest",
+            auth_body(json!({"deviceId": "d1"})),
+        ),
+        (
+            "/probe/network-device/response/ingest-batch",
+            auth_body(json!({"responses": [{"deviceId": "d1"}]})),
+        ),
+        (
+            "/probe/network-device-diagnostic/list",
+            auth_body(json!({})),
+        ),
+        (
+            "/probe/network-device-diagnostic/response/ingest",
+            auth_body(json!({"diagId": "dg1"})),
+        ),
+        ("/probe/discovery-scan/list", auth_body(json!({}))),
+        (
+            "/probe/discovery-scan/result",
+            auth_body(json!({"scanId": "sc1"})),
+        ),
+        (
+            "/probe/packet-capture/capability",
+            auth_body(json!({"pcap": true})),
+        ),
+        ("/probe/packet-capture/list", auth_body(json!({}))),
+        (
+            "/probe/packet-capture/response/ingest",
+            auth_body(json!({"captureId": "c1"})),
+        ),
+        ("/probe/snmp-trap/receiver", auth_body(json!({}))),
+        ("/probe/host/work", auth_body(json!({}))),
+        ("/probe/host/test", auth_body(json!({"ok": true}))),
+        ("/probe/vmware/work", auth_body(json!({}))),
+        ("/probe/vmware/test", auth_body(json!({"ok": true}))),
+        ("/probe/xcp-ng/work", auth_body(json!({}))),
+        (
+            "/probe/xcp-ng/collection",
+            r#"{"probeKey":"probe-secret-888","probeId":"probe-1","hosts":[]}"#.to_string(),
+        ),
+        ("/probe/xcp-ng/test", auth_body(json!({"ok": true}))),
+        ("/probe/storage-array/work", auth_body(json!({}))),
+        (
+            "/probe/storage-array/collection",
+            r#"{"probeKey":"probe-secret-888","probeId":"probe-1","arrays":[]}"#.to_string(),
+        ),
+        ("/probe/storage-array/test", auth_body(json!({"ok": true}))),
+        ("/probe/openstack/work", auth_body(json!({}))),
+        ("/probe/openstack/test", auth_body(json!({"ok": true}))),
+        ("/probe/openstack/checks/work", auth_body(json!({}))),
+        (
+            "/probe/openstack/checks/report",
+            auth_body(json!({"checks": []})),
+        ),
+        ("/probe/data-security/work", auth_body(json!({}))),
+        (
+            "/probe/data-security/result",
+            auth_body(json!({"findings": []})),
+        ),
+        ("/probe/data-observability/work", auth_body(json!({}))),
+        (
+            "/probe/data-observability/result",
+            auth_body(json!({"tables": []})),
+        ),
+    ] {
+        let (st, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .body(Body::from(payload))?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "route failed: {uri}");
+    }
+
+    // Gzip batch ingest (max 200)
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(auth_body(json!({"probeMonitorResponses": [{"m": 1}, {"m": 2}]})).as_bytes())?;
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/ingestor/probe/response/ingest-batch")
+            .header("content-encoding", "gzip")
+            .body(Body::from(gz.finish()?))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["ingested"], 2);
+
+    // > 200 items rejected with 400
+    let too_many: Vec<Value> = (0..201).map(|i| json!({"i": i})).collect();
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/response/ingest-batch")
+                .body(Body::from(auth_body(
+                    json!({"probeMonitorResponses": too_many})
+                )))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // NetworkFlow (sync -> NetworkFlowV1) & Syslog (sync -> LogItemV3)
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/network-flow")
+                .body(Body::from(auth_body(
+                    json!({"flowRecords": [{"srcIp": "10.0.0.1", "bytes": 1024}]})
+                )))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(buffer.rows_for_table("NetworkFlowV1").len(), 1);
+
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/syslog")
+                .body(Body::from(auth_body(
+                    json!({"syslogMessages": ["<134>1 2026-03-01T00:00:00Z sw1 bgp - - - neighbor up"]})
+                )))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 1);
+
+    // Queue failure returns 503 + Retry-After: 5 (never premature 200!)
+    jobs.set_fail_enqueue(true);
+    let (st503, hdrs503, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/probe/response/ingest")
+            .body(Body::from(auth_body(
+                json!({"probeMonitorResponse": {"monitorId": "m1"}}),
+            )))?,
+    )
+    .await?;
+    assert_eq!(st503, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        hdrs503.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    jobs.set_fail_enqueue(false);
+
+    // IncomingEmail: ONLY under /probe-ingest and / (NOT /ingestor!)
+    // 1) Unconfigured domain -> 400
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-email/sendgrid/my-secret")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // 2) Configured domain, missing/shipped secret -> 503
+    state.set_inbound_email(
+        Some("inbound.oneuptime.com".to_string()),
+        Some("secret".to_string()),
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-email/sendgrid/secret")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // 3) Real secret configured -> wrong secret 403, /ingestor -> 404, valid -> 200
+    state.set_inbound_email(
+        Some("inbound.oneuptime.com".to_string()),
+        Some("real-email-webhook-secret-xyz".to_string()),
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-email/sendgrid/wrong")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/ingestor/incoming-email/sendgrid/real-email-webhook-secret-xyz")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    let sg_mp = concat!(
+        "--sg\r\nContent-Disposition: form-data; name=\"from\"\r\n\r\nalerts@aws.com\r\n",
+        "--sg\r\nContent-Disposition: form-data; name=\"to\"\r\n\r\nMonitor <monitor-abc@inbound.oneuptime.com>\r\n",
+        "--sg\r\nContent-Disposition: form-data; name=\"subject\"\r\n\r\nCPU High\r\n",
+        "--sg\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nAlarm fired\r\n--sg--\r\n"
+    );
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/probe-ingest/incoming-email/sendgrid/real-email-webhook-secret-xyz")
+            .header("content-type", "multipart/form-data; boundary=sg")
+            .body(Body::from(sg_mp))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&b)?["status"], "accepted");
+    Ok(())
+}
+
+#[tokio::test]
+async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sanitization(
+) -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    state.register_server_monitor(ServerMonitorRecord {
+        monitor_id: "sm-1".to_string(),
+        secret_key: "sm-secret-123".to_string(),
+        watched_processes: vec!["postgres".to_string(), "nginx".to_string()],
+    });
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: "ir-open".to_string(),
+        secret_key: "open-key".to_string(),
+        require_secret: false,
+        project_secrets: Vec::new(),
+        coalesce_pending: true,
+    });
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: "ir-sec".to_string(),
+        secret_key: "sec-key".to_string(),
+        require_secret: true,
+        project_secrets: vec!["proj-wh-secret-999".to_string()],
+        coalesce_pending: false,
+    });
+
+    let app = monitor_ingest::router(state.clone());
+
+    // 1. ServerMonitorIngest: verify valid (200) & invalid (400)
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .uri("/server-monitor-ingest/server-monitor/secret-key/verify/sm-secret-123")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?["watchedProcesses"],
+        json!(["postgres", "nginx"])
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .uri("/server-monitor/secret-key/verify/unknown")
+                .body(Body::empty())?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // ServerMonitorIngest POST gzipped with x-oneuptime-agent-version > 128 chars (truncated cleanly)
+    let long_ver = "v".repeat(200);
+    let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+    gz.write_all(br#"{"serverMonitorResponse":{"cpuPercent":15.2}}"#)?;
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/server-monitor/response/ingest/sm-secret-123")
+            .header("content-encoding", "gzip")
+            .header("x-oneuptime-agent-version", &long_ver)
+            .body(Body::from(gz.finish()?))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let sm_job = jobs.snapshot().pop().ok_or("expected sm job")?;
+    assert_eq!(
+        sm_job.payload["serverMonitorResponse"]["serverMonitorResponse"]["agentVersion"]
+            .as_str()
+            .map(str::len),
+        Some(128)
+    );
+
+    // ServerMonitorIngest 503 + Retry-After: 5 when queue unavailable
+    jobs.set_fail_enqueue(true);
+    let (st503, hdr503, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/server-monitor/response/ingest/sm-secret-123")
+            .body(Body::from(r#"{"serverMonitorResponse":{}}"#))?,
+    )
+    .await?;
+    assert_eq!(st503, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        hdr503.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    jobs.set_fail_enqueue(false);
+    jobs.clear();
+
+    // 2. Header sanitization unit check: strips cluster key & X-OneUptime-Secret, hashes secrets, masks signatures
+    let mut raw_h = axum::http::HeaderMap::new();
+    raw_h.insert(
+        "x-oneuptime-cluster-key",
+        axum::http::HeaderValue::from_static("super-cluster"),
+    );
+    raw_h.insert(
+        "x-oneuptime-secret",
+        axum::http::HeaderValue::from_static("s1, s2"),
+    );
+    raw_h.insert(
+        "x-oneuptime-signature",
+        axum::http::HeaderValue::from_static("t=1,v1=aa"),
+    );
+    raw_h.insert(
+        "x-hub-signature-256",
+        axum::http::HeaderValue::from_static("sha256=abc"),
+    );
+    raw_h.insert("x-custom", axum::http::HeaderValue::from_static("keep-me"));
+    let san = sanitize_incoming_headers(&raw_h);
+    assert!(!san.safe_headers.contains_key("x-oneuptime-cluster-key"));
+    assert!(!san.safe_headers.contains_key("x-oneuptime-secret"));
+    assert!(!san.safe_headers.contains_key("x-oneuptime-signature"));
+    assert_eq!(
+        san.safe_headers
+            .get("x-hub-signature-256")
+            .map(String::as_str),
+        Some(REDACTED_VALUE)
+    );
+    assert_eq!(
+        san.safe_headers.get("x-custom").map(String::as_str),
+        Some("keep-me")
+    );
+    assert_eq!(san.presented_secret_hashes.len(), 3); // "s1, s2", "s1", "s2"
+
+    // 3. ALL 5 inline webhook verification handshakes!
+    // (a) Azure Event Grid SubscriptionValidationEvent
+    let (st, hdrs, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request/open-key")
+            .header("aeg-event-type", "SubscriptionValidation")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"[{"eventType":"Microsoft.EventGrid.SubscriptionValidationEvent","data":{"validationCode":"512d38b6-c7b8-40c8-89fe"}}]"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?["validationResponse"],
+        "512d38b6-c7b8-40c8-89fe"
+    );
+
+    // (b) Slack url_verification
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request-ingest/incoming-request/open-key")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"type":"url_verification","challenge":"3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P"}"#,
+            ))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?["challenge"],
+        "3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P"
+    );
+
+    // (c) Microsoft Graph ?validationToken= (POST empty body -> text/plain)
+    let (st, hdrs, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-request/open-key?validationToken=Validation%3A+Testing+reachability")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(hdrs
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|c| c.starts_with("text/plain")));
+    assert_eq!(std::str::from_utf8(&b)?, "Validation: Testing reachability");
+
+    // (d) Okta GET X-Okta-Verification-Challenge
+    let (st, _, b) = send(
+        &app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/incoming-request/open-key")
+            .header("x-okta-verification-challenge", "6NWv4uK3PE5_challenge")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b)?["verification"],
+        "6NWv4uK3PE5_challenge"
+    );
+
+    // (e) CloudEvents OPTIONS WebHook-Request-Origin -> WebHook-Allowed-Origin (does NOT enqueue!)
+    let jobs_before_opt = jobs.snapshot().len();
+    // Because open-key has coalesce_pending=true, all previous non-OPTIONS posts coalesced to 1 job!
+    assert_eq!(jobs_before_opt, 1);
+    let (st, hdrs, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::OPTIONS)
+            .uri("/incoming-request/open-key")
+            .header("webhook-request-origin", "eventgrid.azure.net")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("webhook-allowed-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("eventgrid.azure.net")
+    );
+    assert_eq!(
+        hdrs.get("webhook-allowed-rate")
+            .and_then(|v| v.to_str().ok()),
+        Some("*")
+    );
+    assert_eq!(jobs.snapshot().len(), jobs_before_opt);
+
+    // 4. Edge secret gate: 401 missing/wrong, 429 brute-force, 200 via header, Bearer, GitHub HMAC, Slack HMAC, Stripe/OneUptime timed HMAC
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/sec-key")
+                .body(Body::from(r#"{"ok":1}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Accepted via X-OneUptime-Secret (and stripped from queued headers!)
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/sec-key")
+                .header("x-oneuptime-secret", "proj-wh-secret-999")
+                .header("content-type", "text/plain")
+                .body(Body::from(r#"{"sns":"notification"}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Accepted via GitHub X-Hub-Signature-256 & timed X-OneUptime-Signature & form-urlencoded body
+    let gh_body = b"status=up&host=web1";
+    let gh_sig = sign_oneuptime_webhook("proj-wh-secret-999", gh_body);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/sec-key")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("x-hub-signature-256", &gh_sig)
+                .body(Body::from(gh_body.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    let now_s = Utc::now().timestamp();
+    let timed_sig = sign_timestamped_v1("proj-wh-secret-999", now_s, b"raw payload");
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/sec-key")
+                .header("x-oneuptime-signature", &timed_sig)
+                .body(Body::from("raw payload"))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Brute-force 5 distinct wrong secrets -> 429 + Retry-After
+    let mut got_429 = false;
+    for i in 0..6 {
+        let (st, hdrs, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/sec-key")
+                .header("x-forwarded-for", "198.51.100.7")
+                .header("x-oneuptime-secret", format!("wrong-secret-{i}"))
+                .body(Body::from("{}"))?,
+        )
+        .await?;
+        if st == StatusCode::TOO_MANY_REQUESTS {
+            assert!(hdrs.get("retry-after").is_some());
+            got_429 = true;
+            break;
+        }
+    }
+    assert!(got_429);
+
+    // 5. Combined router smoke test: proves ZERO Axum route conflicts across all 6 modules!
+    let (tel_state, tel_store, tel_buf, _, _) = TelemetryState::in_memory();
+    let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
+    let replay_state = SessionReplayState::new(
+        tel_store.clone(),
+        SessionReplayChunkStorage::new(blob.clone(), tel_buf, false),
+    );
+    let sm_state = SourceMapState::new(tel_store, blob);
+    let (probe_state, _, _) = ProbeIngestState::in_memory();
+    let (mon_state, _) = MonitorIngestState::in_memory();
+
+    let combined = build_combined_router(tel_state, replay_state, sm_state, probe_state, mon_state);
+    let (st_h, _, _) = send(
+        &combined,
+        Request::builder()
+            .uri("/services/collector/health")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st_h, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
+    // 1. Opening-bytes parser malformed / edge cases
+    assert!(parse_probe_report_opening(br#"{"probeId": "p1" "probeKey": "k1"}"#).is_none());
+    assert!(parse_probe_report_opening(br#"{"probeId" "p1", "probeKey": "k1"}"#).is_none());
+    assert!(parse_probe_report_opening(br#"{"probeId": "p1", "probeKey": "k1" x}"#).is_none());
+    assert!(parse_probe_report_opening(br#"{probeId: "p1", "probeKey": "k1"}"#).is_none());
+    assert!(parse_probe_report_opening(br#"{"probeId": "a\zb", "probeKey": "k1"}"#).is_none());
+    assert!(parse_probe_report_opening(br#"{"probeId": "unterminated"#).is_none());
+
+    // 2. read_probe_key_headers edge cases (empty / whitespace-encoded headers present -> Some((None, None)))
+    let mut empty_h = axum::http::HeaderMap::new();
+    empty_h.insert(
+        "x-oneuptime-probe-id",
+        axum::http::HeaderValue::from_static(""),
+    );
+    assert_eq!(read_probe_key_headers(&empty_h), Some((None, None)));
+    empty_h.insert(
+        "x-oneuptime-probe-id",
+        axum::http::HeaderValue::from_static("%20%20"),
+    );
+    assert_eq!(
+        read_probe_key_headers(&empty_h),
+        Some((Some("  ".to_string()), None))
+    );
+
+    // 3. WrongKeyLimiter window reset + blocked check
+    let wkl = WrongKeyLimiter::new(2, Duration::from_millis(25));
+    assert!(wkl.record_wrong_key("b1", "k1").is_none());
+    assert!(wkl.record_wrong_key("b1", "k2").is_some());
+    assert!(wkl.check_blocked("b1").is_some());
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    assert!(wkl.check_blocked("b1").is_none());
+    assert!(wkl.record_wrong_key("b1", "k3").is_none());
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    // record_wrong_key after expiry resets the window
+    assert!(wkl.record_wrong_key("b1", "k4").is_none());
+
+    // 4. Probe registration error paths & brute-force 429
+    let (state, jobs, buf) = ProbeIngestState::in_memory();
+    state.register_probe(ProbeRecord {
+        id: "p-edge".to_string(),
+        key: "real-edge-probe-key".to_string(),
+        project_id: Some("proj-edge".to_string()),
+        name: "Edge".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let app = probe_ingest::router(state.clone());
+
+    // Unset register key -> 400
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/register")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    state.set_register_probe_key(Some("strong-reg-secret-999".to_string()));
+    // Invalid JSON -> 400
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/register")
+                .body(Body::from("not-json"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Empty/shipped registerProbeKey -> 400
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/register")
+                .body(Body::from(
+                    json!({"registerProbeKey": "secret"}).to_string()
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Empty probeKey with valid registerProbeKey -> 400
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/register")
+                .body(Body::from(
+                    json!({"registerProbeKey": "strong-reg-secret-999", "probeKey": "   "})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Brute-force wrong registerProbeKey -> 429 + subsequent check_blocked 429
+    for i in 0..26 {
+        let (st, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/register")
+                .header("x-forwarded-for", "203.0.113.55")
+                .body(Body::from(
+                    json!({"registerProbeKey": format!("bad-reg-{i}"), "probeKey": "pk-real-1"})
+                        .to_string(),
+                ))?,
+        )
+        .await?;
+        if i >= 24 {
+            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        }
+    }
+
+    // 5. Probe auth error paths (missing key, header auth on JSON, bad gzip, bad JSON, unknown probe)
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/alive")
+                .body(Body::from(
+                    json!({"probeId": "p-edge", "probeKey": ""}).to_string()
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Header auth on JSON route
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/alive")
+                .header("x-oneuptime-probe-id", "p-edge")
+                .header("x-oneuptime-probe-key", "real-edge-probe-key")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Invalid gzip & invalid JSON on authorize_json_request and authorize_collection_request
+    for uri in ["/alive", "/probe/host/collection"] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("x-oneuptime-probe-id", "p-edge")
+                    .header("x-oneuptime-probe-key", "real-edge-probe-key")
+                    .header("content-encoding", "gzip")
+                    .body(Body::from("not-gzip"))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("x-oneuptime-probe-id", "p-edge")
+                    .header("x-oneuptime-probe-key", "real-edge-probe-key")
+                    .body(Body::from("not-json"))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // Collection request without headers: bad gzip & bad JSON
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/host/collection")
+                .header("content-encoding", "gzip")
+                .body(Body::from("bad-gz"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/host/collection")
+                .body(Body::from("not-json"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Collection request where opening bytes pass Mode-3 auth, then trailing body is invalid JSON -> 400
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/host/collection")
+                .body(Body::from(
+                    r#"{"probeId":"p-edge","probeKey":"real-edge-probe-key","metrics":[broken"#,
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Oversized gzipped body (> 50 MiB decoded) -> 413 on authorize_json_request & authorize_collection_request (header + no-header)
+    let mut gz_51m = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_51m.write_all(&vec![b'0'; 50 * 1024 * 1024 + 64])?;
+    let gz_51m_bytes = gz_51m.finish()?;
+    for (uri, with_hdr) in [
+        ("/alive", true),
+        ("/probe/host/collection", true),
+        ("/probe/host/collection", false),
+    ] {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-encoding", "gzip");
+        if with_hdr {
+            req = req
+                .header("x-oneuptime-probe-id", "p-edge")
+                .header("x-oneuptime-probe-key", "real-edge-probe-key");
+        }
+        assert_eq!(
+            send(&app, req.body(Body::from(gz_51m_bytes.clone()))?)
+                .await?
+                .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    // Wrong key brute-force -> hits both record_wrong_key 429 and subsequent check_blocked 429
+    for i in 0..27 {
+        let (st, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/alive")
+                .header("x-forwarded-for", "203.0.113.99")
+                .body(Body::from(
+                    json!({"probeId": "p-edge", "probeKey": format!("wrong-k-{i}")}).to_string(),
+                ))?,
+        )
+        .await?;
+        if i >= 24 {
+            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        }
+    }
+
+    // 6. Endpoint validation errors (missing required fields, >200 batch, >10000 flows, buffer/queue errors)
+    let auth_body = json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key"}).to_string();
+    for uri in [
+        "/probe/status-report/offline",
+        "/probe/response/ingest",
+        "/probe/response/ingest-batch",
+        "/probe/snmp-trap",
+        "/probe/snmp-trap/batch",
+        "/probe/network-flow",
+        "/probe/syslog",
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .body(Body::from(auth_body.clone()))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST,
+            "expected 400 for missing payload on {uri}"
+        );
+    }
+
+    // Over-cap batches (> 200)
+    let over_batch: Vec<Value> = (0..201).map(|i| json!({"id": i})).collect();
+    for (uri, field) in [
+        ("/probe/response/ingest-batch", "probeMonitorResponses"),
+        ("/probe/snmp-trap/batch", "snmpTraps"),
+        ("/probe/network-device/response/ingest-batch", "responses"),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .body(Body::from(
+                        json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", field: over_batch})
+                            .to_string(),
+                    ))?,
+            )
+            .await?
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    // Empty testId (%20) -> 400
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/response/monitor-test-ingest/%20")
+                .body(Body::from(auth_body.clone()))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Network flow empty array & > 10_000 & buffer failure
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/network-flow")
+                .body(Body::from(
+                    json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", "flowRecords": []})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let too_many_flows: Vec<Value> = vec![json!({"b": 1}); 10_001];
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/network-flow")
+                .body(Body::from(
+                    json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", "flowRecords": too_many_flows})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Syslog with object entries {"raw": ...} & {"message": ...}
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/syslog")
+                .body(Body::from(
+                    json!({
+                        "probeId": "p-edge",
+                        "probeKey": "real-edge-probe-key",
+                        "syslogMessages": [
+                            {"raw": "<14>Jan  1 00:00:00 h1 app: raw msg"},
+                            {"message": "<14>Jan  1 00:00:00 h2 app: obj msg"}
+                        ]
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    // Buffer backpressure on network-flow & syslog -> 503
+    buf.set_backpressure(Some(503));
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/network-flow")
+                .body(Body::from(
+                    json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", "flowRecords": [{"src": "1.1.1.1"}]})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/probe/syslog")
+                .body(Body::from(
+                    json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", "syslogMessages": ["<14>Jan  1 00:00:00 h1 app: fail"]})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    buf.set_backpressure(None);
+
+    // Batch queue failure -> 503
+    jobs.set_fail_enqueue(true);
+    for (uri, field) in [
+        ("/probe/response/ingest-batch", "probeMonitorResponses"),
+        ("/probe/snmp-trap/batch", "snmpTraps"),
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .body(Body::from(
+                        json!({"probeId": "p-edge", "probeKey": "real-edge-probe-key", field: [{"x": 1}]})
+                            .to_string(),
+                    ))?,
+            )
+            .await?
+            .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    jobs.set_fail_enqueue(false);
+
+    // 7. IncomingEmail edge cases: bad multipart, JSON fallback, non-JSON, wrong domain, bare address, 503
+    state.set_inbound_email(
+        Some("inbound.oneuptime.com".to_string()),
+        Some("real-email-secret-edge".to_string()),
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-email/sendgrid/real-email-secret-edge")
+                .header("content-type", "multipart/form-data")
+                .body(Body::from("no-boundary"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-email/sendgrid/real-email-secret-edge")
+                .body(Body::from("plain-garbage"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-email/sendgrid/real-email-secret-edge")
+                .body(Body::from(
+                    json!({"from": "a@b.com", "to": "nobody@other.example", "subject": "s", "text": "t"})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-email/sendgrid/real-email-secret-edge")
+                .body(Body::from(
+                    json!({"from": "a@b.com", "to": "mon-1@inbound.oneuptime.com", "subject": "s", "text": "t"})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    jobs.set_fail_enqueue(true);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-email/sendgrid/real-email-secret-edge")
+                .body(Body::from(
+                    json!({"from": "a@b.com", "to": "mon-1@inbound.oneuptime.com", "subject": "s", "text": "t"})
+                        .to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitor_ingest_edge_cases_and_negative_handshakes() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    state.register_server_monitor(ServerMonitorRecord {
+        monitor_id: "sm-edge".to_string(),
+        secret_key: "sm-key-edge".to_string(),
+        watched_processes: vec!["redis".to_string()],
+    });
+    state.register_incoming_monitor(IncomingRequestMonitorPolicy {
+        monitor_id: "ir-edge".to_string(),
+        secret_key: "ir-key-edge".to_string(),
+        require_secret: true,
+        project_secrets: vec!["slack-signing-secret-1".to_string()],
+        coalesce_pending: false,
+    });
+    let app = monitor_ingest::router(state.clone());
+
+    // ServerMonitor error paths: blank secret key, bad gzip, non-object JSON, invalid JSON, existing agentVersion preserved
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .uri("/server-monitor/secret-key/verify/%20")
+                .body(Body::empty())?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/server-monitor/response/ingest/%20")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/server-monitor/response/ingest/sm-key-edge")
+                .header("content-encoding", "gzip")
+                .body(Body::from("bad-gz"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/server-monitor/response/ingest/sm-key-edge")
+                .body(Body::from("[1,2,3]"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/server-monitor/response/ingest/sm-key-edge")
+                .body(Body::from("{broken"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Existing agentVersion inside basicInfrastructureMetrics is NOT overwritten
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/server-monitor/response/ingest/sm-key-edge")
+                .header("x-oneuptime-agent-version", "9.9.9")
+                .body(Body::from(
+                    json!({"basicInfrastructureMetrics": {"agentVersion": "1.2.3"}}).to_string(),
+                ))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        jobs.snapshot()[0].payload["serverMonitorResponse"]["basicInfrastructureMetrics"]
+            ["agentVersion"],
+        "1.2.3"
+    );
+
+    // IncomingRequest error paths: blank key, bad gzip, Bearer secret auth, Slack signature auth, queue 503, brute-force check_blocked
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/%20")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/ir-key-edge")
+                .header("content-encoding", "gzip")
+                .body(Body::from("not-gz"))?,
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Authorization: Bearer <secret>
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/ir-key-edge")
+                .header("authorization", "Bearer slack-signing-secret-1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"ok":true}"#))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Slack X-Slack-Signature + X-Slack-Request-Timestamp + non-JSON text body
+    let ts = Utc::now().timestamp();
+    let slack_body = b"plain non-json text body";
+    let base = format!("v0:{ts}:{}", std::str::from_utf8(slack_body)?);
+    let slack_sig = format!(
+        "v0={}",
+        hmac_sha256_hex(b"slack-signing-secret-1", base.as_bytes())
+    );
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/ir-key-edge")
+                .header("x-slack-request-timestamp", ts.to_string())
+                .header("x-slack-signature", slack_sig)
+                .header("content-type", "text/plain")
+                .body(Body::from(slack_body.as_slice()))?,
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    // Oversized gzipped body (> 50 MiB decoded) -> 413 on both ServerMonitor & IncomingRequest
+    let mut gz_51m = GzEncoder::new(Vec::new(), Compression::fast());
+    gz_51m.write_all(&vec![b'0'; 50 * 1024 * 1024 + 64])?;
+    let gz_51m_bytes = gz_51m.finish()?;
+    for uri in [
+        "/server-monitor/response/ingest/sm-key-edge",
+        "/incoming-request/ir-key-edge",
+    ] {
+        assert_eq!(
+            send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("content-encoding", "gzip")
+                    .body(Body::from(gz_51m_bytes.clone()))?,
+            )
+            .await?
+            .0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    // Queue 503
+    jobs.set_fail_enqueue(true);
+    assert_eq!(
+        send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/ir-key-edge")
+                .header("x-oneuptime-secret", "slack-signing-secret-1")
+                .body(Body::from("{}"))?,
+        )
+        .await?
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    jobs.set_fail_enqueue(false);
+
+    // Brute force -> hit both record_wrong_key 429 and subsequent check_blocked 429
+    for i in 0..7 {
+        let (st, _, _) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/incoming-request/ir-key-edge")
+                .header("x-forwarded-for", "198.51.100.88")
+                .header("x-oneuptime-secret", format!("bad-s-{i}"))
+                .body(Body::from("{}"))?,
+        )
+        .await?;
+        if i >= 5 {
+            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        }
+    }
+
+    // Sanitize header edge cases (> MAX_PRESENTED_SECRETS=10, empty parts, non-UTF8 header)
+    let mut san_hdrs = axum::http::HeaderMap::new();
+    san_hdrs.insert(
+        "x-oneuptime-secret",
+        axum::http::HeaderValue::from_static(", s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12"),
+    );
+    san_hdrs.insert(
+        "x-bad-utf8",
+        axum::http::HeaderValue::from_bytes(&[0xff, 0xfe])?,
+    );
+    let san = sanitize_incoming_headers(&san_hdrs);
+    assert_eq!(san.presented_secret_hashes.len(), 10);
+
+    // Negative webhook verification handshake branches
+    let empty_q = std::collections::HashMap::new();
+    let empty_h = axum::http::HeaderMap::new();
+    assert!(
+        recognize_webhook_verification(&Method::PUT, &empty_h, &empty_q, &json!({}), true)
+            .is_none()
+    );
+    // Event Grid negatives
+    let mut aeg_h = axum::http::HeaderMap::new();
+    aeg_h.insert(
+        "aeg-event-type",
+        axum::http::HeaderValue::from_static("Notification"),
+    );
+    assert!(
+        recognize_webhook_verification(&Method::POST, &aeg_h, &empty_q, &json!([]), false)
+            .is_none()
+    );
+    aeg_h.insert(
+        "aeg-event-type",
+        axum::http::HeaderValue::from_static("SubscriptionValidation"),
+    );
+    assert!(recognize_webhook_verification(
+        &Method::POST,
+        &aeg_h,
+        &empty_q,
+        &json!([{}, {}]),
+        false
+    )
+    .is_none());
+    assert!(recognize_webhook_verification(
+        &Method::POST,
+        &aeg_h,
+        &empty_q,
+        &json!([{"eventType": "Other", "data": {"validationCode": "abc"}}]),
+        false,
+    )
+    .is_none());
+    assert!(recognize_webhook_verification(
+        &Method::POST,
+        &aeg_h,
+        &empty_q,
+        &json!([{"eventType": "Microsoft.EventGrid.SubscriptionValidationEvent", "data": {"validationCode": "bad code!"}}]),
+        false,
+    )
+    .is_none());
+    // Slack negatives
+    assert!(recognize_webhook_verification(
+        &Method::POST,
+        &empty_h,
+        &empty_q,
+        &json!({"type": "event_callback"}),
+        false
+    )
+    .is_none());
+    assert!(recognize_webhook_verification(
+        &Method::POST,
+        &empty_h,
+        &empty_q,
+        &json!({"type": "url_verification", "challenge": "bad space"}),
+        false
+    )
+    .is_none());
+    // Graph negative (bad control char token)
+    let mut bad_q = std::collections::HashMap::new();
+    bad_q.insert("validationToken".to_string(), "bad\ntoken".to_string());
+    assert!(
+        recognize_webhook_verification(&Method::POST, &empty_h, &bad_q, &json!({}), true).is_none()
+    );
+    // Okta negative
+    let mut okta_h = axum::http::HeaderMap::new();
+    okta_h.insert(
+        "x-okta-verification-challenge",
+        axum::http::HeaderValue::from_static("bad challenge!"),
+    );
+    assert!(
+        recognize_webhook_verification(&Method::GET, &okta_h, &empty_q, &json!({}), true).is_none()
+    );
+    // CloudEvents negatives (CORS preflight + invalid hostname + overlong hostname)
+    let mut ce_h = axum::http::HeaderMap::new();
+    ce_h.insert(
+        "webhook-request-origin",
+        axum::http::HeaderValue::from_static("events.example.com"),
+    );
+    ce_h.insert(
+        "access-control-request-method",
+        axum::http::HeaderValue::from_static("POST"),
+    );
+    assert!(
+        recognize_webhook_verification(&Method::OPTIONS, &ce_h, &empty_q, &json!({}), true)
+            .is_none()
+    );
+    ce_h.remove("access-control-request-method");
+    ce_h.insert(
+        "webhook-request-origin",
+        axum::http::HeaderValue::from_static("http://bad/path"),
+    );
+    assert!(
+        recognize_webhook_verification(&Method::OPTIONS, &ce_h, &empty_q, &json!({}), true)
+            .is_none()
+    );
+    let long_host = "a".repeat(300);
+    ce_h.insert(
+        "webhook-request-origin",
+        axum::http::HeaderValue::from_str(&long_host)?,
+    );
+    assert!(
+        recognize_webhook_verification(&Method::OPTIONS, &ce_h, &empty_q, &json!({}), true)
+            .is_none()
+    );
+
+    Ok(())
+}
