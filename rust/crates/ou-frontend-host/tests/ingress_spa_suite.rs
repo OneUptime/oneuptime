@@ -158,3 +158,71 @@ async fn a_page_never_kept_is_a_502_while_the_app_is_unreachable() -> TestResult
     );
     Ok(())
 }
+
+/// The App's 200 that any cache may keep for `max_age` seconds.
+fn keepable(body: &'static str, max_age: u64) -> AppAnswer {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_str(&format!("public, max-age={max_age}"))
+            .map_err(|error| error.to_string())?,
+    );
+    Ok((
+        axum::http::StatusCode::OK,
+        headers,
+        bytes::Bytes::from_static(body.as_bytes()),
+    ))
+}
+
+/// `proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504`: the kept answer
+/// is served for those, and any other answer of the App - a 501, a 505 - is passed on.
+#[tokio::test]
+async fn only_the_failures_nginx_names_are_answered_from_a_stale_copy() -> TestResult {
+    use axum::http::{HeaderMap, StatusCode};
+    use bytes::Bytes;
+    use ou_frontend_host::ingress::StatusPageMicroCache;
+    use std::time::{Duration, Instant};
+
+    let cache = StatusPageMicroCache::default();
+    let filled = Instant::now();
+    let expired = filled + Duration::from_secs(20);
+
+    for status in [500_u16, 502, 503, 504, 501, 505] {
+        let key = micro_key(&format!("/status-page-api/summary/{status}"));
+        let first = cache
+            .get_or_fetch(
+                key.clone(),
+                false,
+                "00000001-fill",
+                filled,
+                app_answers(keepable("kept", 10)),
+            )
+            .await;
+        assert_eq!(header_of(&first, "x-cache-status").as_deref(), Some("MISS"));
+
+        let failed = StatusCode::from_u16(status)?;
+        let answer = cache
+            .get_or_fetch(
+                key,
+                false,
+                "00000002-after",
+                expired,
+                app_answers(Ok((failed, HeaderMap::new(), Bytes::from_static(b"failed")))),
+            )
+            .await;
+        if matches!(status, 500 | 502 | 503 | 504) {
+            assert_eq!(answer.status(), StatusCode::OK, "{status}");
+            assert_eq!(header_of(&answer, "x-cache-status").as_deref(), Some("STALE"));
+            assert_eq!(body_text(answer).await?, "kept");
+        } else {
+            assert_eq!(answer.status(), failed);
+            assert_eq!(
+                header_of(&answer, "x-cache-status").as_deref(),
+                Some("EXPIRED"),
+                "{status}"
+            );
+            assert_eq!(body_text(answer).await?, "failed");
+        }
+    }
+    Ok(())
+}

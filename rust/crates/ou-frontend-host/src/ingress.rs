@@ -876,7 +876,7 @@ pub fn parse_upstream_cache_ttl(headers: &HeaderMap) -> Option<Duration> {
 /// - `256 MiB` weighted `moka` cache with `5m` idle expiry,
 /// - `Authorization` bypass (never serves or stores authenticated responses),
 /// - Honors upstream `Cache-Control` ONLY,
-/// - Serves stale ONLY on upstream error/timeout/5xx — NEVER while updating,
+/// - Serves stale ONLY on upstream error/timeout/500/502/503/504 — NEVER while updating,
 /// - Rewrites `X-Request-Id` to the current request's ID and emits `X-Cache-Status`.
 pub struct StatusPageMicroCache {
     cache: FutureCache<MicroCacheKey, CachedUpstreamResponse>,
@@ -1079,11 +1079,13 @@ struct PendingFetch {
     _refreshing: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
-/// Whether the App failed to answer: it could not be reached, or answered with a 5xx.
+/// Whether the App failed as `proxy_cache_use_stale error timeout http_500 http_502 http_503
+/// http_504` names failures: it could not be reached, or answered one of those four. Any other
+/// answer - a 501 - is passed on.
 fn app_failed(answer: &UpstreamFetchResult) -> bool {
     answer
         .as_ref()
-        .map_or(true, |(status, _, _)| status.is_server_error())
+        .map_or(true, |(status, _, _)| matches!(status.as_u16(), 500 | 502 | 503 | 504))
 }
 
 fn build_cached_response(
