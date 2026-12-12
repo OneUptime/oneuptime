@@ -168,14 +168,19 @@ async fn sigterm_while_the_sandbox_is_checked_stops_the_runner_unconnected(
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    // A container engine whose `--version` hangs, saying where it is when it starts.
+    // A container engine whose `--version` hangs, saying where it is when it starts. It is
+    // written from another process: a file open for writing here could be inherited by a
+    // child another test thread forks at that moment, and the runner would then fail to run
+    // it ("Text file busy").
     let dir = tempfile::tempdir()?;
     let engine = dir.path().join("podman");
     let started = dir.path().join("engine.pid");
-    std::fs::write(
-        &engine,
-        "#!/bin/sh\necho $$ > \"$FAKE_ENGINE_PID_FILE\"\nexec sleep 30\n",
-    )?;
+    let written = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$0""#])
+        .arg(&engine)
+        .arg("#!/bin/sh\necho $$ > \"$FAKE_ENGINE_PID_FILE\"\nexec sleep 30\n")
+        .status()?;
+    assert!(written.success(), "could not write the fake engine");
     std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755))?;
     let path = format!(
         "{}:{}",
