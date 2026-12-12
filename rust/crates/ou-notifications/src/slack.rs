@@ -363,14 +363,14 @@ pub fn is_valid_slack_upload_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
     };
-    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let lower = host.to_ascii_lowercase();
-    lower == "slack.com" || lower.ends_with(".slack.com")
+    // An `https` URL always has a host, so the host check needs no other branch.
+    parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.host_str().is_some_and(|host| {
+            let lower = host.to_ascii_lowercase();
+            lower == "slack.com" || lower.ends_with(".slack.com")
+        })
 }
 
 // ============================================================================
@@ -452,7 +452,7 @@ impl SlackClient {
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_default();
         Self {
             api_base_url: api_base_url.into(),
             enforce_slack_hosts,
