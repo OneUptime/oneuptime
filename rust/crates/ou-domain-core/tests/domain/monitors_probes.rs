@@ -9,11 +9,13 @@ use ou_domain_core::monitors_probes::{
 };
 use ou_domain_core::{
     CoreDomainConfig, CoreStore, DomainError, MonitorRecord, MonitorStatusTimelineRow,
+    MonitorTemplateChangeRecord, MonitorTemplateRecord,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 const NO_ACCESS: &str = "You do not have access to this project.";
+const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
 
 const MONITOR: &str = "21000000-0000-4000-8000-000000000001";
 const SECOND_MONITOR: &str = "21000000-0000-4000-8000-000000000002";
@@ -21,6 +23,16 @@ const KUBERNETES_MONITOR: &str = "21000000-0000-4000-8000-000000000003";
 const SERVER_MONITOR: &str = "21000000-0000-4000-8000-000000000004";
 const FOREIGN_MONITOR: &str = "21000000-0000-4000-8000-000000000009";
 const MISSING: &str = "99999999-9999-4999-8999-999999999999";
+
+const TEMPLATE: &str = "23000000-0000-4000-8000-000000000001";
+const OTHER_TEMPLATE: &str = "23000000-0000-4000-8000-000000000002";
+const FOREIGN_TEMPLATE: &str = "23000000-0000-4000-8000-000000000009";
+
+const CHANGE: &str = "24000000-0000-4000-8000-000000000001";
+const STOPPED_CHANGE: &str = "24000000-0000-4000-8000-000000000002";
+const OTHER_TEMPLATES_CHANGE: &str = "24000000-0000-4000-8000-000000000003";
+const FOREIGN_CHANGE: &str = "24000000-0000-4000-8000-000000000009";
+const RULE: &str = "25000000-0000-4000-8000-000000000001";
 
 const OPERATIONAL: &str = "5a000000-0000-4000-8000-000000000001";
 const OFFLINE: &str = "5a000000-0000-4000-8000-000000000002";
@@ -156,6 +168,116 @@ fn seed_monitors(fx: &Fixture) {
     });
     fx.store
         .insert_monitor(monitor(FOREIGN_MONITOR, OTHER_PROJECT, "Theirs", "API"));
+}
+
+/// The refusals of a route that changes something for any principal of the
+/// project: those of [`assert_needs_a_project_principal`], and a read-only
+/// credential (422).
+async fn assert_needs_a_writing_project_principal(
+    fx: &Fixture,
+    verb: Verb,
+    uri: &str,
+) -> TestResult {
+    assert_needs_a_project_principal(fx, verb, uri).await?;
+    request(fx, verb, uri)
+        .as_read_only_api_key()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+    request(fx, verb, uri)
+        .as_read_only_mcp()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
+    Ok(())
+}
+
+fn template(id: &str, project: &str, name: &str, linked: &[&str]) -> MonitorTemplateRecord {
+    MonitorTemplateRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        name: name.to_string(),
+        linked_monitor_ids: linked.iter().map(|m| m.to_string()).collect(),
+        last_synced_at_ms: None,
+    }
+}
+
+/// [`seed_monitors`], with `MONITOR` linked to `TEMPLATE`; `OTHER_TEMPLATE`
+/// links nothing, and `FOREIGN_TEMPLATE` is `OTHER_PROJECT`'s.
+fn seed_templates(fx: &Fixture) {
+    seed_monitors(fx);
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_template_id: Some(TEMPLATE.to_string()),
+        ..monitor(MONITOR, PROJECT, "API", "API")
+    });
+    fx.store
+        .insert_monitor_template(template(TEMPLATE, PROJECT, "HTTP", &[MONITOR]));
+    fx.store
+        .insert_monitor_template(template(OTHER_TEMPLATE, PROJECT, "Ping", &[]));
+    fx.store.insert_monitor_template(template(
+        FOREIGN_TEMPLATE,
+        OTHER_PROJECT,
+        "Theirs",
+        &[FOREIGN_MONITOR],
+    ));
+}
+
+async fn stored_template(fx: &Fixture, id: &str) -> Res<MonitorTemplateRecord> {
+    fx.store
+        .get_monitor_template(id)
+        .await?
+        .ok_or_else(|| "no such template".into())
+}
+
+fn template_change(
+    id: &str,
+    project: &str,
+    template_id: &str,
+    status: &str,
+) -> MonitorTemplateChangeRecord {
+    MonitorTemplateChangeRecord {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        monitor_template_id: template_id.to_string(),
+        status: status.to_string(),
+        target_monitor_ids: vec![MONITOR.to_string()],
+        retry_count: 0,
+    }
+}
+
+/// A running change of `TEMPLATE` (`CHANGE`) and a stopped one, a running
+/// change of `OTHER_TEMPLATE`, and a running change in `OTHER_PROJECT`.
+async fn seed_template_changes(fx: &Fixture) -> TestResult {
+    for change in [
+        template_change(CHANGE, PROJECT, TEMPLATE, "Running"),
+        template_change(STOPPED_CHANGE, PROJECT, TEMPLATE, "Stopped"),
+        template_change(OTHER_TEMPLATES_CHANGE, PROJECT, OTHER_TEMPLATE, "Running"),
+        template_change(FOREIGN_CHANGE, OTHER_PROJECT, TEMPLATE, "Running"),
+    ] {
+        fx.store.upsert_monitor_template_change(change).await?;
+    }
+    Ok(())
+}
+
+async fn stored_template_change(fx: &Fixture, id: &str) -> Res<MonitorTemplateChangeRecord> {
+    fx.store
+        .get_monitor_template_change(id)
+        .await?
+        .ok_or_else(|| "no such template change".into())
+}
+
+/// The `id`s of a list of objects, in order.
+fn ids_of(list: &Value) -> Res<Vec<String>> {
+    list.as_array()
+        .ok_or("not a list")?
+        .iter()
+        .map(|item| {
+            item["id"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "an item without an id".into())
+        })
+        .collect()
 }
 
 async fn stored_monitor(fx: &Fixture, id: &str) -> Res<MonitorRecord> {
@@ -928,4 +1050,428 @@ async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestR
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorId.");
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+// ============================================================================
+// MonitorTemplateAPI
+// ============================================================================
+
+/// Not ported from Node yet: syncing stamps the template and counts its
+/// linked monitors, and writes nothing to them.
+#[tokio::test]
+async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = format!("/api/monitor-template/{TEMPLATE}/sync-to-linked-monitors");
+    let reply = fx.post(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorTemplateId": TEMPLATE, "syncedCount": 1 })
+    );
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.last_synced_at_ms,
+        Some(fx.now_ms())
+    );
+    fx.advance_ms(5_000);
+    fx.post(&uri).as_api_key().send().await?.assert_ok();
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.last_synced_at_ms,
+        Some(fx.now_ms())
+    );
+
+    for id in [FOREIGN_TEMPLATE, MISSING] {
+        fx.post(&format!(
+            "/api/monitor-template/{id}/sync-to-linked-monitors"
+        ))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, "Monitor template not found.");
+    }
+    fx.post("/api/monitor-template/nope/sync-to-linked-monitors")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorTemplateId.");
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// Not ported from Node yet: syncing one monitor checks the template and
+/// the monitor are the project's, and writes nothing.
+#[tokio::test]
+async fn a_template_is_synced_to_one_monitor() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}");
+    let reply = fx.post(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "monitorTemplateId": TEMPLATE, "monitorId": MONITOR, "synced": true })
+    );
+
+    let cases = [
+        (
+            format!("/api/monitor-template/nope/sync-to-monitor/{MONITOR}"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorTemplateId.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/nope"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorId.",
+        ),
+        (
+            format!("/api/monitor-template/{FOREIGN_TEMPLATE}/sync-to-monitor/{MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor template not found.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{FOREIGN_MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor not found.",
+        ),
+    ];
+    for (uri, status, message) in cases {
+        fx.post(&uri)
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// Linking names the template on the monitor and the monitor on the
+/// template, once.
+#[tokio::test]
+async fn a_monitor_is_linked_to_a_template() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = format!("/api/monitor-template/{TEMPLATE}/link-monitor/{SECOND_MONITOR}");
+    let reply = fx.post(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "linked": true, "monitorTemplateId": TEMPLATE, "monitorId": SECOND_MONITOR })
+    );
+    assert_eq!(
+        stored_monitor(&fx, SECOND_MONITOR)
+            .await?
+            .monitor_template_id
+            .as_deref(),
+        Some(TEMPLATE)
+    );
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.linked_monitor_ids,
+        [MONITOR, SECOND_MONITOR]
+    );
+
+    let again = format!(
+        "/api/monitor-template/{TEMPLATE}/link-monitor/{}",
+        MONITOR.to_ascii_uppercase()
+    );
+    fx.post(&again).as_api_key().send().await?.assert_ok();
+    assert_eq!(
+        stored_template(&fx, TEMPLATE).await?.linked_monitor_ids,
+        [MONITOR, SECOND_MONITOR]
+    );
+
+    let cases = [
+        (
+            format!("/api/monitor-template/nope/link-monitor/{MONITOR}"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorTemplateId.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/link-monitor/nope"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorId.",
+        ),
+        (
+            format!("/api/monitor-template/{FOREIGN_TEMPLATE}/link-monitor/{MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor template not found.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/link-monitor/{FOREIGN_MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor not found.",
+        ),
+    ];
+    for (uri, status, message) in cases {
+        fx.post(&uri)
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
+}
+
+/// Unlinking takes the template off the monitor and the monitor off the
+/// template.
+#[tokio::test]
+async fn a_monitor_is_unlinked_from_its_template() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/{MONITOR}");
+    let reply = fx.post(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "unlinked": true, "monitorTemplateId": TEMPLATE, "monitorId": MONITOR })
+    );
+    assert_eq!(
+        stored_monitor(&fx, MONITOR).await?.monitor_template_id,
+        None
+    );
+    assert!(stored_template(&fx, TEMPLATE)
+        .await?
+        .linked_monitor_ids
+        .is_empty());
+
+    let cases = [
+        (
+            format!("/api/monitor-template/nope/unlink-monitor/{MONITOR}"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorTemplateId.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/nope"),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorId.",
+        ),
+        (
+            format!("/api/monitor-template/{FOREIGN_TEMPLATE}/unlink-monitor/{MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor template not found.",
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/{FOREIGN_MONITOR}"),
+            StatusCode::NOT_FOUND,
+            "Monitor not found.",
+        ),
+    ];
+    for (uri, status, message) in cases {
+        fx.post(&uri)
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
+}
+
+// ============================================================================
+// MonitorTemplateChangeAPI
+// ============================================================================
+
+/// A change starts running over the template's linked monitors.
+#[tokio::test]
+async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    let uri = "/api/monitor-template-change/start";
+    let reply = fx
+        .post(uri)
+        .as_member()
+        .json(json!({ "monitorTemplateId": TEMPLATE.to_ascii_uppercase() }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    let id = reply.json["change"]["id"]
+        .as_str()
+        .ok_or("no change id")?
+        .to_string();
+    let expected = json!({
+        "projectId": PROJECT,
+        "monitorTemplateId": TEMPLATE,
+        "status": "Running",
+        "targetMonitorIds": [MONITOR],
+        "retryCount": 0,
+    });
+    assert_eq!(without_ids(&reply.json["change"])?, expected);
+    assert_eq!(
+        without_ids(stored_template_change(&fx, &id).await?)?,
+        expected
+    );
+
+    for (body, status, message) in [
+        (
+            json!({}),
+            StatusCode::BAD_REQUEST,
+            "monitorTemplateId is required.",
+        ),
+        (
+            json!({ "monitorTemplateId": 7 }),
+            StatusCode::BAD_REQUEST,
+            "monitorTemplateId is required.",
+        ),
+        (
+            json!({ "monitorTemplateId": "nope" }),
+            StatusCode::BAD_REQUEST,
+            "Invalid monitorTemplateId.",
+        ),
+        (
+            json!({ "monitorTemplateId": FOREIGN_TEMPLATE }),
+            StatusCode::NOT_FOUND,
+            "Monitor template not found.",
+        ),
+    ] {
+        fx.post(uri)
+            .as_owner()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(status, message);
+    }
+    fx.post(uri)
+        .as_owner()
+        .raw(b"[")
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid JSON request body.");
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, uri).await
+}
+
+#[tokio::test]
+async fn a_template_change_of_the_project_is_read() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_template_changes(&fx).await?;
+    let uri = format!("/api/monitor-template-change/change/{CHANGE}");
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "change": {
+            "id": CHANGE,
+            "projectId": PROJECT,
+            "monitorTemplateId": TEMPLATE,
+            "status": "Running",
+            "targetMonitorIds": [MONITOR],
+            "retryCount": 0,
+        } })
+    );
+    for id in [FOREIGN_CHANGE, MISSING] {
+        fx.get(&format!("/api/monitor-template-change/change/{id}"))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Template change job not found.");
+    }
+    fx.get("/api/monitor-template-change/change/nope")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid changeId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// The running changes of one template, or of the whole project.
+#[tokio::test]
+async fn the_running_template_changes_are_listed() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_template_changes(&fx).await?;
+    let uri = format!("/api/monitor-template-change/template/{TEMPLATE}/active");
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(ids_of(&reply.json["changes"])?, [CHANGE]);
+    assert_eq!(reply.json["changes"][0]["status"], "Running");
+    fx.get("/api/monitor-template-change/template/nope/active")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid monitorTemplateId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await?;
+
+    let uri = "/api/monitor-template-change/project/active";
+    let reply = fx.get(uri).as_api_key().send().await?;
+    reply.assert_ok();
+    let mut ids = ids_of(&reply.json["changes"])?;
+    ids.sort();
+    assert_eq!(ids, [CHANGE, OTHER_TEMPLATES_CHANGE]);
+    assert_needs_a_project_principal(&fx, Verb::Get, uri).await
+}
+
+/// Not ported from Node yet: a stand-in that lists every monitor of the
+/// project, whatever the rule.
+#[tokio::test]
+async fn an_auto_import_rules_monitors_are_the_projects_monitors() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_monitors(&fx);
+    let uri = format!("/api/monitor-template-change/auto-import-rule/{RULE}/monitors");
+    let reply = fx.get(&uri).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["ruleId"], RULE);
+    let mut monitors = reply.json["monitors"]
+        .as_array()
+        .ok_or("no monitors")?
+        .clone();
+    monitors.sort_by_key(|m| m["id"].to_string());
+    assert_eq!(
+        monitors,
+        [
+            json!({ "id": MONITOR, "name": "API" }),
+            json!({ "id": SECOND_MONITOR, "name": "Old site" }),
+        ]
+    );
+    fx.get("/api/monitor-template-change/auto-import-rule/nope/monitors")
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid ruleId.");
+    assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
+}
+
+/// Stopping marks a change stopped, and a retry runs it again and counts
+/// the retry.
+#[tokio::test]
+async fn a_template_change_is_stopped_and_retried() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_template_changes(&fx).await?;
+    let stop = format!("/api/monitor-template-change/change/{CHANGE}/stop");
+    let reply = fx.post(&stop).as_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["change"]["status"], "Stopped");
+    assert_eq!(stored_template_change(&fx, CHANGE).await?.status, "Stopped");
+
+    let retry = format!("/api/monitor-template-change/change/{CHANGE}/retry");
+    let reply = fx.post(&retry).as_api_key().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "change": {
+            "id": CHANGE,
+            "projectId": PROJECT,
+            "monitorTemplateId": TEMPLATE,
+            "status": "Running",
+            "targetMonitorIds": [MONITOR],
+            "retryCount": 1,
+        } })
+    );
+    let saved = stored_template_change(&fx, CHANGE).await?;
+    assert_eq!((saved.status.as_str(), saved.retry_count), ("Running", 1));
+
+    for action in ["stop", "retry"] {
+        for id in [FOREIGN_CHANGE, MISSING] {
+            fx.post(&format!(
+                "/api/monitor-template-change/change/{id}/{action}"
+            ))
+            .as_owner()
+            .send()
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Template change job not found.");
+        }
+        fx.post(&format!(
+            "/api/monitor-template-change/change/nope/{action}"
+        ))
+        .as_owner()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Invalid changeId.");
+    }
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &stop).await?;
+    assert_needs_a_writing_project_principal(&fx, Verb::Post, &retry).await
 }
