@@ -595,8 +595,11 @@ fn byte_run_len(bytes: &[u8], start: usize, end: usize) -> usize {
     i - start
 }
 
-/// Parses an opening/closing fence line matching `^( {0,3})(`{3,}|~{3,})(.*)$`.
-/// Returns `(indent_len, fence_char, fence_len, rest_slice)`.
+/// Parses an opening/closing fence line as Node's `FENCE_LINE_PATTERN`
+/// (`/^( {0,3})(`{3,}(?!`)|~{3,}(?!~))(.*)$/`, `FeedMarkdown.ts`) reads one.
+/// JavaScript's `.` matches no line terminator, so a line whose rest holds a
+/// `\r`, U+2028 or U+2029 is not a fence line.
+/// Returns `(indent, fence_char, fence_len, rest)`.
 fn parse_fence_line(line: &str) -> Option<(&str, u8, usize, &str)> {
     let bytes = line.as_bytes();
     let mut indent = 0;
@@ -612,10 +615,11 @@ fn parse_fence_line(line: &str) -> Option<(&str, u8, usize, &str)> {
         end += 1;
     }
     let fence_len = end - indent;
-    if fence_len < 3 {
+    let rest = &line[end..];
+    if fence_len < 3 || rest.contains(['\r', '\u{2028}', '\u{2029}']) {
         return None;
     }
-    Some((&line[..indent], ch, fence_len, &line[end..]))
+    Some((&line[..indent], ch, fence_len, rest))
 }
 
 /// Checks whether `prefix` (the slice of a line before a value) consists only of
