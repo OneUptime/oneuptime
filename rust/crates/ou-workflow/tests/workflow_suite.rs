@@ -499,7 +499,7 @@ async fn dag_cycle_detection_disabled_gate_dry_run_and_unhandled_error_port(
                 false,
                 json!({
                     "input-1": "{{local.components.t1.returnValues.severity}}",
-                    "operator": "equal to",
+                    "operator": "==",
                     "input-2": "critical"
                 }),
             ),
@@ -1307,7 +1307,7 @@ async fn component_registry_static_builtins_schema_ir_models_and_execution(
                 false,
                 json!({
                     "value-to-check": "prod",
-                    "cases": [{ "id": "c-prod", "comparison": "equal to", "value": "prod" }]
+                    "cases": [{ "id": "c-prod", "comparison": "==", "value": "prod" }]
                 }),
             ),
             make_node(

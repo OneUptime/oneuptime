@@ -1,0 +1,331 @@
+//! JavaScript conversions the workflow steps share with Node.
+//!
+//! Node's steps read their settings with JavaScript: `Number(x)`,
+//! `String(x)`, `parseFloat(x)`, `JSON.stringify(x)`, `trim()`. What those
+//! conversions make of a value decides which branch a step takes, so the Rust
+//! steps convert the JSON values they are handed the same way.
+//!
+//! One difference is left on purpose: `serde_json` keeps an object's keys in
+//! sorted order (the workspace does not enable `preserve_order`), so
+//! [`json_stringify`] writes them sorted where `JSON.stringify` keeps the
+//! order they arrived in.
+
+use serde_json::Value;
+
+/// ECMAScript WhiteSpace or LineTerminator: what `trim()` removes and `\s`
+/// matches. Rust's `char::is_whitespace` adds U+0085 and leaves out U+FEFF.
+pub(crate) fn is_js_whitespace(c: char) -> bool {
+    c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// `String.prototype.trim`.
+pub(crate) fn js_trim(text: &str) -> &str {
+    text.trim_matches(is_js_whitespace)
+}
+
+/// `Number(text)`: ECMAScript StringToNumber.
+pub(crate) fn string_to_number(text: &str) -> f64 {
+    let trimmed = js_trim(text);
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    match non_decimal_integer(trimmed) {
+        Some(value) => value,
+        None => decimal_literal(trimmed).unwrap_or(f64::NAN),
+    }
+}
+
+/// `0x1F`, `0o17` and `0b101`: unsigned, no separators.
+fn non_decimal_integer(text: &str) -> Option<f64> {
+    let radix = match text.get(..2) {
+        Some("0x" | "0X") => 16,
+        Some("0o" | "0O") => 8,
+        Some("0b" | "0B") => 2,
+        _ => return None,
+    };
+    let digits = &text[2..];
+    if digits.is_empty() {
+        return None;
+    }
+    let mut value: u128 = 0;
+    let mut overflowed = false;
+    let mut approximate: f64 = 0.0;
+    for c in digits.chars() {
+        let digit = c.to_digit(radix)?;
+        approximate = approximate * f64::from(radix) + f64::from(digit);
+        match value
+            .checked_mul(u128::from(radix))
+            .and_then(|v| v.checked_add(u128::from(digit)))
+        {
+            Some(next) => value = next,
+            None => overflowed = true,
+        }
+    }
+    // Exact (one rounding) while the digits fit in 128 bits.
+    Some(if overflowed {
+        approximate
+    } else {
+        value as f64
+    })
+}
+
+/// `[+-] (Infinity | digits [. digits] [e [+-] digits] | . digits [e ...])`.
+fn decimal_literal(text: &str) -> Option<f64> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned == "Infinity" {
+        return Some(if text.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    if !is_unsigned_decimal(unsigned) {
+        return None;
+    }
+    text.parse::<f64>().ok()
+}
+
+fn all_digits(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_unsigned_decimal(text: &str) -> bool {
+    let (mantissa, exponent) = match text.find(['e', 'E']) {
+        Some(at) => (&text[..at], Some(&text[at + 1..])),
+        None => (text, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if !all_digits(whole) || !all_digits(fraction) || (whole.is_empty() && fraction.is_empty()) {
+        return false;
+    }
+    match exponent {
+        None => true,
+        Some(exponent) => {
+            let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            !digits.is_empty() && all_digits(digits)
+        }
+    }
+}
+
+/// `String(number)`: ECMAScript Number::toString in base 10.
+pub(crate) fn number_to_string(number: f64) -> String {
+    if number.is_nan() {
+        return "NaN".to_string();
+    }
+    if number == 0.0 {
+        return "0".to_string();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
+    }
+    if number < 0.0 {
+        return format!("-{}", number_to_string(-number));
+    }
+    // Rust writes the shortest digits that read back as the same number,
+    // as JavaScript does; only where the decimal point goes differs.
+    let scientific = format!("{number:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let k = digits.len() as i64;
+    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
+    if k <= n && n <= 21 {
+        return format!("{digits}{}", "0".repeat((n - k) as usize));
+    }
+    if 0 < n && n <= 21 {
+        let (int, frac) = digits.split_at(n as usize);
+        return format!("{int}.{frac}");
+    }
+    if -6 < n && n <= 0 {
+        return format!("0.{}{digits}", "0".repeat((-n) as usize));
+    }
+    let sign = if n - 1 < 0 { '-' } else { '+' };
+    let (first, rest) = digits.split_at(1);
+    let dot = if rest.is_empty() { "" } else { "." };
+    format!("{first}{dot}{rest}e{sign}{}", (n - 1).abs())
+}
+
+fn json_number(number: &serde_json::Number) -> f64 {
+    number.as_f64().unwrap_or(f64::NAN)
+}
+
+/// `String(value)` for a JSON value: an array is its items joined with `,`
+/// (null as nothing), an object `[object Object]`.
+pub(crate) fn value_to_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => number_to_string(json_number(n)),
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => value_to_string(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+    }
+}
+
+/// Whether a JSON value is truthy in JavaScript.
+pub(crate) fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => {
+            let n = json_number(n);
+            n != 0.0 && !n.is_nan()
+        }
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+/// `JSON.stringify(value)`, numbers written as JavaScript writes them
+/// (`5`, not `5.0`; `1e+21`). Keys are in `serde_json`'s order (see the
+/// module documentation).
+pub(crate) fn json_stringify(value: &Value) -> String {
+    let mut out = String::new();
+    write_json(value, &mut out);
+    out
+}
+
+fn write_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Number(n) => out.push_str(&number_to_string(json_number(n))),
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_json(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            for (index, (key, item)) in map.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                write_json(item, out);
+            }
+            out.push('}');
+        }
+        // Null, booleans and strings are written as serde_json writes them,
+        // which escapes text exactly as JSON.stringify does.
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn whitespace_is_javascripts() {
+        assert!(is_js_whitespace('\u{FEFF}'));
+        assert!(is_js_whitespace('\u{2028}'));
+        assert!(is_js_whitespace('\u{A0}'));
+        assert!(is_js_whitespace('\t'));
+        assert!(!is_js_whitespace('\u{85}'));
+        assert!(!is_js_whitespace('x'));
+        assert_eq!(js_trim("\u{FEFF} a b \n"), "a b");
+    }
+
+    #[test]
+    fn strings_become_numbers_as_number_reads_them() {
+        let cases: &[(&str, f64)] = &[
+            ("", 0.0),
+            ("   ", 0.0),
+            (" 12 ", 12.0),
+            ("1e3", 1000.0),
+            ("1E-2", 0.01),
+            ("+5", 5.0),
+            ("-2.5", -2.5),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("0x10", 16.0),
+            ("0X1f", 31.0),
+            ("0o17", 15.0),
+            ("0b101", 5.0),
+            ("Infinity", f64::INFINITY),
+            ("+Infinity", f64::INFINITY),
+            ("-Infinity", f64::NEG_INFINITY),
+            ("00012", 12.0),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(string_to_number(text), *expected, "{text:?}");
+        }
+        for text in [
+            "abc", "0x", "0xg", "-0x10", "1e", "e5", ".", "1.2.3", "inf", "NaN", "1_000", "+-1",
+            "1e+", "12abc",
+        ] {
+            assert!(string_to_number(text).is_nan(), "{text:?}");
+        }
+        assert!(string_to_number("-0").is_sign_negative());
+        // Past 128 bits the digits are added up as floating point.
+        let huge = format!("0x{}", "f".repeat(40));
+        assert!((string_to_number(&huge) - 16f64.powi(40)).abs() / 16f64.powi(40) < 1e-12);
+    }
+
+    #[test]
+    fn numbers_are_written_as_javascript_writes_them() {
+        let cases: &[(f64, &str)] = &[
+            (0.0, "0"),
+            (-0.0, "0"),
+            (5.0, "5"),
+            (-5.5, "-5.5"),
+            (123.456, "123.456"),
+            (1e21, "1e+21"),
+            (1.5e21, "1.5e+21"),
+            (1e20, "100000000000000000000"),
+            (0.000001, "0.000001"),
+            (1e-7, "1e-7"),
+            (1.25e-7, "1.25e-7"),
+            (12_345_678_901_234_567_890.0, "12345678901234567000"),
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "Infinity"),
+            (f64::NEG_INFINITY, "-Infinity"),
+        ];
+        for (number, expected) in cases {
+            assert_eq!(number_to_string(*number), *expected, "{number:?}");
+        }
+    }
+
+    #[test]
+    fn json_values_convert_as_string_and_number_convert_them() {
+        assert_eq!(value_to_string(&json!(null)), "null");
+        assert_eq!(value_to_string(&json!(true)), "true");
+        assert_eq!(value_to_string(&json!(5.0)), "5");
+        assert_eq!(value_to_string(&json!("x")), "x");
+        assert_eq!(value_to_string(&json!([1, null, "a", [2, 3]])), "1,,a,2,3");
+        assert_eq!(value_to_string(&json!({ "a": 1 })), "[object Object]");
+
+        for falsy in [json!(null), json!(false), json!(0), json!(-0.0), json!("")] {
+            assert!(!is_truthy(&falsy), "{falsy}");
+        }
+        for truthy in [json!(true), json!(1), json!("0"), json!([]), json!({})] {
+            assert!(is_truthy(&truthy), "{truthy}");
+        }
+    }
+
+    #[test]
+    fn json_is_written_as_json_stringify_writes_it() {
+        assert_eq!(
+            json_stringify(&json!({ "b": [1.0, 2.5, null, true], "a": "q\"\n" })),
+            r#"{"a":"q\"\n","b":[1,2.5,null,true]}"#
+        );
+        assert_eq!(json_stringify(&json!([])), "[]");
+    }
+}

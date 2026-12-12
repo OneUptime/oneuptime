@@ -764,7 +764,7 @@ impl ComponentRegistry {
             }
 
             // --- 8 Control Flow & Orchestration ---
-            "if-else" => execute_if_else(args),
+            "if-else" => crate::condition::run_if_else(args, ctx.logs),
             "switch" => execute_switch(args, ctx),
             "for-each" => execute_for_each(args, ctx),
             "sleep" => execute_sleep(args, ctx),
@@ -1498,100 +1498,7 @@ pub fn base_model_descriptors_for_table(table: &PgTableDescriptor) -> Vec<Compon
     out
 }
 
-// ============================================================================
-// Pure Condition Evaluation (`IfElse` & `Switch` — zero eval!)
-// ============================================================================
-
-/// Evaluates an `IfElse` / `Switch` comparison purely in Rust (exact parity with
-/// `ConditionEvaluation.ts`, zero `eval`).
-pub fn evaluate_condition(
-    left_raw: Option<&Value>,
-    operator_raw: Option<&Value>,
-    right_raw: Option<&Value>,
-    left_type_raw: Option<&Value>,
-    right_type_raw: Option<&Value>,
-) -> Result<bool, WorkflowError> {
-    let op_normalized = operator_raw
-        .and_then(Value::as_str)
-        .map(|s| {
-            s.split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_ascii_lowercase()
-        })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "equal to".to_string());
-
-    if op_normalized == "is empty" {
-        return Ok(is_empty_condition_value(left_raw));
-    }
-    if op_normalized == "is not empty" {
-        return Ok(!is_empty_condition_value(left_raw));
-    }
-
-    let left_type = left_type_raw
-        .and_then(Value::as_str)
-        .unwrap_or("text")
-        .to_ascii_lowercase();
-    let right_type = right_type_raw
-        .and_then(Value::as_str)
-        .unwrap_or("text")
-        .to_ascii_lowercase();
-
-    let common_type = if left_type == "boolean" || right_type == "boolean" {
-        "boolean"
-    } else if left_type == "number" || right_type == "number" {
-        "number"
-    } else {
-        "text"
-    };
-
-    let l_str = condition_text(left_raw);
-    let r_str = condition_text(right_raw);
-
-    let result = match op_normalized.as_str() {
-        "equal to" | "==" | "===" => match common_type {
-            "boolean" => (l_str == "true") == (r_str == "true"),
-            "number" => parse_cond_num(&l_str) == parse_cond_num(&r_str),
-            _ => l_str == r_str,
-        },
-        "not equal to" | "!=" | "!==" => match common_type {
-            "boolean" => (l_str == "true") != (r_str == "true"),
-            "number" => parse_cond_num(&l_str) != parse_cond_num(&r_str),
-            _ => l_str != r_str,
-        },
-        "greater than" | ">" => parse_cond_num(&l_str) > parse_cond_num(&r_str),
-        "less than" | "<" => parse_cond_num(&l_str) < parse_cond_num(&r_str),
-        "greater than or equal to" | ">=" => parse_cond_num(&l_str) >= parse_cond_num(&r_str),
-        "less than or equal to" | "<=" => parse_cond_num(&l_str) <= parse_cond_num(&r_str),
-        "contains" => l_str.contains(&r_str),
-        "does not contain" => !l_str.contains(&r_str),
-        "starts with" => l_str.starts_with(&r_str),
-        "ends with" => l_str.ends_with(&r_str),
-        other => {
-            return Err(WorkflowError::BadData(format!(
-                "If / Else cannot compare with \"{other}\"."
-            )));
-        }
-    };
-    Ok(result)
-}
-
-fn condition_text(val: Option<&Value>) -> String {
-    match val {
-        None => String::new(),
-        Some(Value::Null) => "null".to_string(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(Value::Number(n)) => n.to_string(),
-        Some(other) => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
-fn parse_cond_num(s: &str) -> f64 {
-    s.trim().parse::<f64>().unwrap_or(0.0)
-}
-
+/// Whether Transform Data's Default operation falls back.
 fn is_empty_condition_value(val: Option<&Value>) -> bool {
     match val {
         None | Some(Value::Null) => true,
@@ -1603,20 +1510,6 @@ fn is_empty_condition_value(val: Option<&Value>) -> bool {
         Some(Value::Object(m)) => m.is_empty(),
         _ => false,
     }
-}
-
-fn execute_if_else(args: &Map<String, Value>) -> Result<ComponentRunOutcome, WorkflowError> {
-    let met = evaluate_condition(
-        args.get("input-1"),
-        args.get("operator"),
-        args.get("input-2"),
-        args.get("input-1-type"),
-        args.get("input-2-type"),
-    )?;
-    Ok(ComponentRunOutcome::ok(
-        if met { "yes" } else { "no" },
-        json!({}),
-    ))
 }
 
 fn execute_switch(
@@ -1641,7 +1534,7 @@ fn execute_switch(
         let Some(case_obj) = case.as_object() else {
             continue;
         };
-        let matched = evaluate_condition(
+        let matched = crate::condition::evaluate_condition(
             value_to_check,
             case_obj
                 .get("comparison")
