@@ -991,12 +991,24 @@ struct HCaptchaSiteVerifyResponse {
 }
 
 /// hCaptcha server-side `siteverify` POST client (`Captcha.ts` parity).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CaptchaVerifier {
     enabled: bool,
     secret_key: Option<String>,
     verify_url: String,
     timeout: Duration,
+}
+
+/// The hCaptcha secret key is not printed.
+impl std::fmt::Debug for CaptchaVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaptchaVerifier")
+            .field("enabled", &self.enabled)
+            .field("has_secret_key", &self.secret_key.is_some())
+            .field("verify_url", &self.verify_url)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl CaptchaVerifier {
