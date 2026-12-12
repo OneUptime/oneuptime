@@ -1220,8 +1220,14 @@ async fn custom_channel_send_handler(
         .get(CLUSTER_KEY_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let ok = presented.len() == expected.len()
-        && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()));
+    // As Node's ClusterKeyAuthorization: the keys' SHA-256 digests, always 32
+    // bytes, compared in constant time, so the time taken says nothing of how
+    // long the expected key is or where a guess first differs.
+    let ok = bool::from(
+        Sha256::digest(presented.as_bytes())
+            .as_slice()
+            .ct_eq(Sha256::digest(expected.as_bytes()).as_slice()),
+    );
     if !ok {
         return StatusCode::UNAUTHORIZED.into_response();
     }
