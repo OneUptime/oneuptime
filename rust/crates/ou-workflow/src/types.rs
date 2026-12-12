@@ -106,101 +106,75 @@ impl WorkflowRunAs {
 pub struct WorkflowRunAsAuthority;
 
 impl WorkflowRunAsAuthority {
-    /// Default permission baseline held by `WorkflowRunAs::Default`.
-    pub fn default_permissions() -> BTreeSet<String> {
-        [
-            "ProjectAdmin",
-            "ReadProject",
-            "ReadIncident",
-            "EditIncident",
-            "ReadAlert",
-            "EditAlert",
-            "ReadMonitor",
-            "EditMonitor",
-            "RunWorkflow",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect()
-    }
-
-    /// Verifies that a parent workflow running as `caller` is permitted to start a child
-    /// workflow configured to run as `target` (non-escalation invariant).
+    /// Refuses a run of a workflow that runs as `caller` starting, with its
+    /// Run Workflow step, one that runs as `target`, as Node's
+    /// `WorkflowRunAsAuthority.assertMayStart` does: a child that runs as
+    /// Default is started by any workflow; a parent that runs as Default
+    /// starts no other child; a raised parent starts a raised child only when
+    /// its own permissions include the child's. Project Owner includes every
+    /// permission; a custom role includes those it holds, every member's
+    /// (`CurrentUser`, `UnAuthorizedSsoUser`, `ProjectUser`), and every one
+    /// when it holds Project Owner.
+    ///
+    /// Node also weighs the labels, scope and blocks of each permission row.
+    /// Custom roles here carry permission names only, so a permission held
+    /// for some labels counts as held for all.
     pub fn assert_may_start(
         caller: &WorkflowRunAs,
         target: &WorkflowRunAs,
+        child_name: Option<&str>,
     ) -> Result<(), WorkflowError> {
-        match (caller, target) {
-            // ProjectOwner dominates Default and any CustomRole.
-            (WorkflowRunAs::ProjectOwner, _) => Ok(()),
-            // Default can invoke Default, or a CustomRole whose permissions are a subset of Default.
-            (WorkflowRunAs::Default, WorkflowRunAs::Default) => Ok(()),
-            (WorkflowRunAs::Default, WorkflowRunAs::ProjectOwner) => {
-                Err(WorkflowError::NotAuthorized(
-                    "Child workflow requires ProjectOwner Run-As, which exceeds caller's Default authority."
-                        .to_string(),
-                ))
+        // What the child's permissions are: `None` for Project Owner, which
+        // has every one.
+        let needed = match target {
+            WorkflowRunAs::Default => return Ok(()),
+            WorkflowRunAs::ProjectOwner => None,
+            WorkflowRunAs::CustomRole { permissions, .. } => Some(permissions),
+        };
+        let allowed = match caller {
+            WorkflowRunAs::Default => false,
+            WorkflowRunAs::ProjectOwner => true,
+            WorkflowRunAs::CustomRole {
+                permissions: held, ..
+            } => {
+                held.contains(PROJECT_OWNER_PERMISSION)
+                    || needed.is_some_and(|needed| {
+                        needed.iter().all(|permission| {
+                            held.contains(permission)
+                                || MEMBER_PERMISSIONS.contains(&permission.as_str())
+                        })
+                    })
             }
-            (
-                WorkflowRunAs::Default,
-                WorkflowRunAs::CustomRole { permissions, .. },
-            ) => {
-                let baseline = Self::default_permissions();
-                if permissions.is_subset(&baseline) {
-                    Ok(())
-                } else {
-                    Err(WorkflowError::NotAuthorized(
-                        "Child workflow CustomRole permissions exceed caller's Default authority."
-                            .to_string(),
-                    ))
-                }
-            }
-            // CustomRole cannot escalate to ProjectOwner or to Default (unless it holds all Default perms).
-            (
-                WorkflowRunAs::CustomRole { .. },
-                WorkflowRunAs::ProjectOwner,
-            ) => Err(WorkflowError::NotAuthorized(
-                "CustomRole workflow cannot invoke a ProjectOwner child workflow.".to_string(),
-            )),
-            (
-                WorkflowRunAs::CustomRole {
-                    permissions: caller_perms,
-                    ..
-                },
-                WorkflowRunAs::Default,
-            ) => {
-                let baseline = Self::default_permissions();
-                if baseline.is_subset(caller_perms) {
-                    Ok(())
-                } else {
-                    Err(WorkflowError::NotAuthorized(
-                        "CustomRole workflow cannot escalate to Default Project Admin authority."
-                            .to_string(),
-                    ))
-                }
-            }
-            (
-                WorkflowRunAs::CustomRole {
-                    permissions: caller_perms,
-                    ..
-                },
-                WorkflowRunAs::CustomRole {
-                    permissions: target_perms,
-                    ..
-                },
-            ) => {
-                if target_perms.is_subset(caller_perms) {
-                    Ok(())
-                } else {
-                    Err(WorkflowError::NotAuthorized(
-                        "Child workflow CustomRole permissions exceed caller's CustomRole authority."
-                            .to_string(),
-                    ))
-                }
-            }
+        };
+        if allowed {
+            return Ok(());
         }
+        // `getWorkflowRunAsChildRefusedMessage`, with `describeWorkflowRunAs`
+        // for the child, which is never Default here.
+        let child = child_name.filter(|name| !name.is_empty()).map_or_else(
+            || "The workflow this step starts".to_string(),
+            |name| format!("\"{name}\""),
+        );
+        let runs_as = match target {
+            WorkflowRunAs::CustomRole {
+                role_name: Some(name),
+                ..
+            } if !name.is_empty() => format!("the custom role \"{name}\""),
+            WorkflowRunAs::CustomRole { .. } => "a custom role".to_string(),
+            _ => "Project Owner".to_string(),
+        };
+        Err(WorkflowError::BadData(format!(
+            "{child} runs as {runs_as}, which this workflow's own permissions don't include, so this workflow can't start it. Start it from a workflow that runs with the same permissions or more."
+        )))
     }
 }
+
+/// The permission that includes every other (`Permission.ProjectOwner`).
+const PROJECT_OWNER_PERMISSION: &str = "ProjectOwner";
+
+/// What every member of a project holds, a workflow's run included
+/// (`getDefaultUserTenantAccessPermission` with `ProjectUser`).
+const MEMBER_PERMISSIONS: [&str; 3] = ["CurrentUser", "UnAuthorizedSsoUser", "ProjectUser"];
 
 /// Type of a `WorkflowVariable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

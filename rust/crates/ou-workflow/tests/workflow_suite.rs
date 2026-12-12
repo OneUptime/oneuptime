@@ -859,27 +859,27 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
         role_name: Some("BillingAdmin".to_string()),
         permissions: BTreeSet::from(["ManageBilling".to_string()]),
     };
-    assert!(
-        WorkflowRunAsAuthority::assert_may_start(&WorkflowRunAs::ProjectOwner, &high_role).is_ok()
+    // As Node's assertMayStart: a Default child is started by anyone, a
+    // Default parent starts no raised child, a raised parent only a child
+    // its own permissions include.
+    let may_start = |caller: &WorkflowRunAs, target: &WorkflowRunAs| {
+        WorkflowRunAsAuthority::assert_may_start(caller, target, None).is_ok()
+    };
+    let matrix = [
+        may_start(&WorkflowRunAs::ProjectOwner, &high_role),
+        may_start(&WorkflowRunAs::Default, &WorkflowRunAs::Default),
+        may_start(&WorkflowRunAs::Default, &low_role),
+        may_start(&WorkflowRunAs::Default, &WorkflowRunAs::ProjectOwner),
+        may_start(&WorkflowRunAs::Default, &high_role),
+        may_start(&low_role, &WorkflowRunAs::Default),
+        may_start(&low_role, &WorkflowRunAs::ProjectOwner),
+        may_start(&low_role, &high_role),
+        may_start(&low_role, &low_role),
+    ];
+    assert_eq!(
+        matrix,
+        [true, true, false, false, false, true, false, false, true]
     );
-    assert!(WorkflowRunAsAuthority::assert_may_start(
-        &WorkflowRunAs::Default,
-        &WorkflowRunAs::Default
-    )
-    .is_ok());
-    assert!(WorkflowRunAsAuthority::assert_may_start(&WorkflowRunAs::Default, &low_role).is_ok());
-    assert!(WorkflowRunAsAuthority::assert_may_start(
-        &WorkflowRunAs::Default,
-        &WorkflowRunAs::ProjectOwner
-    )
-    .is_err());
-    assert!(WorkflowRunAsAuthority::assert_may_start(&WorkflowRunAs::Default, &high_role).is_err());
-    assert!(WorkflowRunAsAuthority::assert_may_start(&low_role, &WorkflowRunAs::Default).is_err());
-    assert!(
-        WorkflowRunAsAuthority::assert_may_start(&low_role, &WorkflowRunAs::ProjectOwner).is_err()
-    );
-    assert!(WorkflowRunAsAuthority::assert_may_start(&low_role, &high_role).is_err());
-    assert!(WorkflowRunAsAuthority::assert_may_start(&low_role, &low_role).is_ok());
 
     // Parent (Default) -> Child (ProjectOwner) MUST fail with NotAuthorized!
     let mut child_owner = make_workflow(

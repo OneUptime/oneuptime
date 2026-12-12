@@ -586,7 +586,11 @@ impl WorkflowEngine {
 
         // Non-escalation check when invoked by a parent workflow.
         if let Some(ref caller_run_as) = req.caller_run_as {
-            WorkflowRunAsAuthority::assert_may_start(caller_run_as, &workflow.run_as)?;
+            WorkflowRunAsAuthority::assert_may_start(
+                caller_run_as,
+                &workflow.run_as,
+                Some(&workflow.name),
+            )?;
         }
 
         let log_id = req
@@ -1324,7 +1328,11 @@ impl ChildWorkflowInvoker for EngineChildInvoker {
             ));
         }
 
-        WorkflowRunAsAuthority::assert_may_start(&self.caller_run_as, &target.run_as)?;
+        WorkflowRunAsAuthority::assert_may_start(
+            &self.caller_run_as,
+            &target.run_as,
+            Some(&target.name),
+        )?;
 
         self.queue
             .enqueue(QueuedWorkflowJob {
