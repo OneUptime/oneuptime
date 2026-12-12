@@ -310,6 +310,8 @@ impl DsymWalk<'_> {
                     self.directory, self.limits.max_entries
                 )));
             }
+            // The path the system gave: a name that is not UTF-8 is still read, where Node, which
+            // reads every name as UTF-8, joins one it then cannot open.
             let path = entry.path();
             // As the folder lists it: a link is not followed, but one to a file is read.
             let kind = entry.file_type().ok();
