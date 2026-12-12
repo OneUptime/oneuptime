@@ -392,73 +392,85 @@ async fn handle_subscriber_preview(
     }
 }
 
+/// A secret saved to check a mail service's events with: `None` when unset or empty
+/// (Node's `EmailEventIntake.isSetUp` reads both as "not set up").
+fn saved_secret(secret: &Option<String>) -> Option<&str> {
+    secret.as_deref().filter(|value| !value.is_empty())
+}
+
+/// `POST /email/events/{provider}`, answered as Node's `API/EmailEvents.ts` and
+/// `Services/EmailEvents/EmailEventIntake.ts` answer it: `404` for a provider whose
+/// events the server does not read, `403` while nothing is saved to check its events
+/// with, `401` for a post not signed with what is saved, `200` once verified.
 async fn handle_email_events(
     State(state): State<Arc<NotificationRouterState>>,
     Path(provider): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let now = Utc::now().timestamp();
-    let verification = match provider.to_ascii_lowercase().as_str() {
+    let secrets = &state.email_event_secrets;
+    let not_set_up = || {
+        json_error(
+            StatusCode::FORBIDDEN,
+            "nothing is saved to check this mail service's events with",
+        )
+    };
+    let verification = match provider.as_str() {
         "sendgrid" => {
-            let Some(key) = state
-                .email_event_secrets
-                .sendgrid_verification_key
-                .as_deref()
-            else {
-                return json_error(StatusCode::UNAUTHORIZED, "sendgrid key not configured");
+            let Some(key) = saved_secret(&secrets.sendgrid_verification_key) else {
+                return not_set_up();
             };
             let sig = header_str(&headers, "x-twilio-email-event-webhook-signature");
             let ts = header_str(&headers, "x-twilio-email-event-webhook-timestamp");
-            let raw_body = String::from_utf8_lossy(&body);
-            verify_sendgrid_event(key, sig, ts, &raw_body)
+            verify_sendgrid_event(key, sig, ts, &String::from_utf8_lossy(&body))
         }
         "mailgun" => {
-            let Some(key) = state.email_event_secrets.mailgun_signing_key.as_deref() else {
-                return json_error(StatusCode::UNAUTHORIZED, "mailgun key not configured");
+            let Some(key) = saved_secret(&secrets.mailgun_signing_key) else {
+                return not_set_up();
             };
-            let parsed: Value = match serde_json::from_slice(&body) {
-                Ok(v) => v,
-                Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+            let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
+                return json_error(StatusCode::BAD_REQUEST, "invalid json");
             };
             verify_mailgun_event(key, &parsed)
         }
         "postmark" => {
-            let Some(user) = state.email_event_secrets.postmark_basic_username.as_deref() else {
-                return json_error(StatusCode::UNAUTHORIZED, "postmark auth not configured");
+            let (Some(user), Some(pass)) = (
+                saved_secret(&secrets.postmark_basic_username),
+                saved_secret(&secrets.postmark_basic_password),
+            ) else {
+                return not_set_up();
             };
-            let Some(pass) = state.email_event_secrets.postmark_basic_password.as_deref() else {
-                return json_error(StatusCode::UNAUTHORIZED, "postmark auth not configured");
-            };
-            let auth = header_str(&headers, "authorization");
-            verify_postmark_event(user, pass, auth)
+            verify_postmark_event(user, pass, header_str(&headers, "authorization"))
         }
         "resend" => {
-            let Some(sec) = state.email_event_secrets.resend_webhook_secret.as_deref() else {
-                return json_error(StatusCode::UNAUTHORIZED, "resend secret not configured");
+            let Some(secret) = saved_secret(&secrets.resend_webhook_secret) else {
+                return not_set_up();
             };
             let id = header_str(&headers, "svix-id").unwrap_or("");
             let ts = header_str(&headers, "svix-timestamp").unwrap_or("");
             let sig = header_str(&headers, "svix-signature").unwrap_or("");
-            verify_resend_event(sec, id, ts, sig, &body, now)
+            verify_resend_event(secret, id, ts, sig, &body, Utc::now().timestamp())
         }
-        "amazon-ses" | "ses" | "sns" => {
-            let parsed: Value = match serde_json::from_slice(&body) {
-                Ok(v) => v,
-                Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
+        "amazon-ses" => {
+            if secrets.sns_allowed_topic_arns.is_empty() {
+                return not_set_up();
+            }
+            let Some(message) = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .filter(Value::is_object)
+            else {
+                return json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "the message is not signed the way Amazon SNS signs one",
+                );
             };
-            verify_amazon_sns_event(
-                &parsed,
-                &state.email_event_secrets.sns_allowed_topic_arns,
-                |cert_url| {
-                    state
-                        .email_event_secrets
-                        .sns_cert_pem_by_url
-                        .get(cert_url)
-                        .cloned()
-                        .ok_or_else(|| "certificate not cached".to_owned())
-                },
-            )
+            verify_amazon_sns_event(&message, &secrets.sns_allowed_topic_arns, |cert_url| {
+                secrets
+                    .sns_cert_pem_by_url
+                    .get(cert_url)
+                    .cloned()
+                    .ok_or_else(|| "certificate not cached".to_owned())
+            })
         }
         _ => return json_error(StatusCode::NOT_FOUND, "unknown email event provider"),
     };
@@ -470,11 +482,10 @@ async fn handle_email_events(
         )
             .into_response()
     } else {
+        // Every refusal carries its reason (`EmailEventVerification::refused`).
         json_error(
             StatusCode::UNAUTHORIZED,
-            verification
-                .message
-                .unwrap_or_else(|| "signature verification failed".to_owned()),
+            verification.message.unwrap_or_default(),
         )
     }
 }

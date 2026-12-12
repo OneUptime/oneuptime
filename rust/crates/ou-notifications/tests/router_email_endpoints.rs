@@ -1,0 +1,339 @@
+//! The notification router's email endpoints: sending, the SMTP test, broadcasts,
+//! the subscriber preview, and the mail services' delivery-event webhooks.
+
+mod router_support;
+
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+use aws_lc_rs::signature::{
+    EcdsaKeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, RSA_PKCS1_SHA256,
+};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
+use router_support::{router, send, Reply, TestResult};
+use serde_json::{json, Value};
+use sha2::Sha256;
+use std::collections::HashMap;
+
+async fn post_event(
+    secrets: EmailEventSecrets,
+    provider: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<Reply, Box<dyn std::error::Error>> {
+    let app = router(NotificationRouterState {
+        email_event_secrets: secrets,
+        ..NotificationRouterState::default()
+    });
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(format!("/api/notification/email/events/{provider}"));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    send(&app, request.body(Body::from(body.to_owned()))?).await
+}
+
+// ----------------------------------------------------------------------------
+// Delivery-event webhooks (`POST /email/events/{provider}`)
+// ----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn email_events_of_a_mail_service_the_server_does_not_read_are_404() -> TestResult {
+    // Node reads exactly these names (`isEmailEventProvider`): no aliases, no other case.
+    for provider in ["sparkpost", "ses", "sns", "SendGrid"] {
+        let reply = post_event(EmailEventSecrets::default(), provider, &[], "{}").await?;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "provider {provider}");
+        assert_eq!(reply.error()?, "unknown email event provider");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn email_events_are_refused_with_403_while_nothing_is_saved_to_check_them() -> TestResult {
+    let only_username = EmailEventSecrets {
+        postmark_basic_username: Some("hooks".to_owned()),
+        ..EmailEventSecrets::default()
+    };
+    let empty_key = EmailEventSecrets {
+        sendgrid_verification_key: Some(String::new()),
+        ..EmailEventSecrets::default()
+    };
+    let cases = [
+        (EmailEventSecrets::default(), "sendgrid"),
+        (empty_key, "sendgrid"),
+        (EmailEventSecrets::default(), "mailgun"),
+        (EmailEventSecrets::default(), "postmark"),
+        (only_username, "postmark"),
+        (EmailEventSecrets::default(), "resend"),
+        (EmailEventSecrets::default(), "amazon-ses"),
+    ];
+    for (secrets, provider) in cases {
+        let reply = post_event(secrets, provider, &[], "{}").await?;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "provider {provider}");
+        assert_eq!(
+            reply.error()?,
+            "nothing is saved to check this mail service's events with"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn sendgrid_events_signed_with_the_saved_key_are_accepted() -> TestResult {
+    let key_pair = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING)?;
+    let verification_key = STANDARD.encode(key_pair.public_key().as_der()?.as_ref());
+    let secrets = EmailEventSecrets {
+        sendgrid_verification_key: Some(verification_key),
+        ..EmailEventSecrets::default()
+    };
+    let body = r#"[{"email":"a@example.com","event":"delivered"}]"#;
+    let timestamp = Utc::now().timestamp().to_string();
+    let signature = key_pair.sign(
+        &SystemRandom::new(),
+        format!("{timestamp}{body}").as_bytes(),
+    )?;
+    let signature = STANDARD.encode(signature.as_ref());
+    let headers = [
+        ("x-twilio-email-event-webhook-signature", signature.as_str()),
+        ("x-twilio-email-event-webhook-timestamp", timestamp.as_str()),
+    ];
+
+    let accepted = post_event(secrets.clone(), "sendgrid", &headers, body).await?;
+    assert_eq!(accepted.status, StatusCode::OK);
+    assert_eq!(
+        accepted.json()?,
+        json!({ "accepted": true, "provider": "sendgrid" })
+    );
+
+    let tampered = post_event(
+        secrets,
+        "sendgrid",
+        &headers,
+        r#"[{"email":"a@example.com","event":"bounce"}]"#,
+    )
+    .await?;
+    assert_eq!(tampered.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(tampered.error()?, "SendGrid ECDSA signature mismatch.");
+    Ok(())
+}
+
+fn mailgun_body(signing_key: &str, token: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let timestamp = Utc::now().timestamp().to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(signing_key.as_bytes())?;
+    mac.update(format!("{timestamp}{token}").as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    Ok(json!({
+        "signature": { "timestamp": timestamp, "token": token, "signature": signature },
+        "event-data": { "event": "delivered" }
+    })
+    .to_string())
+}
+
+#[tokio::test]
+async fn mailgun_events_are_verified_from_the_signature_in_their_body() -> TestResult {
+    let secrets = EmailEventSecrets {
+        mailgun_signing_key: Some("mg-signing-key".to_owned()),
+        ..EmailEventSecrets::default()
+    };
+
+    let signed = post_event(
+        secrets.clone(),
+        "mailgun",
+        &[],
+        &mailgun_body("mg-signing-key", "tok-1")?,
+    )
+    .await?;
+    assert_eq!(signed.status, StatusCode::OK);
+    assert_eq!(
+        signed.json()?,
+        json!({ "accepted": true, "provider": "mailgun" })
+    );
+
+    let forged = post_event(
+        secrets.clone(),
+        "mailgun",
+        &[],
+        &mailgun_body("someone-elses-key", "tok-2")?,
+    )
+    .await?;
+    assert_eq!(forged.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(forged.error()?, "Mailgun signature mismatch.");
+
+    let not_json = post_event(secrets, "mailgun", &[], "event=delivered").await?;
+    assert_eq!(not_json.status, StatusCode::BAD_REQUEST);
+    assert_eq!(not_json.error()?, "invalid json");
+    Ok(())
+}
+
+#[tokio::test]
+async fn postmark_events_need_the_saved_basic_credentials() -> TestResult {
+    let secrets = EmailEventSecrets {
+        postmark_basic_username: Some("hooks".to_owned()),
+        postmark_basic_password: Some("s3cret".to_owned()),
+        ..EmailEventSecrets::default()
+    };
+    let good = format!("Basic {}", STANDARD.encode("hooks:s3cret"));
+    let bad = format!("Basic {}", STANDARD.encode("hooks:guess"));
+
+    let accepted = post_event(
+        secrets.clone(),
+        "postmark",
+        &[("authorization", good.as_str())],
+        r#"{"RecordType":"Delivery"}"#,
+    )
+    .await?;
+    assert_eq!(accepted.status, StatusCode::OK);
+
+    let refused = post_event(
+        secrets,
+        "postmark",
+        &[("authorization", bad.as_str())],
+        r#"{"RecordType":"Delivery"}"#,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert!(!refused.error()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn resend_events_are_verified_with_their_svix_signature() -> TestResult {
+    let key = b"resend-signing-key-bytes";
+    let secrets = EmailEventSecrets {
+        resend_webhook_secret: Some(format!("whsec_{}", STANDARD.encode(key))),
+        ..EmailEventSecrets::default()
+    };
+    let body = r#"{"type":"email.delivered"}"#;
+    let timestamp = Utc::now().timestamp().to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)?;
+    mac.update(format!("msg_1.{timestamp}.{body}").as_bytes());
+    let signature = format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes()));
+
+    let accepted = post_event(
+        secrets.clone(),
+        "resend",
+        &[
+            ("svix-id", "msg_1"),
+            ("svix-timestamp", timestamp.as_str()),
+            ("svix-signature", signature.as_str()),
+        ],
+        body,
+    )
+    .await?;
+    assert_eq!(accepted.status, StatusCode::OK);
+    assert_eq!(
+        accepted.json()?,
+        json!({ "accepted": true, "provider": "resend" })
+    );
+
+    let unsigned = post_event(secrets, "resend", &[], body).await?;
+    assert_eq!(unsigned.status, StatusCode::UNAUTHORIZED);
+    assert!(!unsigned.error()?.is_empty());
+    Ok(())
+}
+
+const SNS_TOPIC: &str = "arn:aws:sns:us-east-1:123456789012:ses-events";
+const SNS_CERT_URL: &str =
+    "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-abc123.pem";
+
+fn pem(label: &str, der: &[u8]) -> String {
+    let b64 = STANDARD.encode(der);
+    let lines: Vec<&str> = b64
+        .as_bytes()
+        .chunks(64)
+        .filter_map(|chunk| std::str::from_utf8(chunk).ok())
+        .collect();
+    format!(
+        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+        lines.join("\n")
+    )
+}
+
+/// An SNS notification signed (SignatureVersion 2) by `key_pair`.
+fn signed_sns_notification(
+    key_pair: &RsaKeyPair,
+    cert_url: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let mut message = json!({
+        "Type": "Notification",
+        "MessageId": "msg-1",
+        "TopicArn": SNS_TOPIC,
+        "Message": r#"{"eventType":"Delivery"}"#,
+        "Timestamp": "2026-12-12T00:00:00.000Z",
+        "SignatureVersion": "2",
+        "SigningCertURL": cert_url
+    });
+    let string_to_sign = format!(
+        "Message\n{}\nMessageId\nmsg-1\nTimestamp\n2026-12-12T00:00:00.000Z\nTopicArn\n{SNS_TOPIC}\nType\nNotification\n",
+        r#"{"eventType":"Delivery"}"#
+    );
+    let mut signature = vec![0u8; key_pair.public_modulus_len()];
+    key_pair.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        string_to_sign.as_bytes(),
+        &mut signature,
+    )?;
+    message["Signature"] = json!(STANDARD.encode(&signature));
+    Ok(message)
+}
+
+#[tokio::test]
+async fn amazon_ses_events_are_verified_against_the_cached_signing_certificate() -> TestResult {
+    let private_key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+    let key_pair = RsaKeyPair::from_pkcs8(private_key.as_der()?.as_ref())?;
+    let public_pem = pem("PUBLIC KEY", private_key.public_key().as_der()?.as_ref());
+    let secrets = EmailEventSecrets {
+        sns_allowed_topic_arns: vec![SNS_TOPIC.to_owned()],
+        sns_cert_pem_by_url: HashMap::from([(SNS_CERT_URL.to_owned(), public_pem)]),
+        ..EmailEventSecrets::default()
+    };
+
+    let notification = signed_sns_notification(&key_pair, SNS_CERT_URL)?;
+    let accepted = post_event(
+        secrets.clone(),
+        "amazon-ses",
+        &[],
+        &notification.to_string(),
+    )
+    .await?;
+    assert_eq!(accepted.status, StatusCode::OK);
+    assert_eq!(
+        accepted.json()?,
+        json!({ "accepted": true, "provider": "amazon-ses" })
+    );
+
+    let other_cert = "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-notcached.pem";
+    let uncached = signed_sns_notification(&key_pair, other_cert)?;
+    let refused = post_event(secrets.clone(), "amazon-ses", &[], &uncached.to_string()).await?;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        refused.error()?,
+        "Failed reading SNS cert: certificate not cached"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn amazon_ses_events_that_are_no_json_object_are_refused_as_unsigned() -> TestResult {
+    let secrets = EmailEventSecrets {
+        sns_allowed_topic_arns: vec![SNS_TOPIC.to_owned()],
+        ..EmailEventSecrets::default()
+    };
+    for body in ["not json", "[1,2]", "\"Notification\""] {
+        let reply = post_event(secrets.clone(), "amazon-ses", &[], body).await?;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "body {body}");
+        assert_eq!(
+            reply.error()?,
+            "the message is not signed the way Amazon SNS signs one"
+        );
+    }
+    Ok(())
+}
