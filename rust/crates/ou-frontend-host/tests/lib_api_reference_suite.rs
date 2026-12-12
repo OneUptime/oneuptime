@@ -1501,3 +1501,41 @@ fn names_are_dashed_as_text_pascal_case_to_dashes_dashes_them() {
         assert_eq!(pascal_case_to_dashes(word), dashed, "{word:?}");
     }
 }
+
+/// Resources.ts's getFeaturedResources: the featured tables' resources in the order every
+/// resource is listed in, by name.
+#[tokio::test]
+async fn featured_resources_are_listed_by_name() -> TestResult {
+    let engine = reference(true);
+    let featured: Vec<(&str, &str)> = engine
+        .catalog
+        .featured_resources()
+        .into_iter()
+        .map(|r| (r.name.as_str(), r.path.as_str()))
+        .collect();
+    assert_eq!(
+        featured,
+        [
+            ("Incident", "incident"),
+            ("Label", "label"),
+            ("Maintenance Event", "scheduled-maintenance"),
+            ("Monitor", "monitor"),
+            ("On-Call Policy", "on-call-duty-policy"),
+            ("Status Page", "status-page"),
+            ("Team", "team"),
+            ("Team Member", "team-member"),
+        ]
+    );
+    let page = engine
+        .render_page_html("de", "introduction")
+        .await
+        .ok_or("no page")?;
+    let links: String = featured
+        .iter()
+        .map(|(name, path)| format!("<a href=\"/reference/de/{path}\">{name}</a>\n"))
+        .collect();
+    assert!(page.contains(&format!(
+        "<section data-section=\"featured\">\n{links}</section>"
+    )));
+    Ok(())
+}

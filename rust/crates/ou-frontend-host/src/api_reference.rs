@@ -728,12 +728,10 @@ impl ReferenceCatalog {
         }
     }
 
-    /// Returns the 8 pinned featured resources in `FEATURED_RESOURCE_TABLES` order.
+    /// Resources.ts's getFeaturedResources: the resources of `FEATURED_RESOURCE_TABLES`, in
+    /// the order every resource is listed in, by name.
     pub fn featured_resources(&self) -> Vec<&ReferenceResource> {
-        FEATURED_RESOURCE_TABLES
-            .iter()
-            .filter_map(|&table| self.resources.iter().find(|r| r.table_name == table))
-            .collect()
+        self.resources.iter().filter(|r| r.is_featured).collect()
     }
 
     /// Checks whether `page` is a valid static guide, DataType, or documented model slug.
