@@ -1,0 +1,249 @@
+//! How a stored or declared Enterprise license is classified, pinned against
+//! `ee/Server/License/LicenseToken.ts` and `LicenseInputs.ts`.
+
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
+use base64::Engine as _;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_ee::license::{
+    classify_license, compute_ed25519_jwk_thumbprint, encode_ed25519_spki_pem,
+    verify_license_token, LicenseError, LicenseInputs, LicenseSnapshot, LicenseStatus,
+    LicenseTokenSource, LicenseVerification, TrustedLicenseKeyRing, LICENSE_TOKEN_AUDIENCE,
+    LICENSE_TOKEN_ISSUER,
+};
+use serde_json::{json, Value};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct Signer {
+    key_pair: Ed25519KeyPair,
+    kid: String,
+    ring: TrustedLicenseKeyRing,
+}
+
+fn signer() -> Result<Signer, Box<dyn std::error::Error>> {
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "pkcs8")?;
+    let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| "key pair")?;
+    let raw: [u8; 32] = key_pair.public_key().as_ref().try_into()?;
+    let kid = compute_ed25519_jwk_thumbprint(&raw);
+    let mut ring = TrustedLicenseKeyRing::empty();
+    ring.insert_verified_pem(&kid, &encode_ed25519_spki_pem(&raw))?;
+    Ok(Signer {
+        key_pair,
+        kid,
+        ring,
+    })
+}
+
+fn segment(value: &Value) -> String {
+    BASE64_URL.encode(value.to_string())
+}
+
+/// A compact token over `header` and `payload`, signed by `key_pair`.
+fn signed(key_pair: &Ed25519KeyPair, header: &Value, payload: &Value) -> String {
+    let input = format!("{}.{}", segment(header), segment(payload));
+    let signature = key_pair.sign(input.as_bytes());
+    format!("{input}.{}", BASE64_URL.encode(signature.as_ref()))
+}
+
+/// A token with `header` and `payload` and a signature of `signature_len` bytes nobody made.
+fn unsigned(header: &Value, payload: &Value, signature_len: usize) -> String {
+    format!(
+        "{}.{}.{}",
+        segment(header),
+        segment(payload),
+        BASE64_URL.encode(vec![7u8; signature_len])
+    )
+}
+
+fn claims(exp: i64, instance_id: Option<&str>) -> Value {
+    let mut claims = json!({
+        "iss": LICENSE_TOKEN_ISSUER,
+        "aud": LICENSE_TOKEN_AUDIENCE,
+        "sub": "license-1",
+        "licenseKey": "KEY-1",
+        "companyName": "Acme",
+        "userLimit": 25,
+        "isEvaluation": false,
+        "features": ["scim"],
+        "exp": exp,
+    });
+    if let (Some(id), Some(object)) = (instance_id, claims.as_object_mut()) {
+        object.insert("instanceId".to_string(), json!(id));
+    }
+    claims
+}
+
+fn stored(token: String, accept_unverified: bool, now: DateTime<Utc>) -> LicenseInputs {
+    LicenseInputs {
+        db_token: Some(token),
+        accept_unverified_legacy: accept_unverified,
+        db_legacy_expires_at: Some(now + ChronoDuration::days(5)),
+        db_legacy_company_name: Some("Legacy Co".to_string()),
+        db_legacy_user_limit: Some(40),
+        ..Default::default()
+    }
+}
+
+fn invalid_because(snapshot: &LicenseSnapshot, reason: &str) -> bool {
+    snapshot.status == LicenseStatus::Invalid && snapshot.reason.as_deref() == Some(reason)
+}
+
+/// A real legacy license: an HS256 JWT, whose signature is a 32-byte HMAC.
+fn legacy_hs256_token() -> String {
+    unsigned(
+        &json!({"alg": "HS256", "typ": "JWT"}),
+        &json!({"licenseKey": "KEY-1", "companyName": "Legacy Co"}),
+        32,
+    )
+}
+
+#[test]
+fn a_legacy_hs256_license_is_recognised_by_its_header() -> TestResult {
+    let s = signer()?;
+    let now = Utc::now();
+
+    // Accepted, as Node accepts it, from the stored expiry and columns.
+    let accepted = classify_license(&stored(legacy_hs256_token(), true, now), &s.ring, now);
+    assert_eq!(accepted.status, LicenseStatus::Valid);
+    assert_eq!(accepted.verification, LicenseVerification::UnverifiedLegacy);
+    assert_eq!(accepted.reason.as_deref(), Some("unverified"));
+    assert_eq!(accepted.company_name.as_deref(), Some("Legacy Co"));
+    assert_eq!(accepted.user_limit, Some(40));
+
+    // Refused while unverified licenses are not accepted, and always when declared.
+    let refused = classify_license(&stored(legacy_hs256_token(), false, now), &s.ring, now);
+    assert!(invalid_because(&refused, "unverified-not-accepted"));
+    assert_eq!(refused.verification, LicenseVerification::UnverifiedLegacy);
+    let declared = LicenseInputs {
+        env_token: Some(legacy_hs256_token()),
+        ..stored(String::new(), true, now)
+    };
+    let declared = classify_license(&declared, &s.ring, now);
+    assert_eq!(declared.source, LicenseTokenSource::Env);
+    assert!(invalid_because(&declared, "unverified-not-accepted"));
+
+    assert_eq!(
+        verify_license_token(&legacy_hs256_token(), &s.ring, None),
+        Err(LicenseError::UnsupportedAlgorithm("HS256".to_string()))
+    );
+    Ok(())
+}
+
+#[test]
+fn only_hs256_and_unknown_keys_are_unverified() -> TestResult {
+    let s = signer()?;
+    let stranger = signer()?;
+    let now = Utc::now();
+    let exp = (now + ChronoDuration::days(30)).timestamp();
+    let judge = |token: String| classify_license(&stored(token, true, now), &s.ring, now);
+
+    // Signed by a key this build does not know: unverified, so accepted.
+    let unknown_key = signed(
+        &stranger.key_pair,
+        &json!({"alg": "EdDSA", "kid": stranger.kid}),
+        &claims(exp, None),
+    );
+    assert_eq!(
+        judge(unknown_key).verification,
+        LicenseVerification::UnverifiedLegacy
+    );
+
+    // Any other algorithm is not a license this build accepts at all.
+    for alg in ["none", "RS256", "HS512"] {
+        let token = unsigned(&json!({"alg": alg, "kid": "k"}), &claims(exp, None), 64);
+        assert!(invalid_because(&judge(token), "unsupported-algorithm"));
+    }
+
+    // An EdDSA token is parsed in full before its key is looked up: a header
+    // pointing elsewhere, a missing kid or a payload that is not a JSON
+    // object makes it malformed, never unverified.
+    let malformed = [
+        unsigned(
+            &json!({"alg": "EdDSA", "kid": "unknown", "jku": "https://evil.example"}),
+            &claims(exp, None),
+            64,
+        ),
+        unsigned(&json!({"alg": "EdDSA"}), &claims(exp, None), 64),
+        unsigned(&json!({"alg": "EdDSA", "kid": ""}), &claims(exp, None), 64),
+        unsigned(
+            &json!({"alg": "EdDSA", "kid": "unknown"}),
+            &json!([1, 2]),
+            64,
+        ),
+        format!(
+            "{}.{}.{}",
+            segment(&json!({"alg": "EdDSA", "kid": "unknown"})),
+            BASE64_URL.encode("not json"),
+            BASE64_URL.encode([0u8; 64])
+        ),
+        unsigned(
+            &json!({"alg": "EdDSA", "kid": "unknown"}),
+            &claims(exp, None),
+            32,
+        ),
+        unsigned(&json!({"kid": "unknown"}), &claims(exp, None), 64),
+        unsigned(&json!({"alg": 5}), &claims(exp, None), 64),
+        format!(
+            "{}.{}.",
+            segment(&json!({"alg": "EdDSA"})),
+            segment(&claims(exp, None))
+        ),
+    ];
+    for token in malformed {
+        let snapshot = judge(token);
+        assert!(invalid_because(&snapshot, "malformed"), "{snapshot:?}");
+        assert_eq!(snapshot.verification, LicenseVerification::None);
+    }
+
+    // A kid is matched exactly, as Node matches it: padded, it names no key.
+    let padded = signed(
+        &s.key_pair,
+        &json!({"alg": "EdDSA", "kid": format!(" {}", s.kid)}),
+        &claims(exp, None),
+    );
+    assert_eq!(
+        verify_license_token(&padded, &s.ring, None),
+        Err(LicenseError::UnknownKeyId(format!(" {}", s.kid)))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_trusted_token_that_fails_names_why() -> TestResult {
+    let s = signer()?;
+    let now = Utc::now();
+    let exp = (now + ChronoDuration::days(30)).timestamp();
+    let header = json!({"alg": "EdDSA", "kid": s.kid});
+    let judge = |token: String, instance: Option<&str>| {
+        let inputs = LicenseInputs {
+            instance_id: instance.map(str::to_string),
+            ..stored(token, true, now)
+        };
+        classify_license(&inputs, &s.ring, now)
+    };
+
+    let good = signed(&s.key_pair, &header, &claims(exp, Some("instance-a")));
+    let (signing_input, _) = good.rsplit_once('.').ok_or("no signature")?;
+    let other = BASE64_URL.encode(s.key_pair.sign(b"something else").as_ref());
+    let bad_signature = judge(format!("{signing_input}.{other}"), Some("instance-a"));
+    assert!(invalid_because(&bad_signature, "bad-signature"));
+    assert_eq!(bad_signature.verification, LicenseVerification::Verified);
+
+    let no_issuer = signed(
+        &s.key_pair,
+        &header,
+        &json!({"aud": LICENSE_TOKEN_AUDIENCE}),
+    );
+    let bad_claims = judge(no_issuer, None);
+    assert!(invalid_because(&bad_claims, "bad-claims"));
+    assert_eq!(bad_claims.verification, LicenseVerification::Verified);
+
+    let elsewhere = judge(good.clone(), Some("instance-b"));
+    assert!(invalid_because(&elsewhere, "instance-mismatch"));
+    assert_eq!(elsewhere.verification, LicenseVerification::Verified);
+
+    assert_eq!(judge(good, Some("instance-a")).status, LicenseStatus::Valid);
+    Ok(())
+}

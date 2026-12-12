@@ -28,6 +28,10 @@ use uuid::Uuid;
 /// Hard upper bound on a compact Ed25519 license token (bytes).
 pub const LICENSE_TOKEN_MAX_LENGTH: usize = 4096;
 
+/// `alg` of the licenses issued before signed ones: recognised by its header
+/// alone and never verifiable offline (`LEGACY_LICENSE_TOKEN_ALGORITHM` in `LicenseToken.ts`).
+pub const LEGACY_LICENSE_TOKEN_ALGORITHM: &str = "HS256";
+
 /// Required JWS `iss` claim.
 pub const LICENSE_TOKEN_ISSUER: &str = "https://oneuptime.com";
 
@@ -75,9 +79,13 @@ pub enum LicenseError {
     /// Compact token exceeds maximum length or is malformed.
     #[error("malformed license token: {0}")]
     MalformedToken(String),
-    /// Header contains a forbidden parameter, wrong `alg`, or missing `kid`.
+    /// Header contains a forbidden parameter or no `kid`.
     #[error("invalid JWS header: {0}")]
     InvalidHeader(String),
+    /// Header's `alg` is not `EdDSA` (a legacy `HS256` license carries this, see
+    /// `LEGACY_LICENSE_TOKEN_ALGORITHM`).
+    #[error("unsupported license token algorithm: {0}")]
+    UnsupportedAlgorithm(String),
     /// Trusted key configuration is invalid (private key supplied or thumbprint mismatch).
     #[error("invalid trusted public key: {0}")]
     InvalidTrustedKey(String),
@@ -409,18 +417,17 @@ pub struct LicenseTokenClaims {
     pub can_be_white_labelled: Option<bool>,
 }
 
-/// Decodes a canonical unpadded base64url segment, verifying strict byte-for-byte
-/// re-encoding equality to reject non-canonical trailing bits.
-fn decode_canonical_base64url(segment: &str, label: &str) -> Result<Vec<u8>, LicenseError> {
-    if segment.is_empty()
-        || !segment
+/// Whether `segment` is non-empty unpadded base64url (`BASE64URL_SEGMENT` in `LicenseToken.ts`).
+fn is_base64url_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(LicenseError::MalformedToken(format!(
-            "invalid base64url characters in {label}"
-        )));
-    }
+}
+
+/// Decodes a segment `is_base64url_segment` accepted, verifying strict
+/// byte-for-byte re-encoding equality to reject non-canonical trailing bits.
+fn decode_canonical_base64url(segment: &str, label: &str) -> Result<Vec<u8>, LicenseError> {
     let decoded = BASE64_URL
         .decode(segment.as_bytes())
         .map_err(|e| LicenseError::MalformedToken(format!("base64url decode {label}: {e}")))?;
@@ -430,6 +437,20 @@ fn decode_canonical_base64url(segment: &str, label: &str) -> Result<Vec<u8>, Lic
         )));
     }
     Ok(decoded)
+}
+
+/// Decodes a canonical segment holding a JSON object (`LicenseToken.decodeJsonSegment`).
+fn decode_json_object_segment(
+    segment: &str,
+    label: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, LicenseError> {
+    let bytes = decode_canonical_base64url(segment, label)?;
+    match serde_json::from_slice(&bytes) {
+        Ok(serde_json::Value::Object(object)) => Ok(object),
+        _ => Err(LicenseError::MalformedToken(format!(
+            "{label} is not a JSON object"
+        ))),
+    }
 }
 
 /// Strictly parses and cryptographically verifies an Ed25519 compact JWS license token.
@@ -450,40 +471,30 @@ pub fn verify_license_token(
             LICENSE_TOKEN_MAX_LENGTH
         )));
     }
-    let mut parts = token.split('.');
-    let Some(hdr_b64) = parts.next() else {
-        return Err(LicenseError::MalformedToken("missing header".to_string()));
-    };
-    let Some(pay_b64) = parts.next() else {
-        return Err(LicenseError::MalformedToken("missing payload".to_string()));
-    };
-    let Some(sig_b64) = parts.next() else {
-        return Err(LicenseError::MalformedToken(
-            "missing signature".to_string(),
-        ));
-    };
-    if parts.next().is_some() {
+    let segments: Vec<&str> = token.split('.').collect();
+    let [hdr_b64, pay_b64, sig_b64] = segments.as_slice() else {
         return Err(LicenseError::MalformedToken(
             "expected exactly 3 JWS segments".to_string(),
         ));
+    };
+    if !segments.iter().all(|segment| is_base64url_segment(segment)) {
+        return Err(LicenseError::MalformedToken(
+            "every segment must be non-empty base64url".to_string(),
+        ));
     }
 
-    let hdr_bytes = decode_canonical_base64url(hdr_b64, "header")?;
-    let pay_bytes = decode_canonical_base64url(pay_b64, "payload")?;
-    let sig_bytes = decode_canonical_base64url(sig_b64, "signature")?;
-    if sig_bytes.len() != 64 {
-        return Err(LicenseError::MalformedToken(format!(
-            "expected 64-byte Ed25519 signature, got {}",
-            sig_bytes.len()
-        )));
+    // The header alone decides whether this is a license this build can
+    // verify at all: a legacy HS256 one is recognised before anything else
+    // about it is judged (`LicenseToken.decodeHeader`).
+    let hdr_obj = decode_json_object_segment(hdr_b64, "header")?;
+    let Some(alg) = hdr_obj.get("alg").and_then(|v| v.as_str()) else {
+        return Err(LicenseError::MalformedToken(
+            "header has no string alg".to_string(),
+        ));
+    };
+    if alg != "EdDSA" {
+        return Err(LicenseError::UnsupportedAlgorithm(alg.to_string()));
     }
-
-    let hdr_json: serde_json::Value = serde_json::from_slice(&hdr_bytes)
-        .map_err(|e| LicenseError::InvalidHeader(format!("header JSON parse: {e}")))?;
-    let hdr_obj = hdr_json
-        .as_object()
-        .ok_or_else(|| LicenseError::InvalidHeader("header must be a JSON object".to_string()))?;
-
     for &forbidden in FORBIDDEN_JWS_HEADERS {
         if hdr_obj.contains_key(forbidden) {
             return Err(LicenseError::InvalidHeader(format!(
@@ -491,17 +502,19 @@ pub fn verify_license_token(
             )));
         }
     }
-    if hdr_obj.get("alg").and_then(|v| v.as_str()) != Some("EdDSA") {
-        return Err(LicenseError::InvalidHeader(
-            "JWS alg must be EdDSA".to_string(),
-        ));
-    }
     let kid = hdr_obj
         .get("kid")
         .and_then(|v| v.as_str())
-        .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| LicenseError::InvalidHeader("missing non-empty kid".to_string()))?;
+    let pay_obj = decode_json_object_segment(pay_b64, "payload")?;
+    let sig_bytes = decode_canonical_base64url(sig_b64, "signature")?;
+    if sig_bytes.len() != 64 {
+        return Err(LicenseError::MalformedToken(format!(
+            "expected 64-byte Ed25519 signature, got {}",
+            sig_bytes.len()
+        )));
+    }
 
     let pub_key = key_ring
         .get(kid)
@@ -511,12 +524,6 @@ pub fn verify_license_token(
     UnparsedPublicKey::new(&ED25519, pub_key.as_slice())
         .verify(signing_input.as_bytes(), &sig_bytes)
         .map_err(|_| LicenseError::InvalidSignature)?;
-
-    let pay_json: serde_json::Value = serde_json::from_slice(&pay_bytes)
-        .map_err(|e| LicenseError::InvalidClaims(format!("payload JSON parse: {e}")))?;
-    let pay_obj = pay_json
-        .as_object()
-        .ok_or_else(|| LicenseError::InvalidClaims("payload must be a JSON object".to_string()))?;
 
     let iss = pay_obj
         .get("iss")
@@ -686,7 +693,8 @@ pub enum LicenseTokenSource {
 pub enum LicenseVerification {
     /// Cryptographically verified by a trusted Ed25519 public key.
     Verified,
-    /// Legacy unverified token accepted via `ACCEPT_UNVERIFIED_LEGACY_LICENSES`.
+    /// A token this build cannot verify (legacy `HS256`, or a key it does not know):
+    /// usable only from the database with `ACCEPT_UNVERIFIED_LEGACY_LICENSES`.
     UnverifiedLegacy,
     /// Cryptographically unverified / rejected / absent.
     None,
@@ -869,7 +877,31 @@ fn compute_snapshot_valid_until_ms(
     ceiling
 }
 
-/// Evaluates a point-in-time `LicenseSnapshot` from `inputs` at instant `now`.
+/// An `Invalid` snapshot naming why, in `LicenseToken.ts`'s reason codes.
+fn invalid_snapshot(
+    source: LicenseTokenSource,
+    reason: &str,
+    verification: LicenseVerification,
+    now: DateTime<Utc>,
+) -> LicenseSnapshot {
+    LicenseSnapshot {
+        status: LicenseStatus::Invalid,
+        verification,
+        source,
+        reason: Some(reason.to_string()),
+        company_name: None,
+        user_limit: None,
+        is_evaluation: false,
+        features: BTreeSet::new(),
+        expires_at: None,
+        grace_ends_at: None,
+        can_be_white_labelled: false,
+        valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
+    }
+}
+
+/// Evaluates a point-in-time `LicenseSnapshot` from `inputs` at instant `now`
+/// (`classifyLicenseToken` and `LicenseInputsUtil.classify`).
 pub fn classify_license(
     inputs: &LicenseInputs,
     key_ring: &TrustedLicenseKeyRing,
@@ -878,20 +910,12 @@ pub fn classify_license(
     let (source, token_opt) = match resolve_token_from_inputs(inputs) {
         Ok(pair) => pair,
         Err(reason) => {
-            return LicenseSnapshot {
-                status: LicenseStatus::Invalid,
-                verification: LicenseVerification::None,
-                source: LicenseTokenSource::File,
-                reason: Some(reason.to_string()),
-                company_name: None,
-                user_limit: None,
-                is_evaluation: false,
-                features: BTreeSet::new(),
-                expires_at: None,
-                grace_ends_at: None,
-                can_be_white_labelled: false,
-                valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
-            };
+            return invalid_snapshot(
+                LicenseTokenSource::File,
+                reason,
+                LicenseVerification::None,
+                now,
+            );
         }
     };
 
@@ -905,20 +929,12 @@ pub fn classify_license(
         Ok((_kid, claims)) => {
             // Declarative sources (env/file) MUST carry a verified instanceId binding!
             if is_declarative && claims.instance_id.is_none() {
-                return LicenseSnapshot {
-                    status: LicenseStatus::Invalid,
-                    verification: LicenseVerification::None,
+                return invalid_snapshot(
                     source,
-                    reason: Some("instance-mismatch".to_string()),
-                    company_name: None,
-                    user_limit: None,
-                    is_evaluation: false,
-                    features: BTreeSet::new(),
-                    expires_at: None,
-                    grace_ends_at: None,
-                    can_be_white_labelled: false,
-                    valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
-                };
+                    "instance-mismatch",
+                    LicenseVerification::Verified,
+                    now,
+                );
             }
 
             let expires_at = Utc
@@ -956,82 +972,88 @@ pub fn classify_license(
                 valid_until_ms,
             }
         }
-        Err(LicenseError::InstanceMismatch) => LicenseSnapshot {
-            status: LicenseStatus::Invalid,
-            verification: LicenseVerification::None,
-            source,
-            reason: Some("instance-mismatch".to_string()),
-            company_name: None,
-            user_limit: None,
-            is_evaluation: false,
-            features: BTreeSet::new(),
-            expires_at: None,
-            grace_ends_at: None,
-            can_be_white_labelled: false,
-            valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
-        },
-        Err(err) => {
-            // Legacy unverified acceptance applies ONLY to DB tokens when explicitly enabled.
-            if !is_declarative
-                && inputs.accept_unverified_legacy
-                && matches!(
-                    err,
-                    LicenseError::UnknownKeyId(_) | LicenseError::InvalidHeader(_)
-                )
-            {
-                if let Some(legacy_exp) = inputs.db_legacy_expires_at {
-                    let grace_ends_at = legacy_exp + ChronoDuration::days(GRACE_PERIOD_DAYS);
-                    let status = if now <= legacy_exp {
-                        LicenseStatus::Valid
-                    } else if now <= grace_ends_at {
-                        LicenseStatus::Grace
-                    } else {
-                        LicenseStatus::Expired
-                    };
-                    let features: BTreeSet<EnterpriseFeature> = inputs
-                        .db_legacy_features
-                        .iter()
-                        .filter_map(|s| EnterpriseFeature::parse(s))
-                        .collect();
-                    let valid_until_ms =
-                        compute_snapshot_valid_until_ms(now, Some(legacy_exp), Some(grace_ends_at));
-                    return LicenseSnapshot {
-                        status,
-                        verification: LicenseVerification::UnverifiedLegacy,
-                        source,
-                        reason: Some("unverified-legacy-accepted".to_string()),
-                        company_name: inputs.db_legacy_company_name.clone(),
-                        user_limit: inputs.db_legacy_user_limit,
-                        is_evaluation: false,
-                        features,
-                        expires_at: Some(legacy_exp),
-                        grace_ends_at: Some(grace_ends_at),
-                        can_be_white_labelled: false,
-                        valid_until_ms,
-                    };
-                }
-                return classify_trial_or_missing(
-                    inputs,
-                    now,
-                    Some("unverified-without-expiry-unlicensed".to_string()),
-                );
-            }
-
-            LicenseSnapshot {
-                status: LicenseStatus::Invalid,
-                verification: LicenseVerification::None,
-                source,
-                reason: Some(err.to_string()),
-                company_name: None,
-                user_limit: None,
-                is_evaluation: false,
-                features: BTreeSet::new(),
-                expires_at: None,
-                grace_ends_at: None,
-                can_be_white_labelled: false,
-                valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
-            }
+        // A token this build cannot verify: a legacy HS256 license, recognised
+        // by its header alone, or an EdDSA one signed by a key it does not know.
+        Err(LicenseError::UnknownKeyId(_)) => {
+            classify_unverified(inputs, source, is_declarative, now)
         }
+        Err(LicenseError::UnsupportedAlgorithm(alg)) if alg == LEGACY_LICENSE_TOKEN_ALGORITHM => {
+            classify_unverified(inputs, source, is_declarative, now)
+        }
+        Err(LicenseError::UnsupportedAlgorithm(_)) => invalid_snapshot(
+            source,
+            "unsupported-algorithm",
+            LicenseVerification::None,
+            now,
+        ),
+        Err(LicenseError::InvalidSignature) => {
+            invalid_snapshot(source, "bad-signature", LicenseVerification::Verified, now)
+        }
+        Err(LicenseError::InvalidClaims(_)) => {
+            invalid_snapshot(source, "bad-claims", LicenseVerification::Verified, now)
+        }
+        Err(LicenseError::InstanceMismatch) => invalid_snapshot(
+            source,
+            "instance-mismatch",
+            LicenseVerification::Verified,
+            now,
+        ),
+        Err(_) => invalid_snapshot(source, "malformed", LicenseVerification::None, now),
+    }
+}
+
+/// A token this build cannot verify (`classifyUnverified`): accepted only from
+/// the database and only with `ACCEPT_UNVERIFIED_LEGACY_LICENSES`, judged by
+/// the stored expiry.
+fn classify_unverified(
+    inputs: &LicenseInputs,
+    source: LicenseTokenSource,
+    is_declarative: bool,
+    now: DateTime<Utc>,
+) -> LicenseSnapshot {
+    if is_declarative || !inputs.accept_unverified_legacy {
+        return invalid_snapshot(
+            source,
+            "unverified-not-accepted",
+            LicenseVerification::UnverifiedLegacy,
+            now,
+        );
+    }
+    let Some(legacy_exp) = inputs.db_legacy_expires_at else {
+        return classify_trial_or_missing(
+            inputs,
+            now,
+            Some("unverified-without-expiry-unlicensed".to_string()),
+        );
+    };
+    let grace_ends_at = legacy_exp + ChronoDuration::days(GRACE_PERIOD_DAYS);
+    let status = if now <= legacy_exp {
+        LicenseStatus::Valid
+    } else if now <= grace_ends_at {
+        LicenseStatus::Grace
+    } else {
+        LicenseStatus::Expired
+    };
+    let features: BTreeSet<EnterpriseFeature> = inputs
+        .db_legacy_features
+        .iter()
+        .filter_map(|s| EnterpriseFeature::parse(s))
+        .collect();
+    let valid_until_ms =
+        compute_snapshot_valid_until_ms(now, Some(legacy_exp), Some(grace_ends_at));
+    LicenseSnapshot {
+        status,
+        verification: LicenseVerification::UnverifiedLegacy,
+        source,
+        reason: Some("unverified".to_string()),
+        company_name: inputs.db_legacy_company_name.clone(),
+        user_limit: inputs.db_legacy_user_limit,
+        is_evaluation: false,
+        features,
+        expires_at: Some(legacy_exp),
+        grace_ends_at: Some(grace_ends_at),
+        can_be_white_labelled: false,
+        valid_until_ms,
     }
 }
 
