@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
 use ou_http_kit::sign_oneuptime_webhook;
-use ou_notifications::messaging_push::{WhatsAppClient, WhatsAppDeliveryStatus};
+use ou_notifications::messaging_push::{ExpoPushClient, WhatsAppClient, WhatsAppDeliveryStatus};
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use router_support::{post_json, router, send, FakeProvider, Reply, TestResult};
 use serde_json::{json, Value};
@@ -396,5 +396,121 @@ async fn whatsapp_event_that_is_signed_but_not_json_is_400() -> TestResult {
 
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.error()?, "invalid json");
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------
+// Expo push relay
+// ----------------------------------------------------------------------------
+
+fn relay_state(expo: &FakeProvider) -> NotificationRouterState {
+    NotificationRouterState {
+        expo_client: Some(Arc::new(ExpoPushClient::new(
+            format!("{}/push/send", expo.base_url),
+            format!("{}/push/getReceipts", expo.base_url),
+            Some("expo-access-token".to_owned()),
+        ))),
+        ..NotificationRouterState::default()
+    }
+}
+
+fn relay_send_body() -> Value {
+    json!({
+        "targets": [{
+            "to": "ExponentPushToken[abc]",
+            "title": "Incident",
+            "body": "Checkout API is down",
+            "level": "critical"
+        }]
+    })
+}
+
+#[tokio::test]
+async fn push_relay_send_answers_expos_tickets() -> TestResult {
+    let expo = FakeProvider::start(
+        StatusCode::OK,
+        r#"{"data":[{"status":"ok","id":"ticket-1"}]}"#,
+    )
+    .await?;
+    let app = router(relay_state(&expo));
+
+    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        reply.json()?,
+        json!({
+            "success": true,
+            "tickets": [{ "status": "ok", "id": "ticket-1", "error_code": null, "message": null }]
+        })
+    );
+    let request = expo.single_request()?;
+    assert_eq!(request.path, "/push/send");
+    assert_eq!(
+        request.header("authorization"),
+        Some("Bearer expo-access-token")
+    );
+    let messages = request.json()?;
+    assert_eq!(messages[0]["to"], "ExponentPushToken[abc]");
+    assert_eq!(messages[0]["interruptionLevel"], "critical");
+    Ok(())
+}
+
+#[tokio::test]
+async fn push_relay_send_answers_410_when_the_device_is_gone() -> TestResult {
+    let expo = FakeProvider::start(
+        StatusCode::GONE,
+        r#"{"message":"ExponentPushToken[abc] is not a registered push notification recipient","details":{"error":"DeviceNotRegistered"}}"#,
+    )
+    .await?;
+    let app = router(relay_state(&expo));
+
+    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
+
+    // Node's answer word for word: a sender reads both the 410 and `details.error`.
+    assert_eq!(reply.status, StatusCode::GONE);
+    assert_eq!(
+        reply.json()?,
+        json!({
+            "message": "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.",
+            "details": { "error": "DeviceNotRegistered" }
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn push_relay_send_answers_422_with_expos_refusal() -> TestResult {
+    let expo = FakeProvider::start(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        r#"{"message":"Message too big for ExponentPushToken[abc]","details":{"error":"MessageTooBig"}}"#,
+    )
+    .await?;
+    let app = router(relay_state(&expo));
+
+    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
+
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let answer = reply.json()?;
+    assert_eq!(answer["details"], json!({ "error": "MessageTooBig" }));
+    let message = answer["message"].as_str().ok_or("no message")?;
+    assert!(message.starts_with("Message too big for "), "{message}");
+    // The push token is taken out of what the relay passes on.
+    assert!(!message.contains("ExponentPushToken[abc]"), "{message}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn push_relay_send_passes_on_a_refusal_naming_no_code_as_it_is() -> TestResult {
+    let expo = FakeProvider::start(StatusCode::UNPROCESSABLE_ENTITY, "push refused").await?;
+    let app = router(relay_state(&expo));
+
+    let reply = post_json(&app, "/push-relay/send", &relay_send_body()).await?;
+
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.json()?,
+        json!({ "message": "push refused", "details": {} })
+    );
     Ok(())
 }

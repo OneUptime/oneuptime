@@ -6,7 +6,7 @@ use crate::email::{
 use crate::messaging_push::{
     can_transition_whatsapp_status, is_valid_telegram_secret_token, send_signed_webhook,
     verify_whatsapp_signature, whatsapp_unknown_id_http_status, ExpoPushClient, ExpoPushTarget,
-    TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus,
+    ExpoRelayOutcome, TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus,
 };
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
@@ -1120,6 +1120,27 @@ async fn handle_outgoing_webhook_send(
     }
 }
 
+/// The words Node's relay answers a gone device's push with
+/// (`PushNotificationService.getRelayDeviceNotRegisteredAnswer`). A sender stops
+/// pushing to the token only on a `410` whose `details.error` says
+/// `DeviceNotRegistered` (`isRelayDeviceNotRegisteredAnswer`).
+const EXPO_DEVICE_NOT_REGISTERED_EXPLANATION: &str = "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.";
+
+/// Expo's refusal of a push as Node's relay answers it
+/// (`PushNotificationService.getRelayExpoRefusalAnswer`): Expo's message, and its code
+/// in `details.error` when it names one.
+fn expo_refusal_answer(refusal: &str) -> Value {
+    let refusal_json: Value = serde_json::from_str(refusal).unwrap_or(Value::Null);
+    let details = refusal_json
+        .pointer("/details/error")
+        .and_then(Value::as_str)
+        .map_or_else(|| json!({}), |code| json!({ "error": code }));
+    json!({
+        "message": refusal_json.get("message").and_then(Value::as_str).unwrap_or(refusal),
+        "details": details,
+    })
+}
+
 #[derive(Debug, Deserialize)]
 struct PushRelaySendRequest {
     targets: Vec<ExpoPushTarget>,
@@ -1135,10 +1156,26 @@ async fn handle_push_relay_send(
             "expo push client not configured",
         );
     };
+    // Answered as Node's relay (`API/PushRelay.ts`) answers: `410` when Expo says the
+    // device's token is gone, so the sender stops pushing to it, and `422` when Expo
+    // refused the push itself.
     match client.send_batch(&req.targets).await {
-        Ok(outcome) => (
+        Ok(ExpoRelayOutcome::Tickets(tickets)) => (
             StatusCode::OK,
-            Json(json!({ "outcome": format!("{outcome:?}") })),
+            Json(json!({ "success": true, "tickets": tickets })),
+        )
+            .into_response(),
+        Ok(ExpoRelayOutcome::GoneDeactivate(_)) => (
+            StatusCode::GONE,
+            Json(json!({
+                "message": EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
+                "details": { "error": "DeviceNotRegistered" },
+            })),
+        )
+            .into_response(),
+        Ok(ExpoRelayOutcome::InvalidPayload(refusal)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(expo_refusal_answer(&refusal)),
         )
             .into_response(),
         Err(e) => json_error(StatusCode::BAD_GATEWAY, e.to_string()),
