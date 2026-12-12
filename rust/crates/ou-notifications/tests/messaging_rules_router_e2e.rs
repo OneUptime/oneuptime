@@ -99,11 +99,12 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         whatsapp_unknown_id_http_status(60, false),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    assert_eq!(whatsapp_unknown_id_http_status(400, false), StatusCode::OK);
+    // Node asks Meta again for a status up to 10 minutes old (API/WhatsApp.ts STATUS_SENT_AGAIN_WITHIN_MS).
     assert_eq!(
-        whatsapp_unknown_id_http_status(400, true),
+        whatsapp_unknown_id_http_status(400, false),
         StatusCode::SERVICE_UNAVAILABLE
     );
+    assert_eq!(whatsapp_unknown_id_http_status(400, true), StatusCode::OK);
     assert_eq!(whatsapp_unknown_id_http_status(700, true), StatusCode::OK);
 
     let wa_body = br#"{"statuses":[]}"#;
@@ -129,7 +130,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
     // 4. Expo token scrubbing & critical vs standard payload
     assert_eq!(
         scrub_expo_push_tokens("failed ExponentPushToken[abc123XYZ_-] device"),
-        "failed [REDACTED_EXPO_TOKEN] device"
+        "failed [push token] device"
     );
     let crit = build_expo_message_json(&ExpoPushTarget {
         to: "ExponentPushToken[tok1]".to_owned(),
@@ -142,7 +143,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
     });
     assert_eq!(crit["priority"], "high");
     assert_eq!(crit["interruptionLevel"], "critical");
-    assert_eq!(crit["channelId"], "on-call-critical-alerts");
+    assert_eq!(crit["channelId"], "oncall_critical");
     let std_msg = build_expo_message_json(&ExpoPushTarget {
         to: "ExponentPushToken[tok2]".to_owned(),
         title: "Info".to_owned(),
@@ -152,7 +153,7 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         sound_name: None,
         volume: None,
     });
-    assert_eq!(std_msg["channelId"], "default");
+    assert_eq!(std_msg["channelId"], "oncall_high");
 
     // 5. Web Push 5-host allowlist + VAPID ES256
     assert!(is_allowed_web_push_endpoint(
@@ -274,11 +275,22 @@ async fn telegram_whatsapp_discord_expo_webpush_unifiedpush_and_signed_webhooks(
         )
         .route(
             "/expo/relay-410",
-            post(|| async { (StatusCode::GONE, "relay retired") }),
+            // Node's relay answers (PushNotificationService.getRelayDeviceNotRegisteredAnswer, getRelayExpoRefusalAnswer).
+            post(|| async {
+                (
+                    StatusCode::GONE,
+                    Json(json!({ "message": "relay retired", "details": { "error": "DeviceNotRegistered" } })),
+                )
+            }),
         )
         .route(
             "/expo/relay-422",
-            post(|| async { (StatusCode::UNPROCESSABLE_ENTITY, "bad payload") }),
+            post(|| async {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({ "message": "bad payload", "details": { "error": "MessageTooBig" } })),
+                )
+            }),
         )
         .route(
             "/expo/receipts",
