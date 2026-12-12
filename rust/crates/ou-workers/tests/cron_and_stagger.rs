@@ -583,3 +583,12 @@ fn a_minute_step_staggers_only_when_node_would() {
         assert_eq!(stagger_cron_schedule("Job:Alpha", kept), kept);
     }
 }
+
+/// A schedule has no next run past the last instant chrono can represent;
+/// asking for one answers `None` rather than panicking on the overflow.
+#[test]
+fn next_after_at_the_end_of_time_is_none() -> Result<(), CronParseError> {
+    let every_minute = CronExpression::parse(cron_time::EVERY_MINUTE)?;
+    assert_eq!(every_minute.next_after(chrono::DateTime::<Utc>::MAX_UTC), None);
+    Ok(())
+}

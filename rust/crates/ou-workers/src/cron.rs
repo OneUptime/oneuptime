@@ -359,7 +359,8 @@ impl CronExpression {
     pub fn next_after(&self, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let mut year = after.year();
         let max_year = year + 4;
-        // Start strictly 1 second after `after` (truncated to whole seconds).
+        // Start strictly 1 second after `after` (truncated to whole seconds);
+        // past the last representable second there is no next run.
         let start = Utc
             .with_ymd_and_hms(
                 after.year(),
@@ -370,7 +371,7 @@ impl CronExpression {
                 after.second(),
             )
             .single()?
-            + ChronoDuration::seconds(1);
+            .checked_add_signed(ChronoDuration::seconds(1))?;
 
         let mut month = start.month();
         let mut day = start.day();
