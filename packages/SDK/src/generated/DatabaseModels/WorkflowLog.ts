@@ -119,7 +119,7 @@ export const WorkflowLogDescriptor: DatabaseModelDescriptor<
   enableWorkflow: { create: false, read: false, update: false, delete: false },
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     canRunAgain: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     completedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -132,7 +132,7 @@ export const WorkflowLogDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     logs: { type: "Very Long Text", sqlType: "text", tsType: "string", access: { read: TABLE_READ } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     resumeAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     runAs: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     runAsCustomRoleName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -144,7 +144,7 @@ export const WorkflowLogDescriptor: DatabaseModelDescriptor<
     stepTrace: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    workflowId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
+    workflowId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     workflowStatus: { type: "Workflow Status", sqlType: "varchar", tsType: "string", required: true, access: { read: TABLE_READ } },
   },
   relations: {

@@ -130,7 +130,7 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
   enableWorkflow: { create: true, read: true, update: true, delete: true },
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -149,7 +149,7 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     microsoftTeamsIncomingWebhookUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE } },
     microsoftTeamsWorkspaceName: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: ["CreateStatusPageSubscriber", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"], read: TABLE_READ } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["CreateStatusPageSubscriber", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"], read: TABLE_READ } },
     sendYouHaveSubscribedMessage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     slackIncomingWebhookUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE } },
     slackWorkspaceName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

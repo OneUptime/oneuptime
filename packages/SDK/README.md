@@ -55,8 +55,11 @@ The columns that say what created and last changed a record are read by
 whoever may read who created it (the record's readers, where the model does
 not say), never by a status page's visitor, and no request writes them. A
 rule's criteria and an on-call rule's paging and working-hours columns follow
-the table's lists. A column marked `readOnRelation` can be read through a
-relation by whoever may read the relation, whatever its own lists say.
+the table's lists. A column's `readOnRelation` says who may read it through a
+relation to its model: `"every-reader-of-the-relation"`, whatever its own
+lists say, or `"column-readers"`, only those its own read list names - a
+select through the relation that names such a column is refused whole for
+anyone else.
 
 A descriptor is typed by its interface: one whose column has another type than
 its field, says it can hold null when the field cannot (or the other way

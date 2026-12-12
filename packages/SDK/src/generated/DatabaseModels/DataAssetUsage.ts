@@ -118,7 +118,7 @@ export const DataAssetUsageDescriptor: DatabaseModelDescriptor<
   enableWorkflow: { create: false, read: false, update: false, delete: false },
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { read: TABLE_READ } },
+    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     accessKind: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { read: TABLE_READ } },
     callCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -138,7 +138,7 @@ export const DataAssetUsageDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", required: true, access: { read: TABLE_READ } },
     operations: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     serviceId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { read: TABLE_READ } },
     serviceName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },

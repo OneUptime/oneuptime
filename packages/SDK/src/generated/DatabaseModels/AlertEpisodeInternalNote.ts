@@ -104,7 +104,7 @@ export const AlertEpisodeInternalNoteDescriptor: DatabaseModelDescriptor<
   enableWorkflow: { create: true, read: true, update: true, delete: true },
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     alertEpisodeId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -119,7 +119,7 @@ export const AlertEpisodeInternalNoteDescriptor: DatabaseModelDescriptor<
     note: { type: "Markdown", sqlType: "text", tsType: "string", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     postedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     postedFromSlackMessageId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     savedFromChatMessage: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

@@ -102,6 +102,17 @@ export type FieldShape<V> =
       ? { readonly tsType: FieldTsTypeName<V>; readonly nullable: true }
       : { readonly tsType: FieldTsTypeName<V>; readonly nullable?: never };
 
+/*
+ * Who reads a column through a relation to its model, as Common's
+ * RelationReaders names them: every reader of the relation, whoever the
+ * column's own lists name (a label on the joined row, such as a monitor's
+ * name on the incidents that name it), or only those its own read list
+ * names (a data store's sensitivity, read through the data assets in it by
+ * those who may read it on the store). A select through the relation that
+ * names a column of the second kind is refused whole for anyone else.
+ */
+export type RelationReaders = "every-reader-of-the-relation" | "column-readers";
+
 // One Postgres column.
 export interface DatabaseColumnDescriptor {
   // Common's TableColumnType value ("Object ID", "Long Text", ...), or the SQL type of a column with none.
@@ -120,8 +131,8 @@ export interface DatabaseColumnDescriptor {
   readonly hashed?: true;
   readonly secret?: true;
   readonly shownOnce?: true;
-  // A reader of a relation to the model may read it through the relation, whoever its own lists name.
-  readonly readOnRelation?: true;
+  // Who may read it through a relation to the model; no relation read returns a column without it.
+  readonly readOnRelation?: RelationReaders;
   readonly length?: number;
   // When OneUptime writes it, rather than the caller.
   readonly serverOwned?: string;

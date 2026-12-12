@@ -126,8 +126,38 @@ describe("@oneuptime/sdk", () => {
       expect(read).not.toContain("UnAuthorizedSsoUser");
     }
     // A probe's being global is read through a relation to it, whoever its own lists name.
-    expect(Sdk.ProbeDescriptor.columns.isGlobalProbe.readOnRelation).toBe(true);
+    expect(Sdk.ProbeDescriptor.columns.isGlobalProbe.readOnRelation).toBe(
+      "every-reader-of-the-relation",
+    );
     expect(Sdk.ProbeDescriptor.columns.isGlobalProbe.access).toBeUndefined();
+    // Its report of the traps it refused is read through one only by those who may read it on the probe.
+    expect(Sdk.ProbeDescriptor.columns.snmpTrapReceiver.readOnRelation).toBe(
+      "column-readers",
+    );
+    expect(
+      Sdk.ProbeDescriptor.columns.snmpTrapReceiver.access?.read,
+    ).not.toContain("Public");
+    expect(
+      Sdk.ProbeDescriptor.columns.snmpTrapReceiver.access?.read?.length,
+    ).toBeGreaterThan(0);
+    // Every column held to its own readers through a relation has some.
+    const heldToNobody: Array<string> = Sdk.DATABASE_MODEL_DESCRIPTORS.flatMap(
+      (descriptor: Sdk.AnyDatabaseModelDescriptor): Array<string> => {
+        return Object.entries(descriptor.columns)
+          .filter(
+            ([, column]: [string, Sdk.DatabaseColumnDescriptor]): boolean => {
+              return (
+                column.readOnRelation === "column-readers" &&
+                (column.access?.read || []).length === 0
+              );
+            },
+          )
+          .map(([name]: [string, Sdk.DatabaseColumnDescriptor]): string => {
+            return `${descriptor.className}.${name}`;
+          });
+      },
+    );
+    expect(heldToNobody).toEqual([]);
   });
 
   test("describes no column the API never takes or hands out", () => {
@@ -145,7 +175,7 @@ describe("@oneuptime/sdk", () => {
 
               return (
                 !column.shownOnce &&
-                !column.readOnRelation &&
+                column.readOnRelation !== "every-reader-of-the-relation" &&
                 lists.every((list: Sdk.PermissionList | undefined): boolean => {
                   return !list || list.length === 0;
                 })

@@ -192,6 +192,7 @@ pub const RUNTIME_EXPORTS: &[&str] = &[
     "RelatedRecord",
     "RelatedSelect",
     "RelationDescriptor",
+    "RelationReaders",
     "RelationShape",
     "RequestOptions",
     "Select",
@@ -373,9 +374,9 @@ pub struct DatabaseColumnSpec {
     pub server_owned: Option<String>,
     /// The column a many-to-one relation is stored in, when it differs from this one.
     pub relation_column: Option<String>,
-    /// Whether a reader of a relation to the model may read it through the relation, whoever
-    /// the lists below name (`canReadOnRelationQuery`).
-    pub read_on_relation: bool,
+    /// Who may read it through a relation to the model (`canReadOnRelationQuery` and
+    /// `relationReaders`), or `None` when no relation read returns it.
+    pub read_on_relation: Option<RelationReaders>,
     /// Permissions that may set it on create, as the server enforces them.
     pub create: Vec<String>,
     /// Permissions that may read it, as the server enforces them.
@@ -394,9 +395,48 @@ impl DatabaseColumnSpec {
     /// read or change it, a create answers it once, or a relation read may return it. A column
     /// that is none of these only OneUptime reads and writes, and the SDK leaves it out.
     pub fn is_used(&self) -> bool {
-        self.has_access() || self.shown_once || self.read_on_relation
+        self.has_access() || self.shown_once || self.read_on_relation.is_some()
     }
 }
+
+/// Who reads a column through a relation to its model, once `canReadOnRelationQuery` lets a
+/// relation read it at all (Common's `RelationReaders`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationReaders {
+    /// Every reader of the relation, whoever the column's own lists name: a label on the joined
+    /// row, such as a monitor's name on the incidents that name it. The default.
+    EveryReaderOfTheRelation,
+    /// Only those its own read list names, who would read it on the related record itself: a
+    /// data store's sensitivity, a probe's report of the traps it refused.
+    ColumnReaders,
+}
+
+impl RelationReaders {
+    /// Who reads a column through a relation, as `RelationReadersUtil` decides it from the column's
+    /// `canReadOnRelationQuery` and `relationReaders`: `None` when no relation reads it, its own
+    /// readers when it says so, and every reader of the relation otherwise.
+    pub fn of(can_read_on_relation_query: bool, relation_readers: Option<&str>) -> Option<Self> {
+        if !can_read_on_relation_query {
+            return None;
+        }
+        Some(if relation_readers == Some(COLUMN_READERS) {
+            Self::ColumnReaders
+        } else {
+            Self::EveryReaderOfTheRelation
+        })
+    }
+
+    /// The value Common's enum gives it, which a descriptor's `readOnRelation` writes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EveryReaderOfTheRelation => "every-reader-of-the-relation",
+            Self::ColumnReaders => COLUMN_READERS,
+        }
+    }
+}
+
+/// `RelationReaders.ColumnReaders`'s value, as ou-schema-ir records it.
+const COLUMN_READERS: &str = "column-readers";
 
 /// One Postgres relation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -503,7 +543,10 @@ impl DatabaseModelSpec {
                     length: col.length.map(str::to_string),
                     server_owned: col.server_owned.map(str::to_string),
                     relation_column: col.many_to_one_relation_column.map(str::to_string),
-                    read_on_relation: col.can_read_on_relation_query,
+                    read_on_relation: RelationReaders::of(
+                        col.can_read_on_relation_query,
+                        col.relation_readers,
+                    ),
                     create: owned_list(col.create_permissions()),
                     read: owned_list(col.read_permissions()),
                     update: owned_list(col.update_permissions()),
@@ -534,6 +577,9 @@ impl DatabaseModelSpec {
     /// declare nothing, which the server reads as closed), so the merge is mirrored here, by the
     /// base models' column names (`undeclared_columns_are_the_ones_the_merge_names` holds it to what
     /// ou-schema-ir records).
+    ///
+    /// A column a relation reads only for its own readers is read through no relation when its
+    /// merged read list is empty.
     pub fn merge_column_access(&mut self) {
         let merged: Vec<[Vec<String>; 3]> = self
             .columns
@@ -544,6 +590,11 @@ impl DatabaseModelSpec {
             column.create = create;
             column.read = read;
             column.update = update;
+            if column.read_on_relation == Some(RelationReaders::ColumnReaders)
+                && column.read.is_empty()
+            {
+                column.read_on_relation = None;
+            }
         }
     }
 
@@ -1397,11 +1448,16 @@ fn database_column_literal(column: &DatabaseColumnSpec, table: &TableAccessSpec)
         ("hashed", column.hashed),
         ("secret", column.secret),
         ("shownOnce", column.shown_once),
-        ("readOnRelation", column.read_on_relation),
     ] {
         if set {
             parts.push(format!("{key}: true"));
         }
+    }
+    if let Some(readers) = column.read_on_relation {
+        parts.push(format!(
+            "readOnRelation: {}",
+            string_literal(readers.as_str())
+        ));
     }
     // ou-schema-ir holds a length as a decimal number; anything else is not a length.
     if let Some(length) = column.length.as_deref().and_then(|l| l.parse::<u32>().ok()) {
@@ -2408,8 +2464,13 @@ mod tests {
                 },
                 // Read through a relation to the vault, whoever its own lists name.
                 DatabaseColumnSpec {
-                    read_on_relation: true,
+                    read_on_relation: Some(RelationReaders::EveryReaderOfTheRelation),
                     ..column("isGlobal", [NOBODY, NOBODY, NOBODY])
+                },
+                // Read through a relation to the vault by its own readers alone.
+                DatabaseColumnSpec {
+                    read_on_relation: Some(RelationReaders::ColumnReaders),
+                    ..column("sensitivity", [NOBODY, members, NOBODY])
                 },
                 // Who owns it is OneUptime's alone; who manages it, its readers'.
                 column("ownerId", [NOBODY, NOBODY, NOBODY]),
@@ -2439,10 +2500,11 @@ mod tests {
             "  managerId?: string;\n",
             "  manager?: User;\n",
             "  labels?: Array<JSONObject>;\n",
-            "export type VaultColumn =\n  | \"name\"\n  | \"apiKey\"\n  | \"isGlobal\"\n  | \"managerId\";",
+            "export type VaultColumn =\n  | \"name\"\n  | \"apiKey\"\n  | \"isGlobal\"\n  | \"sensitivity\"\n  | \"managerId\";",
             "export type VaultRelation =\n  | \"manager\"\n  | \"labels\";",
             "    apiKey: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", shownOnce: true },",
-            "    isGlobal: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", readOnRelation: true },",
+            "    isGlobal: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", readOnRelation: \"every-reader-of-the-relation\" },",
+            "    sensitivity: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", readOnRelation: \"column-readers\", access: { read: TABLE_READ } },",
             "    managerId: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", access: { read: TABLE_READ } },",
             "A column no permission may set, read\n * or change is not here, nor a relation stored in one",
             "  tenantColumn: \"managerId\",\n  accessControlColumn: null,\n  slugifyColumn: \"name\",\n  saveSlugToColumn: null,\n",
@@ -2456,6 +2518,71 @@ mod tests {
         assert!(index
             .contains("Left out of a model are the columns no permission may set, read or change"));
         Ok(())
+    }
+
+    #[test]
+    fn who_reads_a_column_through_a_relation_is_decided_as_the_server_decides_it() {
+        use RelationReaders::{ColumnReaders, EveryReaderOfTheRelation};
+        // Common's RelationReadersUtil: no relation reads a column that does not say one may, and
+        // a column its own readers alone read through one says so; any other is a label on the row.
+        assert_eq!(RelationReaders::of(false, Some(COLUMN_READERS)), None);
+        assert_eq!(RelationReaders::of(false, None), None);
+        assert_eq!(
+            RelationReaders::of(true, Some(COLUMN_READERS)),
+            Some(ColumnReaders)
+        );
+        assert_eq!(
+            RelationReaders::of(true, None),
+            Some(EveryReaderOfTheRelation)
+        );
+        for declared in ["every-reader-of-the-relation", "another-kind"] {
+            assert_eq!(
+                RelationReaders::of(true, Some(declared)),
+                Some(EveryReaderOfTheRelation),
+                "{declared}"
+            );
+        }
+        assert_eq!(ColumnReaders.as_str(), "column-readers");
+        assert_eq!(
+            EveryReaderOfTheRelation.as_str(),
+            "every-reader-of-the-relation"
+        );
+
+        // A column held to its own readers that has none is read through no relation, so the API
+        // never hands it out; a label on the row is read through one whoever its lists name.
+        let members: &[&str] = &["ProjectMember"];
+        let held = |name: &str, read: &[&str]| DatabaseColumnSpec {
+            read_on_relation: Some(ColumnReaders),
+            ..column(name, [NOBODY, read, NOBODY])
+        };
+        let mut store = DatabaseModelSpec {
+            class_name: "Store".to_string(),
+            table_name: "Store".to_string(),
+            access: readable(),
+            columns: vec![
+                held("sensitivity", members),
+                held("riskScore", NOBODY),
+                DatabaseColumnSpec {
+                    read_on_relation: Some(EveryReaderOfTheRelation),
+                    ..column("name", [NOBODY, NOBODY, NOBODY])
+                },
+            ],
+            ..DatabaseModelSpec::default()
+        };
+        store.merge_column_access();
+        let readers: Vec<(&str, Option<RelationReaders>, bool)> = store
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.read_on_relation, c.is_used()))
+            .collect();
+        assert_eq!(
+            readers,
+            [
+                ("sensitivity", Some(ColumnReaders), true),
+                ("riskScore", None, false),
+                ("name", Some(EveryReaderOfTheRelation), true),
+            ]
+        );
     }
 
     /// A column's lists after the merge: create, read, update.
@@ -2654,9 +2781,23 @@ mod tests {
             column_of(&call_log, "createdByActorType")?.read,
             call_log.access.read
         );
-        // A probe's being global is read through relations alone.
-        let is_global = column_of(&schema_ir_spec("Probe")?, "isGlobalProbe")?;
+        // A probe's being global is read through relations alone, by every reader of one.
+        let probe = schema_ir_spec("Probe")?;
+        let is_global = column_of(&probe, "isGlobalProbe")?;
         assert!(!is_global.has_access() && is_global.is_used());
+        assert_eq!(
+            is_global.read_on_relation,
+            Some(RelationReaders::EveryReaderOfTheRelation)
+        );
+        // Its report of the traps it refused, through a relation too, but by its own readers alone.
+        let traps = column_of(&probe, "snmpTrapReceiver")?;
+        assert_eq!(traps.read_on_relation, Some(RelationReaders::ColumnReaders));
+        assert!(!traps.read.is_empty());
+        // A reset token is read through no relation.
+        assert_eq!(
+            column_of(&user, "resetPasswordToken")?.read_on_relation,
+            None
+        );
         Ok(())
     }
 
@@ -2792,7 +2933,7 @@ mod tests {
             "  slugifyColumn: \"title\",\n",
             "    labels: { type: \"many-to-many\", target: \"Label\"",
             // The id and what created the record, with the lists the server reads them by.
-            "    _id: { type: \"Object ID\", sqlType: \"uuid\", tsType: \"string\", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },",
+            "    _id: { type: \"Object ID\", sqlType: \"uuid\", tsType: \"string\", nullable: true, primary: true, computed: true, readOnRelation: \"every-reader-of-the-relation\", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },",
             "    createdByActorType: { type: \"Text\", sqlType: \"varchar\", tsType: \"string\", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },",
             "    version: { type: \"Number\", sqlType: \"int4\", tsType: \"number\", nullable: true, computed: true, access: { read: TABLE_READ } },",
         ] {

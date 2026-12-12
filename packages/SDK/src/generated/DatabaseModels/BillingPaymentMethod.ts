@@ -95,7 +95,7 @@ export const BillingPaymentMethodDescriptor: DatabaseModelDescriptor<
   enableWorkflow: { create: false, read: false, update: false, delete: false },
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadBillingPaymentMethod", "Viewer"] } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadBillingPaymentMethod", "Viewer"] } },
@@ -110,7 +110,7 @@ export const BillingPaymentMethodDescriptor: DatabaseModelDescriptor<
     paymentMethodType: { type: "Text", sqlType: "varchar", tsType: "string", length: 100, access: { create: TABLE_CREATE, read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadBillingPaymentMethod", "Viewer"] } },
     paymentProviderCustomerId: { type: "Text", sqlType: "varchar", tsType: "string", length: 100, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadBillingPaymentMethod", "Viewer"] } },
     paymentProviderPaymentMethodId: { type: "Text", sqlType: "varchar", tsType: "string", length: 100, access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadBillingPaymentMethod", "Viewer"] } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
