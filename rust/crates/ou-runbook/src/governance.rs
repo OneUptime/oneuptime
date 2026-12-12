@@ -1324,10 +1324,11 @@ fn process_environment() -> BTreeMap<String, String> {
 }
 
 /// Scrubs all explicit `secret_values`, `runner_key`, optional environment secrets,
-/// URL userinfo credentials, and well-known secret token patterns from `text`.
+/// URL userinfo credentials, and well-known secret token patterns from `text`:
+/// the code-fix redactor (Node's SecretRedactor) without a registry.
 ///
-/// Called on BOTH the Runner side before transmission and the Server side before
-/// persisting `RunnerJob` results (double-redaction invariant).
+/// A runbook step's output is not redacted with this but with
+/// `redact_secret_values` and `redact_runner_own_credentials`, as in Node.
 pub fn redact_secrets(text: &str, secret_values: &[String], runner_key: Option<&str>) -> String {
     redact_secrets_with_env(text, secret_values, runner_key, None)
 }
