@@ -687,40 +687,50 @@ impl MicrosoftTeamsMessageSize {
     where
         F: FnMut(&str) -> usize,
     {
+        Self::fit_markdown_text_with(text, &mut measure_bytes, budget_in_bytes)
+    }
+
+    fn fit_markdown_text_with(
+        text: &str,
+        measure_bytes: &mut dyn FnMut(&str) -> usize,
+        budget_in_bytes: usize,
+    ) -> String {
         let max_units = budget_in_bytes / 2;
         let note_units = utf16_len(MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE);
         let text_units = utf16_len(text);
+        let cut = |length: usize| {
+            format!(
+                "{}{MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE}",
+                cut_to_length(text, length).trim_end()
+            )
+        };
+        // What fits of `length` characters that measured `size` bytes.
+        let shorter_length = |length: usize, size: usize| {
+            ((((length as f64) * (budget_in_bytes as f64)) / (size as f64) * FIT_MARGIN) as usize)
+                .max(1)
+        };
 
         let mut length = if text_units <= max_units {
             let sz = measure_bytes(text);
             if sz <= budget_in_bytes {
                 return text.to_owned();
             }
-            let scaled = (((text_units as f64) * (budget_in_bytes as f64)) / (sz as f64)
-                * FIT_MARGIN)
-                .floor() as usize;
-            scaled.saturating_sub(note_units).max(1)
+            shorter_length(text_units, sz)
+                .saturating_sub(note_units)
+                .max(1)
         } else {
             max_units.saturating_sub(note_units).max(1)
         };
 
-        let mut fitted = format!(
-            "{}{MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE}",
-            cut_to_length(text, length).trim_end()
-        );
+        let mut fitted = cut(length);
 
         for _ in 0..MAX_FIT_ATTEMPTS {
             let sz = measure_bytes(&fitted);
             if sz <= budget_in_bytes || length <= 1 {
                 break;
             }
-            let next_len = (((length as f64) * (budget_in_bytes as f64)) / (sz as f64) * FIT_MARGIN)
-                .floor() as usize;
-            length = next_len.max(1).min(length.saturating_sub(1).max(1));
-            fitted = format!(
-                "{}{MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE}",
-                cut_to_length(text, length).trim_end()
-            );
+            length = shorter_length(length, sz);
+            fitted = cut(length);
         }
 
         fitted
@@ -734,15 +744,18 @@ impl MicrosoftTeamsMessageSize {
             return card.clone();
         };
 
-        let measure_without_images = |candidate: &Value| -> usize {
-            let mut copy = candidate.clone();
-            if let Some(arr) = copy.get_mut("body").and_then(Value::as_array_mut) {
-                arr.retain(|el| el.get("type").and_then(Value::as_str) != Some("Image"));
-            }
-            Self::get_json_size_in_bytes(&copy)
+        // The card with `body` as its body: as Teams counts it, without its images.
+        let with_body = |body: &[Value], keep_images: bool| -> Value {
+            let mut copy = card.clone();
+            copy["body"] = body
+                .iter()
+                .filter(|el| keep_images || el.get("type").and_then(Value::as_str) != Some("Image"))
+                .cloned()
+                .collect();
+            copy
         };
 
-        let mut size_in_bytes = measure_without_images(card);
+        let mut size_in_bytes = Self::get_json_size_in_bytes(&with_body(body_arr, false));
         let text_indices: Vec<usize> = body_arr
             .iter()
             .enumerate()
@@ -786,31 +799,28 @@ impl MicrosoftTeamsMessageSize {
         let note_units = utf16_len(MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE);
 
         for _ in 0..MAX_FIT_ATTEMPTS {
-            let level = get_water_level(&text_sizes, text_budget.max(0.0));
+            let level = get_water_level(&text_sizes, text_budget);
             let mut next_body = body_arr.clone();
             for (t_idx, &body_idx) in text_indices.iter().enumerate() {
                 let sz = text_sizes[t_idx];
-                if (sz as f64) <= level || sz == 0 {
+                if (sz as f64) <= level {
                     continue;
                 }
                 let orig = &texts[t_idx];
                 let orig_units = utf16_len(orig);
-                let scaled = (((orig_units as f64) * level) / (sz as f64)).floor() as usize;
+                let scaled = (((orig_units as f64) * level) / (sz as f64)) as usize;
                 let cut_units = scaled.saturating_sub(note_units).max(1);
                 let cut_text = format!(
                     "{}{MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE}",
                     cut_to_length(orig, cut_units).trim_end()
                 );
+                // A text block is an object: `type` was read from it.
                 if utf16_len(&cut_text) < orig_units {
-                    if let Some(obj) = next_body[body_idx].as_object_mut() {
-                        obj.insert("text".to_owned(), Value::String(cut_text));
-                    }
+                    next_body[body_idx]["text"] = Value::String(cut_text);
                 }
             }
-            if let Some(obj) = fitted.as_object_mut() {
-                obj.insert("body".to_owned(), Value::Array(next_body));
-            }
-            size_in_bytes = measure_without_images(&fitted);
+            fitted = with_body(&next_body, true);
+            size_in_bytes = Self::get_json_size_in_bytes(&with_body(&next_body, false));
             if size_in_bytes <= budget_in_bytes {
                 break;
             }
