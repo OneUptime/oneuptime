@@ -2516,26 +2516,108 @@ fn neutralize_markdown_images_and_diagrams(markdown: &str) -> String {
     out
 }
 
-/// Neutralizes AI-authored Markdown: applies [`neutralize_untrusted_markdown`]
-/// and additionally neutralizes Slack link sequences (`<https://...|label>`)
-/// inside fenced code blocks.
+/// Node's `findFencedCode` (`UntrustedMarkdown.ts`): the lines inside every
+/// fenced code block, read as leniently as anything that shows the text
+/// (`LENIENT_FENCE_PATTERN`, `/^[ \t]*(`{3,}|~{3,})/`: after any
+/// indentation), an unclosed fence running to the end.
+fn find_fenced_code(source: &str, lines: &[(usize, usize)]) -> TrustedCode {
+    let mut code = TrustedCode {
+        ranges: Vec::new(),
+        opening_info_starts: HashSet::new(),
+    };
+    let mut open_run: Option<(u8, usize)> = None;
+    for &(ls, le) in lines {
+        let fence = lenient_fence(&source[ls..le]);
+        match open_run {
+            None => {
+                // A backtick fence's info string has no backtick in it.
+                if let Some((ch, len, rest)) = fence {
+                    if ch == b'~' || !rest.contains('`') {
+                        open_run = Some((ch, len));
+                    }
+                }
+            }
+            Some((open_ch, open_len)) => {
+                if fence.is_some_and(|(ch, len, rest)| {
+                    ch == open_ch && len >= open_len && is_blank_ascii(rest)
+                }) {
+                    open_run = None;
+                } else {
+                    code.ranges.push((ls, le));
+                }
+            }
+        }
+    }
+    code
+}
+
+/// A fence run after any spaces or tabs at the start of `line`, as Node's
+/// `LENIENT_FENCE_PATTERN` reads one: `(fence_char, run_len, rest)`.
+fn lenient_fence(line: &str) -> Option<(u8, usize, &str)> {
+    let bytes = line.as_bytes();
+    let indent = bytes
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    let ch = *bytes.get(indent)?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let len = byte_run_len(bytes, indent, bytes.len());
+    (len >= 3).then(|| (ch, len, &line[indent + len..]))
+}
+
+/// Whether the byte at `idx` is where a link or HTML goes on from, as Node's
+/// `LINK_TAIL_OR_HTML_START_PATTERN` (`/\](?=[([:])|<(?=[A-Za-z!?]|\/[A-Za-z])/g`)
+/// reads it: a `]` a link, a reference or a definition goes on from, or a
+/// `<` that starts a tag, a comment, a declaration or a processing
+/// instruction.
+fn is_link_tail_or_html_start(bytes: &[u8], idx: usize) -> bool {
+    let next = bytes.get(idx + 1).copied();
+    match bytes[idx] {
+        b']' => matches!(next, Some(b'(' | b'[' | b':')),
+        b'<' => match next {
+            Some(b'!' | b'?') => true,
+            Some(b'/') => bytes.get(idx + 2).is_some_and(u8::is_ascii_alphabetic),
+            Some(b) => b.is_ascii_alphabetic(),
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Neutralizes Markdown OneUptime AI wrote, as Node's
+/// `neutralizeAiWrittenMarkdown` (`UntrustedMarkdown.ts`) does. It stays
+/// Markdown, but nothing in it acts on its own: images and diagrams are
+/// neutralized as in untrusted Markdown; a word joiner goes after every `]`
+/// a link goes on from and every `<` that starts HTML - except a `]` in
+/// trusted code and a `<` in any fenced code, so that code copied out of it
+/// runs; and chat control and Slack link sequences are broken everywhere,
+/// code included. Line endings come back as `\n`.
 pub fn neutralize_ai_written_markdown(markdown: &str) -> String {
-    let base = neutralize_untrusted_markdown(markdown);
-    if !base.contains('<') {
-        return base;
+    // Fences are found line by line, and a "\r" left at the end of a line
+    // would keep a closing fence from closing.
+    let source = neutralize_markdown_images_and_diagrams(&replace_line_breaks(markdown, "\n"));
+    let lines = split_line_bounds(&source);
+    let trusted_code = find_trusted_code(&source, &lines);
+    let fenced_code = find_fenced_code(&source, &lines);
+
+    let bytes = source.as_bytes();
+    let mut broken = String::with_capacity(source.len() + 16);
+    let mut pending = 0usize;
+    for idx in 0..bytes.len() {
+        if !is_link_tail_or_html_start(bytes, idx) {
+            continue;
+        }
+        let is_code =
+            trusted_code.contains(idx) || (bytes[idx] == b'<' && fenced_code.contains(idx));
+        if !is_code {
+            broken.push_str(&source[pending..=idx]);
+            broken.push(WORD_JOINER);
+            pending = idx + 1;
+        }
     }
-    let lines = split_line_bounds(&base);
-    let trusted = find_trusted_code(&base, &lines);
-    if trusted.ranges.is_empty() {
-        return base;
-    }
-    let mut out = String::with_capacity(base.len());
-    let mut cursor = 0usize;
-    for (start, end) in trusted.ranges {
-        out.push_str(&base[cursor..start]);
-        out.push_str(&neutralize_chat_link_sequences(&base[start..end]));
-        cursor = end;
-    }
-    out.push_str(&base[cursor..]);
-    out
+    broken.push_str(&source[pending..]);
+
+    neutralize_chat_link_sequences(&neutralize_chat_control_sequences(&broken))
 }
