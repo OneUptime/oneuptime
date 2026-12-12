@@ -2330,6 +2330,12 @@ async fn handle_project_saml_acs(
     )
     .await?;
 
+    let saml_sign_in = SamlSessionSignIn {
+        provider_type: "ProjectSSO".to_string(),
+        provider_id: provider_id.clone(),
+        name_id: verified.name_id.value.clone(),
+        session_index: verified.session_index.clone(),
+    };
     complete_project_sso_login(
         &state,
         &project_id,
@@ -2343,6 +2349,7 @@ async fn handle_project_saml_acs(
         &headers,
         form.relay_state.as_deref(),
         None,
+        Some(saml_sign_in),
     )
     .await
 }
@@ -2415,6 +2422,12 @@ async fn handle_global_saml_acs(
     )
     .await?;
 
+    let saml_sign_in = SamlSessionSignIn {
+        provider_type: "GlobalSSO".to_string(),
+        provider_id: provider_id.clone(),
+        name_id: verified.name_id.value.clone(),
+        session_index: verified.session_index.clone(),
+    };
     complete_global_sso_login(
         &state,
         &provider_id,
@@ -2426,6 +2439,7 @@ async fn handle_global_saml_acs(
         &headers,
         form.relay_state.as_deref(),
         None,
+        Some(saml_sign_in),
     )
     .await
 }
@@ -2500,6 +2514,44 @@ async fn handle_global_saml_slo_post(
     handle_saml_slo_common(&state, "GlobalSSO", &provider_id, &sp, None, Some(form)).await
 }
 
+/// Ends the sessions of the person a provider's verified sign-out request
+/// names that a browser sign-in through that provider gave, and that the
+/// request names (Node's `SamlSingleLogoutEndpoint.endSessionsNamedBy`):
+/// never the person's other sessions, so a provider can end no session
+/// another sign-in gave.
+async fn end_sessions_named_by(
+    state: &IdentityAppState,
+    provider_type: &str,
+    provider_id: &str,
+    request: &crate::saml::VerifiedLogoutRequest,
+) -> Result<(), AuthError> {
+    let Some(user) = state.store.find_user_by_email(&request.name_id).await? else {
+        return Ok(());
+    };
+    let named = state
+        .store
+        .list_user_sessions(&user.id)
+        .await?
+        .into_iter()
+        .filter(|session| {
+            session.saml_sign_in.as_ref().is_some_and(|sign_in| {
+                sign_in.is_named_by(
+                    provider_type,
+                    provider_id,
+                    &request.name_id,
+                    &request.session_indexes,
+                )
+            })
+        });
+    for session in named {
+        state
+            .store
+            .revoke_session(&session.id, Some(&user.id))
+            .await?;
+    }
+    Ok(())
+}
+
 async fn handle_saml_slo_common(
     state: &IdentityAppState,
     provider_type: &str,
@@ -2549,9 +2601,7 @@ async fn handle_saml_slo_common(
     let clear = build_user_logout_cookies(state.config.protocol);
     match verified {
         Ok(req) => {
-            if let Some(user) = state.store.find_user_by_email(&req.name_id).await? {
-                let _ = state.store.revoke_all_sessions(&user.id).await;
-            }
+            end_sessions_named_by(state, provider_type, provider_id, &req).await?;
             if let Some(idp_slo) = provider.sign_out_url.as_deref() {
                 let url = SamlSingleLogout::build_logout_response_url(
                     idp_slo,
@@ -2947,6 +2997,7 @@ async fn handle_project_oidc_callback(
         } else {
             None
         },
+        None,
     )
     .await
 }
@@ -3025,6 +3076,7 @@ async fn handle_global_oidc_callback(
         } else {
             None
         },
+        None,
     )
     .await
 }
@@ -3197,6 +3249,7 @@ async fn complete_project_sso_login(
     headers: &HeaderMap,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
+    saml_sign_in: Option<SamlSessionSignIn>,
 ) -> Result<Response, AuthError> {
     let existing = state.store.find_user_by_email(email).await?;
     if let Some(ref u) = existing {
@@ -3382,6 +3435,13 @@ async fn complete_project_sso_login(
         return Ok(resp);
     }
 
+    // A browser's sign-in, which the provider's own sign-out may end.
+    if let Some(sign_in) = saml_sign_in {
+        state
+            .store
+            .record_session_saml_sign_in(&session.id, sign_in)
+            .await?;
+    }
     cookies.push(build_project_sso_cookie(
         project_id,
         &sso_token,
@@ -3406,6 +3466,7 @@ async fn complete_global_sso_login(
     headers: &HeaderMap,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
+    saml_sign_in: Option<SamlSessionSignIn>,
 ) -> Result<Response, AuthError> {
     let user = match state.store.find_user_by_email(email).await? {
         Some(u) => {
@@ -3511,6 +3572,13 @@ async fn complete_global_sso_login(
         return Ok(resp);
     }
 
+    // A browser's sign-in, which the provider's own sign-out may end.
+    if let Some(sign_in) = saml_sign_in {
+        state
+            .store
+            .record_session_saml_sign_in(&session.id, sign_in)
+            .await?;
+    }
     cookies.push(build_global_sso_cookie(
         &global_sso_token,
         SSO_SIGN_IN_LIFETIME_SECONDS,
