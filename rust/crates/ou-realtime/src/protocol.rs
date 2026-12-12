@@ -76,18 +76,27 @@ pub enum EnginePacket {
 }
 
 impl EnginePacket {
-    /// Encodes this Engine.IO v4 packet into its exact wire string.
-    pub fn encode(&self) -> Result<String, ProtocolError> {
+    /// Encodes this Engine.IO v4 packet into its exact wire string. Every packet has one:
+    /// what it carries is JSON already, or text.
+    pub fn encode(&self) -> String {
         match self {
-            Self::Open(open) => Ok(format!("0{}", serialize_json(open)?)),
-            Self::Close => Ok("1".to_string()),
-            Self::Ping(Some(data)) => Ok(format!("2{data}")),
-            Self::Ping(None) => Ok("2".to_string()),
-            Self::Pong(Some(data)) => Ok(format!("3{data}")),
-            Self::Pong(None) => Ok("3".to_string()),
-            Self::Message(payload) => Ok(format!("4{payload}")),
-            Self::Upgrade => Ok("5".to_string()),
-            Self::Noop => Ok("6".to_string()),
+            // In engine.io's own key order.
+            Self::Open(open) => format!(
+                "0{{\"sid\":{},\"upgrades\":{},\"pingInterval\":{},\"pingTimeout\":{},\"maxPayload\":{}}}",
+                Value::from(open.sid.as_str()),
+                Value::from(open.upgrades.clone()),
+                open.ping_interval,
+                open.ping_timeout,
+                open.max_payload
+            ),
+            Self::Close => "1".to_string(),
+            Self::Ping(Some(data)) => format!("2{data}"),
+            Self::Ping(None) => "2".to_string(),
+            Self::Pong(Some(data)) => format!("3{data}"),
+            Self::Pong(None) => "3".to_string(),
+            Self::Message(payload) => format!("4{payload}"),
+            Self::Upgrade => "5".to_string(),
+            Self::Noop => "6".to_string(),
         }
     }
 
@@ -115,12 +124,9 @@ impl EnginePacket {
     }
 
     /// Encodes a batch of Engine.IO v4 packets for an HTTP long-polling body (`\x1e`-delimited).
-    pub fn encode_polling_batch(packets: &[Self]) -> Result<String, ProtocolError> {
-        let mut out = Vec::with_capacity(packets.len());
-        for p in packets {
-            out.push(p.encode()?);
-        }
-        Ok(out.join(&ENGINE_IO_POLLING_SEPARATOR.to_string()))
+    pub fn encode_polling_batch(packets: &[Self]) -> String {
+        let encoded: Vec<String> = packets.iter().map(Self::encode).collect();
+        encoded.join(&ENGINE_IO_POLLING_SEPARATOR.to_string())
     }
 
     /// Decodes a `\x1e`-delimited Engine.IO v4 HTTP long-polling batch payload.
@@ -160,12 +166,13 @@ pub enum SocketPacket {
         /// Event arguments following the event name.
         args: Vec<Value>,
     },
-    /// `3[nsp,]<ackId>[...args]` — acknowledgement response matching an event's `ack_id`.
+    /// `3[nsp,][ackId][...args]` — acknowledgement response matching an event's `ack_id`.
     Ack {
         /// Namespace (default `"/"`).
         namespace: String,
-        /// Acknowledgement ID from the original event.
-        ack_id: u64,
+        /// Acknowledgement ID from the original event. socket.io-parser reads an ACK without
+        /// one, which answers nothing.
+        ack_id: Option<u64>,
         /// Acknowledgement arguments array.
         args: Vec<Value>,
     },
@@ -193,20 +200,21 @@ impl SocketPacket {
     pub fn ack(ack_id: u64, reply: Value) -> Self {
         Self::Ack {
             namespace: "/".to_string(),
-            ack_id,
+            ack_id: Some(ack_id),
             args: vec![reply],
         }
     }
 
     /// Encodes this Socket.IO v4 packet into its wire payload (without the leading Engine.IO `'4'`).
-    pub fn encode(&self) -> Result<String, ProtocolError> {
+    /// Every packet has one: what it carries is JSON already.
+    pub fn encode(&self) -> String {
         let mut out = String::new();
         match self {
             Self::Connect { namespace, data } => {
                 out.push('0');
                 append_namespace(&mut out, namespace, data.is_some());
                 if let Some(d) = data {
-                    out.push_str(&serialize_json(d)?);
+                    out.push_str(&d.to_string());
                 }
             }
             Self::Disconnect { namespace } => {
@@ -227,7 +235,7 @@ impl SocketPacket {
                 let mut arr = Vec::with_capacity(args.len() + 1);
                 arr.push(Value::String(event.clone()));
                 arr.extend(args.iter().cloned());
-                out.push_str(&serialize_json(&arr)?);
+                out.push_str(&Value::Array(arr).to_string());
             }
             Self::Ack {
                 namespace,
@@ -236,21 +244,23 @@ impl SocketPacket {
             } => {
                 out.push('3');
                 append_namespace(&mut out, namespace, true);
-                out.push_str(&ack_id.to_string());
-                out.push_str(&serialize_json(args)?);
+                if let Some(id) = ack_id {
+                    out.push_str(&id.to_string());
+                }
+                out.push_str(&Value::Array(args.clone()).to_string());
             }
             Self::ConnectError { namespace, data } => {
                 out.push('4');
                 append_namespace(&mut out, namespace, true);
-                out.push_str(&serialize_json(data)?);
+                out.push_str(&data.to_string());
             }
         }
-        Ok(out)
+        out
     }
 
     /// Wraps this encoded Socket.IO packet inside an Engine.IO `'4'` `Message` frame.
-    pub fn encode_engine_frame(&self) -> Result<String, ProtocolError> {
-        EnginePacket::Message(self.encode()?).encode()
+    pub fn encode_engine_frame(&self) -> String {
+        EnginePacket::Message(self.encode()).encode()
     }
 
     /// Decodes a Socket.IO v4 wire payload (after stripping the Engine.IO `'4'` prefix).
@@ -259,6 +269,11 @@ impl SocketPacket {
         let Some(kind) = chars.next() else {
             return Err(ProtocolError::EmptyPacket);
         };
+        // CONNECT to CONNECT_ERROR. Binary packets (BINARY_EVENT, BINARY_ACK) are not ported:
+        // OneUptime's pages send none.
+        if !('0'..='4').contains(&kind) {
+            return Err(ProtocolError::UnknownSocketPacket(kind));
+        }
         let mut rest = chars.as_str();
 
         // Optional custom namespace `/foo,`
@@ -275,7 +290,8 @@ impl SocketPacket {
             "/".to_string()
         };
 
-        // Optional numeric ack ID (digits before JSON body)
+        // Optional numeric ack ID (digits before JSON body). One past u64 is refused, where
+        // socket.io would take it as a float: socket.io-client numbers acks from 0 up by one.
         let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
         let ack_id = if digit_len > 0 {
             let id = rest[..digit_len]
@@ -287,73 +303,62 @@ impl SocketPacket {
             None
         };
 
-        match kind {
-            '0' => {
-                let data = if rest.is_empty() {
-                    None
-                } else {
-                    Some(
-                        serde_json::from_str::<Value>(rest)
-                            .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?,
-                    )
-                };
-                Ok(Self::Connect { namespace, data })
-            }
-            '1' => Ok(Self::Disconnect { namespace }),
-            '2' => {
-                let parsed: Value = serde_json::from_str(rest)
-                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
-                let Some(mut arr) = parsed.as_array().cloned() else {
-                    return Err(ProtocolError::MalformedSocketPacket(
-                        "EVENT payload must be a JSON array",
-                    ));
-                };
-                if arr.is_empty() {
-                    return Err(ProtocolError::MalformedSocketPacket(
-                        "EVENT array must include an event name",
-                    ));
-                }
-                let first = arr.remove(0);
-                let Some(event) = first.as_str().map(ToString::to_string) else {
-                    return Err(ProtocolError::MalformedSocketPacket(
-                        "EVENT name must be a string",
-                    ));
-                };
+        // What the packet carries, read as socket.io-parser reads it: JSON that suits its type
+        // (`isPayloadValid`), or nothing. socket.io-client writes every EVENT and ACK with its
+        // array; one without, which socket.io dispatches to nothing, is refused here.
+        let data = if rest.is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::from_str::<Value>(rest)
+                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?,
+            )
+        };
+        match (kind, data) {
+            ('0', data @ (None | Some(Value::Object(_)))) => Ok(Self::Connect { namespace, data }),
+            ('1', None) => Ok(Self::Disconnect { namespace }),
+            ('2', Some(Value::Array(mut args))) if !args.is_empty() => {
+                let event =
+                    match args.remove(0) {
+                        Value::String(name) if !RESERVED_EVENTS.contains(&name.as_str()) => name,
+                        // socket.io takes a number as the event of its string.
+                        Value::Number(number) => number.to_string(),
+                        _ => return Err(ProtocolError::MalformedSocketPacket(
+                            "EVENT name must be a number or a string socket.io does not reserve",
+                        )),
+                    };
                 Ok(Self::Event {
                     namespace,
                     ack_id,
                     event,
-                    args: arr,
-                })
-            }
-            '3' => {
-                let Some(id) = ack_id else {
-                    return Err(ProtocolError::MalformedSocketPacket(
-                        "ACK packet requires an ack id",
-                    ));
-                };
-                let parsed: Value = serde_json::from_str(rest)
-                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
-                let Some(args) = parsed.as_array().cloned() else {
-                    return Err(ProtocolError::MalformedSocketPacket(
-                        "ACK payload must be a JSON array",
-                    ));
-                };
-                Ok(Self::Ack {
-                    namespace,
-                    ack_id: id,
                     args,
                 })
             }
-            '4' => {
-                let data: Value = serde_json::from_str(rest)
-                    .map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
+            ('3', Some(Value::Array(args))) => Ok(Self::Ack {
+                namespace,
+                ack_id,
+                args,
+            }),
+            ('4', Some(data @ (Value::String(_) | Value::Object(_)))) => {
                 Ok(Self::ConnectError { namespace, data })
             }
-            other => Err(ProtocolError::UnknownSocketPacket(other)),
+            _ => Err(ProtocolError::MalformedSocketPacket(
+                "payload does not suit the packet's type",
+            )),
         }
     }
 }
+
+/// Event names socket.io keeps for itself, which socket.io-parser refuses in an EVENT
+/// (`RESERVED_EVENTS`).
+const RESERVED_EVENTS: [&str; 6] = [
+    "connect",
+    "connect_error",
+    "disconnect",
+    "disconnecting",
+    "newListener",
+    "removeListener",
+];
 
 fn append_namespace(out: &mut String, namespace: &str, has_following_content: bool) {
     if !namespace.is_empty() && namespace != "/" {
@@ -362,8 +367,4 @@ fn append_namespace(out: &mut String, namespace: &str, has_following_content: bo
             out.push(',');
         }
     }
-}
-
-fn serialize_json<T: Serialize + ?Sized>(value: &T) -> Result<String, ProtocolError> {
-    serde_json::to_string(value).map_err(|e| ProtocolError::InvalidJson(e.to_string()))
 }

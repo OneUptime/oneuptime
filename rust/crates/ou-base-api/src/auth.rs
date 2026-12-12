@@ -11,11 +11,11 @@
 //!    project existence (`405`), blocked project (`403`), and SSO checks (`406`)
 
 use async_trait::async_trait;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::{
     validate_uuid, DbError, InteractionProps, PlanType, UserGlobalAccessPermission,
-    UserTenantAccessPermission, UserType,
+    UserTenantAccessPermission,
 };
 use ou_wire::{
     is_valid_request_id, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
@@ -34,6 +34,27 @@ pub const HEADER_PROJECT_ID: &str = "projectid";
 pub const COOKIE_USER_TOKEN: &str = "user-token";
 /// Audit label recorded for instance-wide Master API Key calls.
 pub const MASTER_API_KEY_AUDIT_NAME: &str = "Master API Key";
+
+/// `ExceptionMessages.UserBlocked`.
+const USER_BLOCKED_MESSAGE: &str =
+    "Your account has been blocked. Please contact your administrator.";
+/// `ExceptionMessages.ProjectBlocked`: the dashboard tells a blocked project's `403` from any
+/// other by this message, and shows the project's notice instead of the Forbidden page.
+const PROJECT_BLOCKED_MESSAGE: &str =
+    "This project has been blocked. Please contact your administrator.";
+/// `SsoAuthorizationException`'s message: the dashboard offers the SSO sign-in by it.
+const SSO_REQUIRED_MESSAGE: &str = "SSO Authorization Required";
+/// `TenantNotFoundException` as `UserMiddleware` raises it for a project that does not exist.
+const TENANT_NOT_FOUND_MESSAGE: &str = "Invalid tenantId";
+/// `MultiTenantQuery.WITH_PROJECT_MESSAGE`.
+const WITH_PROJECT_MESSAGE: &str = "A request is made in one project, or across all of your projects with the 'is-multi-tenant-query' header - not both. Please leave out the header to work in the project this request names, or the project ID to read across your projects.";
+/// The global permissions every project API key holds
+/// (`APIKeyAccessPermission.getDefaultApiGlobalPermission`).
+const API_KEY_GLOBAL_PERMISSIONS: [&str; 4] =
+    ["Public", "User", "CurrentUser", "AuthenticatedRequest"];
+/// What `UserMiddleware` answers for every access token it cannot use, whatever the reason.
+const INVALID_ACCESS_TOKEN_MESSAGE: &str =
+    "AccessToken is invalid or expired. Please refresh your token.";
 
 /// Extracted HTTP request metadata fed into `authenticate_request`.
 #[derive(Debug, Clone, Default)]
@@ -204,12 +225,11 @@ pub fn extract_project_id_raw(input: &AuthRequestInput) -> Option<String> {
     {
         return Some(v.trim().to_string());
     }
-    if let Some(v) = header_str(&input.headers, HEADER_TENANT_ID).filter(|s| !s.trim().is_empty()) {
-        return Some(v.trim().to_string());
+    if let Some(v) = node_header(&input.headers, HEADER_TENANT_ID).filter(|s| !s.is_empty()) {
+        return Some(v);
     }
-    if let Some(v) = header_str(&input.headers, HEADER_PROJECT_ID).filter(|s| !s.trim().is_empty())
-    {
-        return Some(v.trim().to_string());
+    if let Some(v) = node_header(&input.headers, HEADER_PROJECT_ID).filter(|s| !s.is_empty()) {
+        return Some(v);
     }
     if let Some(v) = input
         .body
@@ -223,53 +243,115 @@ pub fn extract_project_id_raw(input: &AuthRequestInput) -> Option<String> {
     None
 }
 
-/// Extracts `user-token` cookie value from a `Cookie` header.
+/// The value of cookie `cookie_name` as Node's `cookie-parser` (`cookie` 0.7) reads it: the
+/// `Cookie` headers joined with `"; "`, the first pair of that name kept (an empty one too), the
+/// spaces and tabs around its value dropped, then one pair of double quotes around it, and its
+/// `%`-escapes decoded when they decode (`decodeURIComponent`; the raw value when they do not).
 pub fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
-    let raw = header_str(headers, "cookie")?;
-    for part in raw.split(';') {
-        let trimmed = part.trim();
-        if let Some((k, v)) = trimmed.split_once('=') {
-            if k.trim() == cookie_name {
-                let val = v.trim();
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
-            }
+    let lines: Vec<String> = headers
+        .get_all(http::header::COOKIE)
+        .iter()
+        .map(node_value)
+        .collect();
+    let joined = lines.join("; ");
+    for pair in joined.split(';') {
+        // A pair without `=` is no cookie at all.
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if name.trim_matches([' ', '\t']) != cookie_name {
+            continue;
         }
+        let mut value = value.trim_matches([' ', '\t']);
+        if value.starts_with('"') && value.ends_with('"') {
+            // A lone `"` is both quotes, and leaves nothing.
+            value = value.get(1..value.len() - 1).unwrap_or_default();
+        }
+        return Some(decode_uri_component(value).unwrap_or_else(|| value.to_string()));
     }
     None
 }
 
+/// JavaScript's `decodeURIComponent`: `None` where it throws (a `%` not followed by two hex
+/// digits, or escapes that are not UTF-8).
+fn decode_uri_component(text: &str) -> Option<String> {
+    let mut decoded = String::with_capacity(text.len());
+    let mut escaped: Vec<u8> = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let high = chars.next().and_then(|h| h.to_digit(16))?;
+            let low = chars.next().and_then(|l| l.to_digit(16))?;
+            escaped.push(u8::try_from(high * 16 + low).ok()?);
+            continue;
+        }
+        decoded.push_str(std::str::from_utf8(&escaped).ok()?);
+        escaped.clear();
+        decoded.push(c);
+    }
+    decoded.push_str(std::str::from_utf8(&escaped).ok()?);
+    Some(decoded)
+}
+
 /// Extracts a user access token (`user-token` cookie first, then `Authorization: Bearer <token>`).
 pub fn extract_user_access_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(cookie) = extract_cookie_value(headers, COOKIE_USER_TOKEN) {
+    // An empty cookie is no token: Node goes on to the `Authorization` header.
+    if let Some(cookie) = extract_cookie_value(headers, COOKIE_USER_TOKEN).filter(|c| !c.is_empty())
+    {
         return Some(cookie);
     }
-    let auth = header_str(headers, "authorization")?;
-    let token = auth.strip_prefix("Bearer ")?.trim();
-    if token.is_empty() {
-        None
-    } else {
-        Some(token.to_string())
-    }
+    // Node keeps the first of repeated `Authorization` headers and drops the rest, and takes the
+    // token as everything after `"Bearer "`, spaces too. (The spaces and tabs at the end of a
+    // header are gone already, so `"Bearer "` alone is no token.)
+    let auth = headers.get(http::header::AUTHORIZATION).map(node_value)?;
+    auth.strip_prefix("Bearer ").map(ToString::to_string)
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers.get(name).and_then(|v| v.to_str().ok())
+/// One header line's value as Node reads it: its bytes as Latin-1, without the spaces and tabs
+/// around it.
+fn node_value(value: &HeaderValue) -> String {
+    let text: String = value.as_bytes().iter().copied().map(char::from).collect();
+    text.trim_matches([' ', '\t']).to_string()
 }
 
+/// `req.headers[name]` as Node reads it: the lines of a repeated header joined with `", "`. Two
+/// API keys, tenant IDs, request IDs or MCP tokens so make one value that is none of them.
+fn node_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let lines: Vec<String> = headers.get_all(name).iter().map(node_value).collect();
+    (!lines.is_empty()).then(|| lines.join(", "))
+}
+
+/// Whether the request asks across the caller's projects. Node reads the header as
+/// `Boolean(req.headers["is-multi-tenant-query"])`: any value but an empty one, `"false"` too.
 fn is_multi_tenant_header(headers: &HeaderMap) -> bool {
-    header_str(headers, HEADER_MULTI_TENANT).is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    node_header(headers, HEADER_MULTI_TENANT).is_some_and(|v| !v.is_empty())
 }
 
-fn extract_request_id(headers: &HeaderMap) -> Option<String> {
-    let raw = header_str(headers, "x-request-id")
-        .or_else(|| header_str(headers, HEADER_REQUEST_ID))?
-        .trim();
-    if is_valid_request_id(raw) {
-        Some(raw.to_string())
-    } else {
-        None
+/// The request's ID, when the `X-Request-Id` it came with is one OneUptime keeps (`RequestId`).
+pub(crate) fn extract_request_id(headers: &HeaderMap) -> Option<String> {
+    node_header(headers, HEADER_REQUEST_ID).filter(|id| is_valid_request_id(id))
+}
+
+fn user_blocked() -> DbError {
+    DbError::NotAuthenticated(USER_BLOCKED_MESSAGE.to_string())
+}
+
+fn project_blocked() -> DbError {
+    DbError::Forbidden(PROJECT_BLOCKED_MESSAGE.to_string())
+}
+
+fn tenant_not_found() -> DbError {
+    DbError::TenantNotFound(TENANT_NOT_FOUND_MESSAGE.to_string())
+}
+
+/// Node answers every access token it cannot use alike (`401`, one message), whatever the
+/// resolver found wrong with it; a lookup that failed is still answered as itself.
+fn invalid_access_token(err: DbError) -> DbError {
+    match err {
+        DbError::NotAuthenticated(_) => {
+            DbError::NotAuthenticated(INVALID_ACCESS_TOKEN_MESSAGE.to_string())
+        }
+        other => other,
     }
 }
 
@@ -281,172 +363,214 @@ pub async fn authenticate_request(
     let request_id = extract_request_id(&input.headers);
     let is_enterprise = resolver.is_enterprise_edition().await;
 
-    // ------------------------------------------------------------------------
+    let mut props = authenticate(resolver, input).await?;
+    props.is_enterprise_edition = is_enterprise;
+    props.request_id = request_id;
+    Ok(props)
+}
+
+/// Who the request is, by the first credential it carries (see the module's precedence list).
+async fn authenticate(
+    resolver: &dyn AuthResolver,
+    input: &AuthRequestInput,
+) -> Result<InteractionProps, DbError> {
     // Precedence 1: `x-oneuptime-mcp-delegation` (exclusive; claims request on presence)
-    // ------------------------------------------------------------------------
-    if input.headers.contains_key(HEADER_MCP_DELEGATION) {
-        if !resolver.is_mcp_oauth_enabled().await {
-            return Err(DbError::NotAuthenticated(
-                "The MCP delegation token is invalid or has expired.".to_string(),
-            ));
-        }
-        if input.headers.contains_key(HEADER_API_KEY) {
-            return Err(DbError::BadData(
-                "A request cannot carry both an API key and an MCP delegation token.".to_string(),
-            ));
-        }
-        let raw_token = header_str(&input.headers, HEADER_MCP_DELEGATION).ok_or_else(|| {
-            DbError::NotAuthenticated(
-                "The MCP delegation token is invalid or has expired.".to_string(),
-            )
-        })?;
-        let claims = resolver.verify_mcp_delegation(raw_token).await?;
-        if resolver.is_user_blocked(&claims.user_id).await? {
-            return Err(DbError::NotAuthenticated(
-                "User account is blocked.".to_string(),
-            ));
-        }
-        let project = resolver
-            .get_project(&claims.project_id)
-            .await?
-            .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
-        if project.is_blocked {
-            return Err(DbError::Forbidden("This project is blocked.".to_string()));
-        }
-
-        let Some(tenant_perms) = resolver
-            .get_user_tenant_permissions(&claims.user_id, &claims.project_id)
-            .await?
-        else {
-            return Err(DbError::NotAuthenticated(
-                "You are no longer a member of the project this MCP client is connected to."
-                    .to_string(),
-            ));
-        };
-        let mut global_perms = resolver
-            .get_user_global_permissions(&claims.user_id)
-            .await?;
-        global_perms.project_ids = vec![claims.project_id.to_ascii_lowercase()];
-        let team_ids = resolver
-            .get_user_team_ids(&claims.user_id, &claims.project_id)
-            .await?;
-
-        let mut props = InteractionProps::for_user(&claims.user_id, Some(&claims.project_id));
-        props.is_master_admin = false; // Always a User request, never MasterAdmin!
-        props.is_multi_tenant_request = false;
-        props.is_read_only_credential = !claims.can_write;
-        props.mcp_oauth_grant_id = Some(claims.grant_id);
-        props.mcp_client_name = Some(claims.client_name);
-        props.user_global_access_permission = Some(global_perms);
-        props
-            .user_tenant_access_permission
-            .insert(claims.project_id.to_ascii_lowercase(), tenant_perms);
-        props.user_team_ids = team_ids;
-        props.current_plan = project.current_plan;
-        props.is_subscription_unpaid = project.is_subscription_unpaid;
-        props.is_enterprise_edition = is_enterprise;
-        props.request_id = request_id;
-        return Ok(props);
+    if let Some(token) = node_header(&input.headers, HEADER_MCP_DELEGATION) {
+        return authenticate_mcp_delegation(resolver, &input.headers, &token).await;
     }
 
-    // ------------------------------------------------------------------------
     // Precedence 2: `ProjectMiddleware` tenant extraction + mutual exclusion
-    // ------------------------------------------------------------------------
     let raw_tenant = extract_project_id_raw(input);
     let multi_tenant = is_multi_tenant_header(&input.headers);
     if raw_tenant.is_some() && multi_tenant {
-        return Err(DbError::BadData(
-            "Cannot specify both a tenant/project ID and is-multi-tenant-query.".to_string(),
-        ));
+        return Err(DbError::BadData(WITH_PROJECT_MESSAGE.to_string()));
     }
     let validated_tenant = match raw_tenant {
         Some(raw) => Some(validate_uuid(&raw)?.to_string()),
         None => None,
     };
 
-    // ------------------------------------------------------------------------
     // Precedence 3: `apikey` header (presence claims request -> never falls through!)
-    // ------------------------------------------------------------------------
-    if input.headers.contains_key(HEADER_API_KEY) {
-        let raw_key = header_str(&input.headers, HEADER_API_KEY)
-            .map(str::trim)
-            .unwrap_or("");
-        let key_uuid = Uuid::parse_str(raw_key)
-            .map_err(|_| DbError::BadData("Invalid API Key".to_string()))?;
-        let Some(resolved) = resolver.resolve_api_key(key_uuid).await? else {
-            return Err(DbError::BadData("Invalid API Key".to_string()));
-        };
-
-        match resolved {
-            ResolvedApiKey::Master {
-                master_admin_user_id,
-            } => {
-                let mut props = InteractionProps::master_admin(master_admin_user_id);
-                props.tenant_id = validated_tenant;
-                props.is_multi_tenant_request = multi_tenant;
-                props.api_key_name = Some(MASTER_API_KEY_AUDIT_NAME.to_string());
-                props.is_enterprise_edition = is_enterprise;
-                props.request_id = request_id;
-                return Ok(props);
-            }
-            ResolvedApiKey::Project {
-                project_id,
-                api_key_id,
-                api_key_name,
-                permissions,
-                is_read_only,
-            } => {
-                let project = resolver
-                    .get_project(&project_id)
-                    .await?
-                    .ok_or_else(|| DbError::TenantNotFound("Project not found.".to_string()))?;
-                if project.is_blocked {
-                    return Err(DbError::Forbidden("This project is blocked.".to_string()));
-                }
-                let mut props =
-                    InteractionProps::for_api_key(&project_id, &api_key_id, Some(api_key_name));
-                props.is_multi_tenant_request = false;
-                props.is_read_only_credential = is_read_only;
-                props
-                    .user_tenant_access_permission
-                    .insert(project_id.to_ascii_lowercase(), permissions);
-                props.current_plan = project.current_plan;
-                props.is_subscription_unpaid = project.is_subscription_unpaid;
-                props.is_enterprise_edition = is_enterprise;
-                props.request_id = request_id;
-                return Ok(props);
-            }
-        }
+    if let Some(raw_key) = node_header(&input.headers, HEADER_API_KEY) {
+        return authenticate_api_key(resolver, &raw_key, validated_tenant, multi_tenant).await;
     }
 
-    // ------------------------------------------------------------------------
     // Precedence 4: User JWT (`user-token` cookie -> `Authorization: Bearer` -> anonymous `Public`)
-    // ------------------------------------------------------------------------
-    let Some(token) = extract_user_access_token(&input.headers) else {
-        let mut props = InteractionProps::public();
-        props.is_enterprise_edition = is_enterprise;
-        props.request_id = request_id;
-        props.is_multi_tenant_request = multi_tenant;
-        if let Some(ref tid) = validated_tenant {
-            let project = resolver
-                .get_project(tid)
-                .await?
-                .ok_or_else(|| DbError::TenantNotFound("Tenant not found.".to_string()))?;
-            if project.is_blocked {
-                return Err(DbError::Forbidden("This project is blocked.".to_string()));
-            }
-            props.tenant_id = Some(tid.clone());
-            props.current_plan = project.current_plan;
-            props.is_subscription_unpaid = project.is_subscription_unpaid;
+    match extract_user_access_token(&input.headers) {
+        Some(token) => {
+            authenticate_session(resolver, input, &token, validated_tenant, multi_tenant).await
         }
-        return Ok(props);
+        None => authenticate_anonymous(resolver, validated_tenant, multi_tenant).await,
+    }
+}
+
+/// A request the MCP server makes for a member (`McpDelegationAuthorization.authorize`).
+async fn authenticate_mcp_delegation(
+    resolver: &dyn AuthResolver,
+    headers: &HeaderMap,
+    raw_token: &str,
+) -> Result<InteractionProps, DbError> {
+    if !resolver.is_mcp_oauth_enabled().await {
+        return Err(DbError::NotAuthenticated(
+            "The MCP delegation token is invalid or has expired.".to_string(),
+        ));
+    }
+    if headers.contains_key(HEADER_API_KEY) {
+        return Err(DbError::BadData(
+            "A request cannot carry both an API key and an MCP delegation token.".to_string(),
+        ));
+    }
+    let claims = resolver.verify_mcp_delegation(raw_token).await?;
+    if resolver.is_user_blocked(&claims.user_id).await? {
+        return Err(user_blocked());
+    }
+    // Node asks only whether the project is blocked, and one it cannot find is not: the
+    // membership check below answers for it.
+    let project = resolver.get_project(&claims.project_id).await?;
+    if project.as_ref().is_some_and(|p| p.is_blocked) {
+        return Err(project_blocked());
+    }
+
+    let Some(tenant_perms) = resolver
+        .get_user_tenant_permissions(&claims.user_id, &claims.project_id)
+        .await?
+    else {
+        return Err(DbError::NotAuthenticated(
+            "You are no longer a member of the project this MCP client is connected to."
+                .to_string(),
+        ));
+    };
+    let mut global_perms = resolver
+        .get_user_global_permissions(&claims.user_id)
+        .await?;
+    global_perms.project_ids = vec![claims.project_id.to_ascii_lowercase()];
+    let team_ids = resolver
+        .get_user_team_ids(&claims.user_id, &claims.project_id)
+        .await?;
+
+    let mut props = InteractionProps::for_user(&claims.user_id, Some(&claims.project_id));
+    props.is_master_admin = false; // Always a User request, never MasterAdmin!
+    props.is_multi_tenant_request = false;
+    props.is_read_only_credential = !claims.can_write;
+    props.mcp_oauth_grant_id = Some(claims.grant_id);
+    props.mcp_client_name = Some(claims.client_name);
+    props.user_global_access_permission = Some(global_perms);
+    props
+        .user_tenant_access_permission
+        .insert(claims.project_id.to_ascii_lowercase(), tenant_perms);
+    props.user_team_ids = team_ids;
+    if let Some(project) = project {
+        props.current_plan = project.current_plan;
+        props.is_subscription_unpaid = project.is_subscription_unpaid;
+    }
+    Ok(props)
+}
+
+/// A request made with an `apikey` header (`ProjectMiddleware.isValidProjectIdAndApiKeyMiddleware`).
+async fn authenticate_api_key(
+    resolver: &dyn AuthResolver,
+    raw_key: &str,
+    validated_tenant: Option<String>,
+    multi_tenant: bool,
+) -> Result<InteractionProps, DbError> {
+    // Every API key is a UUID in its hyphenated form (`ObjectID.isValidUUID`); any other form,
+    // even of a key's UUID, is no key.
+    let raw_key = raw_key.trim();
+    let key_uuid = Uuid::try_parse(raw_key)
+        .ok()
+        .filter(|_| raw_key.len() == 36)
+        .ok_or_else(|| DbError::BadData("Invalid API Key".to_string()))?;
+    let Some(resolved) = resolver.resolve_api_key(key_uuid).await? else {
+        return Err(DbError::BadData("Invalid API Key".to_string()));
     };
 
-    let session = resolver.resolve_user_session(&token).await?;
+    match resolved {
+        ResolvedApiKey::Master {
+            master_admin_user_id,
+        } => {
+            // The Master API Key acts as the instance's master admin, and is refused while there
+            // is none (`ProjectMiddleware`).
+            let user_id = master_admin_user_id.ok_or_else(|| {
+                DbError::BadData(
+                    "Master Admin user not found. Please make sure you have created a master admin user."
+                        .to_string(),
+                )
+            })?;
+            let mut props = InteractionProps::master_admin(Some(user_id));
+            props.tenant_id = validated_tenant;
+            props.is_multi_tenant_request = multi_tenant;
+            props.api_key_name = Some(MASTER_API_KEY_AUDIT_NAME.to_string());
+            Ok(props)
+        }
+        ResolvedApiKey::Project {
+            project_id,
+            api_key_id,
+            api_key_name,
+            permissions,
+            is_read_only,
+        } => {
+            // As for an MCP client: a project that cannot be found is not blocked.
+            let project = resolver.get_project(&project_id).await?;
+            if project.as_ref().is_some_and(|p| p.is_blocked) {
+                return Err(project_blocked());
+            }
+            let mut props =
+                InteractionProps::for_api_key(&project_id, &api_key_id, Some(api_key_name));
+            props.is_multi_tenant_request = false;
+            props.is_read_only_credential = is_read_only;
+            props.user_global_access_permission = Some(UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_ascii_lowercase()],
+                global_permissions: API_KEY_GLOBAL_PERMISSIONS.map(String::from).to_vec(),
+            });
+            props
+                .user_tenant_access_permission
+                .insert(project_id.to_ascii_lowercase(), permissions);
+            if let Some(project) = project {
+                props.current_plan = project.current_plan;
+                props.is_subscription_unpaid = project.is_subscription_unpaid;
+            }
+            Ok(props)
+        }
+    }
+}
+
+/// A request with no credential at all: anonymous (`UserType.Public`).
+async fn authenticate_anonymous(
+    resolver: &dyn AuthResolver,
+    validated_tenant: Option<String>,
+    multi_tenant: bool,
+) -> Result<InteractionProps, DbError> {
+    let mut props = InteractionProps::public();
+    props.is_multi_tenant_request = multi_tenant;
+    if let Some(tid) = validated_tenant {
+        let project = resolver
+            .get_project(&tid)
+            .await?
+            .ok_or_else(tenant_not_found)?;
+        if project.is_blocked {
+            return Err(project_blocked());
+        }
+        props.tenant_id = Some(tid);
+        props.current_plan = project.current_plan;
+        props.is_subscription_unpaid = project.is_subscription_unpaid;
+    }
+    Ok(props)
+}
+
+/// A signed-in user's request, by their access token (`UserMiddleware.resolveRequestUser`).
+async fn authenticate_session(
+    resolver: &dyn AuthResolver,
+    input: &AuthRequestInput,
+    token: &str,
+    validated_tenant: Option<String>,
+    multi_tenant: bool,
+) -> Result<InteractionProps, DbError> {
+    let session = resolver
+        .resolve_user_session(token)
+        .await
+        .map_err(invalid_access_token)?;
     if resolver.is_user_blocked(&session.user_id).await? {
-        return Err(DbError::NotAuthenticated(
-            "User account is blocked.".to_string(),
-        ));
+        return Err(user_blocked());
     }
 
     let mut props = if session.is_master_admin {
@@ -458,56 +582,51 @@ pub async fn authenticate_request(
         u.session_id = session.session_id.clone();
         u
     };
-    props.is_enterprise_edition = is_enterprise;
-    props.request_id = request_id;
     props.is_multi_tenant_request = multi_tenant;
+    // Master admins are resolved as everyone else is (`UserMiddleware`): they hold their
+    // permissions, and a project's own SSO requirement holds for them too. Only a blocked
+    // project does not refuse them.
+    let global = resolver
+        .get_user_global_permissions(&session.user_id)
+        .await?;
 
     if let Some(ref tid) = validated_tenant {
         let project = resolver
             .get_project(tid)
             .await?
-            .ok_or_else(|| DbError::TenantNotFound("Tenant not found.".to_string()))?;
-        if project.is_blocked && !session.is_master_admin {
-            return Err(DbError::Forbidden("This project is blocked.".to_string()));
+            .ok_or_else(tenant_not_found)?;
+        let tenant_perms = resolver
+            .get_user_tenant_permissions(&session.user_id, tid)
+            .await?;
+        // A blocked project refuses its members, before its sign-in rules are asked. Someone
+        // who is not a member is answered as they always are, and is not told the project
+        // exists, let alone that it is blocked (`UserMiddleware`).
+        if project.is_blocked && !session.is_master_admin && tenant_perms.is_some() {
+            return Err(project_blocked());
         }
-        if project.requires_sso && !session.is_master_admin {
+        if project.requires_sso {
             let sso = resolver
                 .check_project_sso(&session.user_id, tid, &input.headers)
                 .await?;
             if sso == SsoCheckStatus::Awaited {
-                return Err(DbError::SsoRequired(
-                    "SSO sign-in is required to access this project.".to_string(),
-                ));
+                return Err(DbError::SsoRequired(SSO_REQUIRED_MESSAGE.to_string()));
             }
         }
         props.tenant_id = Some(tid.clone());
         props.current_plan = project.current_plan;
         props.is_subscription_unpaid = project.is_subscription_unpaid;
-        if !session.is_master_admin {
-            let global = resolver
-                .get_user_global_permissions(&session.user_id)
-                .await?;
-            let tenant_perms = resolver
-                .get_user_tenant_permissions(&session.user_id, tid)
-                .await?;
-            let team_ids = resolver.get_user_team_ids(&session.user_id, tid).await?;
-            props.user_global_access_permission = Some(global);
-            if let Some(tp) = tenant_perms {
-                props
-                    .user_tenant_access_permission
-                    .insert(tid.to_ascii_lowercase(), tp);
-            }
-            props.user_team_ids = team_ids;
+        if let Some(tp) = tenant_perms {
+            props
+                .user_tenant_access_permission
+                .insert(tid.to_ascii_lowercase(), tp);
         }
-    } else if multi_tenant && !session.is_master_admin {
-        let global = resolver
-            .get_user_global_permissions(&session.user_id)
-            .await?;
+        props.user_team_ids = resolver.get_user_team_ids(&session.user_id, tid).await?;
+    } else if multi_tenant {
         for pid in &global.project_ids {
             let Some(project) = resolver.get_project(pid).await? else {
                 continue;
             };
-            if project.is_blocked {
+            if project.is_blocked && !session.is_master_admin {
                 continue;
             }
             if project.requires_sso {
@@ -534,18 +653,8 @@ pub async fn authenticate_request(
                     .insert(pid.to_ascii_lowercase(), tp);
             }
         }
-        props.user_global_access_permission = Some(global);
-    } else if !session.is_master_admin {
-        let global = resolver
-            .get_user_global_permissions(&session.user_id)
-            .await?;
-        props.user_global_access_permission = Some(global);
     }
-
-    if session.is_master_admin {
-        props.user_type = UserType::MasterAdmin;
-    }
-
+    props.user_global_access_permission = Some(global);
     Ok(props)
 }
 
@@ -564,6 +673,7 @@ struct InMemoryAuthState {
     projects: HashMap<String, ProjectAuthState>,
     blocked_users: HashSet<String>,
     revoked_sessions: HashSet<String>,
+    session_lookup_failure: Option<String>,
     sso_satisfied: HashSet<(String, String)>,
     global_perms: HashMap<String, UserGlobalAccessPermission>,
     tenant_perms: HashMap<(String, String), UserTenantAccessPermission>,
@@ -662,6 +772,11 @@ impl InMemoryAuthResolver {
             .insert(session_id.into().to_ascii_lowercase());
     }
 
+    /// Makes every session lookup fail as an unreachable session store does (`None` mends it).
+    pub fn fail_session_lookups(&self, message: Option<String>) {
+        self.state.write().session_lookup_failure = message;
+    }
+
     /// Marks `(user_id, project_id)` as having satisfied SSO.
     pub fn mark_sso_satisfied(&self, user_id: impl Into<String>, project_id: impl Into<String>) {
         self.state.write().sso_satisfied.insert((
@@ -698,9 +813,12 @@ impl InMemoryAuthResolver {
     }
 
     /// Signs a valid HS256 user JWT matching this resolver's secret.
-    pub fn sign_user_jwt(&self, claims: &UserSessionClaims) -> Result<String, DbError> {
+    pub fn sign_user_jwt(
+        &self,
+        claims: &UserSessionClaims,
+    ) -> Result<String, ou_crypto::CryptoError> {
         let secret = self.state.read().jwt_secret.clone();
-        ou_crypto::sign_hs256_jwt(claims, &secret).map_err(|e| DbError::Database(e.to_string()))
+        ou_crypto::sign_hs256_jwt(claims, &secret)
     }
 }
 
@@ -737,8 +855,11 @@ impl AuthResolver for InMemoryAuthResolver {
 
     async fn resolve_user_session(&self, raw_token: &str) -> Result<UserSessionClaims, DbError> {
         let s = self.state.read();
+        if let Some(message) = &s.session_lookup_failure {
+            return Err(DbError::Database(message.clone()));
+        }
         let claims: UserSessionClaims =
-            verify_hs256_jwt(raw_token.trim(), &s.jwt_secret).map_err(|_| {
+            verify_hs256_jwt(raw_token, &s.jwt_secret).map_err(|_| {
                 DbError::NotAuthenticated("Invalid or expired access token.".to_string())
             })?;
         if let Some(exp) = claims.exp {
@@ -847,7 +968,7 @@ impl AuthResolver for InMemoryAuthResolver {
 mod tests {
     use super::*;
     use http::HeaderValue;
-    use ou_db_pg::UserPermission;
+    use ou_db_pg::{UserPermission, UserType};
     use serde_json::json;
 
     const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -1044,7 +1165,15 @@ mod tests {
         );
 
         // 3. API Key: empty/non-UUID/unknown -> 400 "Invalid API Key"; Project Key pins project; Master Key -> MasterAdmin
-        for bad_val in ["", "not-a-uuid", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] {
+        for bad_val in [
+            "",
+            "not-a-uuid",
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            // K1, but not in the hyphenated form Node takes.
+            "44444444444444444444444444444444",
+            "{44444444-4444-4444-8444-444444444444}",
+            "urn:uuid:44444444-4444-4444-8444-444444444444",
+        ] {
             let mut bad_key = AuthRequestInput::default();
             bad_key
                 .headers
@@ -1068,6 +1197,20 @@ mod tests {
         assert_eq!(pk_props.user_type, UserType::Api);
         assert_eq!(pk_props.tenant_id.as_deref(), Some(P1)); // Credential wins over tenantid header!
         assert_eq!(pk_props.api_key_name.as_deref(), Some("CI Deploy Key"));
+        // Every project API key holds Node's default global permissions, in its project only:
+        // `AuthenticatedRequest` and `CurrentUser` let it create a File, as in Node.
+        assert_eq!(
+            pk_props.user_global_access_permission,
+            Some(UserGlobalAccessPermission {
+                project_ids: vec![P1.to_string()],
+                global_permissions: vec![
+                    "Public".to_string(),
+                    "User".to_string(),
+                    "CurrentUser".to_string(),
+                    "AuthenticatedRequest".to_string(),
+                ],
+            })
+        );
 
         let mut master_key = AuthRequestInput::default();
         master_key
@@ -1339,7 +1482,7 @@ mod tests {
             401
         );
 
-        // 3. Master Admin JWT accesses blocked & SSO-required project without 403/406
+        // 3. Master Admin JWT: a project's own SSO requirement holds for them too (406)
         let ma_jwt = resolver.sign_user_jwt(&UserSessionClaims {
             user_id: U1.into(),
             session_id: None,
@@ -1357,6 +1500,15 @@ mod tests {
         ma_req
             .headers
             .insert("x-request-id", HeaderValue::from_static("deadbeef-1234"));
+        assert_eq!(
+            authenticate_request(&resolver, &ma_req)
+                .await
+                .err()
+                .ok_or("406")?
+                .http_status(),
+            406
+        );
+        resolver.mark_sso_satisfied(U1, P2);
         let ma_props = authenticate_request(&resolver, &ma_req).await?;
         assert!(ma_props.is_master_admin);
         assert_eq!(ma_props.user_type, UserType::MasterAdmin);
@@ -1473,6 +1625,665 @@ mod tests {
             401
         );
 
+        Ok(())
+    }
+
+    /// Signs a live session for `user_id` with `resolver`'s secret.
+    fn bearer(
+        resolver: &InMemoryAuthResolver,
+        user_id: &str,
+        is_master_admin: bool,
+    ) -> Result<HeaderValue, Box<dyn std::error::Error>> {
+        let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.into(),
+            session_id: Some(format!("session-of-{user_id}")),
+            is_master_admin,
+            exp: Some(chrono::Utc::now().timestamp() + 3600),
+        })?;
+        Ok(HeaderValue::from_str(&format!("Bearer {jwt}"))?)
+    }
+
+    /// A request carrying `headers`.
+    fn request(headers: &[(&'static str, HeaderValue)]) -> AuthRequestInput {
+        let mut input = AuthRequestInput::default();
+        for (name, value) in headers {
+            input.headers.append(*name, value.clone());
+        }
+        input
+    }
+
+    /// What `authenticate_request` refuses `input` with: its status and message.
+    async fn refusal(
+        resolver: &InMemoryAuthResolver,
+        input: &AuthRequestInput,
+    ) -> Result<(u16, String), Box<dyn std::error::Error>> {
+        let err = authenticate_request(resolver, input)
+            .await
+            .err()
+            .ok_or("the request was let in")?;
+        Ok((err.http_status(), err.to_string()))
+    }
+
+    #[tokio::test]
+    async fn refusals_carry_the_messages_node_sends() -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let p1 = HeaderValue::from_static(P1);
+        let p2 = HeaderValue::from_static(P2);
+
+        // A project the person must sign in to with SSO: the dashboard offers the SSO sign-in
+        // only on this exact message.
+        let member = bearer(&resolver, U1, false)?;
+        let sso = refusal(
+            &resolver,
+            &request(&[
+                ("authorization", member.clone()),
+                (HEADER_TENANT_ID, p2.clone()),
+            ]),
+        )
+        .await?;
+        assert_eq!(sso, (406, "SSO Authorization Required".to_string()));
+
+        // A project that does not exist.
+        let unknown = refusal(
+            &resolver,
+            &request(&[
+                ("authorization", member.clone()),
+                (
+                    HEADER_TENANT_ID,
+                    HeaderValue::from_static("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"),
+                ),
+            ]),
+        )
+        .await?;
+        assert_eq!(unknown, (405, "Invalid tenantId".to_string()));
+
+        // One project, or all of them: never both.
+        let both = refusal(
+            &resolver,
+            &request(&[
+                (HEADER_TENANT_ID, p1.clone()),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+            ]),
+        )
+        .await?;
+        assert_eq!(both, (400, WITH_PROJECT_MESSAGE.to_string()));
+        assert!(both
+            .1
+            .starts_with("A request is made in one project, or across all"));
+
+        // Every token that cannot be used answers alike, whatever was wrong with it.
+        let expired = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: Some(1),
+        })?;
+        let revoked = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: Some("signed-out-session".into()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        resolver.revoke_session("signed-out-session");
+        for token in [
+            "Bearer not.a.jwt".to_string(),
+            format!("Bearer {expired}"),
+            format!("Bearer {revoked}"),
+        ] {
+            let refused = refusal(
+                &resolver,
+                &request(&[("authorization", HeaderValue::from_str(&token)?)]),
+            )
+            .await?;
+            assert_eq!(
+                refused,
+                (
+                    401,
+                    "AccessToken is invalid or expired. Please refresh your token.".to_string()
+                )
+            );
+        }
+
+        // A session store that cannot be read is not an invalid token: it fails as itself.
+        resolver.fail_session_lookups(Some("the session store is down".into()));
+        let down = refusal(
+            &resolver,
+            &request(&[("authorization", bearer(&resolver, U1, false)?)]),
+        )
+        .await?;
+        assert_eq!(down, (500, "the session store is down".to_string()));
+        resolver.fail_session_lookups(None);
+
+        // A blocked person, by session and by MCP client.
+        let blocked_user = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        resolver.block_user(blocked_user);
+        resolver.add_mcp_token(
+            "mcp-of-blocked-user",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: blocked_user.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let user_blocked_message =
+            "Your account has been blocked. Please contact your administrator.".to_string();
+        let by_session = refusal(
+            &resolver,
+            &request(&[("authorization", bearer(&resolver, blocked_user, false)?)]),
+        )
+        .await?;
+        assert_eq!(by_session, (401, user_blocked_message.clone()));
+        let by_mcp = refusal(
+            &resolver,
+            &request(&[(
+                HEADER_MCP_DELEGATION,
+                HeaderValue::from_static("mcp-of-blocked-user"),
+            )]),
+        )
+        .await?;
+        assert_eq!(by_mcp, (401, user_blocked_message));
+
+        // A blocked project, by session, API key, MCP client and anonymously: the dashboard
+        // shows the project's notice, not the Forbidden page, only on this exact message.
+        resolver.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: true,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.add_mcp_token(
+            "mcp-of-member",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777778".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: U1.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let project_blocked = (
+            403,
+            "This project has been blocked. Please contact your administrator.".to_string(),
+        );
+        for input in [
+            request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                (HEADER_TENANT_ID, p1.clone()),
+            ]),
+            request(&[(HEADER_API_KEY, HeaderValue::from_static(K1))]),
+            request(&[(
+                HEADER_MCP_DELEGATION,
+                HeaderValue::from_static("mcp-of-member"),
+            )]),
+            request(&[(HEADER_TENANT_ID, p1.clone())]),
+        ] {
+            assert_eq!(refusal(&resolver, &input).await?, project_blocked);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_blocked_project_refuses_only_its_members() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let resolver = setup_resolver()?;
+        resolver.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: true,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        let p1 = HeaderValue::from_static(P1);
+
+        // A member is told the project is blocked.
+        let member = request(&[
+            ("authorization", bearer(&resolver, U1, false)?),
+            (HEADER_TENANT_ID, p1.clone()),
+        ]);
+        assert_eq!(refusal(&resolver, &member).await?.0, 403);
+
+        // Someone who is not a member is answered as they always are: signed in, holding
+        // nothing in the project, and not told it is blocked.
+        let stranger = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let props = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, stranger, false)?),
+                (HEADER_TENANT_ID, p1),
+            ]),
+        )
+        .await?;
+        assert_eq!(props.user_type, UserType::User);
+        assert_eq!(props.tenant_id.as_deref(), Some(P1));
+        assert!(props.user_tenant_access_permission.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_master_admin_is_resolved_as_node_resolves_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let admin = bearer(&resolver, U1, true)?;
+
+        // In a project: their permissions and teams there, and the project's plan.
+        let in_p1 = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", admin.clone()),
+                (HEADER_TENANT_ID, HeaderValue::from_static(P1)),
+            ]),
+        )
+        .await?;
+        assert_eq!(in_p1.user_type, UserType::MasterAdmin);
+        assert!(in_p1.is_master_admin);
+        assert_eq!(in_p1.tenant_id.as_deref(), Some(P1));
+        assert_eq!(in_p1.current_plan, Some(PlanType::Enterprise));
+        assert_eq!(in_p1.user_team_ids, vec![T1.to_string()]);
+        assert!(in_p1.tenant_access(P1).is_some());
+        assert_eq!(
+            in_p1
+                .user_global_access_permission
+                .as_ref()
+                .map(|g| g.project_ids.clone()),
+            Some(vec![P1.to_string(), P2.to_string()])
+        );
+
+        // A project's own SSO requirement holds for a master admin too.
+        let in_p2 = request(&[
+            ("authorization", admin.clone()),
+            (HEADER_TENANT_ID, HeaderValue::from_static(P2)),
+        ]);
+        assert_eq!(
+            refusal(&resolver, &in_p2).await?,
+            (406, SSO_REQUIRED_MESSAGE.to_string())
+        );
+
+        // Across their projects: each one's permissions, P2 awaiting its SSO sign-in, and a
+        // blocked project still theirs to open.
+        resolver.add_project(ProjectAuthState {
+            project_id: P1.into(),
+            is_blocked: true,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        let across = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", admin.clone()),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+            ]),
+        )
+        .await?;
+        assert!(across.is_multi_tenant_request);
+        assert!(!across.tenant_access(P1).ok_or("p1")?.is_sso_sign_in_awaited);
+        assert!(across.tenant_access(P2).ok_or("p2")?.is_sso_sign_in_awaited);
+
+        // Nowhere in particular: their global permissions.
+        let nowhere =
+            authenticate_request(&resolver, &request(&[("authorization", admin)])).await?;
+        assert!(nowhere.user_global_access_permission.is_some());
+        assert!(nowhere.user_tenant_access_permission.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_master_api_key_needs_a_master_admin() -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let master_key = request(&[(HEADER_API_KEY, HeaderValue::from_static(MK))]);
+        let props = authenticate_request(&resolver, &master_key).await?;
+        assert_eq!(props.user_id.as_deref(), Some(U1));
+
+        resolver.set_master_api_key(Uuid::parse_str(MK)?, None);
+        assert_eq!(
+            refusal(&resolver, &master_key).await?,
+            (
+                400,
+                "Master Admin user not found. Please make sure you have created a master admin user."
+                    .to_string()
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repeated_header_is_read_as_node_reads_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let resolver = setup_resolver()?;
+
+        // One request ID is kept; Node joins two into one value that is not a request ID.
+        let id = HeaderValue::from_static("deadbeef-0001");
+        let once =
+            authenticate_request(&resolver, &request(&[("x-request-id", id.clone())])).await?;
+        assert_eq!(once.request_id.as_deref(), Some("deadbeef-0001"));
+        let twice = authenticate_request(
+            &resolver,
+            &request(&[("x-request-id", id.clone()), ("x-request-id", id)]),
+        )
+        .await?;
+        assert_eq!(twice.request_id, None);
+
+        // Two API keys, even one key twice, are not an API key.
+        let key = HeaderValue::from_static(K1);
+        assert_eq!(
+            refusal(
+                &resolver,
+                &request(&[(HEADER_API_KEY, key.clone()), (HEADER_API_KEY, key)])
+            )
+            .await?,
+            (400, "Invalid API Key".to_string())
+        );
+
+        // Two project IDs are not a project ID.
+        let p1 = HeaderValue::from_static(P1);
+        let two_projects = request(&[(HEADER_TENANT_ID, p1.clone()), (HEADER_TENANT_ID, p1)]);
+        assert_eq!(refusal(&resolver, &two_projects).await?.0, 400);
+
+        // Two MCP tokens are not a token; one, with the spaces Node's parser drops, is.
+        resolver.add_mcp_token(
+            "mcp-token",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: U1.into(),
+                project_id: P1.into(),
+                can_write: true,
+            },
+        );
+        let token = HeaderValue::from_static(" mcp-token\t");
+        let one_token = request(&[(HEADER_MCP_DELEGATION, token.clone())]);
+        assert_eq!(
+            authenticate_request(&resolver, &one_token)
+                .await?
+                .tenant_id
+                .as_deref(),
+            Some(P1)
+        );
+        let two_tokens = request(&[
+            (HEADER_MCP_DELEGATION, token.clone()),
+            (HEADER_MCP_DELEGATION, token),
+        ]);
+        assert_eq!(refusal(&resolver, &two_tokens).await?.0, 401);
+
+        // Of repeated Authorization headers Node keeps the first.
+        let first_wins = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                (
+                    "authorization",
+                    HeaderValue::from_static("Bearer not.a.jwt"),
+                ),
+            ]),
+        )
+        .await?;
+        assert_eq!(first_wins.user_id.as_deref(), Some(U1));
+
+        // Node reads a header's bytes as Latin-1: an Authorization header that is not ASCII is
+        // a token that does not verify (401), not a request without one.
+        let latin1 = HeaderValue::from_bytes(b"Bearer caf\xe9")?;
+        assert_eq!(
+            refusal(&resolver, &request(&[("authorization", latin1)])).await?,
+            (401, INVALID_ACCESS_TOKEN_MESSAGE.to_string())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_user_token_cookie_is_read_as_cookie_parser_reads_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cookie = |lines: &[&'static [u8]]| -> Result<Option<String>, http::Error> {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append(http::header::COOKIE, HeaderValue::from_bytes(line)?);
+            }
+            Ok(extract_cookie_value(&headers, COOKIE_USER_TOKEN))
+        };
+        let token = |v: &str| Some(v.to_string());
+
+        // A browser on HTTP/2 sends each cookie in a header of its own; Node joins them.
+        assert_eq!(cookie(&[b"theme=dark", b"user-token=abc"])?, token("abc"));
+        // The first pair of the name wins, an empty one too.
+        assert_eq!(cookie(&[b"user-token=a; user-token=b"])?, token("a"));
+        assert_eq!(cookie(&[b"user-token=; user-token=b"])?, token(""));
+        // A pair without `=` is skipped; spaces and tabs around a name or value are not part of it.
+        assert_eq!(
+            cookie(&[b"flag; \tuser-token \t= \tabc\t ;x=1"])?,
+            token("abc")
+        );
+        // One pair of double quotes around the value goes; a lone one leaves nothing.
+        assert_eq!(cookie(&[b"user-token=\"abc\""])?, token("abc"));
+        assert_eq!(cookie(&[b"user-token=\"\"abc\"\""])?, token("\"abc\""));
+        assert_eq!(cookie(&[b"user-token=\""])?, token(""));
+        assert_eq!(cookie(&[b"user-token=\"abc"])?, token("\"abc"));
+        // `%`-escapes are decoded as decodeURIComponent decodes them, or kept when they do not.
+        assert_eq!(cookie(&[b"user-token=a%2Eb%20c%C3%A9"])?, token("a.b cé"));
+        assert_eq!(cookie(&[b"user-token=a%2"])?, token("a%2"));
+        assert_eq!(cookie(&[b"user-token=a%zz"])?, token("a%zz"));
+        assert_eq!(cookie(&[b"user-token=%C3"])?, token("%C3"));
+        assert_eq!(cookie(&[b"user-token=%C3x"])?, token("%C3x"));
+        // Bytes above 0x7f are Latin-1, as Node reads a header.
+        assert_eq!(cookie(&[b"user-token=caf\xe9"])?, token("café"));
+        assert_eq!(cookie(&[b"other=1"])?, None);
+        assert_eq!(cookie(&[])?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_access_token_is_read_as_node_reads_it() -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+
+        // The user-token cookie in a Cookie header of its own signs the person in.
+        let split_cookies = request(&[
+            ("cookie", HeaderValue::from_static("theme=dark")),
+            (
+                "cookie",
+                HeaderValue::from_str(&format!("user-token={jwt}"))?,
+            ),
+        ]);
+        let props = authenticate_request(&resolver, &split_cookies).await?;
+        assert_eq!(props.user_id.as_deref(), Some(U1));
+
+        // An empty cookie is no token: the Authorization header is read next.
+        let empty_cookie = request(&[
+            (
+                "cookie",
+                HeaderValue::from_static("user-token=; user-token=ignored"),
+            ),
+            (
+                "authorization",
+                HeaderValue::from_str(&format!("Bearer {jwt}"))?,
+            ),
+        ]);
+        let props = authenticate_request(&resolver, &empty_cookie).await?;
+        assert_eq!(props.user_id.as_deref(), Some(U1));
+
+        // The token is everything after "Bearer ": a second space makes it one that does not
+        // verify, not the same token.
+        let two_spaces = request(&[(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer  {jwt}"))?,
+        )]);
+        assert_eq!(
+            refusal(&resolver, &two_spaces).await?,
+            (401, INVALID_ACCESS_TOKEN_MESSAGE.to_string())
+        );
+        assert_eq!(
+            extract_user_access_token(&two_spaces.headers),
+            Some(format!(" {jwt}"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn any_value_of_the_multi_tenant_header_asks_across_projects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let user = bearer(&resolver, U1, false)?;
+        for value in ["true", "1", "false"] {
+            let across = authenticate_request(
+                &resolver,
+                &request(&[
+                    ("authorization", user.clone()),
+                    (HEADER_MULTI_TENANT, HeaderValue::from_static(value)),
+                ]),
+            )
+            .await?;
+            assert!(across.is_multi_tenant_request, "{value}");
+            assert!(across.tenant_access(P1).is_some(), "{value}");
+
+            let with_project = request(&[
+                (HEADER_MULTI_TENANT, HeaderValue::from_static(value)),
+                (HEADER_TENANT_ID, HeaderValue::from_static(P1)),
+            ]);
+            assert_eq!(
+                refusal(&resolver, &with_project).await?,
+                (400, WITH_PROJECT_MESSAGE.to_string()),
+                "{value}"
+            );
+        }
+        let empty = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", user),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("")),
+            ]),
+        )
+        .await?;
+        assert!(!empty.is_multi_tenant_request);
+        assert!(empty.user_tenant_access_permission.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_credential_whose_project_cannot_be_found_has_no_plan(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let gone = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+
+        // An MCP client of a project that cannot be found: not blocked, so its member is let in.
+        resolver.set_user_tenant_permissions(
+            U1,
+            gone,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![],
+        );
+        resolver.add_mcp_token(
+            "mcp-of-gone-project",
+            McpDelegationClaims {
+                grant_id: "77777777-7777-4777-8777-777777777777".into(),
+                client_id: "client".into(),
+                client_name: "Client".into(),
+                user_id: U1.into(),
+                project_id: gone.into(),
+                can_write: true,
+            },
+        );
+        let mcp = authenticate_request(
+            &resolver,
+            &request(&[(
+                HEADER_MCP_DELEGATION,
+                HeaderValue::from_static("mcp-of-gone-project"),
+            )]),
+        )
+        .await?;
+        assert_eq!(mcp.tenant_id.as_deref(), Some(gone));
+        assert!(mcp.tenant_access(gone).is_some());
+        assert_eq!(mcp.current_plan, None);
+
+        // An API key of one: let in, pinned to it.
+        let key = "abababab-abab-4bab-8bab-abababababab";
+        resolver.add_project_api_key(
+            Uuid::parse_str(key)?,
+            gone,
+            "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd",
+            "Key of a gone project",
+            UserTenantAccessPermission::default(),
+            true,
+        );
+        let api = authenticate_request(
+            &resolver,
+            &request(&[(HEADER_API_KEY, HeaderValue::from_static(key))]),
+        )
+        .await?;
+        assert_eq!(api.tenant_id.as_deref(), Some(gone));
+        assert!(api.is_read_only_credential);
+        assert_eq!(api.current_plan, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_across_projects_leaves_out_the_ones_it_may_not_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let resolver = setup_resolver()?;
+        let gone = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        let blocked = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let not_a_member = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        for (project_id, is_blocked) in [(blocked, true), (not_a_member, false)] {
+            resolver.add_project(ProjectAuthState {
+                project_id: project_id.into(),
+                is_blocked,
+                current_plan: None,
+                is_subscription_unpaid: false,
+                requires_sso: false,
+            });
+        }
+        resolver.set_user_tenant_permissions(
+            U1,
+            blocked,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![],
+        );
+        resolver.set_user_global_permissions(
+            U1,
+            UserGlobalAccessPermission {
+                project_ids: vec![
+                    gone.into(),
+                    blocked.into(),
+                    not_a_member.into(),
+                    P1.into(),
+                    P2.into(),
+                ],
+                global_permissions: vec![],
+            },
+        );
+        // P2 requires SSO, and this person signed in to it with SSO.
+        resolver.mark_sso_satisfied(U1, P2);
+
+        let across = authenticate_request(
+            &resolver,
+            &request(&[
+                ("authorization", bearer(&resolver, U1, false)?),
+                (HEADER_MULTI_TENANT, HeaderValue::from_static("true")),
+            ]),
+        )
+        .await?;
+        let mut opened: Vec<&str> = across
+            .user_tenant_access_permission
+            .keys()
+            .map(String::as_str)
+            .collect();
+        opened.sort_unstable();
+        assert_eq!(opened, vec![P1, P2]);
+        assert!(!across.tenant_access(P2).ok_or("p2")?.is_sso_sign_in_awaited);
         Ok(())
     }
 }

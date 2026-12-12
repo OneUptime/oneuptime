@@ -68,20 +68,10 @@ pub struct IngressConfig {
     pub acme_config: AcmeConfig,
 }
 
+/// The configuration of an environment that sets nothing.
 impl Default for IngressConfig {
     fn default() -> Self {
-        Self {
-            primary_host: "localhost".to_string(),
-            http_protocol: "https".to_string(),
-            billing_enabled: false,
-            tls_policy: TlsPolicy::default(),
-            listener_topology: ListenerTopology::default(),
-            trusted_proxy_allowlist: TrustedProxyAllowlist::default(),
-            status_page_micro_cache_enabled: true,
-            edge_rate_limit_enabled: true,
-            ingest_access_log_enabled: true,
-            acme_config: AcmeConfig::default(),
-        }
+        Self::from_env(&EnvSource::default())
     }
 }
 
@@ -92,25 +82,40 @@ impl IngressConfig {
         let primary_host = env
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
-        let http_protocol = env
-            .parse_enum("HTTP_PROTOCOL", &["http", "https"], "https", &mut warnings)
-            .to_string();
-        let billing_enabled = env.parse_bool("BILLING_ENABLED", false, false, &mut warnings);
+        // EnvironmentConfig.ts's HttpProtocol: exactly "https" or "http", as the frontends read
+        // it, and http for anything else.
+        let http_protocol = match env.get("HTTP_PROTOCOL") {
+            Some("https") => "https",
+            _ => "http",
+        }
+        .to_string();
+        // BillingConfig.ts: billing is on for exactly "true", as the frontends read it.
+        let billing_enabled = env.parse_bool("BILLING_ENABLED", false, true, &mut warnings);
 
         let tls_policy = TlsPolicy::from_env_values(
             env.get("NGINX_SSL_PROTOCOLS"),
             env.get("NGINX_SSL_ECDH_CURVE"),
             env.get("NGINX_HTTP2"),
         );
-        let otlp_grpc_enabled = env.parse_bool("NGINX_OTLP_GRPC", false, false, &mut warnings);
+        // envsubst-on-templates.sh keeps each of nginx's switches for exactly "true": unset or
+        // spelt any other way, it is off.
+        let otlp_grpc_enabled = env.parse_bool("NGINX_OTLP_GRPC", false, true, &mut warnings);
         let proxy_protocol_enabled =
-            env.parse_bool("NGINX_PROXY_PROTOCOL", false, false, &mut warnings);
+            env.parse_bool("NGINX_PROXY_PROTOCOL", false, true, &mut warnings);
         let trusted_proxy_allowlist =
             TrustedProxyAllowlist::parse_env(env.get("NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES"));
 
-        let explicit_bind_addr = env
-            .get_non_empty("NGINX_LISTEN_ADDRESS")
-            .and_then(|raw| raw.trim_end_matches(':').parse::<IpAddr>().ok());
+        // Written before the port in nginx's `listen ${NGINX_LISTEN_ADDRESS}7849`: "0.0.0.0:"
+        // or "[::]:" (config.example.env), an IPv6 address in brackets.
+        let explicit_bind_addr = env.get_non_empty("NGINX_LISTEN_ADDRESS").and_then(|raw| {
+            let address = raw.trim_end_matches(':');
+            address
+                .strip_prefix('[')
+                .and_then(|bracketed| bracketed.strip_suffix(']'))
+                .unwrap_or(address)
+                .parse::<IpAddr>()
+                .ok()
+        });
 
         let listener_topology = ListenerTopology {
             explicit_bind_addr,
@@ -121,11 +126,17 @@ impl IngressConfig {
         };
 
         let status_page_micro_cache_enabled =
-            env.parse_bool("NGINX_STATUS_PAGE_PROXY_CACHE", true, false, &mut warnings);
+            env.parse_bool("NGINX_STATUS_PAGE_PROXY_CACHE", false, true, &mut warnings);
         let edge_rate_limit_enabled =
-            env.parse_bool("NGINX_EDGE_RATE_LIMIT", true, false, &mut warnings);
-        let ingest_access_log_enabled =
-            env.parse_bool("NGINX_INGEST_ACCESS_LOG", true, false, &mut warnings);
+            env.parse_bool("NGINX_EDGE_RATE_LIMIT", false, true, &mut warnings);
+        // nginx's `map "${NGINX_INGEST_ACCESS_LOG}" $ingest_access_log`: "off", "false", "0"
+        // and "no" turn the log off, in any case (a map matches strings without regard to
+        // it); anything else, unset included, keeps it on.
+        let ingest_access_log_enabled = !env.get("NGINX_INGEST_ACCESS_LOG").is_some_and(|raw| {
+            ["off", "false", "0", "no"]
+                .iter()
+                .any(|off| raw.eq_ignore_ascii_case(off))
+        });
 
         let acme_config = AcmeConfig {
             directory_url: env
@@ -300,6 +311,22 @@ struct RouterContext {
     listener_is_tls: bool,
 }
 
+/// Sets the request's id on `response`, as the App does on every answer.
+fn with_request_id(mut response: Response, req_id: &str) -> Response {
+    // resolve_request_id gives letters, digits and `._:-` alone: always a header value.
+    let headers = response.headers_mut();
+    headers.remove(&HEADER_X_REQUEST_ID);
+    headers.extend(
+        HeaderValue::from_str(req_id)
+            .ok()
+            .map(|value| (HEADER_X_REQUEST_ID.clone(), value)),
+    );
+    response
+}
+
+/// AcmeChallengeAPI.ts: a token's key authorization as Response.sendTextResponse sends text
+/// (plain, nosniff), and an unknown token the NotFoundException Express's error handler answers
+/// in JSON.
 async fn acme_challenge_handler(
     State(ctx): State<Arc<RouterContext>>,
     AxumPath(token): AxumPath<String>,
@@ -310,50 +337,41 @@ async fn acme_challenge_handler(
             .get(&HEADER_X_REQUEST_ID)
             .and_then(|v| v.to_str().ok()),
     );
-    let mut resp = match ctx.state.acme_challenges.get(&token) {
+    let response = match ctx.state.acme_challenges.get(&token) {
         Some(key_auth) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
             key_auth,
         )
             .into_response(),
         None => (
             StatusCode::NOT_FOUND,
-            [(header::CACHE_CONTROL, "no-store")],
-            "Not Found",
+            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+            r#"{"error":"Challenge not found"}"#,
         )
             .into_response(),
     };
-    if let Ok(val) = HeaderValue::from_str(&req_id) {
-        resp.headers_mut().insert(HEADER_X_REQUEST_ID.clone(), val);
-    }
-    resp
+    with_request_id(response, &req_id)
 }
 
+/// nginx's `allow 127.0.0.1; allow ::1; deny all;` goes by the address the connection came
+/// from, which no header can name. A request with none (one no listener of ours took) is
+/// denied, as an address nginx does not allow is.
 async fn nginx_status_handler(State(ctx): State<Arc<RouterContext>>, req: Request) -> Response {
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip())
-        .or_else(|| {
-            req.headers()
-                .get("x-peer-ip")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<IpAddr>().ok())
-        })
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |ci| ci.0.ip());
     ctx.state.metrics.nginx_status_response(peer)
 }
 
-async fn liveness_handler(State(ctx): State<Arc<RouterContext>>) -> Response {
-    if ctx.state.sni_resolver.readiness().is_live() {
-        (StatusCode::OK, "ok").into_response()
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "not live").into_response()
-    }
+/// A process that answers is live: liveness depends on nothing, neither the database nor the
+/// certificates (`IngressReadiness::is_live` is always true).
+async fn liveness_handler() -> Response {
+    (StatusCode::OK, "ok").into_response()
 }
 
 async fn readiness_handler(State(ctx): State<Arc<RouterContext>>) -> Response {
@@ -422,17 +440,18 @@ async fn ingress_fallback_handler(State(ctx): State<Arc<RouterContext>>, req: Re
     );
 
     if decision.redirect_to_https {
-        let host_clean = normalize_hostname(raw_host);
-        let pq = uri.path_and_query().map(|p| p.as_str()).unwrap_or(path);
-        let location = format!("https://{host_clean}{pq}");
-        let mut resp_headers = HeaderMap::new();
-        if let Ok(val) = HeaderValue::from_str(&location) {
-            resp_headers.insert(header::LOCATION, val);
-        }
-        if let Ok(val) = HeaderValue::from_str(&req_id) {
-            resp_headers.insert(HEADER_X_REQUEST_ID.clone(), val);
-        }
-        return (StatusCode::MOVED_PERMANENTLY, resp_headers).into_response();
+        // nginx's `return 301 https://$host$request_uri`: a host and a request target that
+        // came as a header and a URI, so always a header value.
+        let location = format!(
+            "https://{}{}",
+            normalize_hostname(raw_host),
+            uri.path_and_query().map_or(path, |pq| pq.as_str())
+        );
+        let response = (
+            StatusCode::MOVED_PERMANENTLY,
+            [(header::LOCATION, location)],
+        );
+        return with_request_id(response.into_response(), &req_id);
     }
 
     if ctx.state.config.edge_rate_limit_enabled
@@ -442,11 +461,7 @@ async fn ingress_fallback_handler(State(ctx): State<Arc<RouterContext>>, req: Re
             .rate_limiter
             .check(client_ip, std::time::Instant::now())
     {
-        let mut resp = EdgeRateLimiter::too_many_requests_response();
-        if let Ok(val) = HeaderValue::from_str(&req_id) {
-            resp.headers_mut().insert(HEADER_X_REQUEST_ID.clone(), val);
-        }
-        return resp;
+        return with_request_id(EdgeRateLimiter::too_many_requests_response(), &req_id);
     }
 
     if !decision.suppress_access_log {
@@ -465,19 +480,13 @@ async fn ingress_fallback_handler(State(ctx): State<Arc<RouterContext>>, req: Re
         );
     }
 
-    let mut resp = ctx
+    // X-Forwarded-Proto is what nginx tells the App (`proxy_set_header`), never the client.
+    let response = ctx
         .state
         .spa
         .handle_request(&headers, &uri, client_ip)
         .await;
-    if let Ok(val) = HeaderValue::from_str(&req_id) {
-        resp.headers_mut().insert(HEADER_X_REQUEST_ID.clone(), val);
-    }
-    resp.headers_mut().insert(
-        HEADER_X_FORWARDED_PROTO.clone(),
-        HeaderValue::from_static(forwarded_proto),
-    );
-    resp
+    with_request_id(response, &req_id)
 }
 
 /// Top-level TLS + HTTP/HTTPS ingress server hosting `rustls` (with PQC + SNI),
@@ -524,7 +533,7 @@ impl FrontendHostServer {
                     break;
                 }
                 accepted = listener.accept() => {
-                    let Ok((stream, _peer)) = accepted else {
+                    let Ok((stream, peer)) = accepted else {
                         continue;
                     };
                     let acceptor_c = acceptor.clone();
@@ -541,7 +550,11 @@ impl FrontendHostServer {
                             let svc = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                                 let app = router_c.clone();
                                 async move {
-                                    let (parts, body) = req.into_parts();
+                                    let (mut parts, body) = req.into_parts();
+                                    // The address the connection came from, as the HTTP
+                                    // listener gives it: the edge rate limit and
+                                    // /nginx_status go by it.
+                                    parts.extensions.insert(ConnectInfo(peer));
                                     let axum_req = Request::from_parts(parts, Body::new(body));
                                     app.oneshot(axum_req).await
                                 }
@@ -571,13 +584,14 @@ impl FrontendHostServer {
         Ok(recorded)
     }
 
-    /// Serves plaintext HTTP on `listener` (port `7849`) until `shutdown` fires,
-    /// draining active connections within the graceful shutdown ceiling.
+    /// Serves plaintext HTTP on `listener` (port `7849`) until `shutdown` fires, then waits
+    /// for the open connections to finish. axum's server answers a failed connection by closing
+    /// it, never by stopping: it returns `Ok` once `shutdown` has fired, and nothing else.
     pub async fn serve_http_on(
         &self,
         listener: TcpListener,
         shutdown: oneshot::Receiver<()>,
-    ) -> Result<(), TlsError> {
+    ) -> std::io::Result<()> {
         let router = build_ingress_router(Arc::clone(&self.state), false);
         axum::serve(
             listener,
@@ -587,6 +601,5 @@ impl FrontendHostServer {
             let _ = shutdown.await;
         })
         .await
-        .map_err(|e| TlsError::Rustls(format!("HTTP server error: {e}")))
     }
 }

@@ -6,8 +6,8 @@
 //! (`#13767`).
 
 use crate::docs::{
-    docs_language_direction, is_supported_docs_language, negotiate_docs_language,
-    DEFAULT_DOCS_LANGUAGE, SUPPORTED_DOCS_LANGUAGES,
+    docs_language_direction, is_supported_docs_language, pick_docs_language, DEFAULT_DOCS_LANGUAGE,
+    SUPPORTED_DOCS_LANGUAGES,
 };
 use crate::ingress::{
     accepted_encodings, content_type_for_path, gzip_bytes_level5, PrecompressedEncoding,
@@ -75,22 +75,230 @@ pub const STATIC_GUIDE_PAGES: &[(&str, &str)] = &[
 /// Self-hosted-only static guide slug (omitted when `is_billing_enabled = true`).
 pub const MASTER_ADMIN_GUIDE_PAGE: (&str, &str) = ("master-admin-apis", "Master Admin APIs");
 
-/// Converts PascalCase table names to dash-separated API doc slugs (parity with `Text.pascalCaseToDashes`).
-pub fn pascal_case_to_dashes(word: &str) -> String {
-    let mut out = String::with_capacity(word.len() + 8);
-    for ch in word.chars() {
-        if ch.is_ascii_uppercase() {
-            if !out.is_empty() && !out.ends_with('-') {
-                out.push('-');
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else if ch == ' ' {
-            out.push('-');
-        } else {
-            out.push(ch);
+/// Navigation.ts's GUIDE_PAGES: the guides the navigation lists, in its order. The status page
+/// is a page of the reference's, but none the navigation lists.
+const NAVIGATION_GUIDE_PAGES: &[&str] = &[
+    "introduction",
+    "authentication",
+    "pagination",
+    "permissions",
+    "data-types",
+    "errors",
+    "openapi",
+];
+
+/// API_RESOURCE_CATEGORIES (Common/Utils/ApiResourceCategories.ts): the order the reference's
+/// navigation groups its resources in.
+const API_RESOURCE_CATEGORY_ORDER: &[&str] = &[
+    "project",
+    "incidents",
+    "alerts",
+    "monitors",
+    "on-call",
+    "status-pages",
+    "telemetry",
+    "slos",
+    "services",
+    "infrastructure",
+    "kubernetes",
+    "cloud",
+    "cloud-costs",
+    "workflows",
+    "security",
+    "data-security",
+    "data-observability",
+    "ai",
+    "teams",
+    "billing",
+];
+
+/// ApiResourceCategories.ts's PREFIX_RULES, in order: the first prefix a table's name starts
+/// with gives its category.
+const API_RESOURCE_CATEGORY_RULES: &[(&[&str], &str)] = &[
+    (&["servicelevelobjective", "slohistory", "slo"], "slos"),
+    (&["kubernetescostallocation"], "cloud-costs"),
+    (
+        &[
+            "cloudbudget",
+            "cloudcommitment",
+            "cloudcost",
+            "cloudoffhours",
+            "cloudrequiredtag",
+            "cloudsavings",
+            "cloudtag",
+        ],
+        "cloud-costs",
+    ),
+    (&["datasecurity", "datastore"], "data-security"),
+    (
+        &[
+            "dataalert",
+            "dataasset",
+            "databi",
+            "datacheck",
+            "datadashboard",
+            "dataissue",
+            "dataobservability",
+            "datapipeline",
+            "dataproduct",
+            "datareconciliation",
+            "datasource",
+            "datawarehouse",
+        ],
+        "data-observability",
+    ),
+    (&["databaseserver"], "infrastructure"),
+    (&["datamigration"], "billing"),
+    (&["incident"], "incidents"),
+    (&["alert"], "alerts"),
+    (
+        &["monitor", "probe", "globalprobe", "incomingemail"],
+        "monitors",
+    ),
+    (&["oncall", "incomingcall", "useroncall"], "on-call"),
+    (&["statuspage", "scheduledmaintenance"], "status-pages"),
+    (
+        &[
+            "log",
+            "span",
+            "trace",
+            "metric",
+            "mutablemetric",
+            "telemetry",
+            "exception",
+            "profile",
+            "rum",
+            "scrubrule",
+        ],
+        "telemetry",
+    ),
+    (&["dashboard"], "slos"),
+    (&["service", "coderepository", "changeevent"], "services"),
+    (&["kubernetes", "k8s"], "kubernetes"),
+    (&["cloud", "serverless", "vercelmarketplace"], "cloud"),
+    (&["workflow", "runbook", "runner"], "workflows"),
+    (
+        &[
+            "security",
+            "detectionrule",
+            "threatintel",
+            "autoremediation",
+        ],
+        "security",
+    ),
+    (&["ai", "llm", "externalmcp", "mcp"], "ai"),
+    (
+        &[
+            "host",
+            "docker",
+            "ceph",
+            "proxmox",
+            "vmware",
+            "xcpng",
+            "storagearray",
+            "network",
+            "iot",
+            "baremetal",
+            "queue",
+            "openstack",
+            "devicemanagement",
+        ],
+        "infrastructure",
+    ),
+    (
+        &[
+            "team",
+            "user",
+            "apikey",
+            "customrole",
+            "customnotification",
+            "projectsso",
+            "projectscim",
+            "projectoidc",
+            "projectsmtp",
+            "projectcallsms",
+            "projectmerge",
+            "globalsso",
+            "globaloidc",
+            "workspace",
+            "calllog",
+            "smslog",
+            "emaillog",
+            "serveremaillog",
+            "pushnotification",
+            "whatsapplog",
+            "telegramlog",
+            "webhooklog",
+            "videocall",
+            "emailverification",
+        ],
+        "teams",
+    ),
+    (
+        &[
+            "billing",
+            "enterpriselicense",
+            "backup",
+            "globalconfig",
+            "acme",
+            "deletedproject",
+            "reseller",
+            "promocode",
+            "usagebilling",
+            "toolimport",
+            "greenlock",
+        ],
+        "billing",
+    ),
+];
+
+/// categorizeApiResource (ApiResourceCategories.ts): a table's category, by the first rule a
+/// prefix of which its name (lower case, letters and digits alone) starts with; "project" when
+/// none does.
+pub fn api_resource_category(table_name: &str) -> &'static str {
+    let normalized: String = table_name
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .collect();
+    API_RESOURCE_CATEGORY_RULES
+        .iter()
+        .find(|(prefixes, _)| prefixes.iter().any(|prefix| normalized.starts_with(prefix)))
+        .map_or("project", |&(_, category)| category)
+}
+
+/// Text as an XML element holds it (escapeSitemapText): all five special characters escaped.
+fn escape_sitemap_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(ch),
         }
     }
-    out.trim_matches('-').to_string()
+    escaped
+}
+
+/// A table's name as its page's path, as `Text.pascalCaseToDashes` gives it: a dash before
+/// every capital (A to Z) and a dash for every space, then the first dash at either end turned
+/// into a space, lower case, and JavaScript's trim ("StatusPageDomain" is
+/// "status-page-domain", "APIKey" is "a-p-i-key").
+pub fn pascal_case_to_dashes(word: &str) -> String {
+    let mut dashed = String::with_capacity(word.len() + 8);
+    for ch in word.chars() {
+        if ch.is_ascii_uppercase() {
+            dashed.push('-');
+        }
+        dashed.push(if ch == ' ' { '-' } else { ch });
+    }
+    // A dash turned into a space at an end is one the trim takes off.
+    let dashed = dashed.strip_prefix('-').unwrap_or(&dashed);
+    let dashed = dashed.strip_suffix('-').unwrap_or(dashed);
+    dashed.to_lowercase().trim_matches(is_js_space).to_string()
 }
 
 /// Returns `true` if a table name is a MasterAdmin-only API doc model.
@@ -111,7 +319,9 @@ pub struct ReferenceDataType {
     pub category: Option<&'static str>,
 }
 
-/// Built-in DataType reference pages.
+/// The reference's data types, as DataTypes.ts (APIReference/Utils) lists them, each a page at
+/// its path. Domain's is `domain-name`: the Domain model documents itself at `domain`, and the
+/// router resolves data types first.
 pub const REFERENCE_DATA_TYPES: &[ReferenceDataType] = &[
     ReferenceDataType {
         name: "ObjectID",
@@ -134,44 +344,44 @@ pub const REFERENCE_DATA_TYPES: &[ReferenceDataType] = &[
     ReferenceDataType {
         name: "EqualTo",
         path: "equal-to",
-        description: "A query filter matching objects where a field equals the specified value.",
+        description: "A query filter that matches objects where a field is equal to the specified value.",
         category: None,
     },
     ReferenceDataType {
         name: "EqualToOrNull",
         path: "equal-to-or-null",
-        description: "A query filter matching objects where a field equals the value or is null.",
+        description: "A query filter that matches objects where a field is equal to the specified value or is null.",
         category: None,
     },
     ReferenceDataType {
         name: "MonitorSteps",
         path: "monitor-steps",
-        description: "Nested object describing monitor check steps and default status.",
+        description: "Complex nested object describing monitor check configuration including steps and default status.",
         category: Some("Monitor"),
     },
     ReferenceDataType {
         name: "MonitorStep",
         path: "monitor-step",
-        description: "A single monitor step defining check target, request, and criteria.",
-        category: Some("Monitor"),
-    },
-    ReferenceDataType {
-        name: "MonitorCriteria",
-        path: "monitor-criteria",
-        description: "A collection of monitor criteria instances used to evaluate check results.",
+        description: "A single monitor step defining a check target, request configuration, and criteria for determining status.",
         category: Some("Monitor"),
     },
     ReferenceDataType {
         name: "Recurring",
         path: "recurring",
-        description: "Object describing a recurring interval schedule.",
+        description: "Object describing a recurring interval schedule (e.g., every 5 minutes, daily).",
         category: None,
     },
     ReferenceDataType {
         name: "RestrictionTimes",
         path: "restriction-times",
-        description: "Object describing on-call daily or weekly time restrictions.",
+        description: "Object describing on-call time restrictions (daily or weekly windows).",
         category: None,
+    },
+    ReferenceDataType {
+        name: "MonitorCriteria",
+        path: "monitor-criteria",
+        description: "A collection of monitor criteria instances used to evaluate monitor check results.",
+        category: Some("Monitor"),
     },
     ReferenceDataType {
         name: "PositiveNumber",
@@ -180,46 +390,244 @@ pub const REFERENCE_DATA_TYPES: &[ReferenceDataType] = &[
         category: None,
     },
     ReferenceDataType {
-        name: "DateTime",
-        path: "date-time",
-        description: "ISO-8601 UTC date and time timestamp.",
+        name: "MonitorCriteriaInstance",
+        path: "monitor-criteria-instance",
+        description: "A single criteria rule defining conditions and the resulting monitor status when conditions are met.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "NotEqual",
+        path: "not-equal",
+        description: "A query filter that matches objects where a field is not equal to the specified value.",
         category: None,
     },
     ReferenceDataType {
         name: "Email",
         path: "email",
-        description: "A validated email address string.",
+        description: "An email address type with built-in format validation.",
         category: None,
     },
     ReferenceDataType {
         name: "Phone",
         path: "phone",
-        description: "An E.164 formatted phone number string.",
+        description: "A phone number type with built-in format validation.",
         category: None,
     },
     ReferenceDataType {
         name: "Color",
         path: "color",
-        description: "A hex RGB color string (e.g. #2563eb).",
+        description: "A color value represented as a hex string (e.g., #3498db).",
         category: None,
     },
     ReferenceDataType {
         name: "Domain",
-        path: "domain",
-        description: "A validated DNS domain name.",
+        path: "domain-name",
+        description: "A domain name type (e.g., example.com).",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Version",
+        path: "version",
+        description: "A semantic version type (e.g., 1.0.0).",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "IP",
+        path: "ip",
+        description: "An IP address type supporting both IPv4 and IPv6 formats.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Route",
+        path: "route",
+        description: "A URL route/path segment type.",
         category: None,
     },
     ReferenceDataType {
         name: "URL",
         path: "url",
-        description: "An absolute HTTP or HTTPS URL.",
+        description: "A full URL type with protocol, host, and path.",
         category: None,
     },
     ReferenceDataType {
-        name: "JSON",
-        path: "json",
-        description: "An arbitrary structured JSON object payload.",
+        name: "Permission",
+        path: "permission",
+        description: "A string identifier representing an access control permission in OneUptime.",
         category: None,
+    },
+    ReferenceDataType {
+        name: "Search",
+        path: "search",
+        description: "A query filter for text search that matches objects containing the specified string.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "GreaterThan",
+        path: "greater-than",
+        description: "A query filter that matches objects where a field is greater than the specified value.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "GreaterThanOrEqual",
+        path: "greater-than-or-equal",
+        description: "A query filter that matches objects where a field is greater than or equal to the specified value.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "GreaterThanOrNull",
+        path: "greater-than-or-null",
+        description: "A query filter that matches objects where a field is greater than the specified value or is null.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "LessThanOrNull",
+        path: "less-than-or-null",
+        description: "A query filter that matches objects where a field is less than the specified value or is null.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "LessThan",
+        path: "less-than",
+        description: "A query filter that matches objects where a field is less than the specified value.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "LessThanOrEqual",
+        path: "less-than-or-equal",
+        description: "A query filter that matches objects where a field is less than or equal to the specified value.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Port",
+        path: "port",
+        description: "A network port number type (1-65535).",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Hostname",
+        path: "hostname",
+        description: "A hostname type (e.g., api.example.com).",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "HashedString",
+        path: "hashed-string",
+        description: "A string that is stored in hashed form. Used for sensitive data like passwords and API keys.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "DateTime",
+        path: "date-time",
+        description: "An ISO 8601 date-time string (e.g., 2024-01-15T10:30:00.000Z).",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Buffer",
+        path: "buffer",
+        description: "A binary data buffer, typically base64-encoded when serialized to JSON.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "InBetween",
+        path: "in-between",
+        description: "A query filter that matches objects where a field value is between two specified values (inclusive).",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "NotNull",
+        path: "not-null",
+        description: "A query filter that matches objects where a field is not null.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "IsNull",
+        path: "is-null",
+        description: "A query filter that matches objects where a field is null.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "Includes",
+        path: "includes",
+        description: "A query filter that matches objects where a field value is included in the specified array of values.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "OwnedBy",
+        path: "owned-by",
+        description: "A query filter, under the query's owners key, that matches the records some people or teams own - or none of them, anyone, or no one.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "DashboardComponent",
+        path: "dashboard-component",
+        description: "A configuration object for a dashboard component including its type, layout, and settings.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "DashboardViewConfig",
+        path: "dashboard-view-config",
+        description: "A configuration object for a dashboard view including its components and layout.",
+        category: None,
+    },
+    ReferenceDataType {
+        name: "CriteriaFilter",
+        path: "criteria-filter",
+        description: "A single filter condition within a MonitorCriteriaInstance that defines what to check and how to compare it.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "CriteriaIncident",
+        path: "criteria-incident",
+        description: "Configuration for an incident that is automatically created when a MonitorCriteriaInstance's conditions are met.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "CriteriaAlert",
+        path: "criteria-alert",
+        description: "Configuration for an alert that is automatically created when a MonitorCriteriaInstance's conditions are met.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "CheckOn",
+        path: "check-on",
+        description: "Enum specifying what aspect of a monitor response to evaluate (e.g., response code, response time, body content).",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "FilterType",
+        path: "filter-type",
+        description: "Enum specifying the comparison operator used in a CriteriaFilter (e.g., Equal To, Greater Than, Contains).",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "FilterCondition",
+        path: "filter-condition",
+        description: "Enum specifying how multiple filters are combined: 'All' (AND) or 'Any' (OR).",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "MonitorStepLogMonitor",
+        path: "monitor-step-log-monitor",
+        description: "Configuration for a Log monitor step, defining which logs to query and evaluate.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "MonitorStepTraceMonitor",
+        path: "monitor-step-trace-monitor",
+        description: "Configuration for a Trace monitor step, defining which spans to query and evaluate.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "MonitorStepMetricMonitor",
+        path: "monitor-step-metric-monitor",
+        description: "Configuration for a Metric monitor step, defining which metrics to query and evaluate.",
+        category: Some("Monitor"),
+    },
+    ReferenceDataType {
+        name: "MonitorStepSnmpMonitor",
+        path: "monitor-step-snmp-monitor",
+        description: "Configuration for an SNMP monitor step, defining the SNMP device connection and OIDs to query.",
+        category: Some("Monitor"),
     },
 ];
 
@@ -324,6 +732,10 @@ fn sample_value_for_type(col_name: &str, col_type: &str) -> serde_json::Value {
 }
 
 /// Generates deterministic JSON, `curl`, and JavaScript `fetch` examples directly from `resource`.
+///
+/// These are this crate's own: the Node reference draws a model's examples with its
+/// CodeExampleGenerator (Utils/ModelEndpoints.ts), from the model's columns and their
+/// documented examples, which the schema IR does not carry.
 pub fn generate_model_code_examples(
     resource: &ReferenceResource,
     public_origin: &str,
@@ -364,11 +776,10 @@ pub fn generate_model_code_examples(
         "count": 1
     });
 
-    let list_request_json =
-        serde_json::to_string_pretty(&list_req).unwrap_or_else(|_| "{}".to_string());
-    let create_request_json =
-        serde_json::to_string_pretty(&create_req).unwrap_or_else(|_| "{}".to_string());
-    let response_json = serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string());
+    // A Value's alternate Display is serde_json's pretty printer, which cannot fail.
+    let list_request_json = format!("{list_req:#}");
+    let create_request_json = format!("{create_req:#}");
+    let response_json = format!("{resp:#}");
 
     let curl_list = format!(
         "curl -X POST \"{endpoint_url}/get-list\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{list_request_json}'"
@@ -408,12 +819,23 @@ pub struct ReferenceCatalog {
     pub data_types_by_path: HashMap<&'static str, &'static ReferenceDataType>,
 }
 
+/// `isInApiReference` (Common/Utils/ApiReferencePage.ts) for a model with an API to document:
+/// one that opts in with `enableDocumentation`, and no master-admin API on the billing-enabled
+/// build, where only a self-hosted instance's master API key could call it.
+fn is_in_api_reference(
+    table_name: &str,
+    enable_documentation: bool,
+    is_billing_enabled: bool,
+) -> bool {
+    enable_documentation && !(is_billing_enabled && is_master_admin_api_table(table_name))
+}
+
 fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
     let path = pascal_case_to_dashes(t.table_name);
+    // A model without a CRUD route is listed at its path, as RenderContext.ts lists it.
     let crud_api_path = t
         .crud_api_path
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("/{path}"));
+        .map_or(format!("/{path}"), ToString::to_string);
     let columns = t
         .columns()
         .iter()
@@ -437,16 +859,15 @@ fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
     }
 }
 
-fn ch_table_to_resource(t: &'static ChTableDescriptor) -> ReferenceResource {
-    let path = t
-        .crud_api_path
-        .map(|p| p.trim_start_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| pascal_case_to_dashes(t.table_name));
-    let crud_api_path = t
-        .crud_api_path
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("/{path}"));
+/// An analytics model's resource. Only one with a CRUD route is in the reference, so the route
+/// is given: its path is the route without its leading slashes, as
+/// AnalyticsBaseModel.getAPIDocumentationPath gives it ("/logs" is "logs").
+fn ch_table_to_resource(
+    t: &'static ChTableDescriptor,
+    crud_api_path: &'static str,
+) -> ReferenceResource {
+    let path = crud_api_path.trim_start_matches('/').to_string();
+    let crud_api_path = crud_api_path.to_string();
     let columns = t
         .columns()
         .iter()
@@ -473,34 +894,38 @@ fn ch_table_to_resource(t: &'static ChTableDescriptor) -> ReferenceResource {
 impl ReferenceCatalog {
     /// Builds the API Reference resource catalog directly from `ou-schema-ir`.
     pub fn from_schema_ir(is_billing_enabled: bool) -> Self {
-        let mut resources: Vec<ReferenceResource> = Vec::new();
+        let mut resources: Vec<ReferenceResource> = pg_tables()
+            .iter()
+            .filter(|t| {
+                is_in_api_reference(t.table_name, t.enable_documentation, is_billing_enabled)
+            })
+            .map(pg_table_to_resource)
+            .collect();
+        // An analytics model needs a CRUD route too, and is one AnalyticsModels/Index.ts exports.
+        resources.extend(
+            ch_tables()
+                .iter()
+                .filter(|t| {
+                    t.is_exported
+                        && is_in_api_reference(
+                            t.table_name,
+                            t.enable_documentation,
+                            is_billing_enabled,
+                        )
+                })
+                .filter_map(|t| t.crud_api_path.map(|route| ch_table_to_resource(t, route))),
+        );
 
-        for t in pg_tables() {
-            if !t.enable_documentation {
-                continue;
-            }
-            if is_billing_enabled && is_master_admin_api_table(t.table_name) {
-                continue;
-            }
-            resources.push(pg_table_to_resource(t));
-        }
+        // ArrayUtil.sortByFieldName("name"): by name alone, in a sort that keeps the order of
+        // equal names, as JavaScript's does.
+        resources.sort_by(|a, b| a.name.cmp(&b.name));
 
-        for t in ch_tables() {
-            if !t.enable_documentation || t.crud_api_path.is_none() || !t.is_exported {
-                continue;
-            }
-            if is_billing_enabled && is_master_admin_api_table(t.table_name) {
-                continue;
-            }
-            resources.push(ch_table_to_resource(t));
-        }
-
-        resources.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
-
-        let mut resources_by_path = HashMap::with_capacity(resources.len());
-        for (idx, res) in resources.iter().enumerate() {
-            resources_by_path.entry(res.path.clone()).or_insert(idx);
-        }
+        // Resources.ts's dictionary by path: a path listed twice is the last resource's.
+        let resources_by_path = resources
+            .iter()
+            .enumerate()
+            .map(|(idx, res)| (res.path.clone(), idx))
+            .collect();
 
         let mut data_types_by_path = HashMap::with_capacity(REFERENCE_DATA_TYPES.len());
         for dt in REFERENCE_DATA_TYPES {
@@ -515,12 +940,10 @@ impl ReferenceCatalog {
         }
     }
 
-    /// Returns the 8 pinned featured resources in `FEATURED_RESOURCE_TABLES` order.
+    /// Resources.ts's getFeaturedResources: the resources of `FEATURED_RESOURCE_TABLES`, in
+    /// the order every resource is listed in, by name.
     pub fn featured_resources(&self) -> Vec<&ReferenceResource> {
-        FEATURED_RESOURCE_TABLES
-            .iter()
-            .filter_map(|&table| self.resources.iter().find(|r| r.table_name == table))
-            .collect()
+        self.resources.iter().filter(|r| r.is_featured).collect()
     }
 
     /// Checks whether `page` is a valid static guide, DataType, or documented model slug.
@@ -532,6 +955,43 @@ impl ReferenceCatalog {
             return true;
         }
         self.data_types_by_path.contains_key(page) || self.resources_by_path.contains_key(page)
+    }
+
+    /// The pages Navigation.ts lists, in the order a reader meets them (flattenNavigation), each
+    /// once: the guides; the resources, by category in API_RESOURCE_CATEGORIES's order and by
+    /// name in each; then the data types, the uncategorised first, then each category as first
+    /// met.
+    pub fn navigation_pages(&self) -> Vec<&str> {
+        let mut pages: Vec<&str> = NAVIGATION_GUIDE_PAGES.to_vec();
+        if !self.is_billing_enabled {
+            pages.push(MASTER_ADMIN_GUIDE_PAGE.0);
+        }
+        for category in API_RESOURCE_CATEGORY_ORDER {
+            pages.extend(
+                self.resources
+                    .iter()
+                    .filter(|r| api_resource_category(&r.table_name) == *category)
+                    .map(|r| r.path.as_str()),
+            );
+        }
+        let mut data_type_categories: Vec<Option<&str>> = vec![None];
+        for data_type in REFERENCE_DATA_TYPES {
+            if !data_type_categories.contains(&data_type.category) {
+                data_type_categories.push(data_type.category);
+            }
+        }
+        for category in data_type_categories {
+            pages.extend(
+                REFERENCE_DATA_TYPES
+                    .iter()
+                    .filter(|d| d.category == category)
+                    .map(|d| d.path),
+            );
+        }
+        // "A page the navigation lists twice is one page" (Sitemap.ts).
+        let mut listed = std::collections::HashSet::new();
+        pages.retain(|page| listed.insert(*page));
+        pages
     }
 
     /// Looks up a documented model by slug `path`.
@@ -581,26 +1041,45 @@ impl CachedSearchIndexPayload {
     }
 }
 
-/// Checks if an HTTP `If-None-Match` header matches `etag` (handles `*`, weak `W/` prefix,
-/// and comma-separated lists).
+/// Whether `If-None-Match` names `etag`, as the `fresh` package (Express's `req.fresh`) reads
+/// it: "*" as the whole header, or a list split at commas, each item stripped of the spaces
+/// (and only spaces) around it, one of which is `etag`, either of them weak. Node reads a
+/// header sent more than once as one, joined with ", ".
 pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
-    let Some(raw) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-    else {
+    let none_match = node_header(headers, header::IF_NONE_MATCH);
+    none_match == "*"
+        || none_match
+            .split(',')
+            .map(|item| item.trim_matches(' '))
+            .any(|item| {
+                item == etag
+                    || item.strip_prefix("W/") == Some(etag)
+                    || etag.strip_prefix("W/") == Some(item)
+            })
+}
+
+/// JavaScript's `\s`, which the `fresh` package's Cache-Control pattern reads.
+fn is_js_space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// Express's `req.fresh` for an answer with this ETag and no Last-Modified: the client's copy
+/// is current, so a 304 answers it. A request with no If-None-Match nor If-Modified-Since asks
+/// for none; `Cache-Control: no-cache` asks for the answer itself; and an If-Modified-Since
+/// has no date to be compared with, which `fresh` counts as stale.
+pub fn request_is_fresh(headers: &HeaderMap, etag: &str) -> bool {
+    let modified_since = headers
+        .get(header::IF_MODIFIED_SINCE)
+        .is_some_and(|value| !value.is_empty());
+    let none_match = node_header(headers, header::IF_NONE_MATCH);
+    if !modified_since && none_match.is_empty() {
         return false;
-    };
-    let target = etag.strip_prefix("W/").unwrap_or(etag).trim();
-    for candidate in raw.split(',').map(str::trim) {
-        if candidate == "*" {
-            return true;
-        }
-        let clean = candidate.strip_prefix("W/").unwrap_or(candidate).trim();
-        if clean == target {
-            return true;
-        }
     }
-    false
+    let no_cache = node_header(headers, header::CACHE_CONTROL)
+        .split(',')
+        .any(|directive| directive.trim_matches(is_js_space) == "no-cache");
+    let etag_fresh = none_match.is_empty() || if_none_match_matches(headers, etag);
+    !no_cache && etag_fresh && !modified_since
 }
 
 /// Full `/reference` APIReference engine.
@@ -609,7 +1088,9 @@ pub struct ApiReferenceEngine {
     pub public_origin: String,
     /// Resource & DataType catalog derived from `ou-schema-ir`.
     pub catalog: ReferenceCatalog,
-    /// Optional static asset root (`/reference/static/*`).
+    /// Optional static asset root, served at `/reference/static/*`. Node's express.static
+    /// serves its StaticPath at `/reference/*` (fonts, assets, favicon) ahead of every route;
+    /// that mount, and a root in `FrontendHostState::new`, are not ported yet.
     pub static_root: Option<PathBuf>,
     /// Help-links cache discriminant (`ReferencePageCache` key component).
     pub help_links_key: String,
@@ -650,15 +1131,15 @@ const REFERENCE_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
 <h1>{{ title }}</h1>
 <p>{{ description }}</p>
 {% if examples %}
-<section data-endpoint="{{ examples.endpoint_url }}">
+<section data-endpoint="{{ examples.endpointUrl }}">
 <h2>List {{ title }}</h2>
-<pre class="code-curl">{{ examples.curl_list }}</pre>
-<pre class="code-js">{{ examples.js_list }}</pre>
+<pre class="code-curl">{{ examples.curlList }}</pre>
+<pre class="code-js">{{ examples.jsList }}</pre>
 <h2>Create {{ title }}</h2>
-<pre class="code-curl">{{ examples.curl_create }}</pre>
-<pre class="code-js">{{ examples.js_create }}</pre>
+<pre class="code-curl">{{ examples.curlCreate }}</pre>
+<pre class="code-js">{{ examples.jsCreate }}</pre>
 <h2>Example Response</h2>
-<pre class="code-json">{{ examples.response_json }}</pre>
+<pre class="code-json">{{ examples.responseJson }}</pre>
 </section>
 {% endif %}
 </main>
@@ -690,38 +1171,30 @@ impl ApiReferenceEngine {
 
     /// Generates `/reference/sitemap.xml`.
     pub fn generate_sitemap_xml(&self) -> String {
+        // Sitemap.ts's sitemap, as buildSitemapXml writes one: every page the navigation lists,
+        // at its English address, a line for each element.
         let mut xml = String::from(
-            r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
         );
-        for &(slug, _) in STATIC_GUIDE_PAGES {
-            xml.push_str(&format!(
-                "<url><loc>{}/reference/en/{slug}</loc></url>",
+        for page in self.catalog.navigation_pages() {
+            let loc = escape_sitemap_text(&format!(
+                "{}/reference/{DEFAULT_DOCS_LANGUAGE}/{page}",
                 self.public_origin
             ));
+            xml.push_str(&format!("  <url>\n    <loc>{loc}</loc>\n  </url>\n"));
         }
-        if !self.catalog.is_billing_enabled {
-            xml.push_str(&format!(
-                "<url><loc>{}/reference/en/{}</loc></url>",
-                self.public_origin, MASTER_ADMIN_GUIDE_PAGE.0
-            ));
-        }
-        for dt in REFERENCE_DATA_TYPES {
-            xml.push_str(&format!(
-                "<url><loc>{}/reference/en/{}</loc></url>",
-                self.public_origin, dt.path
-            ));
-        }
-        for res in &self.catalog.resources {
-            xml.push_str(&format!(
-                "<url><loc>{}/reference/en/{}</loc></url>",
-                self.public_origin, res.path
-            ));
-        }
-        xml.push_str("</urlset>");
+        xml.push_str("</urlset>\n");
         xml
     }
 
     /// Builds and caches the raw + gzipped `/reference/search-index/:lang.json` payload.
+    ///
+    /// Not RenderContext.ts's payload yet: Node sends `{lang, entries}`, each entry with its
+    /// name, slug, section and section id, description, API path and address, the section
+    /// names in the reader's language, and takes the ETag from the digest's base64url. The
+    /// schema IR carries no table descriptions and the reference's locales are not ported, so
+    /// the entries here are `{title, section, path, url, apiPath}` in English, the ETag the
+    /// digest in hex.
     pub fn get_search_index_payload(&self, lang: &str) -> Arc<CachedSearchIndexPayload> {
         if let Some(cached) = self.search_index_cache.read().get(lang) {
             return Arc::clone(cached);
@@ -767,8 +1240,9 @@ impl ApiReferenceEngine {
                 api_path: Some(format!("/api{}", res.crud_api_path)),
             });
         }
-        let body_vec = serde_json::to_vec(&entries).unwrap_or_else(|_| b"[]".to_vec());
-        let gzip_vec = gzip_bytes_level5(&body_vec).unwrap_or_else(|| body_vec.clone());
+        // Neither can fail: the entries are strings, and gzip writes to memory.
+        let body_vec = serde_json::to_vec(&entries).unwrap_or_default();
+        let gzip_vec = gzip_bytes_level5(&body_vec).unwrap_or_default();
         let mut hasher = Sha256::new();
         hasher.update(&body_vec);
         let hash = hex::encode(hasher.finalize());
@@ -784,6 +1258,10 @@ impl ApiReferenceEngine {
     }
 
     /// Renders a `/reference/:lang/:page` HTML document via `minijinja` and caches it in `ReferencePageCache`.
+    ///
+    /// The page is this crate's own, not the Node reference's views: its navigation, translated
+    /// text, Seo.ts's canonical and alternate addresses and ReferencePageCache.ts's gzip, ETag
+    /// and 304 are not ported yet.
     pub async fn render_page_html(&self, lang: &str, page: &str) -> Option<String> {
         if !self.catalog.is_valid_page(page) {
             return None;
@@ -845,24 +1323,22 @@ impl ApiReferenceEngine {
             .map(|r| serde_json::json!({ "name": r.name, "path": r.path }))
             .collect();
 
-        let rendered = self
-            .jinja
-            .get_template("reference_page")
-            .ok()?
-            .render(context! {
-                lang => lang,
-                dir => dir,
-                page => page,
-                title => title,
-                description => description,
-                canonical_url => canonical_url,
-                x_default_url => x_default_url,
-                hreflang_alternates => hreflang_alternates,
-                featured => featured,
-                examples => examples,
-                is_billing_enabled => self.catalog.is_billing_enabled,
-            })
-            .ok()?;
+        let page_context = context! {
+            lang => lang,
+            dir => dir,
+            page => page,
+            title => title,
+            description => description,
+            canonical_url => canonical_url,
+            x_default_url => x_default_url,
+            hreflang_alternates => hreflang_alternates,
+            featured => featured,
+            examples => examples,
+            is_billing_enabled => self.catalog.is_billing_enabled,
+        };
+        // The template is this file's own, added in `new`: it is there, and renders.
+        let template = self.jinja.get_template("reference_page").ok()?;
+        let rendered = template.render(page_context).ok()?;
 
         self.page_cache.insert(cache_key, rendered.clone()).await;
         Some(rendered)
@@ -889,6 +1365,38 @@ impl ApiReferenceEngine {
     }
 }
 
+/// A redirect to `location`: a language and a page the reference has, with the request's own
+/// query at most, which is always a header value.
+fn redirect(status: StatusCode, location: &str) -> Response {
+    let headers: HeaderMap = HeaderValue::from_str(location)
+        .into_iter()
+        .map(|value| (header::LOCATION, value))
+        .collect();
+    (status, headers).into_response()
+}
+
+/// A header value as Node reads it: each byte a character (latin1).
+fn latin1(value: &HeaderValue) -> String {
+    value.as_bytes().iter().copied().map(char::from).collect()
+}
+
+/// A request header as Node reads `req.headers[name]`: a header sent more than once is one
+/// value, its values joined with ", "; one not sent is "".
+fn node_header(headers: &HeaderMap, name: header::HeaderName) -> String {
+    headers
+        .get_all(name)
+        .iter()
+        .map(latin1)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Index.ts's pickLanguage for an address that names no language: the first language of
+/// Accept-Language whose primary subtag the reference has, whatever its weight; else English.
+fn pick_language(headers: &HeaderMap) -> &'static str {
+    pick_docs_language(None, Some(&node_header(headers, header::ACCEPT_LANGUAGE)))
+}
+
 fn with_query(target: &str, uri: &Uri) -> String {
     match uri.query() {
         Some(q) if !q.is_empty() => format!("{target}?{q}"),
@@ -910,17 +1418,15 @@ fn reference_not_found_html(lang: &str) -> Response {
 }
 
 async fn reference_root_redirect(headers: HeaderMap) -> Response {
-    let lang = negotiate_docs_language(
-        headers
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|v| v.to_str().ok()),
+    let lang = pick_language(&headers);
+    let mut response = redirect(
+        StatusCode::FOUND,
+        &format!("/reference/{lang}/introduction"),
     );
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
-    if let Ok(loc) = HeaderValue::from_str(&format!("/reference/{lang}/introduction")) {
-        resp_headers.insert(header::LOCATION, loc);
-    }
-    (StatusCode::FOUND, resp_headers).into_response()
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept-Language"));
+    response
 }
 
 async fn reference_sitemap(State(engine): State<Arc<ApiReferenceEngine>>) -> Response {
@@ -940,8 +1446,13 @@ async fn reference_search_index(
     AxumPath(lang_file): AxumPath<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(lang) = lang_file.strip_suffix(".json") else {
-        return StatusCode::NOT_FOUND.into_response();
+    // Express's `:lang.json` takes a name of one character or more; any other name is the
+    // reference's catch-all, its 404 page.
+    let Some(lang) = lang_file
+        .strip_suffix(".json")
+        .filter(|lang| !lang.is_empty())
+    else {
+        return reference_not_found_html(DEFAULT_DOCS_LANGUAGE);
     };
     if !is_supported_docs_language(lang) {
         return (
@@ -963,15 +1474,18 @@ async fn reference_search_index(
     let etag = payload.etag(accepts_gzip);
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    if let Ok(val) = HeaderValue::from_str(&etag) {
-        resp_headers.insert(header::ETAG, val);
-    }
+    // A hex digest, with a suffix of its own: always a header value.
+    resp_headers.extend(
+        HeaderValue::from_str(&etag)
+            .ok()
+            .map(|value| (header::ETAG, value)),
+    );
     resp_headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static(REFERENCE_SEARCH_INDEX_CACHE_CONTROL),
     );
 
-    if if_none_match_matches(&headers, &etag) {
+    if request_is_fresh(&headers, &etag) {
         return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
     }
 
@@ -1026,16 +1540,11 @@ async fn reference_static_asset(
 }
 
 async fn reference_legacy_not_found(headers: HeaderMap) -> Response {
-    let lang = negotiate_docs_language(
-        headers
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|v| v.to_str().ok()),
-    );
-    let mut resp_headers = HeaderMap::new();
-    if let Ok(loc) = HeaderValue::from_str(&format!("/reference/{lang}/page-not-found")) {
-        resp_headers.insert(header::LOCATION, loc);
-    }
-    (StatusCode::FOUND, resp_headers).into_response()
+    let lang = pick_language(&headers);
+    redirect(
+        StatusCode::FOUND,
+        &format!("/reference/{lang}/page-not-found"),
+    )
 }
 
 async fn reference_single_segment(
@@ -1045,19 +1554,11 @@ async fn reference_single_segment(
 ) -> Response {
     if is_supported_docs_language(&seg) {
         let target = with_query(&format!("/reference/{seg}/introduction"), &uri);
-        let mut headers = HeaderMap::new();
-        if let Ok(loc) = HeaderValue::from_str(&target) {
-            headers.insert(header::LOCATION, loc);
-        }
-        return (StatusCode::MOVED_PERMANENTLY, headers).into_response();
+        return redirect(StatusCode::MOVED_PERMANENTLY, &target);
     }
     if engine.catalog.is_valid_page(&seg) {
         let target = with_query(&format!("/reference/{DEFAULT_DOCS_LANGUAGE}/{seg}"), &uri);
-        let mut headers = HeaderMap::new();
-        if let Ok(loc) = HeaderValue::from_str(&target) {
-            headers.insert(header::LOCATION, loc);
-        }
-        return (StatusCode::MOVED_PERMANENTLY, headers).into_response();
+        return redirect(StatusCode::MOVED_PERMANENTLY, &target);
     }
     reference_not_found_html(DEFAULT_DOCS_LANGUAGE)
 }

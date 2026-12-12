@@ -3,14 +3,15 @@
 //! session expiry/renewal, and multi-replica HA fan-out).
 
 use crate::access::{
-    AccessChange, AudienceQuery, HandshakeAuthResult, HandshakeCredentials, PostmortemAccess,
-    RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess, RealtimeReaderIdentity,
-    RealtimeReaders, RealtimeSessions,
+    AccessChange, AudienceQuery, HandshakeAuthResult, HandshakeCredentials, JoinRefusal,
+    PostmortemAccess, RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess,
+    RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
 };
 use crate::bus::{ActiveRoomRegistry, BatchKey, ClusterMessage, ModelEventBatcher, RealtimeBus};
 use crate::protocol::{
     EngineOpenPayload, EnginePacket, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
-    DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_VERSION,
+    DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_POLLING_SEPARATOR,
+    ENGINE_IO_VERSION,
 };
 use crate::rooms::{
     client_events, model_room_id, postmortem_document_room_id, project_usage_room_id,
@@ -139,10 +140,19 @@ impl ConnectedSocket {
         self.sink.lock().send(packet);
     }
 
-    fn send_socket_packet(&self, packet: &SocketPacket) {
-        if let Ok(encoded) = packet.encode() {
-            self.send_engine(EnginePacket::Message(encoded));
+    /// The packets waiting for a long-polling request, taken, with what wakes such a request
+    /// when more come; `None` once the socket has moved to a WebSocket, which sends them itself.
+    fn take_waiting(&self) -> Option<(Vec<EnginePacket>, Arc<Notify>)> {
+        match &*self.sink.lock() {
+            SocketSink::Polling { queue, notify } => {
+                Some((queue.lock().drain(..).collect(), notify.clone()))
+            }
+            SocketSink::WebSocket(_) => None,
         }
+    }
+
+    fn send_socket_packet(&self, packet: &SocketPacket) {
+        self.send_engine(EnginePacket::Message(packet.encode()));
     }
 
     fn emit_event(&self, event: &str, payload: Value) {
@@ -270,7 +280,7 @@ impl RealtimeServer {
             }
         }
         for sid in to_expire {
-            self.evict_socket_session(&sid);
+            self.evict_socket_session(&sid, true);
         }
     }
 
@@ -425,20 +435,15 @@ impl RealtimeServer {
             .await;
 
         for (sid, subscribed_rooms) in candidate_sockets {
-            let Some(ident) = socket_identities.get(&sid) else {
+            // A socket hears only while it has a session and is still connected.
+            let Some((ident, sock)) = socket_identities.get(&sid).zip(self.get_socket(&sid)) else {
                 continue;
             };
-            let reader_key = RealtimeReaders::key_for(ident, tenant_id);
-            let Some(allowed_ids) = readable_by_reader.get(&reader_key) else {
-                continue;
-            };
-            let Some(sock) = self.get_socket(&sid) else {
-                continue;
-            };
+            let allowed_ids = readable_by_reader.get(&RealtimeReaders::key_for(ident, tenant_id));
 
             for mid in model_ids {
                 let norm_mid = mid.trim().to_ascii_lowercase();
-                if !allowed_ids.contains(&norm_mid) {
+                if !allowed_ids.is_some_and(|ids| ids.contains(&norm_mid)) {
                     continue;
                 }
                 let payload = json!(ModelEventWirePayload {
@@ -476,15 +481,13 @@ impl RealtimeServer {
             let Some(session) = self.sessions.get_active_session(&sid) else {
                 continue;
             };
-            let ident = session.identity();
-            if let Ok(Some(_reader)) = self
+            let reader = self
                 .readers
-                .get_reader(self.provider.as_ref(), &ident, tenant_id)
-                .await
-            {
-                if let Some(sock) = self.get_socket(&sid) {
-                    sock.emit_event(&room, json!({}));
-                }
+                .get_reader(self.provider.as_ref(), &session.identity(), tenant_id)
+                .await;
+            // Only a member of the project, on a socket still connected, hears.
+            if let (Ok(Some(_)), Some(sock)) = (reader, self.get_socket(&sid)) {
+                sock.emit_event(&room, json!({}));
             }
         }
     }
@@ -497,42 +500,41 @@ impl RealtimeServer {
         exclude_socket_id: Option<&str>,
     ) {
         let room = postmortem_document_room_id(tenant_id, incident_id);
-        let listeners = self.rooms.sockets_in_room(&room);
-        if listeners.is_empty() {
-            return;
-        }
-        let Ok(payload) = serde_json::to_value(event) else {
-            return;
-        };
+        let payload = json!(event);
 
-        for sid in listeners {
-            if exclude_socket_id.is_some_and(|ex| ex == sid) {
+        // Everyone in the document but its sender, who may still read it.
+        for sid in self.rooms.sockets_in_room(&room) {
+            if exclude_socket_id == Some(sid.as_str()) {
                 continue;
             }
-            let Some(session) = self.sessions.get_active_session(&sid) else {
-                continue;
-            };
-            let ident = session.identity();
-            let Ok(Some(reader)) = self
-                .readers
-                .get_reader(self.provider.as_ref(), &ident, tenant_id)
-                .await
-            else {
-                continue;
-            };
-            let Ok(access) = self
-                .provider
-                .check_postmortem_access(&reader, incident_id)
-                .await
-            else {
-                continue;
-            };
-            if access != PostmortemAccess::Denied {
-                if let Some(sock) = self.get_socket(&sid) {
-                    sock.emit_event(&room, payload.clone());
-                }
+            let may_read = self.may_read_postmortem(&sid, tenant_id, incident_id).await;
+            if let (true, Some(sock)) = (may_read, self.get_socket(&sid)) {
+                sock.emit_event(&room, payload.clone());
             }
         }
+    }
+
+    /// Whether the person of `socket_id`'s session may read the incident's postmortem now.
+    async fn may_read_postmortem(
+        &self,
+        socket_id: &str,
+        tenant_id: &str,
+        incident_id: &str,
+    ) -> bool {
+        let Some(session) = self.sessions.get_active_session(socket_id) else {
+            return false;
+        };
+        let Ok(Some(reader)) = self
+            .readers
+            .get_reader(self.provider.as_ref(), &session.identity(), tenant_id)
+            .await
+        else {
+            return false;
+        };
+        self.provider
+            .check_postmortem_access(&reader, incident_id)
+            .await
+            .is_ok_and(|access| access != PostmortemAccess::Denied)
     }
 
     /// Applies an `AccessChange` locally immediately AND broadcasts it (chunked `<= 500`
@@ -567,7 +569,7 @@ impl RealtimeServer {
                 let ids = session_ids.unwrap_or_default();
                 let evicted = self.sessions.end_where(user_id.as_deref(), &ids);
                 for sid in evicted {
-                    self.evict_socket_session(&sid);
+                    self.evict_socket_session(&sid, true);
                 }
                 if let Some(uid) = user_id {
                     self.readers.forget_user(&uid, None);
@@ -584,7 +586,7 @@ impl RealtimeServer {
                 if let Ok(lengths) = self.provider.session_lengths().await {
                     let evicted = self.sessions.apply_session_lengths(lengths);
                     for sid in evicted {
-                        self.evict_socket_session(&sid);
+                        self.evict_socket_session(&sid, true);
                     }
                 }
             }
@@ -615,37 +617,37 @@ impl RealtimeServer {
                     .await
                 {
                     Ok(HandshakeAuthResult::Allowed { .. }) => {}
+                    // The page is told which project's rooms it is no longer in, whatever it
+                    // still held of them (#12589): it asks for a room only once.
                     Ok(HandshakeAuthResult::SsoRequired) => {
-                        let left = self.rooms.leave_project_rooms(&sid, &pid);
-                        if !left.is_empty() {
-                            sock.emit_event(
-                                server_events::PROJECT_ROOMS_LEFT,
-                                json!(ProjectTenantPayload {
-                                    tenant_id: pid.clone()
-                                }),
-                            );
-                            sock.emit_event(
-                                server_events::SSO_AUTHORIZATION_REQUIRED,
-                                json!(ProjectTenantPayload { tenant_id: pid }),
-                            );
-                        }
+                        self.rooms.leave_project_rooms(&sid, &pid);
+                        sock.emit_event(
+                            server_events::PROJECT_ROOMS_LEFT,
+                            json!(ProjectTenantPayload {
+                                tenant_id: pid.clone()
+                            }),
+                        );
+                        sock.emit_event(
+                            server_events::SSO_AUTHORIZATION_REQUIRED,
+                            json!(ProjectTenantPayload { tenant_id: pid }),
+                        );
                     }
                     Ok(HandshakeAuthResult::AuthenticationRequired) => {
-                        if self.sessions.end_socket(&sid) {
-                            self.evict_socket_session(&sid);
-                        }
-                        break;
+                        let newly_ended = self.sessions.end_socket(&sid);
+                        self.evict_socket_session(&sid, newly_ended);
                     }
                     Ok(HandshakeAuthResult::NotAuthorized) => {
-                        let left = self.rooms.leave_project_rooms(&sid, &pid);
-                        if !left.is_empty() {
-                            sock.emit_event(
-                                server_events::PROJECT_ROOMS_LEFT,
-                                json!(ProjectTenantPayload { tenant_id: pid }),
-                            );
-                        }
+                        self.rooms.leave_project_rooms(&sid, &pid);
+                        sock.emit_event(
+                            server_events::PROJECT_ROOMS_LEFT,
+                            json!(ProjectTenantPayload { tenant_id: pid }),
+                        );
                     }
                     Err(_) => {}
+                }
+                // Ended while it was asked: it holds no rooms to ask about any more.
+                if self.sessions.has_ended(&sid) {
+                    break;
                 }
             }
         }
@@ -684,9 +686,11 @@ impl RealtimeServer {
         }
     }
 
-    fn evict_socket_session(&self, socket_id: &str) {
+    /// Takes a socket whose session ended out of every room it joined (`RealtimeSessions.end`),
+    /// telling it why if its session has `newly_ended`: one that had ended already was told then.
+    fn evict_socket_session(&self, socket_id: &str, newly_ended: bool) {
         self.rooms.leave_all(socket_id);
-        if let Some(sock) = self.get_socket(socket_id) {
+        if let (true, Some(sock)) = (newly_ended, self.get_socket(socket_id)) {
             sock.emit_event(server_events::AUTHENTICATION_REQUIRED, json!({}));
         }
     }
@@ -709,28 +713,21 @@ impl RealtimeServer {
     // Inbound Engine.IO / Socket.IO Packet Dispatch
     // ========================================================================
 
+    /// Takes one packet a client sent (one `read_client_packet` let through); `false` once
+    /// the socket is closed.
     async fn handle_engine_packet(
         &self,
         sock: &Arc<ConnectedSocket>,
         packet: EnginePacket,
     ) -> bool {
-        match packet {
-            EnginePacket::Ping(data) => {
-                sock.send_engine(EnginePacket::Pong(data));
-                true
-            }
-            EnginePacket::Pong(_) | EnginePacket::Noop | EnginePacket::Upgrade => true,
-            EnginePacket::Close => {
-                self.disconnect_socket(&sock.socket_id);
-                false
-            }
-            EnginePacket::Message(raw_sio) => {
-                if let Ok(sio) = SocketPacket::decode(&raw_sio) {
-                    return self.handle_socket_packet(sock, sio).await;
-                }
-                true
-            }
-            EnginePacket::Open(_) => true,
+        let EnginePacket::Message(raw_sio) = packet else {
+            // A pong, a noop, an upgrade or an OPEN: nothing to do.
+            return true;
+        };
+        match SocketPacket::decode(&raw_sio) {
+            Ok(sio) => self.handle_socket_packet(sock, sio).await,
+            // socket.io's Client.onerror: a packet it cannot read closes the connection.
+            Err(_) => self.close_socket(sock),
         }
     }
 
@@ -739,8 +736,10 @@ impl RealtimeServer {
         sock: &Arc<ConnectedSocket>,
         packet: SocketPacket,
     ) -> bool {
+        // "/" is the only namespace there is.
+        let in_namespace = |namespace: &str| namespace == "/" && *sock.connected_namespace.lock();
         match packet {
-            SocketPacket::Connect { namespace, .. } => {
+            SocketPacket::Connect { namespace, .. } if !in_namespace(&namespace) => {
                 if namespace != "/" {
                     sock.send_socket_packet(&SocketPacket::ConnectError {
                         namespace,
@@ -755,23 +754,36 @@ impl RealtimeServer {
                 });
                 true
             }
-            SocketPacket::Disconnect { .. } => {
-                self.disconnect_socket(&sock.socket_id);
-                false
-            }
             SocketPacket::Event {
+                namespace,
                 ack_id,
                 event,
                 args,
-                ..
-            } => {
+            } if in_namespace(&namespace) => {
                 let first_arg = args.into_iter().next().unwrap_or(Value::Null);
                 self.handle_client_event(sock, &event, first_arg, ack_id)
                     .await;
                 true
             }
-            SocketPacket::Ack { .. } | SocketPacket::ConnectError { .. } => true,
+            // An answer to nothing this server asked: ignored, as socket.io ignores a bad ack.
+            SocketPacket::Ack { namespace, .. } if in_namespace(&namespace) => true,
+            // Leaving "/" leaves nothing to hear on the connection, which the page's client
+            // closes then: it is closed here at once.
+            SocketPacket::Disconnect { namespace } if in_namespace(&namespace) => {
+                self.close_socket(sock)
+            }
+            // socket.io's Client.ondecoded: a packet for a namespace the socket is not in, a
+            // second CONNECT, or a CONNECT_ERROR, is an invalid state that closes it.
+            _ => self.close_socket(sock),
         }
+    }
+
+    /// Closes `sock`, returning `false` for what that leaves open. socket.io closes a
+    /// long-polling socket once its next poll has heard so, where here it is closed at once
+    /// and its next poll hears its session is unknown: its page reconnects either way.
+    fn close_socket(&self, sock: &ConnectedSocket) -> bool {
+        self.disconnect_socket(&sock.socket_id);
+        false
     }
 
     async fn handle_client_event(
@@ -931,17 +943,13 @@ impl RealtimeServer {
             Err(refusal) => return join_refused(refusal),
         };
 
-        let join_outcome = self
+        let session = match self
             .join_access
-            .authorize_join(&sock.socket_id, &sock.creds, &tenant_id, None)
-            .await;
-
-        if let Some(refusal) = join_outcome_to_postmortem_refusal(join_outcome) {
-            return join_refused(refusal);
-        }
-
-        let Some(session) = self.sessions.get_active_session(&sock.socket_id) else {
-            return join_refused(PostmortemDocumentRefusal::AuthenticationRequired);
+            .join(&sock.socket_id, &sock.creds, &tenant_id, None)
+            .await
+        {
+            Ok(session) => session,
+            Err(refusal) => return join_refused(postmortem_refusal(refusal)),
         };
         let Ok(Some(reader)) = self
             .readers
@@ -966,6 +974,10 @@ impl RealtimeServer {
             .open_document(&tenant_id, &incident_id, &state_vec)
             .await
         {
+            // Ended while the document was read: never kept, and not handed the document.
+            Ok(_) if self.sessions.has_ended(&sock.socket_id) => {
+                join_refused(PostmortemDocumentRefusal::AuthenticationRequired)
+            }
             Ok((update, state_vector)) => {
                 let room = postmortem_document_room_id(&tenant_id, &incident_id);
                 self.rooms.join(&sock.socket_id, &room);
@@ -1105,16 +1117,12 @@ fn update_refused(refusal: PostmortemDocumentRefusal) -> PostmortemDocumentUpdat
     }
 }
 
-fn join_outcome_to_postmortem_refusal(outcome: JoinOutcome) -> Option<PostmortemDocumentRefusal> {
-    match outcome {
-        JoinOutcome::Joined => None,
-        JoinOutcome::AuthenticationRequired => {
-            Some(PostmortemDocumentRefusal::AuthenticationRequired)
-        }
-        JoinOutcome::SsoRequired => Some(PostmortemDocumentRefusal::SsoRequired),
-        JoinOutcome::NotAuthorized => Some(PostmortemDocumentRefusal::NotAuthorized),
-        JoinOutcome::InvalidRequest => Some(PostmortemDocumentRefusal::InvalidRequest),
-        JoinOutcome::Failed => Some(PostmortemDocumentRefusal::Failed),
+fn postmortem_refusal(refusal: JoinRefusal) -> PostmortemDocumentRefusal {
+    match refusal {
+        JoinRefusal::AuthenticationRequired => PostmortemDocumentRefusal::AuthenticationRequired,
+        JoinRefusal::SsoRequired => PostmortemDocumentRefusal::SsoRequired,
+        JoinRefusal::NotAuthorized => PostmortemDocumentRefusal::NotAuthorized,
+        JoinRefusal::Failed => PostmortemDocumentRefusal::Failed,
     }
 }
 
@@ -1175,7 +1183,7 @@ async fn handle_get(
                     ping_timeout: DEFAULT_PING_TIMEOUT_MS,
                     max_payload: DEFAULT_MAX_PAYLOAD_BYTES,
                 });
-                let body = open.encode().unwrap_or_default();
+                let body = open.encode();
                 (
                     StatusCode::OK,
                     [(header::CONTENT_TYPE, "text/plain; charset=UTF-8")],
@@ -1193,38 +1201,27 @@ async fn handle_polling_get(server: Arc<RealtimeServer>, sid: &str) -> Response 
         return (StatusCode::BAD_REQUEST, "Session ID unknown").into_response();
     };
 
-    let (initial_packets, maybe_notify) = {
-        let sink = sock.sink.lock();
-        match &*sink {
-            SocketSink::Polling { queue, notify } => {
-                let drained: Vec<EnginePacket> = queue.lock().drain(..).collect();
-                (drained, Some(notify.clone()))
-            }
-            SocketSink::WebSocket(_) => (vec![EnginePacket::Noop], None),
+    // What is waiting goes at once; otherwise the request waits a while for something to
+    // send. A socket that moved to a WebSocket sends there, and its request gets a noop.
+    let packets = match sock.take_waiting() {
+        Some((waiting, _)) if !waiting.is_empty() => waiting,
+        Some((_, notify)) => {
+            let _ = tokio::time::timeout(server.polling_timeout, notify.notified()).await;
+            sock.take_waiting()
+                .map(|(packets, _)| packets)
+                .unwrap_or_default()
         }
+        None => Vec::new(),
     };
+    if packets.is_empty() {
+        return polling_answer(&[EnginePacket::Noop]);
+    }
+    polling_answer(&packets)
+}
 
-    let packets = if !initial_packets.is_empty() {
-        initial_packets
-    } else if let Some(notify) = maybe_notify {
-        let _ = tokio::time::timeout(server.polling_timeout, notify.notified()).await;
-        let sink = sock.sink.lock();
-        match &*sink {
-            SocketSink::Polling { queue, .. } => {
-                let drained: Vec<EnginePacket> = queue.lock().drain(..).collect();
-                if drained.is_empty() {
-                    vec![EnginePacket::Noop]
-                } else {
-                    drained
-                }
-            }
-            SocketSink::WebSocket(_) => vec![EnginePacket::Noop],
-        }
-    } else {
-        vec![EnginePacket::Noop]
-    };
-
-    let encoded = EnginePacket::encode_polling_batch(&packets).unwrap_or_else(|_| "6".to_string());
+/// A long-polling answer carrying `packets`.
+fn polling_answer(packets: &[EnginePacket]) -> Response {
+    let encoded = EnginePacket::encode_polling_batch(packets);
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; charset=UTF-8")],
@@ -1251,25 +1248,40 @@ async fn handle_post(
     let Ok(bytes) = axum::body::to_bytes(body, DEFAULT_MAX_PAYLOAD_BYTES).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Payload too large").into_response();
     };
-    let Ok(raw) = std::str::from_utf8(&bytes) else {
-        return (StatusCode::BAD_REQUEST, "Invalid UTF-8 payload").into_response();
-    };
-    let Ok(packets) = EnginePacket::decode_polling_batch(raw) else {
-        return (StatusCode::BAD_REQUEST, "Malformed Engine.IO payload").into_response();
-    };
-
-    for packet in packets {
-        if !server.handle_engine_packet(&sock, packet).await {
-            break;
+    // Read as engine.io reads a body: as UTF-8, a byte that is not as U+FFFD.
+    let raw = String::from_utf8_lossy(&bytes);
+    // A packet that ends the connection ends it before any message of the body is dispatched,
+    // as socket.io dispatches them a tick later.
+    let packets: Option<Vec<EnginePacket>> = raw
+        .split(ENGINE_IO_POLLING_SEPARATOR)
+        .map(read_client_packet)
+        .collect();
+    match packets {
+        Some(packets) => {
+            for packet in packets {
+                if !server.handle_engine_packet(&sock, packet).await {
+                    break;
+                }
+            }
         }
+        None => server.disconnect_socket(&sock.socket_id),
     }
 
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=UTF-8")],
-        "ok",
-    )
-        .into_response()
+    // "ok", whatever came of it, as engine.io answers.
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/html")], "ok").into_response()
+}
+
+/// A packet a client sent, as engine.io takes it: `None` for one that ends the connection, a
+/// close, a ping (in Engine.IO 4 the server pings: "invalid heartbeat direction") or one it
+/// cannot read ("parse error"). engine.io does not read what an OPEN carries, and ignores one
+/// from a client.
+fn read_client_packet(raw: &str) -> Option<EnginePacket> {
+    match EnginePacket::decode(raw) {
+        Ok(EnginePacket::Close | EnginePacket::Ping(_)) => None,
+        Ok(packet) => Some(packet),
+        Err(_) if raw.starts_with('0') => Some(EnginePacket::Noop),
+        Err(_) => None,
+    }
 }
 
 async fn run_websocket_session(
@@ -1279,7 +1291,7 @@ async fn run_websocket_session(
     existing_sid: Option<String>,
 ) {
     let (mut ws_tx, mut ws_rx) = ws.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<EnginePacket>();
+    let (out_tx, out_rx) = mpsc::unbounded_channel::<EnginePacket>();
 
     let (sock, is_upgrade) = if let Some(ref sid) = existing_sid {
         if let Some(existing) = server.get_socket(sid) {
@@ -1327,27 +1339,35 @@ async fn run_websocket_session(
         let _ = out_tx.send(open);
     }
 
-    let writer_task = tokio::spawn(async move {
-        while let Some(pkt) = out_rx.recv().await {
-            if let Ok(encoded) = pkt.encode() {
-                if ws_tx.send(WsMessage::Text(encoded.into())).await.is_err() {
-                    break;
-                }
-            }
-        }
+    // What the socket sends goes out on the WebSocket until a send fails.
+    let outgoing = futures::stream::unfold(out_rx, |mut out_rx| async move {
+        let pkt = out_rx.recv().await?;
+        Some((Ok(WsMessage::Text(pkt.encode().into())), out_rx))
     });
+    let writer_task = tokio::spawn(outgoing.forward(ws_tx));
 
+    // An upgrade's probe is answered on the WebSocket until the upgrade is done
+    // (`Socket.maybeUpgrade`); after, it is a ping like any other. The socket sends here from
+    // the moment the WebSocket opens, where engine.io moves it at the upgrade packet.
+    let mut probing = is_upgrade;
     while let Some(Ok(frame)) = ws_rx.next().await {
-        match frame {
-            WsMessage::Text(text) => {
-                if let Ok(pkt) = EnginePacket::decode(&text) {
-                    if !server.handle_engine_packet(&sock, pkt).await {
-                        break;
-                    }
-                }
-            }
-            WsMessage::Close(_) => break,
-            WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Binary(_) => {}
+        let text = match frame {
+            WsMessage::Text(text) => text,
+            WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+            // socket.io takes a binary frame only as an attachment of a binary packet, which
+            // are not ported (OneUptime's pages send none): it cannot read one.
+            WsMessage::Binary(_) | WsMessage::Close(_) => break,
+        };
+        if probing && text.as_str() == "2probe" {
+            let _ = out_tx.send(EnginePacket::Pong(Some("probe".to_string())));
+            continue;
+        }
+        probing &= !text.as_str().starts_with('5');
+        let Some(packet) = read_client_packet(&text) else {
+            break;
+        };
+        if !server.handle_engine_packet(&sock, packet).await {
+            break;
         }
     }
 

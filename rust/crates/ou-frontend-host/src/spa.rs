@@ -245,31 +245,42 @@ impl ProductBrandingProvider for StaticProductBrandingProvider {
     }
 }
 
-/// Replaces whole-word occurrences of `"OneUptime"` with `replacement`.
+/// Replaces `OneUptime` where it is a word of its own with `replacement`, as
+/// ProductBrandingUtil.replaceProductName does:
+/// `/(^|[^A-Za-z0-9_\-/.@])OneUptime(s?)(?![A-Za-z0-9_/@]|\.[A-Za-z0-9])/g`, its plural or
+/// genitive "s" kept. Never inside a domain, an address, a path or a handle; with no
+/// `replacement` to put there, `input` stays as it is.
 pub fn replace_product_name_words(input: &str, replacement: &str) -> String {
-    let needle = DEFAULT_PRODUCT_NAME;
-    let bytes = input.as_bytes();
+    if replacement.trim().is_empty() {
+        return input.to_string();
+    }
     let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if input[i..].starts_with(needle) {
-            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-            let after_idx = i + needle.len();
-            let after_ok = after_idx == bytes.len() || !bytes[after_idx].is_ascii_alphanumeric();
-            if before_ok && after_ok {
-                out.push_str(replacement);
-                i = after_idx;
-                continue;
-            }
-        }
-        if let Some(ch) = input[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
+    let mut copied = 0;
+    for (at, _) in input.match_indices(DEFAULT_PRODUCT_NAME) {
+        let starts_word = input[..at].chars().next_back().is_none_or(|c| {
+            !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '.' | '@'))
+        });
+        let end = at + DEFAULT_PRODUCT_NAME.len();
+        let plural = input[end..].starts_with('s');
+        let word_end = end + usize::from(plural);
+        if starts_word && !continues_product_name(&input[word_end..]) {
+            out.push_str(&input[copied..at]);
+            out.push_str(replacement);
+            copied = end;
         }
     }
+    out.push_str(&input[copied..]);
     out
+}
+
+/// `(?![A-Za-z0-9_/@]|\.[A-Za-z0-9])`: what `rest`, after the product name, may not start with.
+fn continues_product_name(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some('.') => chars.next().is_some_and(|c| c.is_ascii_alphanumeric()),
+        Some(c) => c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '@'),
+        None => false,
+    }
 }
 
 /// Produces a customized `/manifest.json` matching `BrandedManifest.ts`, or `None` when
@@ -279,6 +290,8 @@ pub fn apply_product_branding_to_manifest(
     branding: Option<&ProductBranding>,
 ) -> Option<serde_json::Value> {
     let branding = branding.filter(|b| b.is_customized())?;
+    // The manifest is the build's own object. Node would spread anything else into one; here a
+    // manifest that is no object is served as it is.
     let mut obj = manifest.as_object()?.clone();
     let is_renamed = branding.is_renamed();
     let product_name = branding.effective_product_name();
@@ -324,6 +337,8 @@ pub fn apply_product_branding_to_manifest(
         let updated: Vec<serde_json::Value> = shortcuts
             .into_iter()
             .map(|item| {
+                // As with the manifest: a shortcut that is no object stays as it is, where Node
+                // would spread it into one.
                 let Some(mut sc) = item.as_object().cloned() else {
                     return item;
                 };
@@ -632,11 +647,27 @@ pub struct SpaHostState {
 }
 
 impl SpaHostState {
-    /// Renders the inline/served `env.js` payload (`window.process = { env: ... };`).
+    /// Renders the served `env.js` payload (`window.process = { env: ... };`), its JSON plain as
+    /// getFrontendEnvironmentScript writes it: a script file of its own, no HTML around it.
     pub fn render_env_js(&self) -> String {
-        let json =
-            serde_json::to_string(&self.config.public_env).unwrap_or_else(|_| "{}".to_string());
-        format!("window.process = window.process || {{}}; window.process.env = {json};")
+        env_script(&self.public_env_json().to_string())
+    }
+
+    /// The same script written into a page's HTML (getInlineFrontendEnvironmentScript): its
+    /// JSON escaped for the `<script>` element it is in.
+    fn render_inline_env_js(&self) -> String {
+        env_script(&inline_script_json(&self.public_env_json()))
+    }
+
+    /// The public environment as a JSON object.
+    fn public_env_json(&self) -> serde_json::Value {
+        serde_json::Value::Object(
+            self.config
+                .public_env
+                .iter()
+                .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+                .collect(),
+        )
     }
 
     fn apply_private_spa_headers(headers: &mut HeaderMap) {
@@ -664,7 +695,7 @@ impl SpaHostState {
         extra_head: &str,
         extra_script: &str,
     ) -> String {
-        let env_js = self.render_env_js();
+        let env_js = self.render_inline_env_js();
         let safe_title = escape_html(title);
         format!(
             r#"<!DOCTYPE html><html lang="{lang}" dir="{dir}"><head><meta charset="utf-8"><title>{safe_title}</title>{extra_head}<script>{env_js}</script>{extra_script}</head><body><div id="root" data-app="{app_id}"></div></body></html>"#
@@ -726,9 +757,10 @@ impl SpaHostState {
             header::CONTENT_TYPE,
             HeaderValue::from_static(content_type_for_path(&path)),
         );
-        if let Ok(cc) = HeaderValue::from_str(cache_control) {
-            headers.insert(header::CACHE_CONTROL, cc);
-        }
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
         if is_hashed_immutable {
             apply_static_asset_headers(StatusCode::OK, &mut headers, is_primary);
         } else {
@@ -894,7 +926,7 @@ impl SpaHostState {
         if let Some(branded) =
             apply_product_branding_to_manifest(&self.config.base_manifest, branding.as_ref())
         {
-            let body = serde_json::to_string(&branded).unwrap_or_else(|_| "{}".to_string());
+            let body = branded.to_string();
             return (
                 StatusCode::OK,
                 [
@@ -908,8 +940,7 @@ impl SpaHostState {
             )
                 .into_response();
         }
-        let body =
-            serde_json::to_string(&self.config.base_manifest).unwrap_or_else(|_| "{}".to_string());
+        let body = self.config.base_manifest.to_string();
         (
             StatusCode::OK,
             [
@@ -1214,9 +1245,7 @@ impl SpaHostState {
             HeaderValue::from_static(robots),
         );
 
-        let bootstrap =
-            serde_json::to_string(&meta.bootstrap_json).unwrap_or_else(|_| "{}".to_string());
-        let safe_bootstrap = bootstrap.replace("</", "<\\/");
+        let safe_bootstrap = inline_script_json(&meta.bootstrap_json);
         let extra_head = format!(
             r#"<meta name="oneuptime-theme" content="{}"><meta name="oneuptime-visual-theme" content="{}">"#,
             escape_html(&meta.theme),
@@ -1245,7 +1274,18 @@ impl SpaHostState {
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store, max-age=0"),
         );
-        let Some(meta) = self.resolver.resolve_public_dashboard(id_or_host).await else {
+        let Some(meta) = self
+            .resolver
+            .resolve_public_dashboard(id_or_host)
+            .await
+            .filter(|meta| !meta.is_private_or_missing)
+        else {
+            // No dashboard answers on this link: the app still loads and says so, as a 404 kept
+            // out of search results (applyPublicPageNotFound).
+            resp_headers.insert(
+                HeaderName::from_static("x-robots-tag"),
+                HeaderValue::from_static("noindex, nofollow"),
+            );
             let html = self.render_spa_html(
                 "Dashboard Not Found",
                 "public-dashboard",
@@ -1256,17 +1296,6 @@ impl SpaHostState {
             );
             return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
         };
-        if meta.is_private_or_missing {
-            let html = self.render_spa_html(
-                "Dashboard Not Found",
-                "public-dashboard",
-                "en",
-                "ltr",
-                "",
-                "",
-            );
-            return (StatusCode::NOT_FOUND, resp_headers, html).into_response();
-        }
         let extra_head = format!(
             r#"<meta name="oneuptime-dashboard-theme" content="{}">"#,
             escape_html(&meta.theme)
@@ -1311,7 +1340,11 @@ fn missing_static_file_response() -> Response {
         .into_response()
 }
 
+/// `rel` under `root`, decoded as express.static decodes a file's address (`send`'s
+/// decodeURIComponent): `None` for one that does not decode, holds a NUL, or names a dotfile or
+/// nothing at all.
 fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = crate::ingress::decode_uri_component(rel)?;
     if rel.contains('\0') {
         return None;
     }
@@ -1324,6 +1357,28 @@ fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
         joined.push(seg);
     }
     joined.starts_with(root).then_some(joined)
+}
+
+/// `window.process.env` set to `env_json`, as env.js and a page's inline script set it.
+fn env_script(env_json: &str) -> String {
+    format!("window.process = window.process || {{}}; window.process.env = {env_json};")
+}
+
+/// `value` as JSON that a page's HTML can carry inside a `<script>` element, as
+/// Common/Utils/InlineScriptJson.ts writes it: the HTML parser decides where the element ends, so
+/// each `<`, `>` and `&` - and the line and paragraph separators, which older engines do not take
+/// in a string literal - is its `\u` escape, the same character to JSON and to JavaScript.
+pub fn inline_script_json(value: &serde_json::Value) -> String {
+    let json = value.to_string();
+    let mut escaped = String::with_capacity(json.len());
+    for c in json.chars() {
+        if matches!(c, '<' | '>' | '&' | '\u{2028}' | '\u{2029}') {
+            escaped.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            escaped.push(c);
+        }
+    }
+    escaped
 }
 
 fn escape_html(s: &str) -> String {
@@ -1611,47 +1666,44 @@ pub fn served_version(version: &str) -> Option<&str> {
     }
 }
 
+/// `/^[0-9A-Za-z][0-9A-Za-z._+-]*$/`: a plain version token, safe inside bash double quotes.
 fn is_safe_release_version(version: &str) -> bool {
-    let mut bytes = version.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_alphanumeric()
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    version
+        .bytes()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
-/// Stamps `SCRIPT_RELEASE="<version>"` into `diagnose.sh` once at startup if `version` is safe.
+/// The line `diagnose.sh` leaves for its release.
+const DIAGNOSE_RELEASE_LINE: &str = "SCRIPT_RELEASE=\"\"";
+
+/// Stamps `SCRIPT_RELEASE="<version>"` into `diagnose.sh`, as stampDiagnoseScript does: in place
+/// of the first `/^SCRIPT_RELEASE=""$/m` of the file read as UTF-8 - a line ends at "\n", "\r",
+/// U+2028 or U+2029, as JavaScript's multiline `^` and `$` take it - when `version` is a plain
+/// version token. The file as it is otherwise.
 pub fn stamp_diagnose_script(content: &[u8], version: &str) -> Bytes {
-    let Some(served) = served_version(version) else {
+    let Some(served) = served_version(version).filter(|v| is_safe_release_version(v)) else {
         return Bytes::copy_from_slice(content);
     };
-    if !is_safe_release_version(served) {
-        return Bytes::copy_from_slice(content);
-    }
-    let Ok(text) = std::str::from_utf8(content) else {
-        return Bytes::copy_from_slice(content);
-    };
-    let mut replaced = false;
-    let mut out = String::with_capacity(text.len() + served.len());
-    for line in text.split_inclusive('\n') {
-        let stripped = line.strip_suffix('\n').unwrap_or(line);
-        let stripped_cr = stripped.strip_suffix('\r').unwrap_or(stripped);
-        if !replaced && stripped_cr == "SCRIPT_RELEASE=\"\"" {
-            replaced = true;
-            out.push_str(&format!("SCRIPT_RELEASE=\"{served}\""));
-            if line.ends_with("\r\n") {
-                out.push_str("\r\n");
-            } else if line.ends_with('\n') {
-                out.push('\n');
-            }
-        } else {
-            out.push_str(line);
-        }
-    }
-    if replaced {
-        Bytes::from(out)
-    } else {
-        Bytes::copy_from_slice(content)
+    let text = String::from_utf8_lossy(content);
+    let is_line_end = |c: char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+    let release_line = text
+        .match_indices(DIAGNOSE_RELEASE_LINE)
+        .map(|(at, line)| (at, at + line.len()))
+        .find(|&(at, end)| {
+            text[..at].chars().next_back().is_none_or(is_line_end)
+                && text[end..].chars().next().is_none_or(is_line_end)
+        });
+    match release_line {
+        Some((at, end)) => Bytes::from(format!(
+            "{}SCRIPT_RELEASE=\"{served}\"{}",
+            &text[..at],
+            &text[end..]
+        )),
+        None => Bytes::copy_from_slice(content),
     }
 }
 
@@ -1743,6 +1795,8 @@ impl InstallScriptHost {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
+        // A version that cannot be a header value (a control character in it) goes without the
+        // header: Node's setHeader would throw, and every install address answer 500.
         if let Some(ver) = served_version(&self.version) {
             if let Ok(val) = HeaderValue::from_str(ver) {
                 headers.insert(HeaderName::from_static("x-oneuptime-version"), val);
@@ -1775,9 +1829,12 @@ impl InstallScriptHost {
                 .into_response();
         };
         let basename = file.rsplit('/').next().unwrap_or(file);
-        if let Ok(disp) = HeaderValue::from_str(&format!("inline; filename=\"{basename}\"")) {
-            headers.insert(header::CONTENT_DISPOSITION, disp);
-        }
+        // Every listed file's name can be a header value; one that could not would go without it.
+        headers.extend(
+            HeaderValue::from_str(&format!("inline; filename=\"{basename}\""))
+                .ok()
+                .map(|disposition| (header::CONTENT_DISPOSITION, disposition)),
+        );
         (StatusCode::OK, headers, Body::from(content.clone())).into_response()
     }
 

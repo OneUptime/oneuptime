@@ -123,15 +123,20 @@ pub fn resolve_forwarded_proto(inbound: Option<&str>, listener_is_tls: bool) -> 
     }
 }
 
-/// Redacts sensitive query strings (`pageToken=` or `token=`) from a `Referer` header before logging.
+/// Redacts the query of a `Referer` that carries a `pageToken=` or `token=` parameter, its name
+/// in any case, before it is logged: nginx.conf's `$oneuptime_logged_referer` map
+/// (`~*^(?<oneuptime_referer_base>[^?]+)\?(?:[^&]*&)*(?:pageToken|token)=`). Unlike the map,
+/// whose base is one character at least, a Referer that is only a query is redacted too: it
+/// carries the same token.
 pub fn redact_referer(referer: &str) -> String {
     let Some(q_idx) = referer.find('?') else {
         return referer.to_string();
     };
     let query = &referer[q_idx + 1..];
     let has_secret_param = query.split('&').any(|pair| {
-        let key = pair.split('=').next().unwrap_or("");
-        pair.contains('=') && (key == "pageToken" || key == "token")
+        pair.split_once('=').is_some_and(|(key, _)| {
+            key.eq_ignore_ascii_case("pageToken") || key.eq_ignore_ascii_case("token")
+        })
     });
     if has_secret_param {
         format!("{}?[REDACTED]", &referer[..q_idx])
@@ -207,22 +212,24 @@ pub enum RealtimeRouting {
     },
 }
 
-/// Evaluates `/realtime` routing affinity from URI query and `Cookie` header.
+/// nginx's `$arg_<name>`: the value of the first `name=` argument in `query`, its name matched
+/// in any case; `""` where there is none.
+fn nginx_query_arg<'a>(query: &'a str, name: &str) -> &'a str {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map_or("", |(_, value)| value)
+}
+
+/// Evaluates `/realtime` routing affinity from URI query and `Cookie` header, as
+/// `map "$arg_transport:$arg_sid" $realtime_backend` does: `"websocket:"` - compared in any
+/// case, as a map compares - goes to any replica.
 pub fn classify_realtime_routing(uri: &Uri, headers: &HeaderMap) -> RealtimeRouting {
-    let mut transport: Option<&str> = None;
-    let mut sid: Option<&str> = None;
-    if let Some(query) = uri.query() {
-        for pair in query.split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                if k == "transport" {
-                    transport = Some(v);
-                } else if k == "sid" {
-                    sid = Some(v);
-                }
-            }
-        }
-    }
-    if transport == Some("websocket") && sid.is_none_or(str::is_empty) {
+    let query = uri.query().unwrap_or("");
+    if nginx_query_arg(query, "transport").eq_ignore_ascii_case("websocket")
+        && nginx_query_arg(query, "sid").is_empty()
+    {
         return RealtimeRouting::AnyReplica;
     }
     let cookie_value = headers
@@ -261,6 +268,11 @@ pub struct IngressRouteDecision {
     /// Whether an HTTP-to-HTTPS `301` redirect should be issued before routing.
     pub redirect_to_https: bool,
 }
+
+/// How long `/realtime`'s and `/mqtt`'s WebSockets may sit idle: nginx's
+/// `proxy_read_timeout 300s` and `proxy_send_timeout 300s` there, well past its 60s default,
+/// for a Socket.IO connection or a device's sparse MQTT keepalive.
+const LONG_LIVED_SOCKET_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn path_matches_prefix(path: &str, prefix: &str) -> bool {
     if prefix.ends_with('/') || prefix.ends_with('.') {
@@ -317,7 +329,9 @@ pub fn classify_ingress_route(
     }
 
     // 2. Custom-domain HTTP (port 7849) redirects 301 to HTTPS when BILLING_ENABLED=true,
-    //    except /.well-known/* (which stays plaintext).
+    //    except /.well-known/* (which stays plaintext). nginx's HTTP server leaves a few of its
+    //    locations out of the redirect (/status-page-api/, /public-dashboard, the form's CNAME
+    //    check, ...); a status page's API is not sent in the clear here.
     if !is_primary && !is_tls && billing_enabled && !path_matches_prefix(path, "/.well-known") {
         return IngressRouteDecision {
             target: UpstreamTarget::Spa,
@@ -505,13 +519,13 @@ pub fn classify_ingress_route(
         };
     }
 
-    // 9. Ingest 1 MiB MQTT WebSocket
+    // 9. Ingest 1 MiB MQTT WebSocket, idle up to nginx's `proxy_read_timeout 300s`
     if path_matches_prefix(path, "/mqtt") {
         return IngressRouteDecision {
             target: UpstreamTarget::Ingest,
             rewritten_path: path.to_string(),
             max_body_bytes: BODY_LIMIT_1_MIB,
-            timeout: Duration::from_secs(120),
+            timeout: LONG_LIVED_SOCKET_TIMEOUT,
             is_ingest_tier: true,
             suppress_access_log,
             unbuffered: true,
@@ -532,21 +546,21 @@ pub fn classify_ingress_route(
         ("/notification", "/api/notification"),
         ("/workers", "/api/workers"),
     ];
-    for &(from, to) in app_rewrites {
-        if path_matches_prefix(path, from) {
-            if let Some(rewritten) = rewrite_prefix(path, from, to) {
-                return IngressRouteDecision {
-                    target: UpstreamTarget::App,
-                    rewritten_path: rewritten,
-                    max_body_bytes: BODY_LIMIT_50_MIB,
-                    timeout: Duration::from_secs(60),
-                    is_ingest_tier: false,
-                    suppress_access_log,
-                    unbuffered: false,
-                    redirect_to_https: false,
-                };
-            }
-        }
+    let app_rewrite = app_rewrites
+        .iter()
+        .filter(|(from, _)| path_matches_prefix(path, from))
+        .find_map(|&(from, to)| rewrite_prefix(path, from, to));
+    if let Some(rewritten) = app_rewrite {
+        return IngressRouteDecision {
+            target: UpstreamTarget::App,
+            rewritten_path: rewritten,
+            max_body_bytes: BODY_LIMIT_50_MIB,
+            timeout: Duration::from_secs(60),
+            is_ingest_tier: false,
+            suppress_access_log,
+            unbuffered: false,
+            redirect_to_https: false,
+        };
     }
 
     // 11. /mcp unbuffered SSE (120s timeout)
@@ -583,7 +597,7 @@ pub fn classify_ingress_route(
             rewritten_path: path.to_string(),
             max_body_bytes: BODY_LIMIT_50_MIB,
             timeout: if is_realtime {
-                Duration::from_secs(120)
+                LONG_LIVED_SOCKET_TIMEOUT
             } else {
                 Duration::from_secs(60)
             },
@@ -715,10 +729,21 @@ impl IngressMetrics {
     }
 }
 
-/// Builds the upstream `502` / `503` / `504` unavailable response:
-/// - `Accept` containing `text/html` -> self-refreshing (`10s`) HTML page,
-/// - otherwise JSON `{"error":"OneUptime is temporarily unavailable. Try again in a few seconds."}`.
-///   Both set `Retry-After: 10`, `Cache-Control: no-cache, no-store, must-revalidate`, and preserve `status`.
+/// nginx's page for a person's browser when no App answered (`@oneuptime_unavailable_page`):
+/// it says so, and tries again by itself every 10 seconds.
+const UNAVAILABLE_PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><meta http-equiv="refresh" content="10"><title>OneUptime is temporarily unavailable</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif"><p style="margin:0 16px;font-size:15px;text-align:center">OneUptime is temporarily unavailable. This page tries again by itself every 10 seconds.</p></body></html>"#;
+
+/// nginx's answer to every other caller (`@oneuptime_unavailable_json`).
+const UNAVAILABLE_JSON: &str =
+    r#"{"error":"OneUptime is temporarily unavailable. Try again in a few seconds."}"#;
+
+/// Builds the unavailable answer nginx gives for its own `502` / `503` / `504`
+/// (`error_page 502 503 504 $oneuptime_unavailable_answer`), keeping `status`:
+/// - `Accept` containing `text/html` (in any case) -> its page, `text/html; charset=utf-8`,
+/// - otherwise its JSON, `application/json`.
+///
+/// Both set `Retry-After: 10` and `Cache-Control: no-cache, no-store, must-revalidate`. nginx
+/// sends nothing else there: any other `status` answers `503`.
 pub fn upstream_unavailable_response(status: StatusCode, accept_header: Option<&str>) -> Response {
     let code = match status {
         StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => {
@@ -740,19 +765,13 @@ pub fn upstream_unavailable_response(status: StatusCode, accept_header: Option<&
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
-        let html = format!(
-            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10"><title>Temporarily Unavailable ({})</title></head><body><h1>Temporarily Unavailable</h1><p>OneUptime is temporarily unavailable. This page will automatically refresh in 10 seconds.</p></body></html>"#,
-            code.as_u16()
-        );
-        (code, headers, html).into_response()
+        (code, headers, UNAVAILABLE_PAGE).into_response()
     } else {
         headers.insert(
             header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json; charset=utf-8"),
+            HeaderValue::from_static("application/json"),
         );
-        let json =
-            r#"{"error":"OneUptime is temporarily unavailable. Try again in a few seconds."}"#;
-        (code, headers, json).into_response()
+        (code, headers, UNAVAILABLE_JSON).into_response()
     }
 }
 
@@ -866,7 +885,7 @@ pub fn parse_upstream_cache_ttl(headers: &HeaderMap) -> Option<Duration> {
 /// - `256 MiB` weighted `moka` cache with `5m` idle expiry,
 /// - `Authorization` bypass (never serves or stores authenticated responses),
 /// - Honors upstream `Cache-Control` ONLY,
-/// - Serves stale ONLY on upstream error/timeout/5xx — NEVER while updating,
+/// - Serves stale ONLY on upstream error/timeout/500/502/503/504 — NEVER while updating,
 /// - Rewrites `X-Request-Id` to the current request's ID and emits `X-Cache-Status`.
 pub struct StatusPageMicroCache {
     cache: FutureCache<MicroCacheKey, CachedUpstreamResponse>,
@@ -916,7 +935,8 @@ impl StatusPageMicroCache {
     }
 
     /// Executes a cache-aware upstream fetch.
-    /// `fetch` returns `Ok((status, headers, body))` or `Err(reason)` for transport error/timeout.
+    /// `fetch` returns `Ok((status, headers, body))`, or `Err(reason)` when the App could not be
+    /// reached: a kept copy is served then, or nginx's `502` where there is none.
     pub async fn get_or_fetch<F, Fut>(
         &self,
         key: MicroCacheKey,
@@ -927,63 +947,99 @@ impl StatusPageMicroCache {
     ) -> Response
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(StatusCode, HeaderMap, Bytes), String>>,
+        Fut: std::future::Future<Output = UpstreamFetchResult>,
     {
+        // Generic only in `fetch`: the cache itself is `look_up` and `keep`, one copy for all.
+        let pending = match self.look_up(&key, has_authorization, request_id, now).await {
+            MicroCacheLookup::Kept(response) => return response,
+            MicroCacheLookup::Fetch(pending) => pending,
+        };
+        let answer = fetch().await;
+        self.keep(key, pending, answer, request_id, now).await
+    }
+
+    /// Answers from the cache where it can; otherwise says what the App is to be asked with.
+    async fn look_up(
+        &self,
+        key: &MicroCacheKey,
+        has_authorization: bool,
+        request_id: &str,
+        now: Instant,
+    ) -> MicroCacheLookup {
         if has_authorization {
-            return match fetch().await {
-                Ok((status, headers, body)) => {
-                    build_cached_response(status, headers, body, request_id, CacheStatus::Bypass)
-                }
-                Err(_) => upstream_unavailable_response(StatusCode::BAD_GATEWAY, None),
-            };
+            return MicroCacheLookup::Fetch(PendingFetch {
+                bypass: true,
+                existing: None,
+                _refreshing: None,
+            });
         }
 
         // Fast path: fresh hit
-        if let Some(entry) = self.cache.get(&key).await {
+        if let Some(entry) = self.cache.get(key).await {
             if now < entry.fresh_until {
-                return build_cached_response(
+                return MicroCacheLookup::Kept(build_cached_response(
                     entry.status,
                     entry.headers,
                     entry.body,
                     request_id,
                     CacheStatus::Hit,
-                );
+                ));
             }
         }
 
         // Serialize per-key refreshes so we NEVER serve stale while updating!
-        let key_lock = self.lock_for(&key);
-        let _guard = key_lock.lock().await;
+        let refreshing = self.lock_for(key).lock_owned().await;
 
         // Re-check after acquiring lock: an earlier refresh may now be fresh.
-        let existing = self.cache.get(&key).await;
+        let existing = self.cache.get(key).await;
         if let Some(ref entry) = existing {
             if now < entry.fresh_until {
-                return build_cached_response(
+                return MicroCacheLookup::Kept(build_cached_response(
                     entry.status,
                     entry.headers.clone(),
                     entry.body.clone(),
                     request_id,
                     CacheStatus::Hit,
-                );
+                ));
             }
         }
 
-        match fetch().await {
-            Ok((status, headers, body)) if status.is_server_error() => {
-                if let Some(stale) = existing {
-                    build_cached_response(
-                        stale.status,
-                        stale.headers,
-                        stale.body,
-                        request_id,
-                        CacheStatus::Stale,
-                    )
-                } else {
-                    build_cached_response(status, headers, body, request_id, CacheStatus::Miss)
-                }
+        MicroCacheLookup::Fetch(PendingFetch {
+            bypass: false,
+            existing,
+            _refreshing: Some(refreshing),
+        })
+    }
+
+    /// Answers with what the App said - or, where it failed, a kept copy - and keeps what may be
+    /// kept.
+    async fn keep(
+        &self,
+        key: MicroCacheKey,
+        pending: PendingFetch,
+        answer: UpstreamFetchResult,
+        request_id: &str,
+        now: Instant,
+    ) -> Response {
+        let PendingFetch {
+            bypass,
+            existing,
+            _refreshing,
+        } = pending;
+        match (answer, existing) {
+            (Ok((status, headers, body)), _) if bypass => {
+                build_cached_response(status, headers, body, request_id, CacheStatus::Bypass)
             }
-            Ok((status, headers, body)) => {
+            (answer, Some(stale)) if app_failed(&answer) => build_cached_response(
+                stale.status,
+                stale.headers,
+                stale.body,
+                request_id,
+                CacheStatus::Stale,
+            ),
+            // Nothing kept to serve: the 502 nginx answers when it cannot reach the App.
+            (Err(_), _) => upstream_unavailable_response(StatusCode::BAD_GATEWAY, None),
+            (Ok((status, headers, body)), existing) => {
                 let cache_status = if existing.is_some() {
                     CacheStatus::Expired
                 } else {
@@ -1006,21 +1062,39 @@ impl StatusPageMicroCache {
                 }
                 build_cached_response(status, headers, body, request_id, cache_status)
             }
-            Err(_) => {
-                if let Some(stale) = existing {
-                    build_cached_response(
-                        stale.status,
-                        stale.headers,
-                        stale.body,
-                        request_id,
-                        CacheStatus::Stale,
-                    )
-                } else {
-                    upstream_unavailable_response(StatusCode::GATEWAY_TIMEOUT, None)
-                }
-            }
         }
     }
+}
+
+/// What the App answered a micro-cached request: `Ok((status, headers, body))`, or `Err(reason)`
+/// when it could not be reached or did not answer in time.
+pub type UpstreamFetchResult = Result<(StatusCode, HeaderMap, Bytes), String>;
+
+/// Where a request stands once the micro-cache has been read.
+enum MicroCacheLookup {
+    /// Answered from the cache.
+    Kept(Response),
+    /// The App is to be asked.
+    Fetch(PendingFetch),
+}
+
+/// A request the App is asked, and what the cache holds for it meanwhile.
+struct PendingFetch {
+    /// It carries `Authorization`: never answered from the cache, nor kept in it.
+    bypass: bool,
+    /// The copy kept for it, now expired: served stale if the App fails.
+    existing: Option<CachedUpstreamResponse>,
+    /// Its key's refresh lock, held until the App's answer is kept.
+    _refreshing: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+/// Whether the App failed as `proxy_cache_use_stale error timeout http_500 http_502 http_503
+/// http_504` names failures: it could not be reached, or answered one of those four. Any other
+/// answer - a 501 - is passed on.
+fn app_failed(answer: &UpstreamFetchResult) -> bool {
+    answer.as_ref().map_or(true, |(status, _, _)| {
+        matches!(status.as_u16(), 500 | 502 | 503 | 504)
+    })
 }
 
 fn build_cached_response(
@@ -1030,9 +1104,14 @@ fn build_cached_response(
     request_id: &str,
     cache_status: CacheStatus,
 ) -> Response {
-    if let Ok(val) = HeaderValue::from_str(request_id) {
-        headers.insert(HEADER_X_REQUEST_ID.clone(), val);
-    }
+    // `proxy_hide_header X-Request-Id`: the App's never reaches the caller; the request's own
+    // does, where it can be a header (#12828).
+    headers.remove(&HEADER_X_REQUEST_ID);
+    headers.extend(
+        HeaderValue::from_str(request_id)
+            .ok()
+            .map(|id| (HEADER_X_REQUEST_ID.clone(), id)),
+    );
     headers.insert(
         HEADER_X_CACHE_STATUS.clone(),
         HeaderValue::from_static(cache_status.as_str()),
@@ -1048,6 +1127,7 @@ fn build_cached_response(
 /// 1. `^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$`
 ///    (and `/dist/...` on custom domains)
 /// 2. `^/(accounts|admin|dashboard|public-dashboard|status-page)/assets/(js/tailwind-[0-9.]+\.js|fonts/.+\.woff2)$`
+///    (and `/assets/...` on custom domains)
 /// 3. `^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$` (keyed by URI alone across all hosts)
 pub fn static_asset_cache_key(host: &str, path: &str) -> Option<String> {
     if is_vendored_font_path(path) {
@@ -1103,10 +1183,12 @@ fn is_immutable_dist_chunk(path: &str) -> bool {
 }
 
 fn is_immutable_app_asset(path: &str) -> bool {
-    let Some(rest) = strip_spa_prefix(path) else {
-        return false;
+    let asset_rest = if let Some(rest) = strip_spa_prefix(path) {
+        rest.strip_prefix("assets/")
+    } else {
+        path.strip_prefix("/assets/")
     };
-    let Some(asset_rest) = rest.strip_prefix("assets/") else {
+    let Some(asset_rest) = asset_rest else {
         return false;
     };
     if let Some(tw) = asset_rest.strip_prefix("js/tailwind-") {
@@ -1363,16 +1445,28 @@ pub fn accepted_encodings(accept_encoding: Option<&str>) -> Vec<PrecompressedEnc
         }
         let mut weight = 1.0_f64;
         for param in pieces {
-            if let Some((k, v)) = param.split_once('=') {
-                if k.trim().eq_ignore_ascii_case("q") {
-                    let parsed = v.trim().parse::<f64>().unwrap_or(0.0);
-                    weight = if parsed.is_finite() {
-                        parsed.clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                }
+            // `parameter.split("=")`: its first part the key, its second the value, none
+            // read as "" - a bare `q` weighs 0, and `q=0.5=1` weighs 0.5. A weight in hex,
+            // octal or binary (`q=0x1`), which JavaScript's Number reads, is a refusal here:
+            // no client writes one.
+            let mut key_value = param.split('=');
+            if !key_value
+                .next()
+                .is_some_and(|key| key.trim().eq_ignore_ascii_case("q"))
+            {
+                continue;
             }
+            let parsed = key_value
+                .next()
+                .unwrap_or("")
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(0.0);
+            weight = if parsed.is_finite() {
+                parsed.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
         }
         let canonical = if name == "x-gzip" {
             "gzip".to_string()
@@ -1401,12 +1495,33 @@ pub fn accepted_encodings(accept_encoding: Option<&str>) -> Vec<PrecompressedEnc
     candidates.into_iter().map(|(enc, _, _)| enc).collect()
 }
 
-/// Validates and resolves `request_path` under `root` for precompressed asset serving.
-/// Rejects NUL bytes, trailing slashes, dotfiles, path traversal, and non-compressible extensions.
+/// `path` decoded as JavaScript's `decodeURIComponent` decodes it: `None` where that throws - a
+/// `%` without two hex digits after it, or bytes that are no UTF-8.
+pub(crate) fn decode_uri_component(path: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let bytes = path.as_bytes();
+    let well_formed = bytes
+        .iter()
+        .enumerate()
+        .filter(|&(_, &b)| b == b'%')
+        .all(|(at, _)| {
+            bytes
+                .get(at + 1..at + 3)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        });
+    well_formed
+        .then(|| {
+            percent_encoding::percent_decode_str(path)
+                .decode_utf8()
+                .ok()
+        })
+        .flatten()
+}
+
+/// Validates and resolves `request_path` under `root` for precompressed asset serving, as
+/// PrecompressedFiles.getRequestedFile does: rejects an address `decodeURIComponent` cannot
+/// decode, NUL bytes, trailing slashes, dotfiles, path traversal, and non-compressible extensions.
 pub fn resolve_compressible_file(root: &Path, request_path: &str) -> Option<PathBuf> {
-    let decoded = percent_encoding::percent_decode_str(request_path)
-        .decode_utf8()
-        .ok()?;
+    let decoded = decode_uri_component(request_path)?;
     if decoded.contains('\0') || decoded.ends_with('/') || decoded.ends_with('\\') {
         return None;
     }
@@ -1428,13 +1543,11 @@ pub fn resolve_compressible_file(root: &Path, request_path: &str) -> Option<Path
     for seg in segments {
         joined.push(seg);
     }
-    if !joined.starts_with(root) {
-        return None;
-    }
-    Some(joined)
+    joined.starts_with(root).then_some(joined)
 }
 
-/// Infers MIME `Content-Type` from a file extension.
+/// Infers MIME `Content-Type` from a file extension, as Express gives a file one (`res.type` and
+/// `send`, with mime@1): a charset only for text/*, application/javascript and application/json.
 pub fn content_type_for_path(path: &Path) -> &'static str {
     match path
         .extension()
@@ -1449,8 +1562,8 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
         Some("wasm") => "application/wasm",
         Some("html" | "htm") => "text/html; charset=utf-8",
         Some("txt") => "text/plain; charset=utf-8",
-        Some("xml") => "application/xml; charset=utf-8",
-        Some("webmanifest") => "application/manifest+json; charset=utf-8",
+        Some("xml") => "application/xml",
+        Some("webmanifest") => "application/manifest+json",
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
@@ -1473,12 +1586,14 @@ pub struct PrecompressedAsset {
     pub content_type: &'static str,
     /// Chosen `Content-Encoding` (`Some("br")`, `Some("gzip")`, or `None`).
     pub content_encoding: Option<&'static str>,
-    /// Whether `Vary: Accept-Encoding` MUST be emitted (true whenever `.br`/`.gz` siblings exist or on-the-fly gzip applied).
+    /// Whether `Vary: Accept-Encoding` MUST be emitted: whenever `.br`/`.gz` siblings exist, or the
+    /// body is one nginx's gzip would compress for a browser that takes gzip.
     pub vary_accept_encoding: bool,
 }
 
 /// Serves a file from `root` with sibling `.br` / `.gz` negotiation (`compressed_mtime >= orig_mtime`),
-/// falling back to on-the-fly level-5 gzip for compressible bodies `>= 1000` bytes.
+/// falling back to on-the-fly level-5 gzip for compressible bodies `>= 1000` bytes, as nginx's
+/// gzip compressed a file the App sent as it is.
 pub fn serve_precompressed_file(
     root: &Path,
     request_path: &str,
@@ -1510,51 +1625,40 @@ pub fn serve_precompressed_file(
     }
 
     let accepted = accepted_encodings(accept_encoding);
-    let asset = if !available.is_empty() {
-        let chosen = accepted
-            .iter()
-            .find_map(|req_enc| available.iter().find(|(a, _)| a == req_enc));
-        if let Some((enc, path)) = chosen {
-            let bytes = std::fs::read(path).ok()?;
-            PrecompressedAsset {
-                body: Bytes::from(bytes),
-                content_type,
-                content_encoding: Some(enc.as_str()),
-                vary_accept_encoding: true,
-            }
-        } else {
-            let bytes = std::fs::read(&orig_path).ok()?;
-            PrecompressedAsset {
-                body: Bytes::from(bytes),
-                content_type,
-                content_encoding: None,
-                vary_accept_encoding: true,
-            }
-        }
-    } else {
-        let raw = std::fs::read(&orig_path).ok()?;
-        if raw.len() >= GZIP_MIN_LENGTH_BYTES && accepted.contains(&PrecompressedEncoding::Gzip) {
-            if let Some(gz) = gzip_bytes_level5(&raw) {
-                PrecompressedAsset {
-                    body: Bytes::from(gz),
+    let chosen = accepted
+        .iter()
+        .find_map(|wanted| available.iter().find(|(encoding, _)| encoding == wanted));
+    let asset = match chosen {
+        Some((encoding, sibling)) => PrecompressedAsset {
+            body: Bytes::from(std::fs::read(sibling).ok()?),
+            content_type,
+            content_encoding: Some(encoding.as_str()),
+            vary_accept_encoding: true,
+        },
+        // Sent as it is, as the App sent it through nginx's gzip: compressed when it is at
+        // least gzip_min_length and the browser takes gzip (every compressible extension's type
+        // is in gzip_types), and said to vary by Accept-Encoding whether or not (gzip_vary) -
+        // as it is anyway where it has encodings beside it.
+        None => {
+            let raw = std::fs::read(&orig_path).ok()?;
+            let gzip_eligible = raw.len() >= GZIP_MIN_LENGTH_BYTES;
+            let gzipped = (gzip_eligible && accepted.contains(&PrecompressedEncoding::Gzip))
+                .then(|| gzip_bytes_level5(&raw))
+                .flatten();
+            let vary_accept_encoding = gzip_eligible || !available.is_empty();
+            match gzipped {
+                Some(gzipped) => PrecompressedAsset {
+                    body: Bytes::from(gzipped),
                     content_type,
                     content_encoding: Some("gzip"),
                     vary_accept_encoding: true,
-                }
-            } else {
-                PrecompressedAsset {
+                },
+                None => PrecompressedAsset {
                     body: Bytes::from(raw),
                     content_type,
                     content_encoding: None,
-                    vary_accept_encoding: false,
-                }
-            }
-        } else {
-            PrecompressedAsset {
-                body: Bytes::from(raw),
-                content_type,
-                content_encoding: None,
-                vary_accept_encoding: false,
+                    vary_accept_encoding,
+                },
             }
         }
     };
@@ -1590,14 +1694,12 @@ pub fn maybe_gzip_response_body(
     if !accepted_encodings(accept_encoding).contains(&PrecompressedEncoding::Gzip) {
         return body;
     }
-    if let Some(compressed) = gzip_bytes_level5(&body) {
+    gzip_bytes_level5(&body).map_or(body, |compressed| {
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
         headers.remove(header::CONTENT_LENGTH);
         Bytes::from(compressed)
-    } else {
-        body
-    }
+    })
 }
 
 /// Compresses `data` with gzip at compression level 5.

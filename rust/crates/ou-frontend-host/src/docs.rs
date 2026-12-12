@@ -8,7 +8,7 @@
 
 use crate::ingress::{content_type_for_path, serve_precompressed_file};
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -189,72 +189,124 @@ pub fn docs_language_direction(code: &str) -> &'static str {
         .map_or("ltr", |l| l.direction)
 }
 
-/// Normalizes a BCP-47 tag into one of the 17 supported docs language codes.
+/// The docs language a language tag stands for, as ReaderLanguage.ts's toSupportedLanguage
+/// reads it after toReaderLanguage's trim: Traditional Chinese for zh-TW, zh-HK, zh-MO and
+/// zh-Hant; Simplified Chinese for any other `zh-` or `zh_` tag; the code itself when it is
+/// one; else its language part (`de-AT` is `de`; no, nb and nn are Norwegian). Lower-cased
+/// as JS lower-cases it. `None` for none.
 pub fn match_docs_language_tag(tag: &str) -> Option<&'static str> {
-    let trimmed = tag.trim();
+    let trimmed = tag.trim_matches(is_js_space);
     if trimmed.is_empty() {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = trimmed.to_lowercase();
     if matches!(lower.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
         || lower.starts_with("zh-hant-")
-        || lower.starts_with("zh_tw")
-        || lower.starts_with("zh_hk")
     {
         return Some("zh-TW");
     }
     if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
         return Some("zh-CN");
     }
-    if let Some(exact) = SUPPORTED_DOCS_LANGUAGES
-        .iter()
-        .find(|l| l.code.eq_ignore_ascii_case(&lower))
-    {
+    let supported = |code: &str| SUPPORTED_DOCS_LANGUAGES.iter().find(|l| l.code == code);
+    if let Some(exact) = supported(trimmed) {
         return Some(exact.code);
     }
     let base = lower.split(['-', '_']).next().unwrap_or("");
     if matches!(base, "no" | "nb" | "nn") {
         return Some("no");
     }
-    SUPPORTED_DOCS_LANGUAGES
-        .iter()
-        .find(|l| l.code.eq_ignore_ascii_case(base))
-        .map(|l| l.code)
+    supported(base).map(|l| l.code)
 }
 
-/// Negotiates the best supported docs locale from an HTTP `Accept-Language` header,
-/// falling back to `"en"`.
+/// The first `units` UTF-16 code units of `text`, as JS's `slice(0, units)` cuts it; a
+/// character whose two units the cut would part is left out whole.
+fn js_prefix(text: &str, units: usize) -> &str {
+    let mut count = 0usize;
+    let end = text
+        .char_indices()
+        .find(|&(_, c)| {
+            count += c.len_utf16();
+            count > units
+        })
+        .map_or(text.len(), |(at, _)| at);
+    &text[..end]
+}
+
+/// The docs language an `Accept-Language` header wants most, as ReaderLanguage.ts's
+/// getReaderLanguageFromAcceptLanguage reads it, English when it names none: its first 1024
+/// characters and 32 entries; each tag weighted by its first `q` (read as `Number()` reads
+/// it, held to 0..1; 1 without one); `*` and a tag weighted 0 left out; the most wanted
+/// first, in the order written when two are wanted as much.
 pub fn negotiate_docs_language(accept_language: Option<&str>) -> &'static str {
-    let Some(header) = accept_language else {
-        return DEFAULT_DOCS_LANGUAGE;
-    };
-    let mut weighted: Vec<(&str, f64, usize)> = Vec::new();
-    for (idx, part) in header.split(',').take(32).enumerate() {
+    let header = js_prefix(accept_language.unwrap_or(""), 1024);
+    let mut weighted: Vec<(&str, f64)> = Vec::new();
+    for part in header.split(',').take(32) {
         let mut pieces = part.split(';');
-        let tag = pieces.next().unwrap_or("").trim();
+        let tag = pieces.next().unwrap_or("").trim_matches(is_js_space);
         if tag.is_empty() || tag == "*" {
             continue;
         }
-        let mut q = 1.0_f64;
-        for param in pieces {
-            if let Some((k, v)) = param.split_once('=') {
-                if k.trim().eq_ignore_ascii_case("q") {
-                    q = v.trim().parse::<f64>().unwrap_or(0.0);
-                    break;
+        let weight = pieces
+            .find_map(|param| {
+                let (name, value) = param.split_once('=')?;
+                name.trim_matches(is_js_space)
+                    .eq_ignore_ascii_case("q")
+                    .then(|| js_number(value))
+            })
+            .map_or(1.0, |w| {
+                if w.is_finite() {
+                    w.clamp(0.0, 1.0)
+                } else {
+                    0.0
                 }
-            }
-        }
-        if q.is_finite() && q > 0.0 {
-            weighted.push((tag, q.min(1.0), idx));
+            });
+        if weight > 0.0 {
+            weighted.push((tag, weight));
         }
     }
-    weighted.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
-    for (tag, _, _) in weighted {
-        if let Some(lang) = match_docs_language_tag(tag) {
-            return lang;
+    weighted.sort_by(|a, b| b.1.total_cmp(&a.1));
+    weighted
+        .iter()
+        .find_map(|(tag, _)| match_docs_language_tag(tag))
+        .unwrap_or(DEFAULT_DOCS_LANGUAGE)
+}
+
+/// The docs language a request is answered in, as the Node docs server's `pickLanguage`
+/// (Index.ts) picks it: the address's language when it is one; else the first entry of
+/// `Accept-Language`, in the order written, whose primary subtag (lower-cased, before its
+/// first `-`) is a docs language; else English. It reads no q-values, and a tag whose
+/// primary subtag is no docs language (`zh-TW`, `nb-NO`) is passed over, as Node passes
+/// it over. [`negotiate_docs_language`] reads the header as `ReaderLanguage.ts` does.
+pub fn pick_docs_language(lang_param: Option<&str>, accept_language: Option<&str>) -> &'static str {
+    let supported = |code: &str| SUPPORTED_DOCS_LANGUAGES.iter().find(|l| l.code == code);
+    if let Some(lang) = lang_param.and_then(supported) {
+        return lang.code;
+    }
+    for part in accept_language.unwrap_or("").split(',') {
+        let code = part
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim_matches(is_js_space)
+            .to_lowercase();
+        let primary = code.split('-').next().unwrap_or("");
+        if let Some(lang) = supported(primary) {
+            return lang.code;
         }
     }
     DEFAULT_DOCS_LANGUAGE
+}
+
+/// A request's `Accept-Language`, as Node reads `req.headers["accept-language"]`: each
+/// one it was sent, joined with `", "`.
+fn accept_language_of(headers: &HeaderMap) -> Option<String> {
+    let values: Vec<&str> = headers
+        .get_all(header::ACCEPT_LANGUAGE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    (!values.is_empty()).then(|| values.join(", "))
 }
 
 // ============================================================================
@@ -326,23 +378,24 @@ impl DocsScreenManifest {
 pub struct DocsPlaceholderContext {
     /// Platform release version (e.g. `"18.7.0"` or `"1.0.0"` for dev).
     pub app_version: String,
-    /// Instance egress IP allowlist (`{{IP_WHITELIST}}`).
+    /// The instance's egress IP addresses as configured (`IP_WHITELIST`, comma-separated),
+    /// drawn one a line for `{{IP_WHITELIST}}`.
     pub ip_whitelist: String,
     /// Generated CLI resource commands markdown table (`{{CLI_RESOURCE_COMMANDS}}`).
     pub cli_resource_commands: String,
     /// Generated Azure kept metrics markdown table (`{{AZURE_STREAM_KEPT_METRICS}}`).
     pub azure_stream_kept_metrics: String,
-    /// Role permissions markdown table (`{{ROLE_PERMISSIONS_TABLE}}`).
+    /// Role permissions markdown tables (`{{PERMISSION_ROLE_TABLES}}`).
     pub role_permissions_table: String,
-    /// Granular permissions markdown table (`{{GRANULAR_PERMISSIONS_TABLE}}`).
+    /// Granular permissions markdown tables (`{{PERMISSION_GRANULAR_TABLES}}`).
     pub granular_permissions_table: String,
-    /// Scope-exempt roles markdown table (`{{SCOPE_EXEMPT_ROLES_TABLE}}`).
+    /// Scope-exempt roles markdown (`{{PERMISSION_SCOPE_EXEMPT_ROLES}}`).
     pub scope_exempt_roles_table: String,
-    /// Granular permission count (`{{GRANULAR_PERMISSION_COUNT}}`).
+    /// Granular permission count (`{{PERMISSION_TOTAL_COUNT}}`).
     pub granular_permission_count: String,
     /// Permission group count (`{{PERMISSION_GROUP_COUNT}}`).
     pub permission_group_count: String,
-    /// Role permission count (`{{ROLE_PERMISSION_COUNT}}`).
+    /// Role permission count (`{{PERMISSION_ROLE_COUNT}}`).
     pub role_permission_count: String,
 }
 
@@ -350,7 +403,7 @@ impl Default for DocsPlaceholderContext {
     fn default() -> Self {
         Self {
             app_version: "18.7.0".to_string(),
-            ip_whitelist: "No static egress IPs configured.".to_string(),
+            ip_whitelist: String::new(),
             cli_resource_commands: "| Command | Resource |\n| --- | --- |\n| `monitor` | Monitor |"
                 .to_string(),
             azure_stream_kept_metrics:
@@ -368,94 +421,145 @@ impl Default for DocsPlaceholderContext {
     }
 }
 
-fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
-    let clean = version.trim().strip_prefix('v').unwrap_or(version.trim());
-    let mut parts = clean.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next()?.parse::<u64>().ok()?;
-    let patch = parts.next()?.parse::<u64>().ok()?;
-    if parts.next().is_some() {
-        return None;
+/// The major version as Placeholders.ts's MAJOR_VERSION_PATTERN, `^v?(\d+)\.\d+`, reads it.
+fn terraform_major_version(version: &str) -> Option<&str> {
+    let unprefixed = version.strip_prefix('v').unwrap_or(version);
+    let digits = unprefixed.bytes().take_while(u8::is_ascii_digit).count();
+    let minor = unprefixed[digits..].strip_prefix('.')?;
+    (digits > 0 && minor.bytes().next().is_some_and(|b| b.is_ascii_digit()))
+        .then(|| &unprefixed[..digits])
+}
+
+/// Placeholders.ts's RELEASE_VERSION_PATTERN, `^v?(\d+)\.(\d+)\.(\d+)$`, on the trimmed
+/// version: its major and its three numbers, as written; `None` for no release or for the
+/// development version 1.0.0.
+fn release_numbers(version: &str) -> Option<(&str, &str)> {
+    let trimmed = version.trim_matches(is_js_space);
+    let plain = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let numbers: Vec<&str> = plain.split('.').collect();
+    let is_release = numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && plain != "1.0.0";
+    is_release.then(|| (numbers[0], plain))
+}
+
+/// Common's ProbeImage.getTag, the version read as VersionUtil.parse reads it: a release's
+/// three numbers (`18.3.0` for `v18.3.0` or `18.3.0+5`), `None` - the image's `release` tag
+/// - for a pre-release, for no version, or for the development version 1.0.0.
+fn release_image_tag(version: &str) -> Option<String> {
+    // VersionUtil.normalize: trimmed, its first 100 characters, a leading v or V off.
+    let bounded = js_prefix(version.trim_matches(is_js_space), 100);
+    let normalized = bounded.strip_prefix(['v', 'V']).unwrap_or(bounded);
+    // versionRegex: three numbers of 1 to 10 digits, a pre-release, a build.
+    let (core, build) = normalized
+        .split_once('+')
+        .map_or((normalized, None), |(core, build)| (core, Some(build)));
+    let identifiers = |text: &str| {
+        text.split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    let is_release = !core.contains('-')
+        && build.is_none_or(identifiers)
+        && numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| (1..=10).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
+    let tag = numbers
+        .iter()
+        .map(|n| match n.trim_start_matches('0') {
+            "" => "0",
+            digits => digits,
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    (is_release && tag != "1.0.0").then_some(tag)
+}
+
+/// Placeholders.ts's getIpWhitelistMarkdown: each address of the comma-separated list as a
+/// Markdown list item, `- No IP addresses configured.` when it names none.
+fn ip_whitelist_markdown(list: &str) -> String {
+    let lines: Vec<String> = list
+        .split(',')
+        .map(|ip| ip.trim_matches(is_js_space))
+        .filter(|ip| !ip.is_empty())
+        .map(|ip| format!("- {ip}"))
+        .collect();
+    if lines.is_empty() {
+        "- No IP addresses configured.".to_string()
+    } else {
+        lines.join("\n")
     }
-    Some((major, minor, patch))
 }
 
 impl DocsPlaceholderContext {
-    fn is_release_version(&self) -> Option<(u64, u64, u64)> {
-        let triple = parse_semver_triple(&self.app_version)?;
-        if triple == (1, 0, 0) {
-            None
-        } else {
-            Some(triple)
-        }
-    }
-
-    /// Substitutes ONLY allow-listed `{{PLACEHOLDER}}` tokens, preserving every other
-    /// double-brace expression (such as `{{timestamp}}` or `{{variable}}`) verbatim!
+    /// Fills in the placeholders Placeholders.ts's DocsPlaceholders.render fills in, each
+    /// once and in its order, and leaves every other double-brace expression (such as
+    /// `{{timestamp}}`) as it is. The Terraform and Crossplane versions are read from the
+    /// app's version when MAJOR_VERSION_PATTERN reads it (getPlatformVersion; Node then
+    /// tries package.json's version, which this host does not have), the image tags, the
+    /// chart flag and the git ref from ProbeImage.getTag.
+    ///
+    /// Not ported yet (a follow-up): the permission tables, CLI commands and kept Azure
+    /// metrics are given here drawn already, in one language; Node draws them for the
+    /// page's language.
     pub fn render_placeholders(&self, markdown: &str) -> String {
-        let release = self.is_release_version();
-        let major_str = parse_semver_triple(&self.app_version)
-            .map(|(m, _, _)| m.to_string())
-            .unwrap_or_else(|| "1".to_string());
-        let tf_version = format!("~> {major_str}.0");
-        let tf_matching = match release {
-            Some((maj, min, pat)) => format!(">= {maj}.0, <= {maj}.{min}.{pat}"),
-            None => tf_version.clone(),
-        };
-        let cp_version = match release {
-            Some((maj, min, pat)) => format!("v{maj}.{min}.{pat}"),
-            None => "v<version>".to_string(),
-        };
-        let image_tag = match release {
-            Some((maj, min, pat)) => format!("{maj}.{min}.{pat}"),
-            None => "release".to_string(),
-        };
-        let chart_flag = match release {
-            Some((maj, min, pat)) => format!(" --version {maj}.{min}.{pat}"),
-            None => String::new(),
-        };
-        let git_ref = match release {
-            Some((maj, min, pat)) => format!("{maj}.{min}.{pat}"),
-            None => "main".to_string(),
-        };
+        let platform = terraform_major_version(&self.app_version).map(|_| &*self.app_version);
+        let major = platform.and_then(terraform_major_version);
+        let major_str = major.unwrap_or("N").to_string();
+        let tf_version = major.map_or_else(|| ">= 1.0".to_string(), |m| format!("~> {m}.0"));
+        let release = platform.and_then(release_numbers);
+        let tf_matching = release.map_or_else(
+            || tf_version.clone(),
+            |(major, plain)| format!(">= {major}.0, <= {plain}"),
+        );
+        let cp_version = release.map_or_else(|| "v<version>".to_string(), |(_, p)| format!("v{p}"));
+        let tag = release_image_tag(&self.app_version);
+        let chart_flag = tag
+            .as_ref()
+            .map_or_else(String::new, |t| format!(" --version {t}"));
+        let git_ref = tag.clone().unwrap_or_else(|| "main".to_string());
+        let image_tag = tag.unwrap_or_else(|| "release".to_string());
+        let ip_whitelist = ip_whitelist_markdown(&self.ip_whitelist);
 
-        let replacements: &[(&str, &str)] = &[
-            ("{{IP_WHITELIST}}", &self.ip_whitelist),
+        let replacements: [(&str, &str); 18] = [
             ("{{TERRAFORM_PROVIDER_VERSION}}", &tf_version),
-            ("{{TERRAFORM_PROVIDER_MAJOR}}", &major_str),
             ("{{TERRAFORM_PROVIDER_MATCHING}}", &tf_matching),
+            ("{{TERRAFORM_PROVIDER_MAJOR}}", &major_str),
             ("{{CROSSPLANE_PROVIDER_VERSION}}", &cp_version),
             ("{{PROBE_IMAGE_TAG}}", &image_tag),
             ("{{RUNNER_IMAGE_TAG}}", &image_tag),
             ("{{RESOURCE_AI_AGENT_IMAGE_TAG}}", &image_tag),
             ("{{KUBERNETES_AGENT_CHART_VERSION_FLAG}}", &chart_flag),
             ("{{RELEASE_GIT_REF}}", &git_ref),
+            ("{{IP_WHITELIST}}", &ip_whitelist),
+            ("{{PERMISSION_ROLE_TABLES}}", &self.role_permissions_table),
+            (
+                "{{PERMISSION_GRANULAR_TABLES}}",
+                &self.granular_permissions_table,
+            ),
+            (
+                "{{PERMISSION_SCOPE_EXEMPT_ROLES}}",
+                &self.scope_exempt_roles_table,
+            ),
+            ("{{PERMISSION_ROLE_COUNT}}", &self.role_permission_count),
+            (
+                "{{PERMISSION_TOTAL_COUNT}}",
+                &self.granular_permission_count,
+            ),
             ("{{CLI_RESOURCE_COMMANDS}}", &self.cli_resource_commands),
             (
                 "{{AZURE_STREAM_KEPT_METRICS}}",
                 &self.azure_stream_kept_metrics,
             ),
-            ("{{ROLE_PERMISSIONS_TABLE}}", &self.role_permissions_table),
-            (
-                "{{GRANULAR_PERMISSIONS_TABLE}}",
-                &self.granular_permissions_table,
-            ),
-            (
-                "{{SCOPE_EXEMPT_ROLES_TABLE}}",
-                &self.scope_exempt_roles_table,
-            ),
-            (
-                "{{GRANULAR_PERMISSION_COUNT}}",
-                &self.granular_permission_count,
-            ),
             ("{{PERMISSION_GROUP_COUNT}}", &self.permission_group_count),
-            ("{{ROLE_PERMISSION_COUNT}}", &self.role_permission_count),
         ];
-
         let mut result = markdown.to_string();
-        for &(token, val) in replacements {
+        for (token, value) in replacements {
             if result.contains(token) {
-                result = result.replace(token, val);
+                result = result.replace(token, value);
             }
         }
         result
@@ -484,63 +588,226 @@ pub struct DocsLocaleStrings {
 // Markdown Rendering, Callouts, Anchor Aliases, French NBSP & Link Localization
 // ============================================================================
 
-/// A heading extracted from markdown (`level`, `text`, `anchor`).
+/// A heading extracted from markdown (`level`, `text`, `anchor`), as MarkdownHeadings.ts
+/// reads it, with the languages of the code samples under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedHeading {
     /// Heading depth (`1..=6`).
     pub level: u8,
-    /// Plain heading text.
+    /// The heading as written, trimmed.
     pub text: String,
-    /// Computed slug anchor.
+    /// Its anchor ([`slugify_markdown_heading`]).
     pub anchor: String,
+    /// The languages of the code samples between this heading and the next, lower-cased.
+    pub code: Vec<String>,
 }
 
-/// Slugifies a heading text across Latin, Cyrillic, CJK, Devanagari, and Persian/Arabic scripts.
+/// Unicode's alphabetic symbols that are no letters (General_Category `So`): the circled
+/// and squared Latin letters, which `char::is_alphabetic` takes and `\p{L}` does not.
+fn is_lettered_symbol(c: char) -> bool {
+    matches!(
+        c,
+        '\u{24B6}'..='\u{24E9}'
+            | '\u{1F130}'..='\u{1F149}'
+            | '\u{1F150}'..='\u{1F169}'
+            | '\u{1F170}'..='\u{1F189}'
+    )
+}
+
+/// A heading's anchor from its text, as MarkdownSlugify.ts makes it: lower-cased, its
+/// variation selectors dropped, its letters, numbers and marks of any script (`\p{L}`,
+/// `\p{N}`, `\p{M}`: a Devanagari virama stays) and `_` kept, each run of white space
+/// and `-` one `-` with none at either end, and everything else (a `/` too) dropped.
+/// Two headings with the same words share one anchor, as they do in Node.
 pub fn slugify_heading(text: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in text.nfc().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() || ch == '_' {
+    let mut out = String::with_capacity(text.len());
+    let mut dash = false;
+    for ch in text.to_lowercase().chars() {
+        if matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}') {
+            continue;
+        }
+        if is_js_space(ch) || ch == '-' {
+            dash = true;
+        } else if ch == '_'
+            || unicode_normalization::char::is_combining_mark(ch)
+            || ch.is_numeric()
+            || (ch.is_alphabetic() && !is_lettered_symbol(ch))
+        {
+            if dash && !out.is_empty() {
+                out.push('-');
+            }
+            dash = false;
             out.push(ch);
-            prev_dash = false;
-        } else if (ch.is_whitespace() || ch == '-' || ch == '/') && !out.is_empty() && !prev_dash {
-            out.push('-');
-            prev_dash = true;
         }
     }
-    out.trim_matches('-').to_string()
+    out
 }
 
-/// Extracts ATX headings (`#`..`######`) outside fenced code blocks, computing unique slugs.
-pub fn read_markdown_headings(markdown: &str) -> Vec<ExtractedHeading> {
-    let mut headings = Vec::new();
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut in_fence = false;
+/// A heading's text with each Markdown link and image as its text, as
+/// MarkdownSlugify.ts's `/!?\[([^\]]*)\]\([^)]*\)/g` leaves it.
+fn links_as_text(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find(']').and_then(|close| {
+            let paren = after[close + 1..].strip_prefix('(')?.find(')')?;
+            Some((close, close + 2 + paren + 1))
+        });
+        match link {
+            Some((close, end)) => {
+                let start = if rest[..open].ends_with('!') {
+                    open - 1
+                } else {
+                    open
+                };
+                out.push_str(&rest[..start]);
+                out.push_str(&after[..close]);
+                rest = &after[end..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
-    for line in markdown.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+/// Where the code span that opens at the start of `text` (a run of backticks) ends, as
+/// marked reads one: at the next run of exactly as many backticks, after at least one
+/// other character; else the run of backticks alone.
+fn code_span_end(text: &str) -> usize {
+    let run = text.bytes().take_while(|&b| b == b'`').count();
+    let mut at = run + text[run..].chars().next().map_or(1, char::len_utf8);
+    while let Some(found) = text.get(at..).and_then(|t| t.find('`')) {
+        let start = at + found;
+        let length = text[start..].bytes().take_while(|&b| b == b'`').count();
+        if length == run {
+            return start + length;
+        }
+        at = start + length;
+    }
+    run
+}
+
+/// A heading as written, without the HTML comments the docs renderer shows nothing of,
+/// read as MarkdownSlugify.ts's withoutHtmlComments reads it: a comment in a code span
+/// or after a backslash is text, as are marked's `<!-->` and `<!--->`.
+fn without_html_comments(heading: &str) -> String {
+    let mut out = String::with_capacity(heading.len());
+    let mut at = 0;
+    while let Some(ch) = heading[at..].chars().next() {
+        let rest = &heading[at..];
+        let end = match ch {
+            '\\' => at + 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            '`' => at + code_span_end(rest),
+            '<' if rest.starts_with("<!-->") => at + 5,
+            '<' if rest.starts_with("<!--->") => at + 6,
+            '<' if rest.starts_with("<!--") => match rest[4..].find("-->") {
+                Some(close) => {
+                    at += 4 + close + 3;
+                    continue;
+                }
+                None => at + 1,
+            },
+            _ => at + ch.len_utf8(),
+        };
+        out.push_str(&heading[at..end]);
+        at = end;
+    }
+    out
+}
+
+/// A heading's anchor from the heading as written in Markdown, as MarkdownSlugify.ts's
+/// slugifyMarkdownHeading makes it: a link is its text, an HTML comment and an entity
+/// (`&copy;`) are nothing, then [`slugify_heading`].
+pub fn slugify_markdown_heading(heading: &str) -> String {
+    let text = without_html_comments(&links_as_text(heading));
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(amp) = rest.find('&') {
+        kept.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let name = after.strip_prefix('#').unwrap_or(after);
+        let word = name
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        rest = if word > 0 && name[word..].starts_with(';') {
+            &name[word + 1..]
+        } else {
+            after
+        };
+    }
+    kept.push_str(rest);
+    slugify_heading(&kept)
+}
+
+/// A fence line as MarkdownHeadings.ts's FENCE reads it, `^ {0,3}(`{3,}|~{3,})(.*)$`:
+/// its character, the length of its run and the rest of the line.
+fn fence_of(line: &str) -> Option<(u8, usize, &str)> {
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    let rest = &line[indent..];
+    let marker = *rest
+        .as_bytes()
+        .first()
+        .filter(|&&b| b == b'`' || b == b'~')?;
+    let run = rest.bytes().take_while(|&b| b == marker).count();
+    let info = &rest[run..];
+    (indent <= 3 && run >= 3 && !info.contains(['\r', '\u{2028}', '\u{2029}']))
+        .then_some((marker, run, info))
+}
+
+/// A heading line as MarkdownHeadings.ts's HEADING reads it, `^(#{1,6})[ \t](.+)$`: its
+/// level and its text.
+fn heading_of(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    let text = line[hashes..].strip_prefix([' ', '\t'])?;
+    ((1..=6).contains(&hashes)
+        && !text.is_empty()
+        && !text.contains(['\r', '\u{2028}', '\u{2029}']))
+    .then_some((hashes, text))
+}
+
+/// A page's headings, in order, outside fenced code, as MarkdownHeadings.ts's
+/// readMarkdownHeadings reads them: a heading starts its line; a fence closes only with
+/// its own character, at least as long as it opened; and each fence that opens after a
+/// heading adds its language to that heading's `code`.
+pub fn read_markdown_headings(markdown: &str) -> Vec<ExtractedHeading> {
+    let mut headings: Vec<ExtractedHeading> = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    for line in markdown.split('\n') {
+        if let Some((marker, run, info)) = fence_of(line) {
+            match fence {
+                None => {
+                    fence = Some((marker, run));
+                    let language = info
+                        .trim_matches(is_js_space)
+                        .split(is_js_space)
+                        .next()
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if let Some(last) = headings.last_mut() {
+                        last.code.push(language);
+                    }
+                }
+                Some((open, length)) if open == marker && run >= length => fence = None,
+                Some(_) => {}
+            }
             continue;
         }
-        if in_fence {
+        if fence.is_some() {
             continue;
         }
-        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
-            let text = trimmed[hashes + 1..].trim().trim_end_matches('#').trim();
-            let base = slugify_heading(text);
-            let count = seen.entry(base.clone()).or_insert(0);
-            let anchor = if *count == 0 {
-                base
-            } else {
-                format!("{base}-{}", *count)
-            };
-            *count += 1;
+        if let Some((level, text)) = heading_of(line) {
+            let text = text.trim_matches(is_js_space);
             headings.push(ExtractedHeading {
-                level: hashes as u8,
+                level: level as u8,
                 text: text.to_string(),
-                anchor,
+                anchor: slugify_markdown_heading(text),
+                code: Vec::new(),
             });
         }
     }
@@ -557,7 +824,8 @@ pub struct DocsAnchorAlias {
 }
 
 /// Computes English anchor aliases when the translated page has the exact same heading shape
-/// (same count and level sequence) as the English page. Returns empty vec on shape mismatch.
+/// as the English page (MarkdownHeadings.ts getMarkdownHeadingShape: each heading's level
+/// with the languages of its code samples). Returns empty vec on shape mismatch.
 pub fn get_english_anchor_aliases(
     english_markdown: &str,
     translated_markdown: &str,
@@ -570,7 +838,7 @@ pub fn get_english_anchor_aliases(
     let same_shape = english
         .iter()
         .zip(translated.iter())
-        .all(|(e, t)| e.level == t.level);
+        .all(|(e, t)| e.level == t.level && e.code == t.code);
     if !same_shape {
         return Vec::new();
     }
@@ -590,15 +858,19 @@ pub fn add_english_anchor_aliases(html: &str, aliases: &[DocsAnchorAlias]) -> St
     if aliases.is_empty() {
         return html.to_string();
     }
+    // RENDERED_ID, /\sid="([^"]*)"/g: every id after white space is the page's.
     let mut used_ids: HashSet<String> = HashSet::new();
     let mut scan = html;
-    while let Some(idx) = scan.find(" id=\"") {
-        let after = &scan[idx + 5..];
-        if let Some(end) = after.find('"') {
+    while let Some(idx) = scan.find("id=\"") {
+        let after = &scan[idx + 4..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        if scan[..idx].chars().next_back().is_some_and(is_js_space) {
             used_ids.insert(after[..end].to_string());
             scan = &after[end + 1..];
         } else {
-            break;
+            scan = &scan[idx + 1..];
         }
     }
 
@@ -639,12 +911,18 @@ pub fn add_english_anchor_aliases(html: &str, aliases: &[DocsAnchorAlias]) -> St
         while at < aliases.len() && aliases[at].anchor != anchor {
             at += 1;
         }
-        if at >= aliases.len() || aliases[at].english_anchor.is_empty() {
+        if at >= aliases.len() {
             out.push_str(original_tag);
             rest = &rest[pos + full_tag_len..];
             continue;
         }
+        // AnchorAliases.ts: the pair is taken, whether or not it has an English anchor.
         next_alias = at + 1;
+        if aliases[at].english_anchor.is_empty() {
+            out.push_str(original_tag);
+            rest = &rest[pos + full_tag_len..];
+            continue;
+        }
         let english_anchor = &aliases[at].english_anchor;
         out.push_str(&format!(
             "<h{level_ch} id=\"{anchor}\" data-english-anchor=\"{english_anchor}\" class=\"docs-heading docs-h{level_ch}\">"
@@ -661,58 +939,61 @@ pub fn add_english_anchor_aliases(html: &str, aliases: &[DocsAnchorAlias]) -> St
     out
 }
 
-/// Applies French typographic non-breaking spaces (`\u{202F}` before `;`, `!`, `?`;
-/// `\u{00A0}` before `:` and `»` and after `«`) to HTML text nodes while leaving
-/// tags and `<code>`/`<pre>` blocks untouched.
+/// Applies French typographic no-break spaces (`\u{202F}` before `;`, `!`, `?`; `\u{00A0}`
+/// before `:` and `»` and after `«`) to the text of a page's HTML, never in a tag or inside
+/// `<code>`/`<pre>`, as NoBreakSpaces.ts's withFrenchSpacingInHtml sets a French page; a
+/// `<` that no `>` closes is text, as it is there.
+///
+/// Not ported yet (a follow-up): Node sets a space only between a word and its mark
+/// (`BEFORE_A_MARK`/`AFTER_A_MARK`, so "Essayez !, @" keeps its space), makes a run of
+/// spaces one no-break space, also leaves `kbd`, `samp`, `script`, `style`, `textarea` and
+/// comments as written, and reads `<` as a tag only before a letter or `/`.
 pub fn apply_french_nbsp_in_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len() + 32);
-    let mut in_tag = false;
     let mut code_depth = 0usize;
     let mut pre_depth = 0usize;
-    let mut i = 0usize;
-    let bytes = html.as_bytes();
-
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            in_tag = true;
-            if let Some(close) = html[i..].find('>') {
-                let tag = &html[i..=i + close];
-                let lower = tag.to_ascii_lowercase();
-                if lower.starts_with("<code") {
-                    code_depth += 1;
-                } else if lower.starts_with("</code") {
-                    code_depth = code_depth.saturating_sub(1);
-                } else if lower.starts_with("<pre") {
-                    pre_depth += 1;
-                } else if lower.starts_with("</pre") {
-                    pre_depth = pre_depth.saturating_sub(1);
-                }
-                out.push_str(tag);
-                i += close + 1;
-                in_tag = false;
-                continue;
+    let mut rest = html;
+    while !rest.is_empty() {
+        let tag_len = rest
+            .starts_with('<')
+            .then(|| rest.find('>'))
+            .flatten()
+            .map(|close| close + 1);
+        if let Some(len) = tag_len {
+            let lower = rest[..len].to_ascii_lowercase();
+            if lower.starts_with("<code") {
+                code_depth += 1;
+            } else if lower.starts_with("</code") {
+                code_depth = code_depth.saturating_sub(1);
+            } else if lower.starts_with("<pre") {
+                pre_depth += 1;
+            } else if lower.starts_with("</pre") {
+                pre_depth = pre_depth.saturating_sub(1);
             }
+            out.push_str(&rest[..len]);
+            rest = &rest[len..];
+            continue;
         }
-        if !in_tag {
-            let next_lt = html[i..].find('<').unwrap_or(html.len() - i);
-            let segment = &html[i..i + next_lt];
-            if code_depth == 0 && pre_depth == 0 {
-                let spaced = segment
+        let text_len = rest
+            .char_indices()
+            .skip(1)
+            .find(|&(_, c)| c == '<')
+            .map_or(rest.len(), |(at, _)| at);
+        let segment = &rest[..text_len];
+        if code_depth == 0 && pre_depth == 0 {
+            out.push_str(
+                &segment
                     .replace(" ;", "\u{202F};")
                     .replace(" !", "\u{202F}!")
                     .replace(" ?", "\u{202F}?")
                     .replace(" :", "\u{00A0}:")
                     .replace(" \u{00BB}", "\u{00A0}\u{00BB}")
-                    .replace("\u{00AB} ", "\u{00AB}\u{00A0}");
-                out.push_str(&spaced);
-            } else {
-                out.push_str(segment);
-            }
-            i += next_lt;
+                    .replace("\u{00AB} ", "\u{00AB}\u{00A0}"),
+            );
         } else {
-            out.push_str(&html[i..]);
-            break;
+            out.push_str(segment);
         }
+        rest = &rest[text_len..];
     }
     out
 }
@@ -725,23 +1006,31 @@ pub fn strip_leading_h1_line(markdown: &str) -> String {
     }
 }
 
-/// Rewrites `/docs/<category>/<page>[?query][#anchor]` hrefs to `/docs/<lang>/<category>/<page>...`.
+/// Rewrites a link to a docs page written without a language, `/docs/<category>/<page>`
+/// (a `/` after it, and a `?query` or `#anchor`, allowed), to the page in `lang`, as
+/// Render.ts's parseDocsPageHref reads one: each name letters, digits and `-`, from a
+/// letter or a digit, the first neither a docs language nor `static`, `as-markdown`,
+/// `llms.txt` or `llms-full.txt`. Any other link is left as written.
 pub fn localize_docs_href(href: &str, lang: &str) -> String {
     let Some(rest) = href.strip_prefix("/docs/") else {
         return href.to_string();
     };
-    let (path_part, suffix) = match rest.find(['?', '#']) {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
+    let (path, suffix) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let is_name = |name: &str| {
+        name.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     };
-    let segments: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
-    if segments.len() != 2 {
+    let Some((category, page)) = path.split_once('/') else {
         return href.to_string();
-    }
-    let first = segments[0];
-    if is_supported_docs_language(first)
+    };
+    if !is_name(category)
+        || !is_name(page)
+        || is_supported_docs_language(category)
         || matches!(
-            first.to_ascii_lowercase().as_str(),
+            category.to_ascii_lowercase().as_str(),
             "static" | "as-markdown" | "llms.txt" | "llms-full.txt"
         )
     {
@@ -752,13 +1041,15 @@ pub fn localize_docs_href(href: &str, lang: &str) -> String {
     } else {
         DEFAULT_DOCS_LANGUAGE
     };
-    format!(
-        "/docs/{resolved_lang}/{}/{}{suffix}",
-        segments[0], segments[1]
-    )
+    format!("/docs/{resolved_lang}/{category}/{page}{suffix}")
 }
 
-/// Expands `screen:<shot>` image references inside raw markdown (for `/docs/as-markdown/*` and `llms-full.txt`).
+/// Expands `screen:<shot>` image addresses inside raw markdown (for `/docs/as-markdown/*`
+/// and `llms-full.txt`) as DocsScreenFiles.ts's withScreenAddresses does: each
+/// `](<white space>screen:<name>` - a name of lower-case words joined by `-` - becomes `](`
+/// and the shot's picture in `content_lang`, or in English when it is not drawn in it; the
+/// rest of the image (its title, its `)`) stays, and a shot with no picture keeps its
+/// address.
 pub fn expand_screen_addresses_in_markdown(
     markdown: &str,
     content_lang: &str,
@@ -766,31 +1057,51 @@ pub fn expand_screen_addresses_in_markdown(
 ) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut rest = markdown;
-    while let Some(pos) = rest.find("(screen:") {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + 8..];
-        let Some(end) = after.find(')') else {
-            out.push_str(&rest[pos..]);
-            return out;
-        };
-        let shot = &after[..end];
-        if let Some(asset) = screens.resolve(shot, content_lang) {
-            out.push('(');
-            out.push_str(&asset.src);
-            out.push(')');
-        } else {
-            out.push_str("(screen:");
-            out.push_str(shot);
-            out.push(')');
+    while let Some(pos) = rest.find("](") {
+        let after = &rest[pos + 2..];
+        let spaced = after.trim_start_matches(is_js_space);
+        let shot = spaced
+            .strip_prefix("screen:")
+            .map(|named| &named[..screen_name_length(named)])
+            .filter(|name| !name.is_empty())
+            .and_then(|name| Some((name, screens.resolve(name, content_lang)?)));
+        match shot {
+            Some((name, asset)) => {
+                out.push_str(&rest[..pos]);
+                out.push_str("](");
+                out.push_str(&asset.src);
+                rest = &spaced["screen:".len() + name.len()..];
+            }
+            None => {
+                out.push_str(&rest[..pos + 2]);
+                rest = after;
+            }
         }
-        rest = &after[end + 1..];
     }
     out.push_str(rest);
     out
 }
 
-fn callout_label_for(kind: &str, locale: Option<&DocsLocaleStrings>) -> String {
-    let (ui_key, fallback) = match kind {
+/// How long the shot's name at the start of `text` is, as DocsScreenFiles.ts's
+/// `[a-z0-9]+(?:-[a-z0-9]+)*` reads it: 0 when there is none.
+fn screen_name_length(text: &str) -> usize {
+    let word = |at: usize| {
+        text[at..]
+            .bytes()
+            .take_while(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            .count()
+    };
+    let mut length = word(0);
+    while length > 0 && text[length..].starts_with('-') && word(length + 1) > 0 {
+        length += 1 + word(length + 1);
+    }
+    length
+}
+
+/// The UI string a callout's label is drawn with (Render.ts LABEL_KEYS) and its English
+/// default (MarkdownDocsExtensions.ts DOCS_CALLOUT_LABELS); `None` for no callout kind.
+fn callout_label_keys(kind: &str) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
         "note" => ("calloutNote", "Note"),
         "tip" => ("calloutTip", "Tip"),
         "info" => ("calloutInfo", "Info"),
@@ -799,59 +1110,52 @@ fn callout_label_for(kind: &str, locale: Option<&DocsLocaleStrings>) -> String {
         "caution" => ("calloutCaution", "Caution"),
         "danger" => ("calloutDanger", "Danger"),
         "details" => ("detailsSummary", "Details"),
-        _ => ("calloutNote", "Note"),
-    };
-    locale
-        .and_then(|l| l.ui.get(ui_key))
-        .filter(|s| !s.is_empty())
-        .cloned()
-        .unwrap_or_else(|| fallback.to_string())
+        _ => return None,
+    })
 }
 
+/// `> [!KIND]` alerts as callouts, each labelled in the language the page is written in
+/// (Render.ts: `ui.<key>` of the content language, English when it has none).
+///
+/// Not ported yet (a follow-up): MarkdownDocsExtensions.ts's `:::` callouts, a callout's
+/// title, its icon and head/body markup, and its body drawn as Markdown (here it is one
+/// escaped paragraph).
 fn preprocess_callouts(markdown: &str, locale: Option<&DocsLocaleStrings>) -> String {
     let mut out = String::with_capacity(markdown.len() + 64);
     let mut lines = markdown.lines().peekable();
     while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
-        if let Some(after_gt) = trimmed.strip_prefix("> [!") {
-            if let Some(end_bracket) = after_gt.find(']') {
-                let kind = after_gt[..end_bracket].trim().to_ascii_lowercase();
-                if matches!(
-                    kind.as_str(),
-                    "note"
-                        | "tip"
-                        | "info"
-                        | "important"
-                        | "warning"
-                        | "caution"
-                        | "danger"
-                        | "details"
-                ) {
-                    let label = callout_label_for(&kind, locale);
-                    let mut body_lines = Vec::new();
-                    let trailing = after_gt[end_bracket + 1..].trim();
-                    if !trailing.is_empty() {
-                        body_lines.push(trailing.to_string());
-                    }
-                    while let Some(&next_line) = lines.peek() {
-                        if let Some(stripped) = next_line.trim_start().strip_prefix('>') {
-                            body_lines.push(stripped.trim_start().to_string());
-                            lines.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    out.push_str(&format!(
-                        "<div class=\"docs-callout docs-callout--{kind}\"><span class=\"docs-callout__label\" data-docs-label=\"{kind}\">{}</span><p>{}</p></div>\n\n",
-                        escape_html(&label),
-                        escape_html(&body_lines.join(" "))
-                    ));
-                    continue;
-                }
-            }
+        let callout = trimmed.strip_prefix("> [!").and_then(|after_gt| {
+            let end_bracket = after_gt.find(']')?;
+            let kind = after_gt[..end_bracket].trim().to_ascii_lowercase();
+            let (ui_key, fallback) = callout_label_keys(&kind)?;
+            Some((kind, ui_key, fallback, after_gt[end_bracket + 1..].trim()))
+        });
+        let Some((kind, ui_key, fallback, trailing)) = callout else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let label = locale
+            .and_then(|l| l.ui.get(ui_key))
+            .filter(|s| !s.is_empty())
+            .map_or(fallback, String::as_str);
+        let mut body_lines = Vec::new();
+        if !trailing.is_empty() {
+            body_lines.push(trailing.to_string());
         }
-        out.push_str(line);
-        out.push('\n');
+        while let Some(stripped) = lines
+            .peek()
+            .and_then(|next_line| next_line.trim_start().strip_prefix('>'))
+        {
+            body_lines.push(stripped.trim_start().to_string());
+            lines.next();
+        }
+        out.push_str(&format!(
+            "<div class=\"docs-callout docs-callout--{kind}\"><span class=\"docs-callout__label\" data-docs-label=\"{kind}\">{}</span><p>{}</p></div>\n\n",
+            escape_html(label),
+            escape_html(&body_lines.join(" "))
+        ));
     }
     out
 }
@@ -886,7 +1190,6 @@ pub fn render_docs_markdown(
     let parser = Parser::new_ext(&preprocessed, options);
     let mut html_out = String::with_capacity(preprocessed.len() * 2);
 
-    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
     let mut in_heading: Option<u8> = None;
     let mut heading_text = String::new();
     let mut heading_inner_html = String::new();
@@ -897,16 +1200,18 @@ pub fn render_docs_markdown(
         if let Some(level) = in_heading {
             match event {
                 Event::End(TagEnd::Heading(_)) => {
-                    let base = slugify_heading(&heading_text);
-                    let count = seen_slugs.entry(base.clone()).or_insert(0);
-                    let anchor = if *count == 0 {
-                        base
+                    // Markdown.ts renderer.heading: the heading's own Markdown in a
+                    // docs-heading__text span, and a "#" link to its anchor on h2 to h4.
+                    let anchor = slugify_heading(&heading_text);
+                    let anchor_link = if (2..=4).contains(&level) {
+                        format!(
+                            "<a class=\"docs-anchor\" href=\"#{anchor}\" aria-hidden=\"true\" tabindex=\"-1\">#</a>"
+                        )
                     } else {
-                        format!("{base}-{}", *count)
+                        String::new()
                     };
-                    *count += 1;
                     html_out.push_str(&format!(
-                        "<h{level} id=\"{anchor}\" class=\"docs-heading docs-h{level}\">{heading_inner_html}</h{level}>\n"
+                        "<h{level} id=\"{anchor}\" class=\"docs-heading docs-h{level}\"><span class=\"docs-heading__text\">{heading_inner_html}</span>{anchor_link}</h{level}>\n"
                     ));
                     in_heading = None;
                     heading_text.clear();
@@ -926,7 +1231,32 @@ pub fn render_docs_markdown(
                     heading_text.push(' ');
                     heading_inner_html.push(' ');
                 }
-                _ => {}
+                // A picture in a heading is left out, as it always was here.
+                Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => {}
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => {
+                    let localized = localize_docs_href(&dest_url, lang);
+                    pulldown_cmark::html::push_html(
+                        &mut heading_inner_html,
+                        std::iter::once(Event::Start(Tag::Link {
+                            link_type,
+                            dest_url: localized.into(),
+                            title,
+                            id,
+                        })),
+                    );
+                }
+                // Emphasis, strong, struck-out text, links' ends, inline HTML: as drawn.
+                other => {
+                    pulldown_cmark::html::push_html(
+                        &mut heading_inner_html,
+                        std::iter::once(other),
+                    );
+                }
             }
             continue;
         }
@@ -1083,6 +1413,24 @@ pub fn resolve_docs_permanent_redirect(path: &str) -> Option<String> {
         Some((first, rest)) if is_supported_docs_language(first) => (Some(first), rest),
         _ => (None, remainder),
     };
+
+    // Index.ts registers four of the old Markdown addresses as
+    // /docs/as-markdown/:lang/<old page> without asking whether :lang is a docs
+    // language: whatever name comes first, it is kept in the redirect.
+    const ANY_NAME_MARKDOWN_MOVES: &[&str] = &[
+        "ai/sentinel",
+        "monitor/snmp-monitor",
+        "telemetry/real-user-monitoring",
+        "incidents/forms",
+    ];
+    if let (true, None, Some((first, rest))) = (is_markdown, lang_opt, remainder.split_once('/')) {
+        if let Some(&(_, to)) = EXACT_MOVES
+            .iter()
+            .find(|(from, _)| *from == rest && ANY_NAME_MARKDOWN_MOVES.contains(from))
+        {
+            return Some(format!("/docs/as-markdown/{first}/{to}"));
+        }
+    }
 
     // 9. copilot & copilot/* -> ai/ai-agent
     if sub_path == "copilot" || sub_path.starts_with("copilot/") {
@@ -1359,7 +1707,6 @@ fn split_markdown_into_sections(markdown: &str) -> (String, Vec<IndexedSection>)
     let mut intro_lines = Vec::new();
     let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut current: Option<(String, String, Vec<String>)> = None;
-    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
     let mut in_fence = false;
 
     for line in body.lines() {
@@ -1378,14 +1725,7 @@ fn split_markdown_into_sections(markdown: &str) -> (String, Vec<IndexedSection>)
                 .trim_end_matches('#')
                 .trim()
                 .to_string();
-            let base = slugify_heading(&heading);
-            let count = seen_slugs.entry(base.clone()).or_insert(0);
-            let anchor = if *count == 0 {
-                base
-            } else {
-                format!("{base}-{}", *count)
-            };
-            *count += 1;
+            let anchor = slugify_markdown_heading(&heading);
             current = Some((heading, anchor, Vec::new()));
         } else if let Some((_, _, ref mut lines)) = current {
             lines.push(line.to_string());
@@ -1494,14 +1834,19 @@ impl DocsLanguageSearchIndex {
         Self { pages, vocabulary }
     }
 
-    /// Executes full-text search with exact `DocsSearch.ts` weights, typo tolerance,
+    /// Executes full-text search with `DocsSearch.ts`'s field weights, typo tolerance,
     /// prefix matching, synonyms, question-word stripping, guide boost, and max 3 hits/page.
+    ///
+    /// A smaller ranking than Node's, which reads Ask AI's index (AIDocsReader): not yet
+    /// ported (a follow-up) are its per-word IDF weights, section-length normalisation,
+    /// word folding and stemming, each language's own synonyms and question words (only
+    /// English synonyms and a few question words are here), hyphenated words, and its
+    /// question handling (#8334, #8698). Results can come in another order than Node's.
     pub fn search(&self, raw_query: &str, lang: &str, limit: Option<usize>) -> DocsSearchAnswer {
-        let bounded: String = raw_query
-            .trim()
-            .chars()
-            .take(DOCS_SEARCH_QUERY_MAX_LENGTH)
-            .collect();
+        // DocsSearch.rank: `query.slice(0, 100)` (UTF-16 code units), then trimmed.
+        let bounded = js_prefix(raw_query, DOCS_SEARCH_QUERY_MAX_LENGTH)
+            .trim_matches(is_js_space)
+            .to_string();
         if bounded.is_empty() {
             return DocsSearchAnswer {
                 query: String::new(),
@@ -1630,8 +1975,7 @@ impl DocsLanguageSearchIndex {
                 if alts.is_empty() {
                     continue;
                 }
-                let mut best_for_word = 0.0_f64;
-                let mut best_term: Option<&str> = None;
+                let mut best: Option<(f64, &str)> = None;
                 for (term, mw) in alts {
                     let mut field_score = 0.0;
                     if page.title_tokens.contains(term) {
@@ -1650,17 +1994,14 @@ impl DocsLanguageSearchIndex {
                         field_score += PAGE_TEXT_W;
                     }
                     let total = field_score * mw;
-                    if total > best_for_word {
-                        best_for_word = total;
-                        best_term = Some(term.as_str());
+                    if total > best.map_or(0.0, |(score, _)| score) {
+                        best = Some((total, term.as_str()));
                     }
                 }
-                if best_for_word > 0.0 {
-                    page_score += best_for_word;
+                if let Some((score, term)) = best {
+                    page_score += score;
                     page_matched += 1;
-                    if let Some(t) = best_term {
-                        page_terms.push(t.to_string());
-                    }
+                    page_terms.push(term.to_string());
                 }
             }
             if page_score > 0.0 {
@@ -1691,8 +2032,7 @@ impl DocsLanguageSearchIndex {
                     if alts.is_empty() {
                         continue;
                     }
-                    let mut best_for_word = 0.0_f64;
-                    let mut best_term: Option<&str> = None;
+                    let mut best: Option<(f64, &str)> = None;
                     for (term, mw) in alts {
                         let mut field_score = 0.0;
                         if sec.heading_tokens.contains(term) {
@@ -1705,17 +2045,14 @@ impl DocsLanguageSearchIndex {
                             field_score += PAGE_TITLE_FOR_SECTION_W;
                         }
                         let total = field_score * mw;
-                        if total > best_for_word {
-                            best_for_word = total;
-                            best_term = Some(term.as_str());
+                        if total > best.map_or(0.0, |(score, _)| score) {
+                            best = Some((total, term.as_str()));
                         }
                     }
-                    if best_for_word > 0.0 {
-                        sec_score += best_for_word;
+                    if let Some((score, term)) = best {
+                        sec_score += score;
                         sec_matched += 1;
-                        if let Some(t) = best_term {
-                            sec_terms.push(t.to_string());
-                        }
+                        sec_terms.push(term.to_string());
                     }
                 }
                 if sec_score > 0.0 {
@@ -1898,7 +2235,19 @@ pub struct DocsContentStore {
 impl DocsContentStore {
     /// Reads markdown for `(lang, page_key)`, falling back to English when untranslated.
     /// Returns `(markdown, actual_content_lang)`.
+    ///
+    /// Node joins the key into the file's path as it comes (Index.ts readContent), and a
+    /// decoded address may hold `..` or a `/` of its own: a key that is not a plain path of
+    /// names (an empty one, `.`, `..`, a backslash or a NUL) is no page here, so no address
+    /// reads a file outside the content folder.
     pub fn read_page(&self, lang: &str, page_key: &str) -> Option<(String, &'static str)> {
+        if page_key.contains(['\\', '\0'])
+            || page_key
+                .split('/')
+                .any(|name| name.is_empty() || name == "." || name == "..")
+        {
+            return None;
+        }
         let normalized_key = page_key.to_ascii_lowercase();
         let req_lang = SUPPORTED_DOCS_LANGUAGES
             .iter()
@@ -2050,32 +2399,40 @@ impl DocsEngine {
         }
     }
 
-    /// Returns the first nav page (`"category/page"`) matching `category`, if any.
+    /// The first page of `category` in the nav, as `"category/page"`, as Redirects.ts's
+    /// getDocsCategoryFirstPage finds it: the first link whose URL, lower-cased, is
+    /// exactly `/docs/<category>/<page>` (two names, no query or fragment), the category
+    /// matched in any case.
     pub fn first_page_in_category(&self, category: &str) -> Option<String> {
-        let target = category.to_ascii_lowercase();
-        for group in &self.nav {
-            for link in &group.links {
-                if let Some(key) = link.page_key() {
-                    if let Some((cat, page)) = key.split_once('/') {
-                        if cat.eq_ignore_ascii_case(&target) {
-                            return Some(format!(
-                                "{}/{}",
-                                cat.to_ascii_lowercase(),
-                                page.to_ascii_lowercase()
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    fn all_nav_page_keys(&self) -> HashSet<String> {
+        let target = category.to_lowercase();
+        let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '?', '#']);
         self.nav
             .iter()
             .flat_map(|g| g.links.iter())
-            .filter_map(|l| l.page_key().map(str::to_ascii_lowercase))
+            .find_map(|link| {
+                let url = link.url.to_lowercase();
+                let (cat, page) = url.strip_prefix("/docs/")?.split_once('/')?;
+                (is_name(cat) && is_name(page) && cat == target).then(|| format!("{cat}/{page}"))
+            })
+    }
+
+    /// Whether DocsNav lists the page `"category/page"`, in any case, as Node's page
+    /// handler matches it: `link.url.toLocaleLowerCase() === "/docs/" + fullPath`.
+    fn nav_lists_page(&self, page_key: &str) -> bool {
+        let page_url = format!("/docs/{}", page_key.to_lowercase());
+        self.nav
+            .iter()
+            .flat_map(|g| g.links.iter())
+            .any(|l| l.url.to_lowercase() == page_url)
+    }
+
+    /// The pages a reader may answer "Was this page helpful?" for, as DocsFeedback.ts's
+    /// NAV_PAGES holds them: each `/docs/` link of the nav without its `/docs/`, as written.
+    fn all_nav_page_keys(&self) -> HashSet<&str> {
+        self.nav
+            .iter()
+            .flat_map(|g| g.links.iter())
+            .filter_map(DocsNavLink::page_key)
             .collect()
     }
 
@@ -2102,55 +2459,91 @@ impl DocsEngine {
         built
     }
 
-    /// Generates `/docs/llms.txt` (cached 10 minutes).
+    /// Generates `/docs/llms.txt` (cached 10 minutes) as LlmsTxt.ts writes it: a heading,
+    /// what OneUptime is, where the whole docs are in one file, then each section of the
+    /// nav, in the order its groups first appear, with each of its groups and their links:
+    /// a docs page by its Markdown and HTML addresses, a link off the site as it is.
     pub async fn get_llms_txt(&self) -> String {
         if let Some(cached) = self.llms_cache.get("llms.txt").await {
             return cached;
         }
-        let mut out = String::from("# OneUptime Documentation\n\n");
+        let origin = &self.public_origin;
+        let mut lines: Vec<String> = vec![
+            "# OneUptime Documentation".to_string(),
+            String::new(),
+            "> OneUptime is an open-source observability platform: uptime monitoring, status pages, incident management, on-call, logs, metrics, traces, and dashboards.".to_string(),
+            String::new(),
+            format!("Every documentation page is available as raw markdown (linked below — best for LLMs) and as an HTML page. The complete documentation concatenated into a single file is available at {origin}/docs/llms-full.txt"),
+        ];
+        let mut sections: Vec<&str> = Vec::new();
         for group in &self.nav {
-            out.push_str(&format!("## {}\n\n", group.title));
-            for link in &group.links {
-                if let Some(key) = link.page_key() {
-                    out.push_str(&format!(
-                        "- [{}]({}/docs/en/{key}) ([Markdown]({}/docs/as-markdown/en/{key}))\n",
-                        link.title, self.public_origin, self.public_origin
-                    ));
+            if !sections.contains(&group.section.as_str()) {
+                sections.push(&group.section);
+            }
+        }
+        for section in sections {
+            lines.push(String::new());
+            lines.push(format!("## {section}"));
+            for group in self.nav.iter().filter(|g| g.section == section) {
+                lines.push(String::new());
+                lines.push(format!("### {}", group.title));
+                lines.push(String::new());
+                for link in &group.links {
+                    lines.push(match link.page_key() {
+                        Some(key) => format!(
+                            "- [{}]({origin}/docs/as-markdown/{DEFAULT_DOCS_LANGUAGE}/{key}): raw markdown (HTML version: {origin}/docs/{DEFAULT_DOCS_LANGUAGE}/{key})",
+                            link.title
+                        ),
+                        None => format!("- [{}]({})", link.title, link.url),
+                    });
                 }
             }
-            out.push('\n');
         }
+        lines.push(String::new());
+        let out = lines.join("\n");
         self.llms_cache.insert("llms.txt", out.clone()).await;
         out
     }
 
-    /// Generates `/docs/llms-full.txt` concatenating all English nav pages with placeholders
-    /// and `screen:<shot>` addresses expanded (cached 10 minutes).
+    /// Generates `/docs/llms-full.txt` (cached 10 minutes) as LlmsTxt.ts writes it: every
+    /// English nav page with its placeholders filled in and its `screen:<shot>` addresses
+    /// expanded, each under its nav title and the address of its HTML page.
     pub async fn get_llms_full_txt(&self) -> String {
         if let Some(cached) = self.llms_cache.get("llms-full.txt").await {
             return cached;
         }
-        let mut out = String::from("# OneUptime Documentation (Full)\n\n");
-        for group in &self.nav {
-            for link in &group.links {
-                if let Some(key) = link.page_key() {
-                    if let Some((md, content_lang)) =
-                        self.content.read_page(DEFAULT_DOCS_LANGUAGE, key)
-                    {
-                        let expanded = expand_screen_addresses_in_markdown(
-                            &self.placeholders.render_placeholders(&md),
-                            content_lang,
-                            &self.screens,
-                        );
-                        out.push_str(&format!(
-                            "---\nSource: {}/docs/en/{key}\n---\n\n{}\n\n",
-                            self.public_origin,
-                            expanded.trim()
-                        ));
-                    }
-                }
-            }
+        let origin = &self.public_origin;
+        let mut parts: Vec<String> = vec![
+            "# OneUptime Documentation".to_string(),
+            String::new(),
+            format!("> Complete OneUptime documentation as a single file. A per-page index is available at {origin}/docs/llms.txt"),
+            String::new(),
+        ];
+        let pages = self
+            .nav
+            .iter()
+            .flat_map(|g| g.links.iter())
+            .filter_map(|link| {
+                let key = link.page_key()?;
+                let (md, _) = self.content.read_page(DEFAULT_DOCS_LANGUAGE, key)?;
+                Some((link, key, md))
+            });
+        for (link, key, md) in pages {
+            let markdown = expand_screen_addresses_in_markdown(
+                &self.placeholders.render_placeholders(&md),
+                DEFAULT_DOCS_LANGUAGE,
+                &self.screens,
+            );
+            parts.push("---".to_string());
+            parts.push(format!("# {}", link.title));
+            parts.push(format!(
+                "Source: {origin}/docs/{DEFAULT_DOCS_LANGUAGE}/{key}"
+            ));
+            parts.push(String::new());
+            parts.push(markdown.trim().to_string());
+            parts.push(String::new());
         }
+        let out = parts.join("\n");
         self.llms_cache.insert("llms-full.txt", out.clone()).await;
         out
     }
@@ -2214,6 +2607,12 @@ impl DocsEngine {
             return Some(cached);
         }
 
+        // Node draws only a page DocsNav lists (Index.ts: a page with no
+        // currentCategory or currentNavLink is the docs' 404), though its
+        // Markdown is there: a draft, or a page taken out of the nav.
+        if !self.nav_lists_page(page_key) {
+            return None;
+        }
         let (raw_md, content_lang) = self.content.read_page(lang, page_key)?;
         let content_dir = docs_language_direction(content_lang);
         let dir = docs_language_direction(lang);
@@ -2295,11 +2694,7 @@ impl DocsEngine {
             })
             .collect();
 
-        let rendered = self
-            .jinja
-            .get_template("docs_page")
-            .ok()?
-            .render(context! {
+        let page = context! {
                 lang => lang,
                 dir => dir,
                 content_lang => content_lang,
@@ -2312,8 +2707,10 @@ impl DocsEngine {
                 is_search_reported => self.is_search_reported,
                 nav => localized_nav,
                 article_html => article_html,
-            })
-            .ok()?;
+        };
+        // The template is this file's own, added in `new`: it is there and renders.
+        let template = self.jinja.get_template("docs_page").ok()?;
+        let rendered = template.render(page).ok()?;
 
         self.page_cache.insert(cache_key, rendered.clone()).await;
         Some(rendered)
@@ -2332,13 +2729,56 @@ impl DocsEngine {
                 get(docs_search_index_json),
             )
             .route("/docs/glossary/{lang_file}", get(docs_glossary_json))
-            .route("/docs/feedback", post(docs_post_feedback))
-            .route("/docs/search/found-nothing", post(docs_post_found_nothing))
+            // A GET for a report's address is a docs address like any other.
+            .route(
+                "/docs/feedback",
+                post(docs_post_feedback).get(docs_wildcard_dispatch),
+            )
+            .route(
+                "/docs/search/found-nothing",
+                post(docs_post_found_nothing).get(docs_wildcard_dispatch),
+            )
             .route("/docs/static/{*path}", get(docs_static_asset))
             .route("/docs/as-markdown/{*rest}", get(docs_as_markdown_dispatch))
             .route("/docs/{*rest}", get(docs_wildcard_dispatch))
             .with_state(self)
     }
+}
+
+/// What `encodeURIComponent` leaves as it is: letters, digits and `-_.!~*'()`.
+const URI_COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+/// The names of a docs address after its prefix, as Express hands them to a route: read
+/// from the path as it was sent (so a `%2F` is part of a name, not a new one) and each
+/// decoded as `decodeURIComponent` decodes it. `None` when one does not decode (a `%`
+/// without two hex digits after it, or bytes that are no UTF-8), which Express answers
+/// 400. Empty names are left out.
+fn decoded_names(raw: &str) -> Option<Vec<String>> {
+    raw.split('/')
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let well_formed = name.split('%').skip(1).all(|after| {
+                after.len() >= 2 && after.as_bytes()[..2].iter().all(u8::is_ascii_hexdigit)
+            });
+            well_formed
+                .then(|| {
+                    percent_encoding::percent_decode_str(name)
+                        .decode_utf8()
+                        .ok()
+                })
+                .flatten()
+                .map(std::borrow::Cow::into_owned)
+        })
+        .collect()
 }
 
 fn with_query(target: &str, uri: &Uri) -> String {
@@ -2349,10 +2789,12 @@ fn with_query(target: &str, uri: &Uri) -> String {
 }
 
 fn redirect_response(status: StatusCode, location: &str, extra_noindex: bool) -> Response {
-    let mut headers = HeaderMap::new();
-    if let Ok(val) = HeaderValue::from_str(location) {
-        headers.insert(header::LOCATION, val);
-    }
+    // The addresses are the request's own path and query or names of the nav: a Location
+    // that is no header value is left out.
+    let mut headers: HeaderMap = HeaderValue::from_str(location)
+        .into_iter()
+        .map(|value| (header::LOCATION, value))
+        .collect();
     if extra_noindex {
         headers.insert(
             HeaderName::from_static("x-robots-tag"),
@@ -2363,17 +2805,16 @@ fn redirect_response(status: StatusCode, location: &str, extra_noindex: bool) ->
 }
 
 async fn docs_root_redirect(headers: HeaderMap) -> Response {
-    let lang = negotiate_docs_language(
-        headers
-            .get(header::ACCEPT_LANGUAGE)
-            .and_then(|v| v.to_str().ok()),
+    let lang = pick_docs_language(None, accept_language_of(&headers).as_deref());
+    let mut response = redirect_response(
+        StatusCode::FOUND,
+        &format!("/docs/{lang}/introduction/getting-started"),
+        false,
     );
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Language"));
-    if let Ok(loc) = HeaderValue::from_str(&format!("/docs/{lang}/introduction/getting-started")) {
-        resp_headers.insert(header::LOCATION, loc);
-    }
-    (StatusCode::FOUND, resp_headers).into_response()
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept-Language"));
+    response
 }
 
 async fn docs_sitemap(State(engine): State<Arc<DocsEngine>>) -> Response {
@@ -2414,98 +2855,188 @@ async fn docs_llms_full_txt(State(engine): State<Arc<DocsEngine>>) -> Response {
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
-struct DocsSearchQueryParams {
-    q: Option<String>,
-    limit: Option<usize>,
+/// Whether JavaScript's `\s` (and so `String.prototype.trim`) takes `c` for white space.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+}
+
+/// `Number(text)` as JavaScript reads a string: white space around the number, `""` is
+/// `0`, `0x`/`0o`/`0b` integers and `Infinity` are numbers, anything else is `NaN`.
+fn js_number(text: &str) -> f64 {
+    let trimmed = text.trim_matches(is_js_space);
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(digits) = lower.strip_prefix(prefix) {
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return f64::NAN;
+            }
+            return digits.chars().fold(0.0, |value, c| {
+                value * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
+            });
+        }
+    }
+    match trimmed {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    // Rust also reads "inf" and "nan", which JavaScript does not.
+    if trimmed
+        .bytes()
+        .any(|b| b.is_ascii_alphabetic() && !b.eq_ignore_ascii_case(&b'e'))
+    {
+        return f64::NAN;
+    }
+    trimmed.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// The `q` and `limit` of a search address as Node's handler reads them from Express's
+/// `req.query`: `q` only when it is one string (a repeated key is an array, which is no
+/// query), and `limit` as `Number(limit)`, kept only when finite and above 0, then cut
+/// to DocsSearch.rank's `min(30, max(1, floor(limit)))`.
+/// The value of `key` in a request's query when it is there once: Express's
+/// `req.query[key]`, which is a string only then (twice, it is an array).
+fn single_query_value(uri: &Uri, key: &str) -> Option<String> {
+    let mut values = url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .filter(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned());
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
+}
+
+fn read_search_params(uri: &Uri) -> (String, Option<usize>) {
+    let query = single_query_value(uri, "q").unwrap_or_default();
+    // `Number(["1", "2"])` is `Number("1,2")`: NaN.
+    let limit = single_query_value(uri, "limit").map_or(f64::NAN, |only| js_number(&only));
+    let limit = (limit.is_finite() && limit > 0.0)
+        .then(|| limit.floor().clamp(1.0, DOCS_SEARCH_MAX_LIMIT as f64) as usize);
+    (query, limit)
 }
 
 async fn docs_search_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
-    Query(params): Query<DocsSearchQueryParams>,
+    uri: Uri,
 ) -> Response {
+    // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
+    // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return StatusCode::NOT_FOUND.into_response();
+        return docs_wildcard_dispatch(State(engine), uri).await;
     };
     if !is_supported_docs_language(lang) {
-        let body = serde_json::json!({ "query": "", "results": [], "words": [] }).to_string();
-        return (
+        return json_response(
             StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            body,
-        )
-            .into_response();
+            None,
+            &serde_json::json!({ "query": "", "results": [], "words": [] }),
+        );
     }
-    let idx = engine.search_index_for(lang);
-    let answer = idx.search(params.q.as_deref().unwrap_or(""), lang, params.limit);
-    let body = serde_json::to_string(&answer).unwrap_or_else(|_| "{}".to_string());
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=300"),
-        ],
-        body,
-    )
-        .into_response()
+    let (query, limit) = read_search_params(&uri);
+    let answer = if query.trim_matches(is_js_space).is_empty() {
+        DocsSearchAnswer {
+            query: String::new(),
+            results: Vec::new(),
+            words: Vec::new(),
+        }
+    } else {
+        engine.search_index_for(lang).search(&query, lang, limit)
+    };
+    json_response(StatusCode::OK, Some("public, max-age=300"), &answer)
 }
 
 async fn docs_search_index_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
+    uri: Uri,
 ) -> Response {
+    // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
+    // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return StatusCode::NOT_FOUND.into_response();
+        return docs_wildcard_dispatch(State(engine), uri).await;
     };
     if !is_supported_docs_language(lang) {
-        return (
-            StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            "[]",
-        )
-            .into_response();
+        return json_response(StatusCode::NOT_FOUND, None, &serde_json::json!([]));
     }
-    let outline = engine.search_outline_for(lang);
-    let body = serde_json::to_string(&outline).unwrap_or_else(|_| "[]".to_string());
-    (
+    json_response(
         StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=600"),
-        ],
-        body,
+        Some("public, max-age=600"),
+        &engine.search_outline_for(lang),
     )
-        .into_response()
 }
 
 async fn docs_glossary_json(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(lang_file): AxumPath<String>,
+    uri: Uri,
 ) -> Response {
+    // Index.ts routes only /docs/<route>/:lang.json here; any other name is a two-name
+    // docs address (/docs/:categorypath/:pagepath).
     let Some(lang) = lang_file.strip_suffix(".json") else {
-        return StatusCode::NOT_FOUND.into_response();
+        return docs_wildcard_dispatch(State(engine), uri).await;
     };
     if !is_supported_docs_language(lang) {
-        let body = serde_json::json!({ "lang": lang, "entries": [] }).to_string();
-        return (
+        return json_response(
             StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            body,
-        )
-            .into_response();
+            None,
+            &serde_json::json!({ "lang": lang, "entries": [] }),
+        );
     }
-    let glossary = engine.glossary_for(lang);
-    let body = serde_json::to_string(&glossary).unwrap_or_else(|_| "{}".to_string());
-    (
+    json_response(
         StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=600"),
-        ],
+        Some("public, max-age=600"),
+        &engine.glossary_for(lang),
+    )
+}
+
+/// Node's `res.status(status).json(value)`, with its Cache-Control when it sets one. The
+/// docs' answers are plain data, which always serialises.
+fn json_response(
+    status: StatusCode,
+    cache_control: Option<&'static str>,
+    value: &impl Serialize,
+) -> Response {
+    json_text_response(
+        status,
+        cache_control,
+        serde_json::to_string(value).unwrap_or_default(),
+    )
+}
+
+/// [`json_response`] for a body already written: one copy for every answer.
+fn json_text_response(
+    status: StatusCode,
+    cache_control: Option<&'static str>,
+    body: String,
+) -> Response {
+    let mut response = (
+        status,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         body,
     )
-        .into_response()
+        .into_response();
+    if let Some(cache) = cache_control {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    }
+    response
+}
+
+/// Node's `res.status(status).json({})`: how the report handlers refuse a body.
+fn empty_json(status: StatusCode) -> Response {
+    json_response(status, None, &serde_json::json!({}))
 }
 
 async fn docs_post_feedback(
@@ -2516,51 +3047,33 @@ async fn docs_post_feedback(
     let bytes = match read_bounded_report_body(&headers, &raw_body) {
         Ok(b) => b,
         Err(code) => {
-            return (
-                code,
-                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-                "{}",
-            )
-                .into_response();
+            return empty_json(code);
         }
     };
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            "{}",
-        )
-            .into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let Some(obj) = val.as_object() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-            "{}",
-        )
-            .into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let Some(page) = obj.get("page").and_then(|v| v.as_str()) else {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let Some(is_helpful) = obj.get("isHelpful").and_then(|v| v.as_bool()) else {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
-    if !engine
-        .all_nav_page_keys()
-        .contains(&page.to_ascii_lowercase())
-    {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+    if !engine.all_nav_page_keys().contains(page) {
+        return empty_json(StatusCode::BAD_REQUEST);
     }
     let reason = match obj.get("reason") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(r)) => {
             if is_helpful || !DOCS_FEEDBACK_REASONS.contains(&r.as_str()) {
-                return (StatusCode::BAD_REQUEST, "{}").into_response();
+                return empty_json(StatusCode::BAD_REQUEST);
             }
             Some(r.clone())
         }
-        Some(_) => return (StatusCode::BAD_REQUEST, "{}").into_response(),
+        Some(_) => return empty_json(StatusCode::BAD_REQUEST),
     };
     let language = obj
         .get("language")
@@ -2588,28 +3101,23 @@ async fn docs_post_found_nothing(
     let bytes = match read_bounded_report_body(&headers, &raw_body) {
         Ok(b) => b,
         Err(code) => {
-            return (
-                code,
-                [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-                "{}",
-            )
-                .into_response();
+            return empty_json(code);
         }
     };
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
     let Some(query_str) = val.get("query").and_then(|v| v.as_str()) else {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+        return empty_json(StatusCode::BAD_REQUEST);
     };
-    let trimmed: String = query_str
-        .chars()
-        .take(500)
-        .collect::<String>()
-        .trim()
+    // DocsSearchReport.read: `query.slice(0, 500).trim()`, at least 2 long, measured in
+    // UTF-16 units as JavaScript measures text.
+    let trimmed = js_prefix(query_str, 500)
+        .trim_matches(is_js_space)
         .to_string();
-    if trimmed.chars().count() < 2 {
-        return (StatusCode::BAD_REQUEST, "{}").into_response();
+    let query_length = trimmed.encode_utf16().count();
+    if query_length < 2 {
+        return empty_json(StatusCode::BAD_REQUEST);
     }
     let language = val
         .get("language")
@@ -2625,79 +3133,113 @@ async fn docs_post_found_nothing(
             .write()
             .push(DocsSearchFoundNothing {
                 scrubbed_query,
-                query_length: trimmed.chars().count(),
+                query_length,
                 language,
             });
     }
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// DocsStaticAssets.ts getDocsStaticCacheControl: a year, immutable, for a file of `css/`,
+/// `fonts/`, `images/` or `js/` asked for by its current content (`?v=`, the first twelve
+/// hex digits of its SHA-256); a day for a picture (`images/`) at its plain address; else
+/// serve-static's own `public, max-age=0`.
+fn docs_static_cache_control(file: &Path, folder: &str, version: Option<&str>) -> &'static str {
+    use sha2::{Digest, Sha256};
+    if !["css", "fonts", "images", "js"].contains(&folder) {
+        return "public, max-age=0";
+    }
+    let is_current = version.is_some_and(|v| {
+        v.len() == 12
+            && std::fs::read(file)
+                .is_ok_and(|bytes| hex::encode(Sha256::digest(&bytes)).starts_with(v))
+    });
+    match (is_current, folder) {
+        (true, _) => "public, max-age=31536000, immutable",
+        (false, "images") => "public, max-age=86400",
+        (false, _) => "public, max-age=0",
+    }
+}
+
+/// The docs' own files (`/docs/static`), as Index.ts serves them: each script, stylesheet
+/// and drawing as the image compressed it to a browser that takes it, the rest as it is,
+/// with DocsStaticAssets.ts's Cache-Control, the installers (`.ps1`, `.sh`) as text; a
+/// dotfile, a path that steps out and a file that is not there are no file.
+///
+/// Not ported yet (a follow-up): serve-static's ETag, Last-Modified, conditional and range
+/// requests, and its redirect of a folder's address to the same with a `/`.
 async fn docs_static_asset(
     State(engine): State<Arc<DocsEngine>>,
     AxumPath(rel): AxumPath<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     let Some(ref root) = engine.content.static_root else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let segments: Vec<&str> = rel.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if rel.contains('\0') || segments.iter().any(|s| s.starts_with('.')) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let file = segments.iter().fold(root.clone(), |path, s| path.join(s));
+    let folder = segments.first().copied().unwrap_or("");
+    let version = single_query_value(&uri, "v");
+    let cache_control = docs_static_cache_control(&file, folder, version.as_deref());
     let accept_encoding = headers
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok());
-    let is_image = matches!(
-        Path::new(&rel)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "ico")
-    );
-    let cache_control = if is_image {
-        "public, max-age=86400"
-    } else {
-        "public, max-age=31536000, immutable"
+    let mut response = match serve_precompressed_file(root, &rel, accept_encoding, cache_control) {
+        Some(compressible) => compressible,
+        None => match std::fs::read(&file) {
+            Ok(data) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type_for_path(&file)),
+                    (header::CACHE_CONTROL, cache_control),
+                ],
+                data,
+            )
+                .into_response(),
+            Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        },
     };
-    if let Some(resp) = serve_precompressed_file(root, &rel, accept_encoding, cache_control) {
-        return resp;
+    if rel.ends_with(".ps1") || rel.ends_with(".sh") {
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
     }
-    // Non-compressible static asset (e.g. PNG screenshot)
-    if rel.contains('\0') || rel.split(['/', '\\']).any(|s| s.starts_with('.')) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let full = root.join(&rel);
-    if !full.starts_with(root) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    match std::fs::read(&full) {
-        Ok(data) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, content_type_for_path(&full)),
-                (header::CACHE_CONTROL, cache_control),
-            ],
-            data,
-        )
-            .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+    response
 }
 
 async fn docs_as_markdown_dispatch(
     State(engine): State<Arc<DocsEngine>>,
-    AxumPath(rest): AxumPath<String>,
     uri: Uri,
+    headers: HeaderMap,
 ) -> Response {
-    let full_path = format!("/docs/as-markdown/{rest}");
-    if let Some(target) = resolve_docs_permanent_redirect(&full_path) {
-        return redirect_response(
-            StatusCode::MOVED_PERMANENTLY,
-            &with_query(&target, &uri),
-            true,
-        );
+    let raw_path = uri.path();
+    // Index.ts's routes for moved pages send the new address alone, without the query.
+    if let Some(target) = resolve_docs_permanent_redirect(raw_path) {
+        return redirect_response(StatusCode::MOVED_PERMANENTLY, &target, true);
     }
 
-    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(names) = decoded_names(raw_path.strip_prefix("/docs/as-markdown/").unwrap_or(""))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(HeaderName::from_static("x-robots-tag"), "noindex")],
+        )
+            .into_response();
+    };
+    let segments: Vec<&str> = names.iter().map(String::as_str).collect();
     let (lang, category, page) = match segments.as_slice() {
-        [lang, cat, page] if is_supported_docs_language(lang) => (*lang, *cat, *page),
+        // Index.ts: /docs/as-markdown/:lang/:category/:page answers in pickLanguage's
+        // language, the reader's when :lang is none.
+        [lang, cat, page] => (
+            pick_docs_language(Some(lang), accept_language_of(&headers).as_deref()),
+            *cat,
+            *page,
+        ),
         [cat, page] => (DEFAULT_DOCS_LANGUAGE, *cat, *page),
         _ => {
             return (
@@ -2709,15 +3251,15 @@ async fn docs_as_markdown_dispatch(
         }
     };
 
-    let page_key = format!(
-        "{}/{}",
-        category.to_ascii_lowercase(),
-        page.to_ascii_lowercase()
-    );
+    let page_key = format!("{category}/{page}").to_lowercase();
     let Some((md, content_lang)) = engine.content.read_page(lang, &page_key) else {
+        // Index.ts: res.status(404); res.send(""), which Express sends as HTML.
         return (
             StatusCode::NOT_FOUND,
-            [(HeaderName::from_static("x-robots-tag"), "noindex")],
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (HeaderName::from_static("x-robots-tag"), "noindex"),
+            ],
             "",
         )
             .into_response();
@@ -2744,23 +3286,20 @@ async fn docs_as_markdown_dispatch(
         .into_response()
 }
 
-async fn docs_wildcard_dispatch(
-    State(engine): State<Arc<DocsEngine>>,
-    AxumPath(rest): AxumPath<String>,
-    uri: Uri,
-) -> Response {
-    let full_path = format!("/docs/{rest}");
+async fn docs_wildcard_dispatch(State(engine): State<Arc<DocsEngine>>, uri: Uri) -> Response {
+    let raw_path = uri.path();
 
-    // 1. All 9 permanent 301 redirects
-    if let Some(target) = resolve_docs_permanent_redirect(&full_path) {
-        return redirect_response(
-            StatusCode::MOVED_PERMANENTLY,
-            &with_query(&target, &uri),
-            false,
-        );
+    // 1. All 9 permanent 301 redirects, matched on the path as it was sent, as Express
+    // matches its routes (/docs/zh/* keeps the rest of it as it came: req.path), to the
+    // new address alone, without the query, as Index.ts sends them.
+    if let Some(target) = resolve_docs_permanent_redirect(raw_path) {
+        return redirect_response(StatusCode::MOVED_PERMANENTLY, &target, false);
     }
 
-    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(names) = decoded_names(raw_path.strip_prefix("/docs/").unwrap_or("")) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let segments: Vec<&str> = names.iter().map(String::as_str).collect();
     match segments.as_slice() {
         // GET /docs/:lang (or /docs/:category)
         [single] => {
@@ -2794,15 +3333,20 @@ async fn docs_wildcard_dispatch(
                 }
                 return docs_not_found_html(first);
             }
-            let cat_lower = first.to_ascii_lowercase();
-            let page_lower = second.to_ascii_lowercase();
+            let cat_lower = first.to_lowercase();
+            let page_lower = second.to_lowercase();
             if NOT_PAGE_CATEGORIES.contains(&cat_lower.as_str())
                 || matches!(cat_lower.as_str(), "." | "..")
                 || matches!(page_lower.as_str(), "." | "..")
             {
                 return docs_not_found_html(DEFAULT_DOCS_LANGUAGE);
             }
-            let target = format!("/docs/{DEFAULT_DOCS_LANGUAGE}/{cat_lower}/{page_lower}");
+            // Redirects.ts getLegacyDocsPageTarget: each name encodeURIComponent'd.
+            let target = format!(
+                "/docs/{DEFAULT_DOCS_LANGUAGE}/{}/{}",
+                percent_encoding::utf8_percent_encode(&cat_lower, URI_COMPONENT),
+                percent_encoding::utf8_percent_encode(&page_lower, URI_COMPONENT)
+            );
             redirect_response(
                 StatusCode::MOVED_PERMANENTLY,
                 &with_query(&target, &uri),
@@ -2811,11 +3355,7 @@ async fn docs_wildcard_dispatch(
         }
         // GET /docs/:lang/:category/:page
         [lang, category, page] if is_supported_docs_language(lang) => {
-            let page_key = format!(
-                "{}/{}",
-                category.to_ascii_lowercase(),
-                page.to_ascii_lowercase()
-            );
+            let page_key = format!("{category}/{page}").to_lowercase();
             match engine.render_html_page(lang, &page_key).await {
                 Some(html) => (
                     StatusCode::OK,

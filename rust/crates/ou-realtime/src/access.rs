@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::Semaphore;
-use uuid::Uuid;
 
 /// Reader cache TTL (`30 seconds`, matching `RealtimeReaders.ENTRY_TTL_IN_MS`).
 pub const READER_CACHE_TTL_MS: u64 = 30_000;
@@ -105,7 +104,7 @@ pub struct HandshakeCredentials {
     /// `user-token` cookie value, if present.
     pub user_token_cookie: Option<String>,
     /// Project-scoped SSO tokens keyed by lowercased `project_id`
-    /// (from `sso-<projectId>` cookies and `x-sso-tokens` header).
+    /// (from `sso-<projectId>` cookies, then the `x-sso-tokens` header).
     pub sso_tokens: HashMap<String, String>,
     /// Instance-wide global SSO token (from `global-sso-token` cookie or `x-global-sso-token`).
     pub global_sso_token: Option<String>,
@@ -113,96 +112,63 @@ pub struct HandshakeCredentials {
 
 impl HandshakeCredentials {
     /// Extracts access and SSO tokens from HTTP handshake headers (`Cookie`,
-    /// `Authorization: Bearer`, `x-sso-tokens`, `x-global-sso-token`).
+    /// `Authorization: Bearer`, `x-sso-tokens`, `x-global-sso-token`), as the API reads
+    /// them from a request of the same browser (`RealtimeJoinAccess.getHandshakeRequest`):
+    /// headers as Node's HTTP parser hands them on, cookies as cookie-parser reads them.
+    ///
+    /// Two differences, both because only the provider can read an SSO token: a
+    /// `sso-<project>` cookie or an `x-sso-tokens` entry is kept for the project its name
+    /// or key gives, where Node keeps it for the project inside the token after verifying
+    /// it; the provider verifies it for the project it is asked about. And cookie-parser's
+    /// `j:` JSON cookies are taken as they are: no OneUptime cookie is one.
     pub fn from_headers(headers: &HeaderMap) -> Self {
-        let mut creds = Self::default();
+        let cookies = parse_cookies(headers);
+        let cookie = |name: &str| cookies.get(name).filter(|v| !v.is_empty()).cloned();
 
-        // Parse all Cookie headers
-        for cookie_hdr in headers.get_all(http::header::COOKIE) {
-            if let Ok(raw) = cookie_hdr.to_str() {
-                for pair in raw.split(';') {
-                    let Some((raw_k, raw_v)) = pair.split_once('=') else {
-                        continue;
-                    };
-                    let key = raw_k.trim();
-                    let val = raw_v.trim().trim_matches('"');
-                    if val.is_empty() {
-                        continue;
-                    }
-                    if key == "user-token" {
-                        creds.user_token_cookie = Some(val.to_string());
-                    } else if key == "global-sso-token" {
-                        creds.global_sso_token = Some(val.to_string());
-                    } else if let Some(proj) = key.strip_prefix("sso-") {
-                        let proj_clean = proj.trim().to_ascii_lowercase();
-                        if !proj_clean.is_empty() {
-                            creds.sso_tokens.insert(proj_clean, val.to_string());
-                        }
+        let mut sso_tokens = HashMap::new();
+        for (name, value) in &cookies {
+            let project = name
+                .strip_prefix("sso-")
+                .map(|p| p.trim().to_ascii_lowercase());
+            if let Some(project) = project.filter(|p| !p.is_empty() && !value.is_empty()) {
+                sso_tokens.insert(project, value.clone());
+            }
+        }
+        // A JSON object of project ids to sign-ins; a header that is not one holds none.
+        let header_tokens = joined_header(headers, "x-sso-tokens", ", ")
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        if let Some(serde_json::Value::Object(entries)) = header_tokens {
+            for (project, token) in entries {
+                // No project is "", so no sign-in is kept for it.
+                if let serde_json::Value::String(token) = token {
+                    if !token.is_empty() && !project.is_empty() {
+                        sso_tokens.insert(project.to_ascii_lowercase(), token);
                     }
                 }
             }
         }
 
-        // Authorization: Bearer <token>
-        if let Some(auth_val) = headers
-            .get(http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-        {
-            if auth_val.len() > 7 && auth_val[..7].eq_ignore_ascii_case("bearer ") {
-                let tok = auth_val[7..].trim();
-                if !tok.is_empty() {
-                    creds.bearer_token = Some(tok.to_string());
-                }
-            }
+        Self {
+            // Node keeps the first Authorization header, and takes "Bearer " exactly.
+            bearer_token: headers
+                .get(http::header::AUTHORIZATION)
+                .map(node_value)
+                .and_then(|value| value.strip_prefix("Bearer ").map(str::to_string))
+                .filter(|token| !token.is_empty()),
+            user_token_cookie: cookie("user-token"),
+            sso_tokens,
+            global_sso_token: cookie("global-sso-token").or_else(|| {
+                joined_header(headers, "x-global-sso-token", ", ").filter(|v| !v.is_empty())
+            }),
         }
-
-        // x-sso-tokens header (JSON object {"<projectId>": "<token>"} or comma-separated k=v)
-        if let Some(raw_sso) = headers
-            .get("x-sso-tokens")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(raw_sso) {
-                for (k, v) in map {
-                    let k_clean = k.trim().to_ascii_lowercase();
-                    let v_clean = v.trim();
-                    if !k_clean.is_empty() && !v_clean.is_empty() {
-                        creds.sso_tokens.insert(k_clean, v_clean.to_string());
-                    }
-                }
-            } else {
-                for entry in raw_sso.split(',') {
-                    if let Some((k, v)) = entry.split_once('=') {
-                        let k_clean = k.trim().to_ascii_lowercase();
-                        let v_clean = v.trim();
-                        if !k_clean.is_empty() && !v_clean.is_empty() {
-                            creds.sso_tokens.insert(k_clean, v_clean.to_string());
-                        }
-                    }
-                }
-            }
-        }
-
-        // x-global-sso-token header
-        if let Some(global_tok) = headers
-            .get("x-global-sso-token")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            creds.global_sso_token = Some(global_tok.to_string());
-        }
-
-        creds
     }
 
-    /// Returns the active access token (`Authorization: Bearer` preferred, else `user-token` cookie).
+    /// Returns the active access token: the `user-token` cookie, else `Authorization: Bearer`
+    /// (`getAccessTokenFromExpressRequest`).
     pub fn access_token(&self) -> Option<&str> {
-        self.bearer_token
+        self.user_token_cookie
             .as_deref()
-            .or(self.user_token_cookie.as_deref())
+            .or(self.bearer_token.as_deref())
     }
 
     /// Returns the project-specific SSO token for `project_id`, if present.
@@ -211,6 +177,67 @@ impl HandshakeCredentials {
             .get(&project_id.trim().to_ascii_lowercase())
             .map(String::as_str)
     }
+}
+
+/// A header value as Node's HTTP parser hands it on: its bytes read as Latin-1, without the
+/// spaces and tabs around it.
+fn node_value(value: &http::HeaderValue) -> String {
+    let text: String = value
+        .as_bytes()
+        .iter()
+        .map(|&byte| char::from(byte))
+        .collect();
+    text.trim_matches([' ', '\t']).to_string()
+}
+
+/// Every line of a header joined as Node joins a repeated one, or `None` without one.
+fn joined_header(headers: &HeaderMap, name: &str, separator: &str) -> Option<String> {
+    let lines: Vec<String> = headers.get_all(name).iter().map(node_value).collect();
+    (!lines.is_empty()).then(|| lines.join(separator))
+}
+
+/// A request's cookies as cookie-parser reads them (cookie 0.7.2): the `Cookie` lines joined
+/// with `; `, pairs without `=` skipped, the first value of a name kept, spaces and tabs
+/// and one pair of quotes around a value dropped, and `%`-escapes decoded where
+/// `decodeURIComponent` can decode them.
+fn parse_cookies(headers: &HeaderMap) -> HashMap<String, String> {
+    let mut cookies = HashMap::new();
+    let header = joined_header(headers, "cookie", "; ").unwrap_or_default();
+    for pair in header.split(';') {
+        let Some((name, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let mut value = value.trim_matches([' ', '\t']);
+        if value.starts_with('"') && value.ends_with('"') {
+            // A lone `"` is both quotes, and leaves nothing.
+            value = value.get(1..value.len() - 1).unwrap_or_default();
+        }
+        cookies
+            .entry(name.trim_matches([' ', '\t']).to_string())
+            .or_insert_with(|| decode_uri_component(value).unwrap_or_else(|| value.to_string()));
+    }
+    cookies
+}
+
+/// JavaScript's `decodeURIComponent`: `None` where it throws (a `%` not followed by two hex
+/// digits, or escapes that are not UTF-8).
+fn decode_uri_component(text: &str) -> Option<String> {
+    let mut decoded = String::with_capacity(text.len());
+    let mut escaped: Vec<u8> = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let high = chars.next().and_then(|h| h.to_digit(16))?;
+            let low = chars.next().and_then(|l| l.to_digit(16))?;
+            escaped.push(u8::try_from(high * 16 + low).ok()?);
+            continue;
+        }
+        decoded.push_str(std::str::from_utf8(&escaped).ok()?);
+        escaped.clear();
+        decoded.push(c);
+    }
+    decoded.push_str(std::str::from_utf8(&escaped).ok()?);
+    Some(decoded)
 }
 
 // ============================================================================
@@ -244,34 +271,47 @@ pub struct SessionFacts {
     pub is_sso_sign_in: bool,
 }
 
-/// Configurable server-wide session length ceilings (`SessionLengths`).
+/// How long a session may go unused when the server sets no idle timeout: 30 days
+/// (`DEFAULT_SESSION_IDLE_TIMEOUT_IN_MINUTES`).
+pub const DEFAULT_SESSION_IDLE_TIMEOUT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// What one kind of sign-in is held to (`SessionLengthRule`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionLengthRule {
+    /// How long a session lasts from its sign-in, in milliseconds; `None` for no limit.
+    pub length_ms: Option<u64>,
+    /// How long a session may go unused, in milliseconds; `None` for the default
+    /// (`DEFAULT_SESSION_IDLE_TIMEOUT_MS`).
+    pub idle_timeout_ms: Option<u64>,
+}
+
+/// The server's session lengths (`SessionLengths`): a rule for sign-ins that are not SSO and
+/// one for SSO sign-ins, which is a copy of the first unless the server sets SSO's apart
+/// (`toSessionLengths`). The default sets neither: a session may then go 30 days unused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionLengths {
-    /// Maximum total lifetime for standard sign-ins, in milliseconds.
-    pub max_session_lifetime_ms: Option<u64>,
-    /// Maximum idle time since `last_active_at_ms`, in milliseconds.
-    pub idle_timeout_ms: Option<u64>,
-    /// Maximum total lifetime for SSO sign-ins, in milliseconds.
-    pub sso_max_session_lifetime_ms: Option<u64>,
+    /// For a password, a passkey, Sign in with Microsoft: every sign-in that is not SSO.
+    pub standard: SessionLengthRule,
+    /// For an SSO sign-in.
+    pub sso: SessionLengthRule,
 }
 
 impl SessionLengths {
-    /// Computes the earliest millisecond timestamp at which a session with `facts` ends.
+    /// When a session with `facts` ends under these lengths (`getSessionEnd`): its rule's
+    /// length after its sign-in, or its idle timeout after its last use, whichever is first.
     pub fn session_end_ms(&self, facts: &SessionFacts) -> u64 {
-        let mut end = u64::MAX;
-        let lifetime = if facts.is_sso_sign_in {
-            self.sso_max_session_lifetime_ms
-                .or(self.max_session_lifetime_ms)
+        let rule = if facts.is_sso_sign_in {
+            self.sso
         } else {
-            self.max_session_lifetime_ms
+            self.standard
         };
-        if let Some(lt) = lifetime {
-            end = end.min(facts.signed_in_at_ms.saturating_add(lt));
-        }
-        if let Some(idle) = self.idle_timeout_ms {
-            end = end.min(facts.last_active_at_ms.saturating_add(idle));
-        }
-        end
+        let idle_ends_at = facts.last_active_at_ms.saturating_add(
+            rule.idle_timeout_ms
+                .unwrap_or(DEFAULT_SESSION_IDLE_TIMEOUT_MS),
+        );
+        rule.length_ms.map_or(idle_ends_at, |length| {
+            idle_ends_at.min(facts.signed_in_at_ms.saturating_add(length))
+        })
     }
 }
 
@@ -517,14 +557,13 @@ impl RealtimeReaders {
 
         {
             let mut guard = self.entries.lock();
-            if !guard.contains_key(&key) && guard.len() >= self.max_entries {
-                if let Some(evict_key) = guard
-                    .iter()
-                    .min_by_key(|(_, e)| e.last_used_seq)
-                    .map(|(k, _)| k.clone())
-                {
-                    guard.remove(&evict_key);
-                }
+            // The cap is at least 1, so a full cache always has a least recently used entry.
+            let least_recently_used = (!guard.contains_key(&key)
+                && guard.len() >= self.max_entries)
+                .then(|| oldest_key(&guard, |entry| entry.last_used_seq))
+                .flatten();
+            if let Some(evict_key) = least_recently_used {
+                guard.remove(&evict_key);
             }
             guard.insert(
                 key,
@@ -577,6 +616,13 @@ impl RealtimeReaders {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// The key of `map`'s entry with the lowest `order`, if it has any.
+fn oldest_key<V>(map: &HashMap<String, V>, order: impl Fn(&V) -> u64) -> Option<String> {
+    map.iter()
+        .min_by_key(|(_, value)| order(value))
+        .map(|(key, _)| key.clone())
 }
 
 // ============================================================================
@@ -667,75 +713,92 @@ impl RealtimeAudience {
         let asked: HashSet<String> = distinct_ids.iter().cloned().collect();
         let tenant_lower = query.tenant_id.trim().to_ascii_lowercase();
         let project_sem = self.project_semaphore(&tenant_lower);
+        let remember_as = query
+            .remember_as
+            .map(|prefix| format!("{prefix}:{}", distinct_ids.join(",")));
+        let person = PersonQuery {
+            provider: provider.as_ref(),
+            readers: &readers_cache,
+            tenant_id: query.tenant_id,
+            model_name: query.model_name,
+            ids: &distinct_ids,
+            asked: &asked,
+            remember_as: remember_as.as_deref(),
+            project_limiter: &project_sem,
+        };
 
-        let mut handles = Vec::with_capacity(people.len());
-        for (reader_key, identity) in people {
-            let prov = provider.clone();
-            let cache = readers_cache.clone();
-            let global_sem = self.global_limiter.clone();
-            let proj_sem = project_sem.clone();
-            let tenant = query.tenant_id.to_string();
-            let model = query.model_name.to_string();
-            let ids = distinct_ids.clone();
-            let asked_set = asked.clone();
-            let remember_prefix = query.remember_as.map(ToString::to_string);
-
-            handles.push(tokio::spawn(async move {
-                let Ok(Some(reader)) = cache.get_reader(prov.as_ref(), &identity, &tenant).await
-                else {
-                    return (reader_key, HashSet::new());
-                };
-
-                // Fast path: reader reads every record of this model with zero DB queries.
-                if prov.reads_every_record(&reader, &model).await {
-                    return (reader_key, asked_set);
-                }
-
-                let memo_key = remember_prefix.map(|prefix| format!("{prefix}:{}", ids.join(",")));
-                if let Some(ref mk) = memo_key {
-                    if let Some(cached_ids) = reader.get_remembered(mk) {
-                        let filtered = cached_ids
-                            .into_iter()
-                            .map(|id| id.trim().to_ascii_lowercase())
-                            .filter(|id| asked_set.contains(id))
-                            .collect();
-                        return (reader_key, filtered);
-                    }
-                }
-
-                // Bounded concurrency: per-project permit + global permit.
-                let Ok(_proj_permit) = proj_sem.acquire_owned().await else {
-                    return (reader_key, HashSet::new());
-                };
-                let Ok(_global_permit) = global_sem.acquire_owned().await else {
-                    return (reader_key, HashSet::new());
-                };
-
-                match prov.get_readable_ids(&reader, &model, &ids).await {
-                    Ok(readable_ids) => {
-                        if let Some(mk) = memo_key {
-                            reader.set_remembered(mk, readable_ids.clone());
-                        }
-                        let filtered = readable_ids
-                            .into_iter()
-                            .map(|id| id.trim().to_ascii_lowercase())
-                            .filter(|id| asked_set.contains(id))
-                            .collect();
-                        (reader_key, filtered)
-                    }
-                    Err(_) => (reader_key, HashSet::new()),
-                }
-            }));
-        }
-
-        let mut out = HashMap::new();
-        for handle in handles {
-            if let Ok((key, set)) = handle.await {
-                out.insert(key, set);
-            }
-        }
-        out
+        // Everyone at once, each held to the limits; one whose lookup fails reads nothing.
+        let lookups = people.into_iter().map(|(reader_key, identity)| async move {
+            let readable = self.readable_ids_of(person, &identity).await;
+            (reader_key, readable.unwrap_or_default())
+        });
+        futures::future::join_all(lookups)
+            .await
+            .into_iter()
+            .collect()
     }
+
+    /// What one person may read of the records asked about, or `None` when they may read
+    /// none of them: they are no longer a member, or a lookup failed.
+    async fn readable_ids_of(
+        &self,
+        query: PersonQuery<'_>,
+        identity: &RealtimeReaderIdentity,
+    ) -> Option<HashSet<String>> {
+        let reader = query
+            .readers
+            .get_reader(query.provider, identity, query.tenant_id)
+            .await
+            .ok()??;
+
+        // Fast path: reader reads every record of this model with zero DB queries.
+        if query
+            .provider
+            .reads_every_record(&reader, query.model_name)
+            .await
+        {
+            return Some(query.asked.clone());
+        }
+
+        if let Some(kept) = query.remember_as.and_then(|key| reader.get_remembered(key)) {
+            return Some(only_asked(kept, query.asked));
+        }
+
+        // Bounded concurrency: per-project permit + global permit. Neither semaphore is ever
+        // closed, so both permits always come.
+        let _project_permit = query.project_limiter.acquire().await.ok()?;
+        let _global_permit = self.global_limiter.acquire().await.ok()?;
+        let readable = query
+            .provider
+            .get_readable_ids(&reader, query.model_name, query.ids)
+            .await
+            .ok()?;
+        if let Some(key) = query.remember_as {
+            reader.set_remembered(key.to_string(), readable.clone());
+        }
+        Some(only_asked(readable, query.asked))
+    }
+}
+
+/// What every person of one `RealtimeAudience::get_readable_ids` call is asked.
+#[derive(Clone, Copy)]
+struct PersonQuery<'a> {
+    provider: &'a dyn RealtimeAuthProvider,
+    readers: &'a RealtimeReaders,
+    tenant_id: &'a str,
+    model_name: &'a str,
+    ids: &'a [String],
+    asked: &'a HashSet<String>,
+    remember_as: Option<&'a str>,
+    project_limiter: &'a Semaphore,
+}
+
+/// The ids among `ids` that were asked about, lowercased: never a record nobody asked about.
+fn only_asked(ids: Vec<String>, asked: &HashSet<String>) -> HashSet<String> {
+    ids.into_iter()
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| asked.contains(id))
+        .collect()
 }
 
 // ============================================================================
@@ -927,12 +990,11 @@ impl RealtimeSessions {
         false
     }
 
-    /// Re-evaluates all live sockets against updated server `SessionLengths`.
-    /// Returns socket IDs whose session has already ended under the shortened rules.
+    /// Re-evaluates all live sockets against updated server `SessionLengths` (`None`: none
+    /// set, so only the default idle timeout). Returns socket IDs whose session has already
+    /// ended under them.
     pub fn apply_session_lengths(&self, lengths: Option<SessionLengths>) -> Vec<String> {
-        let Some(lengths) = lengths else {
-            return Vec::new();
-        };
+        let lengths = lengths.unwrap_or_default();
         let now = self.clock.now_ms();
         let mut to_end = Vec::new();
 
@@ -1003,14 +1065,12 @@ impl RealtimeSessions {
     fn remember_ended(&self, key: String, ended_at_ms: u64) {
         let next_seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.ended.lock();
-        if !guard.contains_key(&key) && guard.len() >= self.max_ended_entries {
-            if let Some(oldest) = guard
-                .iter()
-                .min_by_key(|(_, e)| e.seq)
-                .map(|(k, _)| k.clone())
-            {
-                guard.remove(&oldest);
-            }
+        // The cap is at least 1, so a full memory always has an oldest entry.
+        let oldest = (!guard.contains_key(&key) && guard.len() >= self.max_ended_entries)
+            .then(|| oldest_key(&guard, |entry| entry.seq))
+            .flatten();
+        if let Some(oldest) = oldest {
+            guard.remove(&oldest);
         }
         guard.insert(
             key,
@@ -1058,18 +1118,30 @@ impl RealtimeJoinAccess {
         tenant_id: &str,
         model_name: Option<&str>,
     ) -> JoinOutcome {
+        match self.join(socket_id, creds, tenant_id, model_name).await {
+            Ok(_) => JoinOutcome::Joined,
+            Err(refusal) => refusal.into(),
+        }
+    }
+
+    /// Lets a socket join a project's rooms, as `authorize_join` decides, and answers the
+    /// session it now hears with.
+    pub(crate) async fn join(
+        &self,
+        socket_id: &str,
+        creds: &HandshakeCredentials,
+        tenant_id: &str,
+        model_name: Option<&str>,
+    ) -> Result<RealtimeSocketSession, JoinRefusal> {
         if self.sessions.has_ended(socket_id) {
-            return JoinOutcome::AuthenticationRequired;
+            return Err(JoinRefusal::AuthenticationRequired);
         }
 
-        let auth_result = match self
+        let auth_result = self
             .provider
             .authenticate_join(creds, tenant_id, model_name)
             .await
-        {
-            Ok(res) => res,
-            Err(_) => return JoinOutcome::Failed,
-        };
+            .map_err(JoinRefusal::failed)?;
 
         let (mut session, can_read_model) = match auth_result {
             HandshakeAuthResult::Allowed {
@@ -1077,45 +1149,77 @@ impl RealtimeJoinAccess {
                 can_read_model,
             } => (session, can_read_model),
             HandshakeAuthResult::AuthenticationRequired => {
-                return JoinOutcome::AuthenticationRequired
+                return Err(JoinRefusal::AuthenticationRequired)
             }
-            HandshakeAuthResult::SsoRequired => return JoinOutcome::SsoRequired,
-            HandshakeAuthResult::NotAuthorized => return JoinOutcome::NotAuthorized,
+            HandshakeAuthResult::SsoRequired => return Err(JoinRefusal::SsoRequired),
+            HandshakeAuthResult::NotAuthorized => return Err(JoinRefusal::NotAuthorized),
         };
 
         let now = self.sessions.now_ms();
         if session.expires_at_ms <= now {
-            return JoinOutcome::AuthenticationRequired;
+            return Err(JoinRefusal::AuthenticationRequired);
         }
 
+        // A session that says when it began ends under the server's lengths, the default
+        // idle timeout when none are set; one that does not ends with its token.
         if let Some(facts) = session.session_facts {
-            match self.provider.session_lengths().await {
-                Ok(Some(lengths)) => {
-                    session.expires_at_ms =
-                        session.expires_at_ms.min(lengths.session_end_ms(&facts));
-                    if session.expires_at_ms <= now {
-                        return JoinOutcome::AuthenticationRequired;
-                    }
-                }
-                Ok(None) => {}
-                Err(_) => return JoinOutcome::Failed,
+            let lengths = self.provider.session_lengths().await;
+            let lengths = lengths.map_err(JoinRefusal::failed)?.unwrap_or_default();
+            session.expires_at_ms = session.expires_at_ms.min(lengths.session_end_ms(&facts));
+            if session.expires_at_ms <= now {
+                return Err(JoinRefusal::AuthenticationRequired);
             }
         }
 
-        if self.sessions.was_ended(
-            &session.user_id,
-            session.session_id.as_deref(),
-            session.issued_at_ms,
-        ) {
-            return JoinOutcome::AuthenticationRequired;
+        // The socket's session may have ended while the join was decided, or every session of
+        // the person since its token was issued: read right before the session is kept, with
+        // nothing awaited in between (`Realtime.admitToRoom`).
+        if self.sessions.has_ended(socket_id)
+            || self.sessions.was_ended(
+                &session.user_id,
+                session.session_id.as_deref(),
+                session.issued_at_ms,
+            )
+        {
+            return Err(JoinRefusal::AuthenticationRequired);
         }
 
         if !can_read_model {
-            return JoinOutcome::NotAuthorized;
+            return Err(JoinRefusal::NotAuthorized);
         }
 
-        self.sessions.begin(socket_id, session);
-        JoinOutcome::Joined
+        self.sessions.begin(socket_id, session.clone());
+        Ok(session)
+    }
+}
+
+/// Why a join was refused (`RealtimeJoinRefusal`), or that a lookup it needed failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinRefusal {
+    /// No session to hear with: none, an expired or ended one, or a blocked user's.
+    AuthenticationRequired,
+    /// The project requires an SSO sign-in the handshake does not carry.
+    SsoRequired,
+    /// A session without access to the project or the model.
+    NotAuthorized,
+    /// A lookup the decision needed failed.
+    Failed,
+}
+
+impl JoinRefusal {
+    fn failed(_: AuthProviderError) -> Self {
+        Self::Failed
+    }
+}
+
+impl From<JoinRefusal> for JoinOutcome {
+    fn from(refusal: JoinRefusal) -> Self {
+        match refusal {
+            JoinRefusal::AuthenticationRequired => Self::AuthenticationRequired,
+            JoinRefusal::SsoRequired => Self::SsoRequired,
+            JoinRefusal::NotAuthorized => Self::NotAuthorized,
+            JoinRefusal::Failed => Self::Failed,
+        }
     }
 }
 
@@ -1209,7 +1313,7 @@ impl AccessChange {
     /// Validates that required UUID fields are present and well-formed
     /// (`RealtimeAccessChanges.validate` parity).
     pub fn is_valid(&self) -> bool {
-        let is_uuid = |s: &str| Uuid::parse_str(s).is_ok();
+        let is_uuid = crate::rooms::is_object_id;
         let opt_uuid = |opt: &Option<String>| opt.as_deref().is_none_or(is_uuid);
 
         match self {

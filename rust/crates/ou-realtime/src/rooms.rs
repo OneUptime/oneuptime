@@ -6,10 +6,23 @@
 //! `packages/Common/Types/Realtime/ListenToModelEventOutcome.ts`, and
 //! `packages/Common/Types/Realtime/PostmortemDocumentMessages.ts`.
 
-use base64::engine::general_purpose::STANDARD;
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Whether `id` is an id as `ObjectID.isValidUUID` takes one: the hyphenated form, in any case.
+pub(crate) fn is_object_id(id: &str) -> bool {
+    id.len() == 36 && Uuid::try_parse(id).is_ok()
+}
+
+/// Base64 as a page sends it and Node reads it (`isBase64`): the standard alphabet, padded; the
+/// unused bits of the last character are not asked to be zero.
+const PAGE_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+);
 
 /// Exact suffix for project usage rooms (`{tenantId}-ProjectUsage`).
 pub const PROJECT_USAGE_ROOM_SUFFIX: &str = "ProjectUsage";
@@ -186,7 +199,7 @@ pub fn parse_room_id(room: &str) -> Option<ParsedRoom> {
         return None;
     }
     let tenant_id = &room[..36];
-    if Uuid::parse_str(tenant_id).is_err() {
+    if !is_object_id(tenant_id) {
         return None;
     }
     let rest = &room[37..];
@@ -198,7 +211,7 @@ pub fn parse_room_id(room: &str) -> Option<ParsedRoom> {
     }
 
     if let Some(incident_id) = rest.strip_prefix(&format!("{POSTMORTEM_DOCUMENT_ROOM_TABLE}-")) {
-        if Uuid::parse_str(incident_id).is_ok() {
+        if is_object_id(incident_id) {
             return Some(ParsedRoom::PostmortemDocument {
                 tenant_id: tenant_id.to_ascii_lowercase(),
                 incident_id: incident_id.to_ascii_lowercase(),
@@ -209,7 +222,7 @@ pub fn parse_room_id(room: &str) -> Option<ParsedRoom> {
 
     // Single-record room: `{modelName}-Create-{uuid}`
     if let Some((model_name, model_id)) = rest.split_once("-Create-") {
-        if !model_name.is_empty() && Uuid::parse_str(model_id).is_ok() {
+        if !model_name.is_empty() && is_object_id(model_id) {
             return Some(ParsedRoom::Record {
                 tenant_id: tenant_id.to_string(),
                 model_name: model_name.to_string(),
@@ -232,9 +245,12 @@ pub fn parse_room_id(room: &str) -> Option<ParsedRoom> {
     })
 }
 
-/// Extracts the lowercased tenant ID prefix from a room name, if valid.
+/// The project a room belongs to, lowercased (`getTenantIdOfRoom`): every room is named after its
+/// project first, an id and `-`, whatever follows it.
 pub fn room_tenant_id(room: &str) -> Option<String> {
-    parse_room_id(room).map(|r| r.tenant_id_lower())
+    let tenant_id = room.get(..36).filter(|id| is_object_id(id))?;
+    (room.len() > 37 && room.as_bytes().get(36) == Some(&b'-'))
+        .then(|| tenant_id.to_ascii_lowercase())
 }
 
 /// Client payload for `ListenToModelEvent` and `StopListenToModelEvent`.
@@ -255,21 +271,21 @@ pub struct ListenToModelEventPayload {
 }
 
 impl ListenToModelEventPayload {
-    /// Validates UUIDs and non-empty model name, returning the target room ID.
+    /// The room the request names (`getRoomIdOfRequest`), if its ids are ids
+    /// (`parseListenToModelEventRequest`). The model's name is taken as sent: whether there is
+    /// such a model to hear is the provider's to judge, as `hasPermissionsByModelName` judges.
     pub fn target_room_id(&self) -> Option<String> {
-        let model = self.model_name.trim();
-        let tenant = self.tenant_id.trim();
-        if model.is_empty() || Uuid::parse_str(tenant).is_err() {
+        if !is_object_id(&self.tenant_id) {
             return None;
         }
-        if let Some(ref mid) = self.model_id {
-            let trimmed_mid = mid.trim();
-            if Uuid::parse_str(trimmed_mid).is_err() {
-                return None;
-            }
-            Some(record_room_id(tenant, model, trimmed_mid))
-        } else {
-            Some(model_room_id(tenant, model, self.event_type))
+        match &self.model_id {
+            Some(model_id) if !is_object_id(model_id) => None,
+            Some(model_id) => Some(record_room_id(&self.tenant_id, &self.model_name, model_id)),
+            None => Some(model_room_id(
+                &self.tenant_id,
+                &self.model_name,
+                self.event_type,
+            )),
         }
     }
 }
@@ -283,13 +299,9 @@ pub struct ListenToProjectUsagePayload {
 }
 
 impl ListenToProjectUsagePayload {
-    /// Validates `tenant_id` as a UUID and returns the project usage room ID.
+    /// The project's usage room, if `tenant_id` is an id.
     pub fn target_room_id(&self) -> Option<String> {
-        let tenant = self.tenant_id.trim();
-        if Uuid::parse_str(tenant).is_err() {
-            return None;
-        }
-        Some(project_usage_room_id(tenant))
+        is_object_id(&self.tenant_id).then(|| project_usage_room_id(&self.tenant_id))
     }
 }
 
@@ -509,35 +521,32 @@ pub struct PostmortemDocumentEvent {
     pub update: String,
 }
 
+/// The postmortem a request names, its ids in lower case (`readTarget`).
 fn validate_postmortem_target(
     tenant_id: &str,
     incident_id: &str,
 ) -> Result<(String, String), PostmortemDocumentRefusal> {
-    let t = tenant_id.trim();
-    let i = incident_id.trim();
-    if Uuid::parse_str(t).is_err() || Uuid::parse_str(i).is_err() {
+    if !is_object_id(tenant_id) || !is_object_id(incident_id) {
         return Err(PostmortemDocumentRefusal::InvalidRequest);
     }
-    Ok((t.to_ascii_lowercase(), i.to_ascii_lowercase()))
+    Ok((
+        tenant_id.to_ascii_lowercase(),
+        incident_id.to_ascii_lowercase(),
+    ))
 }
 
+/// The bytes of a request's base64 field (`readBase64Field`): base64 as a page sends it, of at
+/// most `max_bytes` decoded, counted before decoding (`getBase64DecodedLength`). Anything else
+/// is not a request of its kind: `InvalidRequest`, as Node answers for one too large as well.
 fn decode_bounded_base64(
     encoded: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, PostmortemDocumentRefusal> {
-    if encoded.is_empty() {
-        return Ok(Vec::new());
+    let padding = (encoded.len() - encoded.trim_end_matches('=').len()).min(2);
+    if (encoded.len() * 3 / 4).saturating_sub(padding) > max_bytes {
+        return Err(PostmortemDocumentRefusal::InvalidRequest);
     }
-    // Quick upper-bound check before allocating decode buffer.
-    let estimated = (encoded.len() / 4) * 3;
-    if estimated > max_bytes.saturating_add(3) {
-        return Err(PostmortemDocumentRefusal::TooLarge);
-    }
-    let bytes = STANDARD
+    PAGE_BASE64
         .decode(encoded)
-        .map_err(|_| PostmortemDocumentRefusal::InvalidRequest)?;
-    if bytes.len() > max_bytes {
-        return Err(PostmortemDocumentRefusal::TooLarge);
-    }
-    Ok(bytes)
+        .map_err(|_| PostmortemDocumentRefusal::InvalidRequest)
 }

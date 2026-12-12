@@ -113,6 +113,14 @@ pub enum TlsError {
     ProxyProtocol(String),
 }
 
+/// A `map_err` that says what failed and then, after a colon, the error's own words, as
+/// `wrap` (a `TlsError` or `rustls::Error` variant) holds them. One closure for every such
+/// error, so one that cannot happen (a key that cannot be made, an HTTP client that cannot
+/// be set up) shares the code of the ones that do.
+fn failed<E: fmt::Display, F>(what: &'static str, wrap: fn(String) -> F) -> impl FnOnce(E) -> F {
+    move |error| wrap(format!("{what}: {error}"))
+}
+
 // ============================================================================
 // Custom Post-Quantum (`SecP384r1MLKEM1024`) & `secp521r1` rustls KxGroups
 // ============================================================================
@@ -228,11 +236,13 @@ pub static SECP521R1: &dyn SupportedKxGroup = &SecP521r1Group;
 impl SupportedKxGroup for SecP521r1Group {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
         let rng = SystemRandom::new();
-        let priv_key = EphemeralPrivateKey::generate(&agreement::ECDH_P521, &rng)
-            .map_err(|_| rustls::Error::General("P-521 key generation failed".to_string()))?;
-        let pub_key = priv_key.compute_public_key().map_err(|_| {
-            rustls::Error::General("P-521 public key computation failed".to_string())
-        })?;
+        let priv_key = EphemeralPrivateKey::generate(&agreement::ECDH_P521, &rng).map_err(
+            failed("P-521 key generation failed", rustls::Error::General),
+        )?;
+        let pub_key = priv_key.compute_public_key().map_err(failed(
+            "P-521 public key computation failed",
+            rustls::Error::General,
+        ))?;
         Ok(Box::new(ActiveSecP521r1 {
             priv_key,
             pub_key: pub_key.as_ref().to_vec(),
@@ -283,46 +293,27 @@ pub enum TlsProtocolPolicy {
 }
 
 impl TlsProtocolPolicy {
-    /// Parses `NGINX_SSL_PROTOCOLS`, rejecting deprecated (`SSLv3`, `TLSv1.0`, `TLSv1.1`)
-    /// or malformed strings and falling back to `Tls12And13` with a warning.
+    /// Parses `NGINX_SSL_PROTOCOLS` as `envsubst-on-templates.sh` does: tabs and line breaks
+    /// read as spaces, runs of spaces as one, in any case. "TLSv1.2 TLSv1.3" in either order,
+    /// or nothing, allows both; "TLSv1.3" alone is strict TLS 1.3. Anything else (a deprecated
+    /// protocol, one named twice, nginx syntax) allows both, with the script's warning, so the
+    /// ingress always starts with a safe configuration.
     pub fn parse_env(raw: Option<&str>) -> (Self, Option<String>) {
-        let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-            return (Self::Tls12And13, None);
-        };
-        if val
-            .bytes()
-            .any(|b| matches!(b, b';' | b'\r' | b'\n' | b'"' | b'\'' | b'{' | b'}'))
-        {
-            return (
-                Self::Tls12And13,
-                Some(format!(
-                    "NGINX_SSL_PROTOCOLS contains invalid syntax '{val}', falling back to '{DEFAULT_SSL_PROTOCOLS}'"
-                )),
-            );
-        }
-        let mut has_12 = false;
-        let mut has_13 = false;
-        for token in val.split_whitespace() {
-            match token {
-                "TLSv1.2" => has_12 = true,
-                "TLSv1.3" => has_13 = true,
-                other => {
-                    return (
-                        Self::Tls12And13,
-                        Some(format!(
-                            "NGINX_SSL_PROTOCOLS contains unsupported or deprecated protocol '{other}', falling back to '{DEFAULT_SSL_PROTOCOLS}'"
-                        )),
-                    );
-                }
-            }
-        }
-        match (has_12, has_13) {
-            (true, true) => (Self::Tls12And13, None),
-            (false, true) => (Self::Tls13Only, None),
+        let raw = raw.unwrap_or_default();
+        let normalized = raw
+            .replace(['\t', '\r', '\n'], " ")
+            .split(' ')
+            .filter(|token| !token.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        match normalized.as_str() {
+            "" | "tlsv1.2 tlsv1.3" | "tlsv1.3 tlsv1.2" => (Self::Tls12And13, None),
+            "tlsv1.3" => (Self::Tls13Only, None),
             _ => (
                 Self::Tls12And13,
                 Some(format!(
-                    "NGINX_SSL_PROTOCOLS '{val}' must include TLSv1.3, falling back to '{DEFAULT_SSL_PROTOCOLS}'"
+                    "NGINX_SSL_PROTOCOLS is \"{raw}\", which is not supported (use \"TLSv1.2 TLSv1.3\" or \"TLSv1.3\"), so it stays \"{DEFAULT_SSL_PROTOCOLS}\"."
                 )),
             ),
         }
@@ -412,14 +403,14 @@ impl KeyExchangeGroup {
     }
 }
 
-/// Parses `NGINX_SSL_ECDH_CURVE` colon-delimited preference list.
-/// Rejects whitespace, syntax characters, empty segments, or unknown groups,
-/// falling back to `KeyExchangeGroup::DEFAULT_ORDER` with a warning.
+/// Parses `NGINX_SSL_ECDH_CURVE`, a colon-delimited preference list, without the spaces
+/// around it as `envsubst-on-templates.sh` reads it. Nothing, or "auto" (OpenSSL's own list),
+/// is `KeyExchangeGroup::DEFAULT_ORDER`. Whitespace or syntax characters inside, empty
+/// segments, or groups this ingress does not know fall back to the default with a warning,
+/// where nginx would refuse to start on a group OpenSSL does not know.
 pub fn parse_ssl_ecdh_curve(raw: Option<&str>) -> (Vec<KeyExchangeGroup>, Option<String>) {
-    let Some(val) = raw else {
-        return (KeyExchangeGroup::DEFAULT_ORDER.to_vec(), None);
-    };
-    if val.is_empty() {
+    let val = raw.unwrap_or_default().trim_matches(is_shell_space);
+    if val.is_empty() || val == "auto" {
         return (KeyExchangeGroup::DEFAULT_ORDER.to_vec(), None);
     }
     if val.bytes().any(|b| {
@@ -472,6 +463,34 @@ pub fn named_group_display(group: NamedGroup) -> String {
     }
 }
 
+/// Whether a character is one `[:space:]` names, which the ingress's shell scripts strip.
+fn is_shell_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
+}
+
+/// Reads `NGINX_HTTP2` as `envsubst-on-templates.sh` does, without its spaces and in any
+/// case: on, true, yes and 1, or nothing, keep HTTP/2 on; off, false, no and 0 turn it off.
+/// Anything else keeps it on, with the script's warning: the ingress has to start, and gRPC
+/// ingest must not stop on a typo.
+fn parse_http2_setting(raw: Option<&str>) -> (bool, Option<String>) {
+    let raw = raw.unwrap_or_default();
+    let setting = raw
+        .chars()
+        .filter(|&c| !is_shell_space(c))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match setting.as_str() {
+        "" | "on" | "true" | "yes" | "1" => (true, None),
+        "off" | "false" | "no" | "0" => (false, None),
+        _ => (
+            true,
+            Some(format!(
+                "NGINX_HTTP2 is \"{raw}\", which is neither on nor off, so HTTP/2 stays on. Set NGINX_HTTP2=off to turn it off."
+            )),
+        ),
+    }
+}
+
 /// Complete TLS policy for the ingress listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsPolicy {
@@ -512,9 +531,10 @@ impl TlsPolicy {
         if let Some(w) = curve_warn {
             warnings.push(w);
         }
-        let http2_enabled = !http2_setting
-            .map(str::trim)
-            .is_some_and(|v| v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"));
+        let (http2_enabled, http2_warn) = parse_http2_setting(http2_setting);
+        if let Some(w) = http2_warn {
+            warnings.push(w);
+        }
         Self {
             protocols,
             kx_groups,
@@ -565,12 +585,13 @@ pub struct TlsAccessLogFields {
 impl TlsAccessLogFields {
     /// Extracts TLS handshake metadata from a completed `rustls::ServerConnection`.
     pub fn from_server_connection(conn: &ServerConnection) -> Self {
+        // rustls negotiates TLS 1.2 or 1.3 alone: "-" until it has.
         let tls_proto = match conn.protocol_version() {
-            Some(ProtocolVersion::TLSv1_3) => "TLSv1.3".to_string(),
-            Some(ProtocolVersion::TLSv1_2) => "TLSv1.2".to_string(),
-            Some(other) => format!("{other:?}"),
-            None => "-".to_string(),
-        };
+            Some(ProtocolVersion::TLSv1_3) => "TLSv1.3",
+            Some(ProtocolVersion::TLSv1_2) => "TLSv1.2",
+            _ => "-",
+        }
+        .to_string();
         let tls_cipher = conn
             .negotiated_cipher_suite()
             .map_or_else(|| "-".to_string(), |cs| format!("{:?}", cs.suite()));
@@ -690,7 +711,7 @@ pub fn parse_pem_blocks(pem_text: &str) -> Vec<(String, Result<Vec<u8>, TlsError
         let b64: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
         let decoded = BASE64_STD
             .decode(b64.as_bytes())
-            .map_err(|e| TlsError::Certificate(format!("invalid PEM base64: {e}")));
+            .map_err(failed("invalid PEM base64", TlsError::Certificate));
         blocks.push((label, decoded));
         rest = &body_start[end_pos + end_marker.len()..];
     }
@@ -723,50 +744,50 @@ fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), TlsError> {
     Ok((tag, &rest[..len], &rest[len..]))
 }
 
+/// Reads an X.509 validity time as RFC 5280 (4.1.2.5) has them written: a UTCTime
+/// (`YYMMDDHHMMSSZ`, YY from 50 meaning 1950 to 49 meaning 2049) or a GeneralizedTime
+/// (`YYYYMMDDHHMMSSZ`), in digits alone, in UTC.
 fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Result<DateTime<Utc>, TlsError> {
-    let s = std::str::from_utf8(bytes)
-        .map_err(|_| TlsError::Certificate("non-UTF8 ASN.1 time".to_string()))?;
-    let s = s
-        .strip_suffix('Z')
-        .ok_or_else(|| TlsError::Certificate(format!("unsupported ASN.1 time '{s}'")))?;
-    let (year, rest) = match tag {
-        0x17 if s.len() == 12 => {
-            let yy: i32 = s[0..2]
-                .parse()
-                .map_err(|_| TlsError::Certificate("bad UTCTime year".to_string()))?;
-            let year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
-            (year, &s[2..])
-        }
-        0x18 if s.len() == 14 => {
-            let yyyy: i32 = s[0..4]
-                .parse()
-                .map_err(|_| TlsError::Certificate("bad GeneralizedTime year".to_string()))?;
-            (yyyy, &s[4..])
+    let year_digits = match tag {
+        0x17 => 2,
+        0x18 => 4,
+        _ => 0,
+    };
+    let digits = match bytes.split_last() {
+        Some((b'Z', digits))
+            if year_digits > 0
+                && digits.len() == year_digits + 10
+                && digits.iter().all(u8::is_ascii_digit) =>
+        {
+            digits
         }
         _ => {
             return Err(TlsError::Certificate(format!(
-                "invalid ASN.1 time tag 0x{tag:02x} value '{s}'"
+                "invalid ASN.1 time tag 0x{tag:02x} value '{}'",
+                String::from_utf8_lossy(bytes)
             )));
         }
     };
-    let month: u32 = rest[0..2]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad month".to_string()))?;
-    let day: u32 = rest[2..4]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad day".to_string()))?;
-    let hour: u32 = rest[4..6]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad hour".to_string()))?;
-    let minute: u32 = rest[6..8]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad minute".to_string()))?;
-    let second: u32 = rest[8..10]
-        .parse()
-        .map_err(|_| TlsError::Certificate("bad second".to_string()))?;
-    Utc.with_ymd_and_hms(year, month, day, hour, minute, second)
-        .single()
-        .ok_or_else(|| TlsError::Certificate("invalid calendar date in certificate".to_string()))
+    let (year, rest) = digits.split_at(year_digits);
+    let number = |pair: &[u8]| {
+        pair.iter()
+            .fold(0u32, |value, digit| value * 10 + u32::from(digit - b'0'))
+    };
+    let year = match (year_digits, number(year)) {
+        (2, yy) if yy >= 50 => 1900 + yy,
+        (2, yy) => 2000 + yy,
+        (_, yyyy) => yyyy,
+    };
+    Utc.with_ymd_and_hms(
+        year as i32,
+        number(&rest[0..2]),
+        number(&rest[2..4]),
+        number(&rest[4..6]),
+        number(&rest[6..8]),
+        number(&rest[8..10]),
+    )
+    .single()
+    .ok_or_else(|| TlsError::Certificate("invalid calendar date in certificate".to_string()))
 }
 
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
@@ -1026,19 +1047,6 @@ fn der_sequence(parts: &[Vec<u8>]) -> Vec<u8> {
     der_tlv(0x30, &body)
 }
 
-fn der_integer_positive(bytes: &[u8]) -> Vec<u8> {
-    let mut stripped = bytes;
-    while stripped.len() > 1 && stripped[0] == 0 {
-        stripped = &stripped[1..];
-    }
-    let mut body = Vec::with_capacity(stripped.len() + 1);
-    if stripped.first().is_some_and(|&b| b & 0x80 != 0) {
-        body.push(0x00);
-    }
-    body.extend_from_slice(stripped);
-    der_tlv(0x02, &body)
-}
-
 fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(bytes.len() + 1);
     body.push(0x00);
@@ -1080,11 +1088,10 @@ fn der_rdn(oid: &[u8], value: &str) -> Vec<u8> {
 fn encode_pem(label: &str, der: &[u8]) -> String {
     let b64 = BASE64_STD.encode(der);
     let mut out = format!("-----BEGIN {label}-----\n");
+    // Base64 is ASCII: every 64-byte chunk is a whole line of text.
     for chunk in b64.as_bytes().chunks(64) {
-        if let Ok(line) = std::str::from_utf8(chunk) {
-            out.push_str(line);
-            out.push('\n');
-        }
+        out.push_str(&String::from_utf8_lossy(chunk));
+        out.push('\n');
     }
     out.push_str(&format!("-----END {label}-----\n"));
     out
@@ -1109,18 +1116,18 @@ pub fn generate_self_signed_with_window(
     not_after: DateTime<Utc>,
 ) -> Result<CertificatePairPem, TlsError> {
     let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
-        .map_err(|_| TlsError::Certificate("ECDSA P-256 key generation failed".to_string()))?;
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).map_err(
+        failed("ECDSA P-256 key generation failed", TlsError::Certificate),
+    )?;
     let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
-        .map_err(|_| TlsError::Certificate("ECDSA P-256 key load failed".to_string()))?;
+        .map_err(failed("ECDSA P-256 key load failed", TlsError::Certificate))?;
 
+    // A positive serial number of 16 random bytes whose first is 1..=127, so it is its own
+    // minimal DER INTEGER: no sign byte to add, no leading zero to strip.
     let mut serial = [0u8; 16];
     aws_lc_rs::rand::SecureRandom::fill(&rng, &mut serial)
-        .map_err(|_| TlsError::Certificate("CSPRNG failure".to_string()))?;
-    serial[0] &= 0x7f;
-    if serial[0] == 0 {
-        serial[0] = 1;
-    }
+        .map_err(failed("CSPRNG failure", TlsError::Certificate))?;
+    serial[0] = (serial[0] & 0x7f).max(1);
 
     // ecdsa-with-SHA256: 1.2.840.10045.4.3.2
     let ecdsa_sha256_alg = der_sequence(&[der_tlv(
@@ -1185,7 +1192,7 @@ pub fn generate_self_signed_with_window(
 
     let tbs = der_sequence(&[
         version_v3,
-        der_integer_positive(&serial),
+        der_tlv(0x02, &serial),
         ecdsa_sha256_alg.clone(),
         dn.clone(),
         validity,
@@ -1194,9 +1201,10 @@ pub fn generate_self_signed_with_window(
         ext_block,
     ]);
 
-    let sig = key_pair
-        .sign(&rng, &tbs)
-        .map_err(|_| TlsError::Certificate("self-signed certificate signing failed".to_string()))?;
+    let sig = key_pair.sign(&rng, &tbs).map_err(failed(
+        "self-signed certificate signing failed",
+        TlsError::Certificate,
+    ))?;
 
     let cert_der = der_sequence(&[tbs, ecdsa_sha256_alg, der_bit_string(sig.as_ref())]);
 
@@ -1281,11 +1289,31 @@ pub fn normalize_hostname(host: &str) -> String {
     }
 }
 
+/// Whether `text` has a BEGIN line naming a private key in capitals, digits and spaces, as
+/// `HostCertificate.js`'s PEM_PRIVATE_KEY finds one.
+fn has_private_key_begin_line(text: &str) -> bool {
+    text.match_indices("-----BEGIN ").any(|(at, begin)| {
+        let after = &text[at + begin.len()..];
+        let name = after
+            .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' '))
+            .unwrap_or(after.len());
+        after[..name].ends_with("PRIVATE KEY") && after[name..].starts_with("-----")
+    })
+}
+
+/// The private key a PEM text holds, or the finding that says why there is none, as
+/// `HostCertificate.js` finds it: a passphrase before anything else, no key without a BEGIN
+/// line naming one, and a key that cannot be read for the rest. A key of a kind this
+/// ingress cannot sign with (DSA) is unreadable, where `HostCertificate.js` reads it and
+/// finds it is not the certificate's: this ingress could not serve it either way.
 fn parse_private_key_pem(key_pem: &str) -> Result<PrivateKeyDer<'static>, &'static str> {
     if key_pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
         || key_pem.contains("Proc-Type: 4,ENCRYPTED")
     {
         return Err("own-certificate-key-passphrase");
+    }
+    if !has_private_key_begin_line(key_pem) {
+        return Err("own-certificate-no-key");
     }
     let blocks = parse_pem_blocks(key_pem);
     for (label, decoded) in blocks {
@@ -1302,7 +1330,8 @@ fn parse_private_key_pem(key_pem: &str) -> Result<PrivateKeyDer<'static>, &'stat
             _ => Err("own-certificate-key-unreadable"),
         };
     }
-    Err("own-certificate-no-key")
+    // A BEGIN line without a block to it: cut short, or ended for another kind of key.
+    Err("own-certificate-key-unreadable")
 }
 
 /// Compiles a PEM certificate chain and private key into a verified `Arc<CertifiedKey>`.
@@ -1320,9 +1349,9 @@ pub fn compile_certified_key(cert_pem: &str, key_pem: &str) -> Result<Arc<Certif
         ));
     }
     let key_der = parse_private_key_pem(key_pem)
-        .map_err(|code| TlsError::Certificate(format!("private key invalid: {code}")))?;
+        .map_err(failed("private key invalid", TlsError::Certificate))?;
     let signing_key = rustls_aws_lc::sign::any_supported_type(&key_der)
-        .map_err(|e| TlsError::Certificate(format!("unsupported private key: {e}")))?;
+        .map_err(failed("unsupported private key", TlsError::Certificate))?;
     let certified = CertifiedKey::new(certs, signing_key);
     certified.keys_match().map_err(|_| {
         TlsError::Certificate("private key does not match leaf certificate".to_string())
@@ -1330,7 +1359,75 @@ pub fn compile_certified_key(cert_pem: &str, key_pem: &str) -> Result<Arc<Certif
     Ok(Arc::new(certified))
 }
 
-/// Validates a PEM certificate chain and private key for `hostname` at timestamp `now`.
+/// Whether JavaScript's `\s` matches `c`.
+fn is_js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// The certificate blocks `HostCertificate.js`'s PEM_CERTIFICATE finds, decoded: a BEGIN
+/// CERTIFICATE line, base64 and whitespace alone (JavaScript's `\s`), then the END
+/// CERTIFICATE line. A block with anything else in it (a truncated copy, a stray character)
+/// is no block at all, so a whole certificate after it is still found. A block is decoded
+/// as OpenSSL decodes it, skipping spaces, tabs and line breaks alone.
+fn certificate_blocks(text: &str) -> Vec<Result<Vec<u8>, TlsError>> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(BEGIN) {
+        let body = &rest[at + BEGIN.len()..];
+        let length = body
+            .find(|c: char| {
+                !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=') || is_js_space(c))
+            })
+            .unwrap_or(body.len());
+        if length > 0 && body[length..].starts_with(END) {
+            let base64: String = body[..length]
+                .chars()
+                .filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n'))
+                .collect();
+            blocks.push(
+                BASE64_STD
+                    .decode(base64)
+                    .map_err(failed("invalid PEM base64", TlsError::Certificate)),
+            );
+            rest = &body[length + END.len()..];
+        } else {
+            // As a regular expression goes on: from the character after this BEGIN line's
+            // first, where another may start.
+            rest = &rest[at + 1..];
+        }
+    }
+    blocks
+}
+
+/// `count` and the word for it, as HostCertificate.js says a number: "1 day", "0 days".
+fn plural(count: u64, one: &str, several: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { several })
+}
+
+/// The names a certificate covers, or "no name", as HostCertificate.js lists them.
+fn names_or_none(info: &ParsedX509Info) -> String {
+    let names = info.covered_names();
+    if names.is_empty() {
+        "no name".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// Validates a PEM certificate chain and private key for `hostname` at timestamp `now`,
+/// finding what `HostCertificate.js` finds, in its words.
 pub fn validate_own_cert_pem(
     cert_pem: &str,
     key_pem: &str,
@@ -1346,10 +1443,7 @@ pub fn validate_own_cert_pem(
     let mut parsed_certs: Vec<ParsedX509Info> = Vec::new();
     let mut unreadable = 0usize;
 
-    for (label, decoded) in parse_pem_blocks(cert_pem) {
-        if label != "CERTIFICATE" {
-            continue;
-        }
+    for decoded in certificate_blocks(cert_pem) {
         match decoded.and_then(|der| {
             let info = parse_x509_der(&der)?;
             Ok((CertificateDer::from(der), info))
@@ -1369,7 +1463,7 @@ pub fn validate_own_cert_pem(
             id: "own-certificate-no-certificate".to_string(),
             level: CertFindingLevel::Stop,
             message: format!(
-                "{cert_label} (SSL_CERTIFICATE_FILE) holds no certificate in PEM form."
+                "{cert_label} (SSL_CERTIFICATE_FILE) holds no certificate in PEM form (-----BEGIN CERTIFICATE-----)."
             ),
         });
     } else if unreadable > 0 {
@@ -1377,7 +1471,8 @@ pub fn validate_own_cert_pem(
             id: "own-certificate-unreadable".to_string(),
             level: CertFindingLevel::Stop,
             message: format!(
-                "{cert_label} (SSL_CERTIFICATE_FILE) holds {unreadable} unreadable certificate block(s)."
+                "{cert_label} (SSL_CERTIFICATE_FILE) holds {} marked as a certificate that cannot be read as one.",
+                plural(unreadable as u64, "block", "blocks")
             ),
         });
     }
@@ -1394,7 +1489,7 @@ pub fn validate_own_cert_pem(
                 id: "own-certificate-expired".to_string(),
                 level: CertFindingLevel::Stop,
                 message: format!(
-                    "The certificate in {cert_label} expired on {}.",
+                    "The certificate in {cert_label} expired on {}, so browsers refuse it.",
                     info.not_after.format("%Y-%m-%d")
                 ),
             });
@@ -1403,24 +1498,19 @@ pub fn validate_own_cert_pem(
                 id: "own-certificate-not-yet-valid".to_string(),
                 level: CertFindingLevel::Stop,
                 message: format!(
-                    "The certificate in {cert_label} is valid only from {}.",
+                    "The certificate in {cert_label} is valid only from {}, so browsers refuse it until then.",
                     info.not_before.format("%Y-%m-%d")
                 ),
             });
         }
 
         if !normalized_host.is_empty() && !certificate_covers_host(info, &normalized_host) {
-            let names = info.covered_names();
-            let listed = if names.is_empty() {
-                "no name".to_string()
-            } else {
-                names.join(", ")
-            };
+            let listed = names_or_none(info);
             findings.push(CertFinding {
                 id: "own-certificate-wrong-name".to_string(),
                 level: CertFindingLevel::Stop,
                 message: format!(
-                    "The certificate in {cert_label} is for {listed}, which does not cover {normalized_host}."
+                    "The certificate in {cert_label} is for {listed}, which does not cover {normalized_host}, HOST's name, so browsers refuse it."
                 ),
             });
         }
@@ -1443,10 +1533,10 @@ pub fn validate_own_cert_pem(
         Err(code) => {
             let message = match code {
                 "own-certificate-key-passphrase" => format!(
-                    "The private key in {key_label} (SSL_CERTIFICATE_KEY_FILE) requires a passphrase."
+                    "The private key in {key_label} (SSL_CERTIFICATE_KEY_FILE) needs a passphrase, which nginx cannot type."
                 ),
                 "own-certificate-no-key" => format!(
-                    "{key_label} (SSL_CERTIFICATE_KEY_FILE) holds no private key in PEM form."
+                    "{key_label} (SSL_CERTIFICATE_KEY_FILE) holds no private key in PEM form (-----BEGIN PRIVATE KEY-----)."
                 ),
                 _ => format!(
                     "{key_label} (SSL_CERTIFICATE_KEY_FILE) cannot be read as a private key."
@@ -1477,7 +1567,7 @@ pub fn validate_own_cert_pem(
                     id: "own-certificate-not-first".to_string(),
                     level: CertFindingLevel::Stop,
                     message: format!(
-                        "The private key in {key_label} matches a certificate after the first in {cert_label}; put HOST's leaf certificate first."
+                        "The private key in {key_label} belongs to a certificate after the first one in {cert_label}, and nginx serves the first: HOST's certificate has to come first, then its chain."
                     ),
                 });
             } else {
@@ -1485,7 +1575,7 @@ pub fn validate_own_cert_pem(
                     id: "own-certificate-key-mismatch".to_string(),
                     level: CertFindingLevel::Stop,
                     message: format!(
-                        "The private key in {key_label} does not match the certificate in {cert_label}."
+                        "The private key in {key_label} is not the key of the certificate in {cert_label}, so nginx cannot serve them."
                     ),
                 });
             }
@@ -1502,9 +1592,9 @@ pub fn validate_own_cert_pem(
                     id: "own-certificate-expiring".to_string(),
                     level: CertFindingLevel::Warn,
                     message: format!(
-                        "The certificate in {cert_label} expires on {}, in {} day(s).",
+                        "The certificate in {cert_label} expires on {}, in {}.",
                         info.not_after.format("%Y-%m-%d"),
-                        days.max(0)
+                        plural(days.max(0) as u64, "day", "days")
                     ),
                 });
             }
@@ -1512,8 +1602,9 @@ pub fn validate_own_cert_pem(
                 id: "own-certificate-valid".to_string(),
                 level: CertFindingLevel::Ok,
                 message: format!(
-                    "HOST ({normalized_host}) is served with {cert_label}, issued by {}, expiring {}.",
+                    "HOST ({normalized_host}) is served with the certificate in {cert_label}, issued by {} for {}; it expires on {}.",
                     info.issuer_display(),
+                    names_or_none(info),
                     info.not_after.format("%Y-%m-%d")
                 ),
             });
@@ -1527,20 +1618,27 @@ pub fn validate_own_cert_pem(
     }
 }
 
+/// Reads a file `setting` names, as `HostCertificate.js` does, or the finding that says why
+/// it cannot be: what the OS says of an error, where `HostCertificate.js` gives its code
+/// (EACCES), as Rust's `std::io::Error` has the words and not the code.
 fn read_bounded_pem_file(path: &Path, setting: &str) -> Result<String, CertFinding> {
     let meta = fs::metadata(path).map_err(|err| {
-        let id = if err.kind() == std::io::ErrorKind::NotFound {
-            "own-certificate-file-missing"
+        // HostCertificate.js: ENOENT, or ENOTDIR for a path through a file, names nothing.
+        let (id, which) = if matches!(
+            err.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ) {
+            ("own-certificate-file-missing", "does not exist".to_string())
         } else {
-            "own-certificate-file-unreadable"
+            (
+                "own-certificate-file-unreadable",
+                format!("cannot be read ({err})"),
+            )
         };
         CertFinding {
             id: id.to_string(),
             level: CertFindingLevel::Stop,
-            message: format!(
-                "{setting} names {}, which cannot be opened ({err}).",
-                path.display()
-            ),
+            message: format!("{setting} names {}, which {which}.", path.display()),
         }
     })?;
     if !meta.is_file() {
@@ -1555,19 +1653,22 @@ fn read_bounded_pem_file(path: &Path, setting: &str) -> Result<String, CertFindi
             id: "own-certificate-file-too-large".to_string(),
             level: CertFindingLevel::Stop,
             message: format!(
-                "{setting} names {}, which exceeds the 1 MiB limit.",
+                "{setting} names {}, which is larger than 1 MB: no certificate or key is.",
                 path.display()
             ),
         });
     }
-    fs::read_to_string(path).map_err(|err| CertFinding {
+    // As UTF-8 that takes any byte, as HostCertificate.js reads it: OpenSSL reads the PEM
+    // blocks of a file whatever text is around them, in whatever encoding.
+    let bytes = fs::read(path).map_err(|err| CertFinding {
         id: "own-certificate-file-unreadable".to_string(),
         level: CertFindingLevel::Stop,
         message: format!(
             "{setting} names {}, which cannot be read ({err}).",
             path.display()
         ),
-    })
+    })?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Reads and validates primary-host certificate and key files on disk (`<= 1 MiB` each).
@@ -1715,7 +1816,7 @@ pub async fn fetch_certificates_ndjson(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
-        .map_err(|e| TlsError::Sync(e.to_string()))?;
+        .map_err(failed("HTTP client setup failed", TlsError::Sync))?;
 
     let mut req = client
         .get(endpoint_url)
@@ -1891,8 +1992,7 @@ impl SniCertResolver {
     ) -> OwnCertValidation {
         let validation = validate_own_cert_files(cert_path, key_path, &self.primary_host, now);
         if let Some(ref valid_key) = validation.certified_key {
-            *self.own_cert.write() = Some(Arc::clone(valid_key));
-            self.cache.invalidate(&self.primary_host);
+            self.serve_own_cert(valid_key);
         }
         validation
     }
@@ -1914,10 +2014,17 @@ impl SniCertResolver {
             now,
         );
         if let Some(ref valid_key) = validation.certified_key {
-            *self.own_cert.write() = Some(Arc::clone(valid_key));
-            self.cache.invalidate(&self.primary_host);
+            self.serve_own_cert(valid_key);
         }
         validation
+    }
+
+    /// Serves `key` as HOST's own certificate from now on, as nginx's reload does: to HOST,
+    /// localhost and ingress, and to every name without a certificate of its own, so none
+    /// of them keeps what the cache held.
+    fn serve_own_cert(&self, key: &Arc<CertifiedKey>) {
+        *self.own_cert.write() = Some(Arc::clone(key));
+        self.cache.invalidate_all();
     }
 
     /// Inserts or updates a domain certificate while respecting source precedence:
@@ -1953,6 +2060,11 @@ impl SniCertResolver {
                 key: compiled,
             },
         );
+        // localhost and ingress are served what HOST is.
+        if normalized == self.primary_host {
+            self.cache.invalidate("localhost");
+            self.cache.invalidate("ingress");
+        }
         self.cache.invalidate(&normalized);
         Ok(true)
     }
@@ -2060,7 +2172,7 @@ impl AcmeConfig {
     /// Validates that the directory URL is HTTPS-only and EAB credentials are not half-configured.
     pub fn validate(&self) -> Result<Url, TlsError> {
         let parsed = Url::parse(self.directory_url.trim())
-            .map_err(|e| TlsError::Acme(format!("invalid ACME_DIRECTORY_URL: {e}")))?;
+            .map_err(failed("invalid ACME_DIRECTORY_URL", TlsError::Acme))?;
         if parsed.scheme() != "https" || parsed.host_str().is_none() {
             return Err(TlsError::Acme(
                 "ACME_DIRECTORY_URL must use https:// with a valid host".to_string(),
@@ -2168,7 +2280,7 @@ impl CloudflareDns01Provider {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
-            .map_err(|e| TlsError::Acme(e.to_string()))?;
+            .map_err(failed("HTTP client setup failed", TlsError::Acme))?;
         Ok(Self {
             api_base: api_base
                 .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".to_string()),
@@ -2196,7 +2308,7 @@ impl Dns01Provider for CloudflareDns01Provider {
             }))
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare create TXT failed: {e}")))?;
+            .map_err(failed("Cloudflare create TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Err(TlsError::Acme(format!(
                 "Cloudflare create TXT HTTP {}",
@@ -2206,7 +2318,7 @@ impl Dns01Provider for CloudflareDns01Provider {
         let body: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare response JSON error: {e}")))?;
+            .map_err(failed("Cloudflare response JSON error", TlsError::Acme))?;
         let id = body["result"]["id"]
             .as_str()
             .ok_or_else(|| TlsError::Acme("Cloudflare response missing result.id".to_string()))?;
@@ -2225,14 +2337,14 @@ impl Dns01Provider for CloudflareDns01Provider {
             .bearer_auth(&self.api_token)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare verify TXT failed: {e}")))?;
+            .map_err(failed("Cloudflare verify TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Ok(false);
         }
         let body: serde_json::Value = resp
             .json()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare verify JSON error: {e}")))?;
+            .map_err(failed("Cloudflare verify JSON error", TlsError::Acme))?;
         let found = body["result"]
             .as_array()
             .is_some_and(|arr| arr.iter().any(|r| r["content"].as_str() == Some(txt_value)));
@@ -2250,7 +2362,7 @@ impl Dns01Provider for CloudflareDns01Provider {
             .bearer_auth(&self.api_token)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Cloudflare delete TXT failed: {e}")))?;
+            .map_err(failed("Cloudflare delete TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Err(TlsError::Acme(format!(
                 "Cloudflare delete TXT HTTP {}",
@@ -2282,7 +2394,7 @@ impl Route53Dns01Provider {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
-            .map_err(|e| TlsError::Acme(e.to_string()))?;
+            .map_err(failed("HTTP client setup failed", TlsError::Acme))?;
         Ok(Self {
             endpoint_base: endpoint_base
                 .unwrap_or_else(|| "https://route53.amazonaws.com".to_string()),
@@ -2301,7 +2413,7 @@ impl Route53Dns01Provider {
 
     fn sign_header(&self, payload: &str) -> Result<String, TlsError> {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.secret_access_key.as_bytes())
-            .map_err(|e| TlsError::Acme(format!("HMAC init failed: {e}")))?;
+            .map_err(failed("HMAC init failed", TlsError::Acme))?;
         mac.update(payload.as_bytes());
         let sig = hex::encode(mac.finalize().into_bytes());
         Ok(format!(
@@ -2329,7 +2441,7 @@ impl Dns01Provider for Route53Dns01Provider {
             .body(xml)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Route53 UPSERT TXT failed: {e}")))?;
+            .map_err(failed("Route53 UPSERT TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Err(TlsError::Acme(format!(
                 "Route53 UPSERT TXT HTTP {}",
@@ -2352,14 +2464,14 @@ impl Dns01Provider for Route53Dns01Provider {
             .header(http::header::AUTHORIZATION, auth)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Route53 list TXT failed: {e}")))?;
+            .map_err(failed("Route53 list TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Ok(false);
         }
         let body = resp
             .text()
             .await
-            .map_err(|e| TlsError::Acme(format!("Route53 body read error: {e}")))?;
+            .map_err(failed("Route53 body read error", TlsError::Acme))?;
         Ok(body.contains(&format!("\"{txt_value}\"")))
     }
 
@@ -2379,7 +2491,7 @@ impl Dns01Provider for Route53Dns01Provider {
             .body(xml)
             .send()
             .await
-            .map_err(|e| TlsError::Acme(format!("Route53 DELETE TXT failed: {e}")))?;
+            .map_err(failed("Route53 DELETE TXT failed", TlsError::Acme))?;
         if !resp.status().is_success() {
             return Err(TlsError::Acme(format!(
                 "Route53 DELETE TXT HTTP {}",
@@ -2465,20 +2577,20 @@ impl AcmeClient {
         ) else {
             return Ok(None);
         };
-        let key_bytes = BASE64_URL
-            .decode(hmac_b64.as_bytes())
-            .map_err(|e| TlsError::Acme(format!("invalid ACME_EAB_HMAC_KEY base64url: {e}")))?;
+        let key_bytes = BASE64_URL.decode(hmac_b64.as_bytes()).map_err(failed(
+            "invalid ACME_EAB_HMAC_KEY base64url",
+            TlsError::Acme,
+        ))?;
         let protected = serde_json::json!({
             "alg": "HS256",
             "kid": kid,
             "url": format!("{}/new-account", self.config.directory_url.trim_end_matches('/'))
         });
-        let protected_b64 = BASE64_URL
-            .encode(serde_json::to_vec(&protected).map_err(|e| TlsError::Acme(e.to_string()))?);
+        let protected_b64 = BASE64_URL.encode(protected.to_string());
         let payload_b64 = BASE64_URL.encode(account_jwk_json.as_bytes());
         let signing_input = format!("{protected_b64}.{payload_b64}");
         let mut mac = Hmac::<Sha256>::new_from_slice(&key_bytes)
-            .map_err(|e| TlsError::Acme(format!("EAB HMAC error: {e}")))?;
+            .map_err(failed("EAB HMAC error", TlsError::Acme))?;
         mac.update(signing_input.as_bytes());
         let signature_b64 = BASE64_URL.encode(mac.finalize().into_bytes());
         Ok(Some(serde_json::json!({
@@ -2531,7 +2643,7 @@ impl AcmeClient {
             .lock
             .acquire(&lock_key, Duration::from_secs(120))
             .await
-            .map_err(|e| TlsError::Acme(format!("ACME lock error: {e}")))?;
+            .map_err(failed("ACME lock error", TlsError::Acme))?;
         let Some(lease) = lease else {
             return Ok((AcmeOrderDecision::LockedByPeer, None));
         };
@@ -2581,9 +2693,10 @@ pub enum ProxyProtocolVersion {
 pub struct ProxyProtocolHeader {
     /// Protocol version (`V1` or `V2`).
     pub version: ProxyProtocolVersion,
-    /// Proxied client socket address (`None` for `UNKNOWN` / `LOCAL`).
+    /// Proxied client socket address: `None` for v1 `UNKNOWN`, and for a v2 header that is
+    /// not PROXY over TCP on IPv4 or IPv6, where the connection keeps its own address.
     pub client_addr: Option<SocketAddr>,
-    /// Proxied destination socket address (`None` for `UNKNOWN` / `LOCAL`).
+    /// Proxied destination socket address, `None` when `client_addr` is.
     pub server_addr: Option<SocketAddr>,
     /// Exact number of header bytes consumed from the input buffer.
     pub consumed_bytes: usize,
@@ -2612,13 +2725,10 @@ fn parse_proxy_v1(buf: &[u8]) -> Result<ProxyProtocolHeader, TlsError> {
         .ok_or_else(|| TlsError::ProxyProtocol("PROXY v1 header missing CRLF".to_string()))?;
     let line = std::str::from_utf8(&buf[..crlf_pos])
         .map_err(|_| TlsError::ProxyProtocol("PROXY v1 header is not valid UTF-8".to_string()))?;
-    let parts: Vec<&str> = line.split(' ').collect();
-    if parts.len() < 2 || parts[0] != "PROXY" {
-        return Err(TlsError::ProxyProtocol(
-            "malformed PROXY v1 line".to_string(),
-        ));
-    }
-    if parts[1] == "UNKNOWN" {
+    // The fields after "PROXY", which parse_proxy_protocol has seen the line start with.
+    let mut fields = line.split(' ').skip(1);
+    let protocol = fields.next().unwrap_or_default();
+    if protocol == "UNKNOWN" {
         return Ok(ProxyProtocolHeader {
             version: ProxyProtocolVersion::V1,
             client_addr: None,
@@ -2626,32 +2736,33 @@ fn parse_proxy_v1(buf: &[u8]) -> Result<ProxyProtocolHeader, TlsError> {
             consumed_bytes: crlf_pos + 2,
         });
     }
-    if parts.len() != 6 {
+    let addresses: Vec<&str> = fields.collect();
+    let [source, destination, source_port, destination_port] = addresses[..] else {
         return Err(TlsError::ProxyProtocol(
             "PROXY v1 TCP line must have 6 fields".to_string(),
         ));
-    }
-    let src_port: u16 = parts[4]
+    };
+    let src_port: u16 = source_port
         .parse()
         .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 source port".to_string()))?;
-    let dst_port: u16 = parts[5]
+    let dst_port: u16 = destination_port
         .parse()
         .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 destination port".to_string()))?;
-    let (src_ip, dst_ip) = match parts[1] {
+    let (src_ip, dst_ip) = match protocol {
         "TCP4" => {
-            let s: Ipv4Addr = parts[2]
+            let s: Ipv4Addr = source
                 .parse()
                 .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 IPv4 src".to_string()))?;
-            let d: Ipv4Addr = parts[3]
+            let d: Ipv4Addr = destination
                 .parse()
                 .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 IPv4 dst".to_string()))?;
             (IpAddr::V4(s), IpAddr::V4(d))
         }
         "TCP6" => {
-            let s: Ipv6Addr = parts[2]
+            let s: Ipv6Addr = source
                 .parse()
                 .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 IPv6 src".to_string()))?;
-            let d: Ipv6Addr = parts[3]
+            let d: Ipv6Addr = destination
                 .parse()
                 .map_err(|_| TlsError::ProxyProtocol("invalid PROXY v1 IPv6 dst".to_string()))?;
             (IpAddr::V6(s), IpAddr::V6(d))
@@ -2691,29 +2802,20 @@ fn parse_proxy_v2(buf: &[u8]) -> Result<ProxyProtocolHeader, TlsError> {
             "truncated PROXY v2 payload".to_string(),
         ));
     }
-    if cmd == 0x00 {
-        // LOCAL command
-        return Ok(ProxyProtocolHeader {
-            version: ProxyProtocolVersion::V2,
-            client_addr: None,
-            server_addr: None,
-            consumed_bytes: total,
-        });
-    }
-    if cmd != 0x01 {
-        return Err(TlsError::ProxyProtocol(format!(
-            "unsupported PROXY v2 command 0x{cmd:x}"
-        )));
+    let unaddressed = ProxyProtocolHeader {
+        version: ProxyProtocolVersion::V2,
+        client_addr: None,
+        server_addr: None,
+        consumed_bytes: total,
+    };
+    // As nginx reads it: a command other than PROXY (LOCAL is 0x0), a transport other than
+    // STREAM (UDP is 0x2), or a family other than AF_INET and AF_INET6 (AF_UNSPEC, AF_UNIX)
+    // makes a header to read past, and the connection keeps its own address.
+    if cmd != 0x01 || fam_proto & 0x0f != 0x01 {
+        return Ok(unaddressed);
     }
     let payload = &buf[16..total];
     match fam_proto & 0xf0 {
-        // AF_UNSPEC
-        0x00 => Ok(ProxyProtocolHeader {
-            version: ProxyProtocolVersion::V2,
-            client_addr: None,
-            server_addr: None,
-            consumed_bytes: total,
-        }),
         // AF_INET (4+4+2+2 = 12 bytes)
         0x10 => {
             if payload.len() < 12 {
@@ -2752,9 +2854,7 @@ fn parse_proxy_v2(buf: &[u8]) -> Result<ProxyProtocolHeader, TlsError> {
                 consumed_bytes: total,
             })
         }
-        other => Err(TlsError::ProxyProtocol(format!(
-            "unsupported PROXY v2 address family 0x{other:x}"
-        ))),
+        _ => Ok(unaddressed),
     }
 }
 
@@ -2778,50 +2878,61 @@ pub enum CidrEntry {
 }
 
 impl CidrEntry {
-    /// Parses a single IP address or CIDR range string.
+    /// Parses an IP address or CIDR range as `envsubst-on-templates.sh`'s
+    /// `is_address_or_range` takes it, and `set_real_ip_from` after it: four numbers of up
+    /// to three digits from 0 to 255 separated by dots, leading zeros read as decimal, or
+    /// eight groups of up to four hex digits separated by colons (fewer around one "::"),
+    /// without an IPv4 address written in them; either with a prefix length of up to three
+    /// digits, at most 32 or 128, after one slash.
     pub fn parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let (addr_str, prefix_opt) = match trimmed.split_once('/') {
-            Some((a, p)) => (a, Some(p)),
-            None => (trimmed, None),
+        let entry = raw.trim_matches([' ', '\t', '\n']);
+        let (address, prefix) = match entry.split_once('/') {
+            Some((address, prefix)) => {
+                if prefix.is_empty()
+                    || prefix.len() > 3
+                    || !prefix.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                (address, Some(prefix.parse::<u8>().ok()?))
+            }
+            None => (entry, None),
         };
-        let ip: IpAddr = addr_str.parse().ok()?;
-        match ip {
-            IpAddr::V4(v4) => {
-                let prefix = match prefix_opt {
-                    Some(p) => {
-                        let parsed: u8 = p.parse().ok()?;
-                        if parsed > 32 {
-                            return None;
-                        }
-                        parsed
-                    }
-                    None => 32,
-                };
-                Some(Self::V4 { addr: v4, prefix })
+        if address.contains(':') {
+            if !address.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+                return None;
             }
-            IpAddr::V6(v6) => {
-                let prefix = match prefix_opt {
-                    Some(p) => {
-                        let parsed: u8 = p.parse().ok()?;
-                        if parsed > 128 {
-                            return None;
-                        }
-                        parsed
-                    }
-                    None => 128,
-                };
-                Some(Self::V6 { addr: v6, prefix })
+            let prefix = prefix.unwrap_or(128);
+            (prefix <= 128).then_some(Self::V6 {
+                addr: address.parse().ok()?,
+                prefix,
+            })
+        } else {
+            let mut octets = [0u8; 4];
+            let mut numbers = address.split('.');
+            for octet in &mut octets {
+                let number = numbers.next()?;
+                if number.is_empty()
+                    || number.len() > 3
+                    || !number.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                *octet = number.parse().ok()?;
             }
+            let prefix = prefix.unwrap_or(32);
+            (numbers.next().is_none() && prefix <= 32).then_some(Self::V4 {
+                addr: Ipv4Addr::from(octets),
+                prefix,
+            })
         }
     }
 
-    /// Returns `true` if `ip` falls inside this CIDR entry (handles IPv4-mapped IPv6).
+    /// Returns `true` if `ip` falls inside this CIDR entry, as nginx's `ngx_cidr_match` has
+    /// it: an IPv4-mapped IPv6 address (an IPv4 client of a dual-stack socket) is the IPv4
+    /// address it maps, matched against IPv4 entries alone.
     pub fn contains(self, ip: IpAddr) -> bool {
-        match (self, ip) {
+        match (self, ip.to_canonical()) {
             (Self::V4 { addr, prefix }, IpAddr::V4(candidate)) => {
                 if prefix == 0 {
                     return true;
@@ -2829,9 +2940,6 @@ impl CidrEntry {
                 let mask = u32::MAX << (32 - u32::from(prefix));
                 (u32::from(addr) & mask) == (u32::from(candidate) & mask)
             }
-            (Self::V4 { .. }, IpAddr::V6(v6)) => v6
-                .to_ipv4_mapped()
-                .is_some_and(|v4| self.contains(IpAddr::V4(v4))),
             (Self::V6 { addr, prefix }, IpAddr::V6(candidate)) => {
                 if prefix == 0 {
                     return true;
@@ -2839,7 +2947,7 @@ impl CidrEntry {
                 let mask = u128::MAX << (128 - u32::from(prefix));
                 (u128::from(addr) & mask) == (u128::from(candidate) & mask)
             }
-            (Self::V6 { .. }, IpAddr::V4(_)) => false,
+            _ => false,
         }
     }
 }
@@ -2852,21 +2960,20 @@ pub struct TrustedProxyAllowlist {
 }
 
 impl TrustedProxyAllowlist {
-    /// Parses a comma- and/or whitespace-separated list of IP addresses and CIDR ranges.
+    /// Parses NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES as `envsubst-on-templates.sh` does: IP
+    /// addresses and CIDR ranges separated by commas, spaces, tabs or line breaks, with its
+    /// warning for each entry it leaves out.
     pub fn parse_env(raw: Option<&str>) -> Self {
         let mut entries = Vec::new();
         let mut warnings = Vec::new();
         let Some(text) = raw else {
             return Self { entries, warnings };
         };
-        for token in text
-            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-            .filter(|s| !s.is_empty())
-        {
+        for token in text.split([',', ' ', '\t', '\n']).filter(|s| !s.is_empty()) {
             match CidrEntry::parse(token) {
                 Some(entry) => entries.push(entry),
                 None => warnings.push(format!(
-                    "NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES ignores invalid entry '{token}'"
+                    "NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES names \"{token}\", which is no IP address or CIDR range, so it is left out."
                 )),
             }
         }
@@ -2917,11 +3024,12 @@ pub struct ListenerTopology {
     pub http_port: u16,
     /// HTTPS / HTTP/2 port (default `7850`).
     pub https_port: u16,
-    /// Cleartext OTLP gRPC (`h2c`) port (default `4317`, active only when `otlp_grpc_enabled && http2_enabled`).
+    /// OTLP port without TLS (default `4317`, active whenever `otlp_grpc_enabled`): gRPC over
+    /// `h2c` while `http2_enabled`, OTLP over HTTP/1.1 always.
     pub otlp_grpc_port: u16,
     /// Whether the cleartext OTLP gRPC (`4317`) listener is enabled (`NGINX_OTLP_GRPC`).
     pub otlp_grpc_enabled: bool,
-    /// Whether HTTP/2 is enabled (`NGINX_HTTP2 != off`).
+    /// Whether HTTP/2 is enabled (`NGINX_HTTP2 != off`) on the HTTPS and OTLP ports.
     pub http2_enabled: bool,
     /// Local plaintext bypass port (default `7848`, active only when `proxy_protocol_enabled`).
     pub local_bypass_port: u16,
@@ -2955,7 +3063,7 @@ pub enum ListenerRole {
     Http,
     /// Port `7850` HTTPS / HTTP/2 TLS listener.
     Https,
-    /// Port `4317` cleartext OTLP/gRPC (`h2c`) listener.
+    /// Port `4317` OTLP listener without TLS: gRPC over `h2c` while HTTP/2 is on.
     OtlpGrpcH2c,
     /// Port `7848` local plaintext bypass (skips PROXY protocol).
     LocalBypass,
@@ -3003,7 +3111,9 @@ impl ListenerTopology {
                 requires_proxy_protocol: self.proxy_protocol_enabled,
             });
         }
-        if self.otlp_grpc_enabled && self.http2_enabled {
+        // Whenever NGINX_OTLP_GRPC is on, as its nginx server: NGINX_HTTP2=off turns HTTP/2
+        // off there, not the port, and OTLP over HTTP keeps working on it.
+        if self.otlp_grpc_enabled {
             for addr in addrs_for_port(self.otlp_grpc_port) {
                 planned.push(PlannedListener {
                     role: ListenerRole::OtlpGrpcH2c,
@@ -3012,10 +3122,17 @@ impl ListenerTopology {
                 });
             }
         }
+        // nginx's `listen ${NGINX_LISTEN_ADDRESS}7848`: every IPv4 address unless
+        // NGINX_LISTEN_ADDRESS names one, and no IPv6 twin. Docker Compose publishes it on the
+        // host's 127.0.0.1 alone, which reaches the container on its own address, not on its
+        // loopback.
         if self.proxy_protocol_enabled {
+            let ip = self
+                .explicit_bind_addr
+                .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
             planned.push(PlannedListener {
                 role: ListenerRole::LocalBypass,
-                addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.local_bypass_port),
+                addr: SocketAddr::new(ip, self.local_bypass_port),
                 requires_proxy_protocol: false,
             });
         }

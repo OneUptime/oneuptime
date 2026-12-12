@@ -1,7 +1,8 @@
 //! Generic `BaseApiRouter` factory mounting CRUD HTTP routes for all 659 CRUD-enabled
 //! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
 
-use crate::auth::{authenticate_request, AuthRequestInput, AuthResolver};
+use crate::auth::{authenticate_request, extract_request_id, AuthRequestInput, AuthResolver};
+use crate::js::{is_safe_integer, js_number, js_number_to_string, js_parse_int, js_string};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -17,8 +18,8 @@ use ou_db_pg::{
 };
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_wire::{
-    deserialize_value, format_fields_left_out, is_valid_request_id, serialize_value, ErrorField,
-    ListData, PaginationQuery, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, HEADER_REQUEST_ID, LIMIT_MAX,
+    deserialize_value, format_fields_left_out, serialize_value, ErrorField, ListData,
+    PaginationQuery, DEFAULT_LIMIT, HEADER_FIELDS_LEFT_OUT, LIMIT_PER_PROJECT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -394,22 +395,11 @@ fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, DbError> {
     }
 }
 
-fn req_id_from_headers(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("x-request-id")
-        .or_else(|| headers.get(HEADER_REQUEST_ID))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| is_valid_request_id(s))
-        .map(ToString::to_string)
-}
-
 fn json_response(
     status: StatusCode,
-    body: Value,
+    body: impl Serialize,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
 ) -> Response {
-    let payload = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -419,14 +409,28 @@ fn json_response(
     for (k, v) in extra_headers {
         headers.insert(k, v);
     }
-    (status, headers, payload).into_response()
+    (status, headers, axum::Json(body)).into_response()
 }
 
+/// A CSV export, with the headers Node's `Response.setCsvResponseHeaders` sends: a download,
+/// never sniffed as anything else, and sandboxed should a browser show it.
 fn csv_response(csv_text: String) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"export.csv\""),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     (StatusCode::OK, headers, csv_text).into_response()
@@ -435,13 +439,12 @@ fn csv_response(csv_text: String) -> Response {
 fn error_response(err: &DbError, request_id: Option<&str>) -> Response {
     let wire = err.to_wire_error(ErrorField::Message, request_id);
     let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let mut extra = Vec::new();
-    if let Some(ra) = wire.retry_after {
-        if let Ok(hv) = HeaderValue::from_str(&ra) {
-            extra.push((header::RETRY_AFTER, hv));
-        }
-    }
-    json_response(status, Value::Object(wire.body), extra)
+    // Whole seconds, so always a header value.
+    let retry_after = wire
+        .retry_after
+        .and_then(|seconds| HeaderValue::from_str(&seconds).ok())
+        .map(|value| (header::RETRY_AFTER, value));
+    json_response(status, wire.body, retry_after.into_iter().collect())
 }
 
 async fn auth_for(
@@ -459,29 +462,21 @@ async fn auth_for(
     authenticate_request(state.auth_resolver.as_ref(), &input).await
 }
 
-fn parse_u64_param(
+/// A list's `skip` or `limit` as `BaseAPI.getList` reads it: the query string's when it is not
+/// empty, else the body's when it is there, as `parseInt(value, 10) || fallback`. There is no
+/// `offset`.
+fn list_param(
     qp: &HashMap<String, String>,
     body: &Map<String, Value>,
-    keys: &[&str],
-) -> Option<i64> {
-    for &k in keys {
-        if let Some(s) = qp.get(k) {
-            if let Ok(v) = s.trim().parse::<i64>() {
-                return Some(v);
-            }
-        }
-        if let Some(v) = body.get(k) {
-            if let Some(n) = v.as_i64() {
-                return Some(n);
-            }
-            if let Some(s) = v.as_str() {
-                if let Ok(n) = s.trim().parse::<i64>() {
-                    return Some(n);
-                }
-            }
-        }
-    }
-    None
+    key: &str,
+    fallback: i64,
+) -> i64 {
+    let text = match (qp.get(key).filter(|q| !q.is_empty()), body.get(key)) {
+        (Some(query), _) => query.clone(),
+        (None, Some(value)) => js_string(value),
+        (None, None) => return fallback,
+    };
+    js_parse_int(&text).filter(|n| *n != 0).unwrap_or(fallback)
 }
 
 fn parse_bool_param(qp: &HashMap<String, String>, body: &Map<String, Value>, key: &str) -> bool {
@@ -495,30 +490,33 @@ fn parse_bool_param(qp: &HashMap<String, String>, body: &Map<String, Value>, key
     }
 }
 
+/// What `BaseAPI.getCountUpTo` refuses a `countUpTo` that is not a whole number of at least 1 with.
+const COUNT_UP_TO_MESSAGE: &str = "The list's countUpTo must be a whole number of at least 1. Send one, such as 10000, or leave it out to count every record.";
+
+/// `BaseAPI.getCountUpTo`: the query string's `countUpTo` when it is there, else the body's;
+/// none when it is `null` or empty; else `Number(...)` of it, which must be a safe integer of
+/// at least 1 (`"1e3"`, `"0x10"` and `12.0` are; `"   "` is `0`, and is not).
 fn parse_count_up_to(
     qp: &HashMap<String, String>,
     body: &Map<String, Value>,
 ) -> Result<Option<u64>, DbError> {
-    let raw: Option<Value> = qp
-        .get("countUpTo")
-        .map(|s| Value::String(s.clone()))
-        .or_else(|| body.get("countUpTo").cloned());
-    let Some(val) = raw else {
-        return Ok(None);
+    let value = match qp.get("countUpTo") {
+        Some(query) => Value::String(query.clone()),
+        None => match body.get("countUpTo") {
+            Some(value) => value.clone(),
+            None => return Ok(None),
+        },
     };
-    if val.is_null() || val.as_str().is_some_and(|s| s.trim().is_empty()) {
-        return Ok(None);
-    }
-    let parsed = match &val {
-        Value::Number(n) => n.as_i64(),
-        Value::String(s) => s.trim().parse::<i64>().ok(),
-        _ => None,
+    let number = match &value {
+        Value::Null => return Ok(None),
+        Value::String(text) if text.is_empty() => return Ok(None),
+        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        other => js_number(&js_string(other)),
     };
-    match parsed {
-        Some(n) if n >= 1 => Ok(Some(n as u64)),
-        _ => Err(DbError::BadData(
-            "The list's countUpTo must be a whole number of at least 1.".to_string(),
-        )),
+    if is_safe_integer(number) && number >= 1.0 {
+        Ok(Some(number as u64))
+    } else {
+        Err(DbError::BadData(COUNT_UP_TO_MESSAGE.to_string()))
     }
 }
 
@@ -529,7 +527,7 @@ async fn handle_create(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -567,19 +565,15 @@ async fn handle_create(
         .await
     {
         Ok(res) => {
-            let mut extra = Vec::new();
             let refs: Vec<&str> = res.fields_left_out.iter().map(String::as_str).collect();
-            if let Some(hdr_val) = format_fields_left_out(refs) {
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_lowercase(
-                        HEADER_FIELDS_LEFT_OUT.to_ascii_lowercase().as_bytes(),
-                    ),
-                    HeaderValue::from_str(&hdr_val),
-                ) {
-                    extra.push((name, val));
-                }
-            }
-            json_response(StatusCode::OK, Value::Object(res.record), extra)
+            // Column names, so always a header value.
+            let left_out = format_fields_left_out(refs).and_then(|names| {
+                Some((
+                    HeaderName::try_from(HEADER_FIELDS_LEFT_OUT).ok()?,
+                    HeaderValue::from_str(&names).ok()?,
+                ))
+            });
+            json_response(StatusCode::OK, res.record, left_out.into_iter().collect())
         }
         Err(e) => error_response(&e, req_id.as_deref()),
     }
@@ -592,7 +586,7 @@ async fn handle_get_list(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -602,23 +596,25 @@ async fn handle_get_list(
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
 
-    let skip_raw = parse_u64_param(&qp, &body, &["skip", "offset"]).unwrap_or(0);
-    if skip_raw < 0 {
+    // A limit of 0 is the default one; `new PositiveNumber(...)` refuses a negative skip or
+    // limit, then `getList` a limit over the most a list holds.
+    let skip = list_param(&qp, &body, "skip", 0);
+    let limit = list_param(&qp, &body, "limit", i64::from(DEFAULT_LIMIT));
+    if skip < 0 || limit < 0 {
         return error_response(
-            &DbError::BadData("Skip should be greater than or equal to 0.".to_string()),
+            &DbError::BadData("positiveNumber cannot be less than 0".to_string()),
             req_id.as_deref(),
         );
     }
-    let limit_raw = parse_u64_param(&qp, &body, &["limit"]).unwrap_or(i64::from(DEFAULT_LIMIT));
-    if limit_raw <= 0 || limit_raw > i64::from(LIMIT_MAX) {
+    if limit > i64::from(LIMIT_PER_PROJECT) {
         return error_response(
-            &DbError::BadData(format!("Limit must be between 1 and {LIMIT_MAX}.")),
+            &DbError::BadData(format!("Limit should be less than {LIMIT_PER_PROJECT}")),
             req_id.as_deref(),
         );
     }
-    let pagination = match PaginationQuery::new(Some(skip_raw as u64), Some(limit_raw as u32)) {
-        Ok(p) => p,
-        Err(e) => return error_response(&DbError::BadData(e.to_string()), req_id.as_deref()),
+    let pagination = PaginationQuery {
+        skip: skip.unsigned_abs(),
+        limit: limit as u32,
     };
 
     let count_up_to = match parse_count_up_to(&qp, &body) {
@@ -701,17 +697,16 @@ async fn handle_get_list(
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
 
-    if qp
-        .get("output-type")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("csv"))
-    {
+    if qp.get("output-type").is_some_and(|v| v == "csv") {
         return csv_response(render_rows_as_csv(&list.rows));
     }
 
+    // The skip and limit the list was read with. (Node's `Response.sendJsonArrayResponse` reads
+    // them again from the query string alone, so a list paged by its body says skip 0 and
+    // limit 10 there, whatever it served; this says what it served.)
     let envelope = ListData::new(list.rows, count.count, pagination.skip, pagination.limit)
         .with_count_capped(count.is_capped);
-    let body_json = serde_json::to_value(envelope).unwrap_or_else(|_| json!({}));
-    json_response(StatusCode::OK, body_json, Vec::new())
+    json_response(StatusCode::OK, envelope, Vec::new())
 }
 
 async fn handle_count(
@@ -721,7 +716,7 @@ async fn handle_count(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -754,7 +749,7 @@ async fn handle_count_by_group(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -794,11 +789,7 @@ async fn handle_count_by_group(
         .count_by_group(table, query, &group_by, &props, false)
         .await
     {
-        Ok(res) => {
-            let v =
-                serde_json::to_value(res).unwrap_or_else(|_| json!({"groups":[],"hasMore":false}));
-            json_response(StatusCode::OK, v, Vec::new())
-        }
+        Ok(res) => json_response(StatusCode::OK, res, Vec::new()),
         Err(e) => error_response(&e, req_id.as_deref()),
     }
 }
@@ -811,7 +802,7 @@ async fn handle_get_item(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let id = match validate_uuid(&id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -842,7 +833,7 @@ async fn handle_get_item(
         .find_one_by_id(table, id, select.as_ref(), &props)
         .await
     {
-        Ok(Some(item)) => json_response(StatusCode::OK, Value::Object(item), Vec::new()),
+        Ok(Some(item)) => json_response(StatusCode::OK, item, Vec::new()),
         Ok(None) => error_response(
             &DbError::NotFound(format!("{} not found.", table.singular_name)),
             req_id.as_deref(),
@@ -859,7 +850,7 @@ async fn handle_update_item(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let id = match validate_uuid(&id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -928,7 +919,7 @@ async fn handle_delete_item(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let id = match validate_uuid(&id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -966,7 +957,7 @@ async fn handle_markdown_files(
     headers: HeaderMap,
     qp: HashMap<String, String>,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let props = match auth_for(state, headers, qp, None).await {
         Ok(p) => p,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -1048,7 +1039,7 @@ async fn handle_record_ownership(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -1091,7 +1082,7 @@ async fn handle_move_item(
     qp: HashMap<String, String>,
     raw_body: Bytes,
 ) -> Response {
-    let req_id = req_id_from_headers(&headers);
+    let req_id = extract_request_id(&headers);
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -1142,54 +1133,68 @@ async fn handle_move_item(
     }
 }
 
-/// Renders a slice of JSON record maps as RFC-4180 CSV (`?output-type=csv`).
+/// Renders rows for `?output-type=csv` as Node's `JsonToCsv.ToCsv` does (json2csv 5): the first
+/// row's fields are the columns, each named in double quotes; a string goes in double quotes (its
+/// own doubled), with a `'` before one that starts with `=`, `+`, `-`, `@`, a tab or a carriage
+/// return, so a spreadsheet does not run it as a formula; a number or boolean goes bare; `null`
+/// or a missing field is empty; anything else is its JSON in double quotes; a row with nothing in
+/// any column is left out; lines end in `\n`, the last one bare.
+///
+/// An empty list is an empty CSV, where `JsonToCsv` throws (a 500): a list with nothing in it
+/// is nothing to export, not a failure. The columns come in the rows' key order, which
+/// `serde_json` keeps sorted where Node keeps the model's; and as no column name holds a `.` or
+/// a `[`, json2csv's path lookup for such a name is not needed.
 pub fn render_rows_as_csv(rows: &[Map<String, Value>]) -> String {
-    if rows.is_empty() {
+    let Some(first) = rows.first() else {
         return String::new();
+    };
+    let columns: Vec<&String> = first.keys().collect();
+    let header = columns
+        .iter()
+        .map(|column| csv_quoted(column))
+        .collect::<Vec<_>>()
+        .join(",");
+    let lines: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            let cells: Vec<Option<String>> = columns
+                .iter()
+                .map(|column| csv_cell(row.get(*column)))
+                .collect();
+            cells.iter().any(Option::is_some).then(|| {
+                cells
+                    .into_iter()
+                    .map(Option::unwrap_or_default)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+        })
+        .collect();
+    let body = lines.join("\n");
+    if header.is_empty() || body.is_empty() {
+        format!("{header}{body}")
+    } else {
+        format!("{header}\n{body}")
     }
-    let mut columns = Vec::new();
-    for row in rows {
-        for key in row.keys() {
-            if !columns.contains(key) {
-                columns.push(key.clone());
-            }
-        }
-    }
-    let mut out = String::new();
-    for (idx, col) in columns.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str(&escape_csv_cell(col));
-    }
-    out.push_str("\r\n");
-
-    for row in rows {
-        for (idx, col) in columns.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            let text = match row.get(col) {
-                None | Some(Value::Null) => String::new(),
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Bool(b)) => b.to_string(),
-                Some(Value::Number(n)) => n.to_string(),
-                Some(other) => other.to_string(),
-            };
-            out.push_str(&escape_csv_cell(&text));
-        }
-        out.push_str("\r\n");
-    }
-    out
 }
 
-fn escape_csv_cell(raw: &str) -> String {
-    if raw.contains([',', '"', '\n', '\r']) {
-        let escaped = raw.replace('"', "\"\"");
-        format!("\"{escaped}\"")
-    } else {
-        raw.to_string()
+/// One cell as json2csv writes it, after OneUptime's formula guard (`sanitizeCsvRow`); `None`
+/// when there is nothing in it.
+fn csv_cell(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => Some(js_number_to_string(n)),
+        Value::String(s) if s.starts_with(['=', '+', '-', '@', '\t', '\r']) => {
+            Some(csv_quoted(&format!("'{s}")))
+        }
+        Value::String(s) => Some(csv_quoted(s)),
+        other => Some(csv_quoted(&other.to_string())),
     }
+}
+
+fn csv_quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
 }
 
 #[cfg(test)]
@@ -1228,6 +1233,11 @@ mod tests {
         ) -> Result<(Vec<MarkdownFileEntry>, Vec<String>), DbError> {
             let mut found = Vec::new();
             let mut left = Vec::new();
+            if tokens.iter().any(|t| t.starts_with("ee")) {
+                return Err(DbError::ServiceUnavailable(
+                    "The file store is restarting.".into(),
+                ));
+            }
             for t in tokens {
                 if t.starts_with("aa") {
                     found.push(MarkdownFileEntry {
@@ -1274,7 +1284,13 @@ mod tests {
     }
 
     fn build_test_app() -> Result<TestApp, Box<dyn std::error::Error>> {
-        let exec = Arc::new(InMemoryPgExecutor::new());
+        build_test_app_on(Arc::new(InMemoryPgExecutor::new()), HashMap::new())
+    }
+
+    fn build_test_app_on(
+        exec: Arc<InMemoryPgExecutor>,
+        hooks: HashMap<&'static str, Arc<dyn PgHooks>>,
+    ) -> Result<TestApp, Box<dyn std::error::Error>> {
         let auth = Arc::new(InMemoryAuthResolver::new("test-secret"));
         auth.add_project(ProjectAuthState {
             project_id: P1.into(),
@@ -1334,7 +1350,7 @@ mod tests {
             executor: exec.clone(),
             auth_resolver: auth.clone(),
             service_config: PgServiceConfig::default(),
-            hooks: HashMap::new(),
+            hooks,
             markdown_files_resolver: Some(Arc::new(StubMarkdownResolver)),
             mount_prefix: "/api".to_string(),
         };
@@ -1985,7 +2001,10 @@ mod tests {
             .as_object()
             .cloned()
             .ok_or("obj")?];
-        assert!(render_rows_as_csv(&csv_rows).contains("1,true,,"));
+        assert_eq!(
+            render_rows_as_csv(&csv_rows),
+            "\"a\",\"b\",\"c\",\"d\"\n1,true,,\"{\"\"k\"\":\"\"v\"\"}\""
+        );
 
         // BaseApiState Debug impl + 503 Retry-After header emission via error_response
         let debug_state = BaseApiState {
@@ -2028,6 +2047,609 @@ mod tests {
         .await?;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
+        Ok(())
+    }
+
+    /// A user of P1 owning every incident there, with the app serving them.
+    async fn app_with_incidents(
+        titles: &[&str],
+    ) -> Result<(TestApp, Vec<(&'static str, String)>), Box<dyn std::error::Error>> {
+        let test_app = build_test_app()?;
+        let jwt = test_app.auth.sign_user_jwt(&UserSessionClaims {
+            user_id: U1.into(),
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let headers = vec![
+            ("authorization", format!("Bearer {jwt}")),
+            ("tenantid", P1.to_string()),
+        ];
+        for title in titles {
+            let (status, _, _) = send_req(
+                &test_app.app,
+                Method::POST,
+                "/api/incident",
+                &borrowed(&headers),
+                Some(json!({"data": {"title": title}})),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK);
+        }
+        Ok((test_app, headers))
+    }
+
+    fn borrowed<'a>(headers: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+        headers.iter().map(|(k, v)| (*k, v.as_str())).collect()
+    }
+
+    /// POSTs `body` to `uri` and answers the status and the JSON answer.
+    async fn post_json(
+        app: &Router,
+        uri: &str,
+        headers: &[(&'static str, String)],
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let (status, _, raw) =
+            send_req(app, Method::POST, uri, &borrowed(headers), Some(body)).await?;
+        Ok((status, serde_json::from_slice(&raw)?))
+    }
+
+    #[tokio::test]
+    async fn a_list_reads_skip_and_limit_as_base_api_get_list_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, headers) = app_with_incidents(&["one", "two", "three"]).await?;
+        let app = &test_app.app;
+        let rows = |answer: &Value| answer["data"].as_array().map_or(0, Vec::len);
+
+        // `parseInt(value, 10) || fallback`, query string first, and no `offset`.
+        for (uri, body, skip, limit, served) in [
+            ("/api/incident/get-list", json!({}), 0, 10, 3),
+            ("/api/incident/get-list?limit=0", json!({}), 0, 10, 3),
+            ("/api/incident/get-list?skip=1abc", json!({}), 1, 10, 2),
+            ("/api/incident/get-list?skip=%201.9", json!({}), 1, 10, 2),
+            (
+                "/api/incident/get-list?skip=abc",
+                json!({"skip": 2}),
+                0,
+                10,
+                3,
+            ),
+            ("/api/incident/get-list?skip=", json!({"skip": 2}), 2, 10, 1),
+            ("/api/incident/get-list", json!({"skip": "2"}), 2, 10, 1),
+            ("/api/incident/get-list", json!({"limit": 1.9}), 0, 1, 1),
+            ("/api/incident/get-list", json!({"limit": [2]}), 0, 2, 2),
+            ("/api/incident/get-list", json!({"limit": true}), 0, 10, 3),
+            ("/api/incident/get-list", json!({"skip": null}), 0, 10, 3),
+            ("/api/incident/get-list", json!({"offset": 2}), 0, 10, 3),
+            (
+                "/api/incident/get-list?limit=10000",
+                json!({}),
+                0,
+                10_000,
+                3,
+            ),
+        ] {
+            let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
+            assert_eq!(status, StatusCode::OK, "{uri} {body}");
+            assert_eq!(answer["skip"], json!(skip), "{uri} {body}");
+            assert_eq!(answer["limit"], json!(limit), "{uri} {body}");
+            assert_eq!(rows(&answer), served, "{uri} {body}");
+            assert_eq!(answer["count"], json!(3), "{uri} {body}");
+        }
+
+        for (uri, body, message) in [
+            (
+                "/api/incident/get-list?skip=-1",
+                json!({}),
+                "positiveNumber cannot be less than 0",
+            ),
+            (
+                "/api/incident/get-list",
+                json!({"limit": -5}),
+                "positiveNumber cannot be less than 0",
+            ),
+            (
+                "/api/incident/get-list?limit=10001",
+                json!({}),
+                "Limit should be less than 10000",
+            ),
+        ] {
+            let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+            assert_eq!(answer["message"], json!(message), "{uri} {body}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_list_reads_count_up_to_as_base_api_does() -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, headers) = app_with_incidents(&["one", "two", "three", "four"]).await?;
+        let app = &test_app.app;
+
+        // `Number(...)` of the value: a whole number of at least 1 caps the count (never below
+        // skip + limit), and says so.
+        for (uri, body, count, capped) in [
+            (
+                "/api/incident/get-list?countUpTo=2&limit=1",
+                json!({}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?countUpTo=%202%20&limit=1",
+                json!({}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?countUpTo=2e0&limit=1",
+                json!({}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?countUpTo=0x2&limit=1",
+                json!({}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": 2.0}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": "2"}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": [2]}),
+                2,
+                true,
+            ),
+            (
+                "/api/incident/get-list?countUpTo=2&limit=3",
+                json!({}),
+                3,
+                true,
+            ),
+            ("/api/incident/get-list?countUpTo=10", json!({}), 4, false),
+            // None at all: null, empty, or not sent.
+            (
+                "/api/incident/get-list?countUpTo=",
+                json!({"countUpTo": 2}),
+                4,
+                false,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": null}),
+                4,
+                false,
+            ),
+            (
+                "/api/incident/get-list?limit=1",
+                json!({"countUpTo": ""}),
+                4,
+                false,
+            ),
+            ("/api/incident/get-list?limit=1", json!({}), 4, false),
+        ] {
+            let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
+            assert_eq!(status, StatusCode::OK, "{uri} {body}");
+            assert_eq!(answer["count"], json!(count), "{uri} {body}");
+            assert_eq!(
+                answer.get("isCountCapped").is_some(),
+                capped,
+                "{uri} {body}"
+            );
+        }
+
+        for (uri, body) in [
+            ("/api/incident/get-list?countUpTo=0", json!({})),
+            ("/api/incident/get-list?countUpTo=%20%20", json!({})),
+            ("/api/incident/get-list?countUpTo=1.5", json!({})),
+            ("/api/incident/get-list?countUpTo=abc", json!({})),
+            ("/api/incident/get-list?countUpTo=Infinity", json!({})),
+            ("/api/incident/get-list", json!({"countUpTo": true})),
+            (
+                "/api/incident/get-list",
+                json!({"countUpTo": 9_007_199_254_740_992_u64}),
+            ),
+            ("/api/incident/get-list", json!({"countUpTo": {"value": 2}})),
+        ] {
+            let (status, answer) = post_json(app, uri, &headers, body.clone()).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+            assert_eq!(
+                answer["message"],
+                json!(COUNT_UP_TO_MESSAGE),
+                "{uri} {body}"
+            );
+            assert!(COUNT_UP_TO_MESSAGE.ends_with("or leave it out to count every record."));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_csv_export_is_written_as_json_to_csv_writes_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let row = |value: Value| value.as_object().cloned().ok_or("not an object");
+        // What Node's JsonToCsv.ToCsv answers for the same rows (their keys sorted, as here).
+        let rows = vec![
+            row(json!({
+                "_id": "a1", "arr": [1, "two"], "at": "@x", "big": 1e21, "comma": "a,b",
+                "count": 3, "f": "=SUM(A1)", "neg": "-5", "nl": "l1\nl2", "none": null,
+                "num": -2.5, "obj": {"_type": "ObjectID", "value": "x"}, "ok": true,
+                "plus": "+1", "quote": "say \"hi\"", "tab": "\tx", "cr": "\rx"
+            }))?,
+            row(json!({"_id": "a2", "count": 0, "extra": "only in the second row"}))?,
+            row(json!({"none": null}))?,
+            row(json!({"other": "nothing in any column"}))?,
+        ];
+        assert_eq!(
+            render_rows_as_csv(&rows),
+            concat!(
+                "\"_id\",\"arr\",\"at\",\"big\",\"comma\",\"count\",\"cr\",\"f\",\"neg\",\"nl\",",
+                "\"none\",\"num\",\"obj\",\"ok\",\"plus\",\"quote\",\"tab\"\n",
+                "\"a1\",\"[1,\"\"two\"\"]\",\"'@x\",1e+21,\"a,b\",3,\"'\rx\",\"'=SUM(A1)\",\"'-5\",",
+                "\"l1\nl2\",,-2.5,\"{\"\"_type\"\":\"\"ObjectID\"\",\"\"value\"\":\"\"x\"\"}\",true,\"'+1\",",
+                "\"say \"\"hi\"\"\",\"'\tx\"\n",
+                "\"a2\",,,,,0,,,,,,,,,,,"
+            )
+        );
+        // A row with no field at all is no column, and no line; nor is a row with nothing in it.
+        assert_eq!(render_rows_as_csv(&[row(json!({}))?]), "");
+        assert_eq!(
+            render_rows_as_csv(&[row(json!({"a": "x"}))?, row(json!({"a": null}))?]),
+            "\"a\"\n\"x\""
+        );
+        assert_eq!(render_rows_as_csv(&[row(json!({"a": null}))?]), "\"a\"");
+        assert_eq!(
+            render_rows_as_csv(&[row(json!({"a": ""}))?, row(json!({"a": false}))?]),
+            "\"a\"\n\"\"\nfalse"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_csv_export_is_answered_as_node_answers_it() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (test_app, headers) = app_with_incidents(&["=HYPERLINK(\"http://x\")"]).await?;
+        let (status, answer_headers, raw) = send_req(
+            &test_app.app,
+            Method::GET,
+            "/api/incident/get-list?output-type=csv&skipCount=true",
+            &borrowed(&headers),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        for (name, value) in [
+            ("content-type", "text/csv; charset=utf-8"),
+            ("content-disposition", "attachment; filename=\"export.csv\""),
+            ("x-content-type-options", "nosniff"),
+            (
+                "content-security-policy",
+                "sandbox; default-src 'none'; frame-ancestors 'none'",
+            ),
+        ] {
+            assert_eq!(
+                answer_headers.get(name).and_then(|v| v.to_str().ok()),
+                Some(value),
+                "{name}"
+            );
+        }
+        let csv = String::from_utf8(raw)?;
+        assert!(csv.contains("\"'=HYPERLINK(\"\"http://x\"\")\""), "{csv}");
+
+        // Only `csv`, as Node compares it, asks for one.
+        let (status, answer_headers, _) = send_req(
+            &test_app.app,
+            Method::GET,
+            "/api/incident/get-list?output-type=CSV&skipCount=true",
+            &borrowed(&headers),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            answer_headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json; charset=utf-8")
+        );
+        Ok(())
+    }
+
+    /// A driver error the in-memory executor answers its next call with: a statement timeout.
+    fn timed_out() -> ou_db_pg::PgDriverErrorInfo {
+        ou_db_pg::PgDriverErrorInfo {
+            code: Some("57014".into()),
+            message: "canceling statement due to statement timeout".into(),
+            detail: None,
+            table: None,
+            constraint: None,
+        }
+    }
+
+    /// Times out the read that follows a list's: its count.
+    struct TimesOutTheCount(Arc<InMemoryPgExecutor>);
+
+    #[async_trait]
+    impl PgHooks for TimesOutTheCount {
+        async fn on_find_success(
+            &self,
+            _table: &'static PgTableDescriptor,
+            rows: Vec<ou_db_pg::PgRow>,
+            _props: &InteractionProps,
+        ) -> Result<Vec<ou_db_pg::PgRow>, DbError> {
+            self.0.inject_next_driver_error(timed_out());
+            Ok(rows)
+        }
+    }
+
+    #[tokio::test]
+    async fn every_route_answers_a_bad_body_a_bad_key_and_a_failed_statement(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&["one"]).await?;
+        let app = &test_app.app;
+        let id = Uuid::new_v4().to_string();
+        let routes: Vec<(Method, String, Value)> = vec![
+            (
+                Method::POST,
+                "/api/incident".into(),
+                json!({"data": {"title": "t"}}),
+            ),
+            (Method::POST, "/api/incident/get-list".into(), json!({})),
+            (Method::POST, "/api/incident/count".into(), json!({})),
+            (
+                Method::POST,
+                "/api/incident/count-by-group".into(),
+                json!({"groupBy": ["isVisibleOnStatusPage"]}),
+            ),
+            (
+                Method::POST,
+                format!("/api/incident/{id}/get-item"),
+                json!({}),
+            ),
+            (
+                Method::PUT,
+                format!("/api/incident/{id}"),
+                json!({"data": {"title": "t"}}),
+            ),
+            (Method::DELETE, format!("/api/incident/{id}"), json!({})),
+            (
+                Method::POST,
+                "/api/incident/record-ownership".into(),
+                json!({"ids": [id]}),
+            ),
+            (
+                Method::POST,
+                format!("/api/status-page-group/{id}/move"),
+                json!({"placeOfId": Uuid::new_v4().to_string()}),
+            ),
+        ];
+
+        for (method, uri, body) in &routes {
+            // A body that is not JSON.
+            let mut builder = Request::builder().method(method.clone()).uri(uri.as_str());
+            for (name, value) in borrowed(&user) {
+                builder = builder.header(name, value);
+            }
+            let answer = app
+                .clone()
+                .oneshot(builder.body(Body::from("{\"data\":"))?)
+                .await?;
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            let raw = answer.into_body().collect().await?.to_bytes();
+            let message = serde_json::from_slice::<Value>(&raw)?["message"].clone();
+            assert!(
+                message
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("Invalid JSON body: ")),
+                "{method} {uri} {message}"
+            );
+
+            // A key that is no key.
+            let (status, _, raw) = send_req(
+                app,
+                method.clone(),
+                uri,
+                &[("apikey", "not-a-key")],
+                Some(body.clone()),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw)?["message"],
+                json!("Invalid API Key"),
+                "{method} {uri}"
+            );
+
+            // A statement that times out.
+            test_app.exec.inject_next_driver_error(timed_out());
+            let (status, _, raw) = send_req(
+                app,
+                method.clone(),
+                uri,
+                &[("apikey", K1)],
+                Some(body.clone()),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{method} {uri}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw)?["message"],
+                json!("Database query timed out."),
+                "{method} {uri}"
+            );
+        }
+
+        // The markdown files of a record: a bad key, then a statement that times out.
+        let md = format!("/api/incident/{id}/markdown-files");
+        let (status, _, _) =
+            send_req(app, Method::GET, &md, &[("apikey", "not-a-key")], None).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        test_app.exec.inject_next_driver_error(timed_out());
+        let (status, _, _) = send_req(app, Method::GET, &md, &[("apikey", K1)], None).await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+
+        // A list whose count times out after the list was read answers the count's failure.
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let mut hooks: HashMap<&'static str, Arc<dyn PgHooks>> = HashMap::new();
+        hooks.insert("Incident", Arc::new(TimesOutTheCount(exec.clone())));
+        let counted = build_test_app_on(exec, hooks)?;
+        let (status, answer) = post_json(
+            &counted.app,
+            "/api/incident/get-list",
+            &[("apikey", K1.to_string())],
+            json!({}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(answer["message"], json!("Database query timed out."));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_of_null_is_an_empty_one_and_a_bad_wire_value_is_refused(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&["one"]).await?;
+        let (status, headers, raw) = send_req(
+            &test_app.app,
+            Method::POST,
+            "/api/incident/count",
+            &borrowed(&user),
+            Some(Value::Null),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(serde_json::from_slice::<Value>(&raw)?["count"], json!(1));
+        // Express's res.json type, sent once.
+        let types: Vec<_> = headers.get_all(header::CONTENT_TYPE).iter().collect();
+        assert_eq!(types, ["application/json; charset=utf-8"]);
+
+        let (status, answer) = post_json(
+            &test_app.app,
+            "/api/incident/count",
+            &user,
+            json!({"query": {"title": {"_type": "Port", "value": 70000}}}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            answer["message"],
+            json!("Invalid wire payload: invalid wire payload for Port: port 70000 out of range 0..=65535")
+        );
+
+        // A body that is JSON, but not an object.
+        let (status, answer) =
+            post_json(&test_app.app, "/api/incident/count", &user, json!([1])).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            answer["message"],
+            json!("Request body must be a JSON object.")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn readable_columns_only_without_a_select_reads_every_readable_column(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&["one"]).await?;
+        let (status, list) = post_json(
+            &test_app.app,
+            "/api/incident/get-list?readableColumnsOnly=true",
+            &user,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let id = list["data"][0]["_id"]
+            .as_str()
+            .ok_or("no incident")?
+            .to_string();
+        let (status, item) = post_json(
+            &test_app.app,
+            &format!("/api/incident/{id}/get-item"),
+            &user,
+            json!({"readableColumnsOnly": true}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(item["_id"], json!(id));
+
+        // An update whose list changes are not an object is refused before anything is written.
+        let (status, answer) = post_json(
+            &test_app.app,
+            &format!("/api/incident/{id}/update-item"),
+            &user,
+            json!({"addToList": "labels"}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            answer["message"],
+            json!("addToList must be an object mapping list fields to arrays of IDs.")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn markdown_files_name_each_file_once_and_pass_on_the_store_failing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&[]).await?;
+        let mut ids = Vec::new();
+        let shown = "![a](/file/image/access-token/aa0001)";
+        for data in [
+            // The same file in two of the record's Markdown columns.
+            json!({"title": "t", "description": shown, "rootCause": shown}),
+            json!({"title": "t", "description": "![e](/file/image/access-token/ee0001)"}),
+        ] {
+            let (status, created) = post_json(
+                &test_app.app,
+                "/api/incident",
+                &user,
+                json!({ "data": data }),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK);
+            ids.push(created["_id"].as_str().ok_or("no id")?.to_string());
+        }
+
+        let (status, _, raw) = send_req(
+            &test_app.app,
+            Method::GET,
+            &format!("/api/incident/{}/markdown-files", ids[0]),
+            &borrowed(&user),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let files: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(files["files"].as_array().map(Vec::len), Some(1));
+        assert_eq!(files["files"][0]["token"], json!("aa0001"));
+        assert_eq!(files["leftOut"], json!([]));
+
+        let (status, headers, _) = send_req(
+            &test_app.app,
+            Method::GET,
+            &format!("/api/incident/{}/markdown-files", ids[1]),
+            &borrowed(&user),
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
+        );
         Ok(())
     }
 }
