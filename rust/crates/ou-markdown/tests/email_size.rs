@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use ou_markdown::{EmailSize, EMAIL_TRUNCATED_TEXT_NOTE_HTML};
 
 fn record_link(vars: &[(&str, &str)]) -> Option<String> {
@@ -120,4 +122,44 @@ fn an_ampersand_33_code_units_back_is_text() {
         cut_keeping(&html, 34),
         format!("a&{}{EMAIL_TRUNCATED_TEXT_NOTE_HTML}", "x".repeat(32))
     );
+}
+
+// ---------------------------------------------------------------------------
+// An email held to its size.
+// ---------------------------------------------------------------------------
+
+/// A 100-byte PNG, as the data: URL an inline image is written as: 136 bytes of base64.
+fn png_data_url() -> String {
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.resize(100, 0);
+    format!("data:image/png;base64,{}", STANDARD.encode(png))
+}
+
+#[test]
+fn an_image_whose_base64_is_two_bytes_too_many_is_left_out() {
+    // The HTML takes 70 bytes with the image attached, leaving 134 for it: room for 100
+    // bytes of image, as base64 is a third more than its bytes - but 100 bytes are 136 of
+    // base64, so the image goes after all.
+    let fitted = EmailSize::attach_within_limit(
+        &format!(r#"<img src="{}" alt="s">"#, png_data_url()),
+        204,
+        &[],
+    );
+    assert_eq!(
+        fitted.html,
+        r#"<span style="color:#64748b;font-style:italic;">[s: image too large to include in this email]</span>"#
+    );
+    assert!(fitted.inline_images.is_empty());
+    assert!(fitted.was_fitted);
+}
+
+#[test]
+fn an_image_with_room_for_its_base64_is_attached() {
+    let fitted = EmailSize::attach_within_limit(
+        &format!(r#"<img src="{}" alt="s">"#, png_data_url()),
+        206,
+        &[],
+    );
+    assert_eq!(fitted.inline_images.len(), 1);
+    assert!(!fitted.was_fitted);
 }
