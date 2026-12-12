@@ -121,8 +121,14 @@ impl IngressConfig {
             env.parse_bool("NGINX_STATUS_PAGE_PROXY_CACHE", false, true, &mut warnings);
         let edge_rate_limit_enabled =
             env.parse_bool("NGINX_EDGE_RATE_LIMIT", false, true, &mut warnings);
-        let ingest_access_log_enabled =
-            env.parse_bool("NGINX_INGEST_ACCESS_LOG", true, false, &mut warnings);
+        // nginx's `map "${NGINX_INGEST_ACCESS_LOG}" $ingest_access_log`: "off", "false", "0"
+        // and "no" turn the log off, in any case (a map matches strings without regard to
+        // it); anything else, unset included, keeps it on.
+        let ingest_access_log_enabled = !env.get("NGINX_INGEST_ACCESS_LOG").is_some_and(|raw| {
+            ["off", "false", "0", "no"]
+                .iter()
+                .any(|off| raw.eq_ignore_ascii_case(off))
+        });
 
         let acme_config = AcmeConfig {
             directory_url: env

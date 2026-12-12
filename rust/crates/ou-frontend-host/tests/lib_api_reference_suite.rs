@@ -751,3 +751,25 @@ fn switches_are_on_for_exactly_true() {
         );
     }
 }
+
+/// nginx's `map "${NGINX_INGEST_ACCESS_LOG}" $ingest_access_log`: "off", "false", "0" and "no"
+/// turn the ingest access log off, in any case (a map matches strings without regard to it);
+/// anything else, unset included, keeps it on.
+#[test]
+fn ingest_access_log_is_off_for_what_nginx_maps_off() {
+    assert!(config_of(&[]).ingest_access_log_enabled);
+    for value in ["off", "OFF", "Off", "false", "FALSE", "0", "no", "No"] {
+        assert!(
+            !config_of(&[("NGINX_INGEST_ACCESS_LOG", value)]).ingest_access_log_enabled,
+            "{value:?}"
+        );
+    }
+    for value in [
+        "", "on", "true", "1", "yes", " off", "off ", "nope", "disabled",
+    ] {
+        assert!(
+            config_of(&[("NGINX_INGEST_ACCESS_LOG", value)]).ingest_access_log_enabled,
+            "{value:?}"
+        );
+    }
+}
